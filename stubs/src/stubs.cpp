@@ -7,7 +7,6 @@
 
 #include "common/path_util.h"
 #include "common/thread.h"
-#include "core/emulator_settings.h"
 #include "core/file_sys/ifile.h"
 
 // --- common ------------------------------------------------------------------
@@ -17,11 +16,6 @@ std::string Common::GetCurrentThreadName() {
 }
 
 // --- core --------------------------------------------------------------------
-
-EmulatorSettingsImpl* EmulatorSettingsImpl::GetInstance() {
-	static EmulatorSettingsImpl instance;
-	return &instance;
-}
 
 bool Core::FileSys::IsZArchiveFile(const std::filesystem::path& path) {
 	std::error_code ec;

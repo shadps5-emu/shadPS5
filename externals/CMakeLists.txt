@@ -33,6 +33,19 @@ endif()
 add_subdirectory(spdlog EXCLUDE_FROM_ALL SYSTEM)
 target_compile_definitions(spdlog PUBLIC SPDLOG_FUNCTION=__func__)
 
+# CLI11
+if (NOT TARGET CLI11::CLI11)
+    set(CLI11_PRECOMPILED OFF)
+    add_subdirectory(CLI11)
+endif()
+
+# nlohmann/json
+if (NOT TARGET nlohmann_json::nlohmann_json)
+    set(JSON_BuildTests OFF CACHE INTERNAL "")
+    set(JSON_Install OFF CACHE INTERNAL "")
+    add_subdirectory(json)
+endif()
+
 # GoogleTest
 if (NOT TARGET GTest::gtest_main)
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)

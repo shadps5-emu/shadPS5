@@ -131,7 +131,6 @@ message("-- end git things, remote: ${GIT_REMOTE_NAME}, branch: ${GIT_BRANCH}, l
 set(STUBS stubs/src/stubs.cpp
           stubs/include/common/assert.h
           stubs/include/common/thread.h
-          stubs/include/core/emulator_settings.h
           stubs/include/core/file_sys/ifile.h
 )
 
@@ -148,7 +147,16 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/types.h
 )
 
-set(EMULATOR src/main.cpp)
+set(CORE src/core/emulator_settings.cpp
+         src/core/emulator_settings.h
+)
+
+set(EMULATOR src/command_line.cpp
+             src/command_line.h
+             src/emulator.cpp
+             src/emulator.h
+             src/main.cpp
+)
 
 if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     set(SHADPS5_WARNINGS /W4)
@@ -166,6 +174,7 @@ if(NOT ENABLE_TESTS)
 
 add_executable(shadPS5
     ${COMMON}
+    ${CORE}
     ${EMULATOR}
     ${STUBS}
 )
@@ -174,6 +183,8 @@ target_include_directories(shadPS5 PRIVATE src)
 target_include_directories(shadPS5 PRIVATE stubs/include) #remove when stubs are removed
 target_link_libraries(shadPS5 PRIVATE spdlog::spdlog)
 target_link_libraries(shadPS5 PRIVATE fmt::fmt)
+target_link_libraries(shadPS5 PRIVATE CLI11::CLI11)
+target_link_libraries(shadPS5 PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(shadPS5 PRIVATE ${SHADPS5_WARNINGS})
 
 
