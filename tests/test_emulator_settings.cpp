@@ -21,372 +21,373 @@ using Common::FS::PathType;
 
 namespace {
 
-	// Points the user folder (where config.json lives) at an empty temporary folder, and gives
-	// each test fresh settings.
-	class SettingsTest : public ::testing::Test {
-	protected:
-		void SetUp() override {
-			const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-			root = fs::temp_directory_path() / "shadps5_settings_tests" / info->name();
-			fs::remove_all(root);
-			fs::create_directories(root);
+// Points the user folder (where config.json lives) at an empty temporary folder, and gives
+// each test fresh settings.
+class SettingsTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
+        root = fs::temp_directory_path() / "shadps5_settings_tests" / info->name();
+        fs::remove_all(root);
+        fs::create_directories(root);
 
-			saved_user = Common::FS::GetUserPath(PathType::UserDir);
-			Common::FS::SetUserPath(PathType::UserDir, root);
-			config = root / "config.json";
-		}
+        saved_user = Common::FS::GetUserPath(PathType::UserDir);
+        Common::FS::SetUserPath(PathType::UserDir, root);
+        config = root / "config.json";
+    }
 
-		void TearDown() override {
-			Common::FS::SetUserPath(PathType::UserDir, saved_user);
-			std::error_code ec;
-			fs::remove_all(root, ec);
-		}
+    void TearDown() override {
+        Common::FS::SetUserPath(PathType::UserDir, saved_user);
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
 
-		void WriteConfigText(const std::string& text) const {
-			std::ofstream{config} << text;
-		}
+    void WriteConfigText(const std::string& text) const {
+        std::ofstream{config} << text;
+    }
 
-		void WriteConfig(const json& j) const {
-			WriteConfigText(j.dump(2));
-		}
+    void WriteConfig(const json& j) const {
+        WriteConfigText(j.dump(2));
+    }
 
-		std::string ReadConfigText() const {
-			std::ifstream in{config};
-			std::stringstream ss;
-			ss << in.rdbuf();
-			return ss.str();
-		}
+    std::string ReadConfigText() const {
+        std::ifstream in{config};
+        std::stringstream ss;
+        ss << in.rdbuf();
+        return ss.str();
+    }
 
-		json ReadConfig() const {
-			return json::parse(ReadConfigText());
-		}
+    json ReadConfig() const {
+        return json::parse(ReadConfigText());
+    }
 
-		// A config.json with the current version, so Load doesn't rewrite it.
-		json CurrentConfig(json content = json::object()) const {
-			content["Debug"]["config_version"] = std::string{Common::g_scm_rev};
-			return content;
-		}
+    // A config.json with the current version, so Load doesn't rewrite it.
+    json CurrentConfig(json content = json::object()) const {
+        content["Debug"]["config_version"] = std::string{Common::g_scm_rev};
+        return content;
+    }
 
-		fs::path root;
-		fs::path config;
-		fs::path saved_user;
-		EmulatorSettingsImpl settings;
-	};
+    fs::path root;
+    fs::path config;
+    fs::path saved_user;
+    EmulatorSettingsImpl settings;
+};
 
-	void ExpectDefaultLogSettings(const EmulatorSettingsImpl& s) {
-		EXPECT_FALSE(s.IsLogAppend());
-		EXPECT_TRUE(s.IsLogEnable());
-		EXPECT_EQ(s.GetLogFilter(), "");
-		EXPECT_EQ(s.GetLogFlushLevel(), "");
-		EXPECT_EQ(s.GetLogMaxSkipDuration(), 5'000u);
-		EXPECT_FALSE(s.IsLogSeparate());
-		EXPECT_EQ(s.GetLogSizeLimit(), 100ULL * 1024 * 1024);
-		EXPECT_TRUE(s.IsLogSkipDuplicate());
-		EXPECT_TRUE(s.IsLogSync());
+void ExpectDefaultLogSettings(const EmulatorSettingsImpl& s) {
+    EXPECT_FALSE(s.IsLogAppend());
+    EXPECT_TRUE(s.IsLogEnable());
+    EXPECT_EQ(s.GetLogFilter(), "");
+    EXPECT_EQ(s.GetLogFlushLevel(), "");
+    EXPECT_EQ(s.GetLogMaxSkipDuration(), 5'000u);
+    EXPECT_FALSE(s.IsLogSeparate());
+    EXPECT_EQ(s.GetLogSizeLimit(), 100ULL * 1024 * 1024);
+    EXPECT_TRUE(s.IsLogSkipDuplicate());
+    EXPECT_TRUE(s.IsLogSync());
 #ifdef _WIN32
-		EXPECT_EQ(s.GetLogType(), "wincolor");
+    EXPECT_EQ(s.GetLogType(), "wincolor");
 #endif
-	}
+}
 
 } // namespace
 
 // --- Defaults ----------------------------------------------------------------
 
 TEST_F(SettingsTest, Defaults) {
-	ExpectDefaultLogSettings(settings);
-	EXPECT_TRUE(settings.GetAllGameInstallDirs().empty());
-	EXPECT_TRUE(settings.GetGameInstallDirs().empty());
-	EXPECT_EQ(settings.GetConfigMode(), ConfigMode::Default);
+    ExpectDefaultLogSettings(settings);
+    EXPECT_TRUE(settings.GetAllGameInstallDirs().empty());
+    EXPECT_TRUE(settings.GetGameInstallDirs().empty());
+    EXPECT_EQ(settings.GetConfigMode(), ConfigMode::Default);
 }
 
 TEST_F(SettingsTest, SetDefaultValues) {
-	settings.SetLogSync(false);
-	settings.SetLogFilter("*:Error");
-	settings.AddGameInstallDir(root);
-	settings.SetDefaultValues();
-	ExpectDefaultLogSettings(settings);
-	EXPECT_TRUE(settings.GetAllGameInstallDirs().empty());
+    settings.SetLogSync(false);
+    settings.SetLogFilter("*:Error");
+    settings.AddGameInstallDir(root);
+    settings.SetDefaultValues();
+    ExpectDefaultLogSettings(settings);
+    EXPECT_TRUE(settings.GetAllGameInstallDirs().empty());
 }
 
 // --- Load --------------------------------------------------------------------
 
 TEST_F(SettingsTest, LoadCreatesMissingConfigWithDefaults) {
-	ASSERT_TRUE(settings.Load());
-	ASSERT_TRUE(fs::exists(config));
+    ASSERT_TRUE(settings.Load());
+    ASSERT_TRUE(fs::exists(config));
 
-	const auto j = ReadConfig();
-	EXPECT_EQ(j.at("Debug").at("config_version"), std::string{Common::g_scm_rev});
-	EXPECT_EQ(j.at("General").at("install_dirs"), json::array());
-	EXPECT_EQ(j.at("Log").at("enable"), true);
-	EXPECT_EQ(j.at("Log").at("size_limit"), 100ULL * 1024 * 1024);
-	ExpectDefaultLogSettings(settings);
+    const auto j = ReadConfig();
+    EXPECT_EQ(j.at("Debug").at("config_version"), std::string{Common::g_scm_rev});
+    EXPECT_EQ(j.at("General").at("install_dirs"), json::array());
+    EXPECT_EQ(j.at("Log").at("enable"), true);
+    EXPECT_EQ(j.at("Log").at("size_limit"), 100ULL * 1024 * 1024);
+    ExpectDefaultLogSettings(settings);
 }
 
 TEST_F(SettingsTest, LoadReadsValues) {
-	WriteConfig(CurrentConfig({
-		{"General", {{"install_dirs", {{{"path", "/games"}, {"enabled", true}}}}}},
-		{"Log",
-		 {{"append", true},
-		  {"enable", false},
-		  {"filter", "*:Error"},
-		  {"flush_level", "warning"},
-		  {"max_skip_duration", 250},
-		  {"separate", true},
-		  {"size_limit", 1024},
-		  {"skip_duplicate", false},
-		  {"sync", false}}},
-	}));
-	ASSERT_TRUE(settings.Load());
+    WriteConfig(CurrentConfig({
+        {"General", {{"install_dirs", {{{"path", "/games"}, {"enabled", true}}}}}},
+        {"Log",
+         {{"append", true},
+          {"enable", false},
+          {"filter", "*:Error"},
+          {"flush_level", "warning"},
+          {"max_skip_duration", 250},
+          {"separate", true},
+          {"size_limit", 1024},
+          {"skip_duplicate", false},
+          {"sync", false}}},
+    }));
+    ASSERT_TRUE(settings.Load());
 
-	EXPECT_TRUE(settings.IsLogAppend());
-	EXPECT_FALSE(settings.IsLogEnable());
-	EXPECT_EQ(settings.GetLogFilter(), "*:Error");
-	EXPECT_EQ(settings.GetLogFlushLevel(), "warning");
-	EXPECT_EQ(settings.GetLogMaxSkipDuration(), 250u);
-	EXPECT_TRUE(settings.IsLogSeparate());
-	EXPECT_EQ(settings.GetLogSizeLimit(), 1024u);
-	EXPECT_FALSE(settings.IsLogSkipDuplicate());
-	EXPECT_FALSE(settings.IsLogSync());
-	ASSERT_EQ(settings.GetGameInstallDirs().size(), 1u);
-	EXPECT_EQ(settings.GetGameInstallDirs()[0], fs::path("/games"));
+    EXPECT_TRUE(settings.IsLogAppend());
+    EXPECT_FALSE(settings.IsLogEnable());
+    EXPECT_EQ(settings.GetLogFilter(), "*:Error");
+    EXPECT_EQ(settings.GetLogFlushLevel(), "warning");
+    EXPECT_EQ(settings.GetLogMaxSkipDuration(), 250u);
+    EXPECT_TRUE(settings.IsLogSeparate());
+    EXPECT_EQ(settings.GetLogSizeLimit(), 1024u);
+    EXPECT_FALSE(settings.IsLogSkipDuplicate());
+    EXPECT_FALSE(settings.IsLogSync());
+    ASSERT_EQ(settings.GetGameInstallDirs().size(), 1u);
+    EXPECT_EQ(settings.GetGameInstallDirs()[0], fs::path("/games"));
 }
 
 TEST_F(SettingsTest, MissingKeysKeepDefaults) {
-	WriteConfig(CurrentConfig({{"Log", {{"sync", false}}}}));
-	ASSERT_TRUE(settings.Load());
-	EXPECT_FALSE(settings.IsLogSync());
-	EXPECT_TRUE(settings.IsLogEnable());
-	EXPECT_TRUE(settings.IsLogSkipDuplicate());
-	EXPECT_EQ(settings.GetLogSizeLimit(), 100ULL * 1024 * 1024);
-	EXPECT_TRUE(settings.GetAllGameInstallDirs().empty());
+    WriteConfig(CurrentConfig({{"Log", {{"sync", false}}}}));
+    ASSERT_TRUE(settings.Load());
+    EXPECT_FALSE(settings.IsLogSync());
+    EXPECT_TRUE(settings.IsLogEnable());
+    EXPECT_TRUE(settings.IsLogSkipDuplicate());
+    EXPECT_EQ(settings.GetLogSizeLimit(), 100ULL * 1024 * 1024);
+    EXPECT_TRUE(settings.GetAllGameInstallDirs().empty());
 }
 
 TEST_F(SettingsTest, BrokenJsonFailsAndChangesNothing) {
-	WriteConfigText("{ \"Log\": { \"sync\": false, ");
-	const auto before = ReadConfigText();
-	EXPECT_FALSE(settings.Load());
-	ExpectDefaultLogSettings(settings);
-	EXPECT_EQ(ReadConfigText(), before);
+    WriteConfigText("{ \"Log\": { \"sync\": false, ");
+    const auto before = ReadConfigText();
+    EXPECT_FALSE(settings.Load());
+    ExpectDefaultLogSettings(settings);
+    EXPECT_EQ(ReadConfigText(), before);
 }
 
 TEST_F(SettingsTest, NotAnObjectFails) {
-	WriteConfigText("[1, 2, 3]");
-	EXPECT_FALSE(settings.Load());
-	ExpectDefaultLogSettings(settings);
+    WriteConfigText("[1, 2, 3]");
+    EXPECT_FALSE(settings.Load());
+    ExpectDefaultLogSettings(settings);
 }
 
 TEST_F(SettingsTest, WrongTypeLeavesThatGroupUnchanged) {
-	// "enable" should be a bool: the whole Log group is rejected, not just that key, while the
-	// General group read before it is kept.
-	WriteConfig(CurrentConfig({
-		{"General", {{"install_dirs", {{{"path", "/games"}, {"enabled", true}}}}}},
-		{"Log", {{"sync", false}, {"enable", "yes"}}},
-	}));
-	EXPECT_FALSE(settings.Load());
-	ExpectDefaultLogSettings(settings);
-	EXPECT_EQ(settings.GetGameInstallDirs().size(), 1u);
+    // "enable" should be a bool: the whole Log group is rejected, not just that key, while the
+    // General group read before it is kept.
+    WriteConfig(CurrentConfig({
+        {"General", {{"install_dirs", {{{"path", "/games"}, {"enabled", true}}}}}},
+        {"Log", {{"sync", false}, {"enable", "yes"}}},
+    }));
+    EXPECT_FALSE(settings.Load());
+    ExpectDefaultLogSettings(settings);
+    EXPECT_EQ(settings.GetGameInstallDirs().size(), 1u);
 }
 
 TEST_F(SettingsTest, GroupThatIsNotAnObjectIsIgnored) {
-	WriteConfig(CurrentConfig({{"Log", 42}, {"General", {{"install_dirs", json::array()}}}}));
-	EXPECT_TRUE(settings.Load());
-	ExpectDefaultLogSettings(settings);
+    WriteConfig(CurrentConfig({{"Log", 42}, {"General", {{"install_dirs", json::array()}}}}));
+    EXPECT_TRUE(settings.Load());
+    ExpectDefaultLogSettings(settings);
 }
 
 TEST_F(SettingsTest, OlderVersionIsRewritten) {
-	WriteConfig(json{{"Debug", {{"config_version", "old"}}}, {"Log", {{"sync", false}}}});
-	ASSERT_TRUE(settings.Load());
-	const auto j = ReadConfig();
-	EXPECT_EQ(j.at("Debug").at("config_version"), std::string{Common::g_scm_rev});
-	// The rewrite lists every setting, and keeps the values that were read.
-	EXPECT_TRUE(j.at("Log").contains("skip_duplicate"));
-	EXPECT_TRUE(j.contains("General"));
-	EXPECT_EQ(j.at("Log").at("sync"), false);
+    WriteConfig(json{{"Debug", {{"config_version", "old"}}}, {"Log", {{"sync", false}}}});
+    ASSERT_TRUE(settings.Load());
+    const auto j = ReadConfig();
+    EXPECT_EQ(j.at("Debug").at("config_version"), std::string{Common::g_scm_rev});
+    // The rewrite lists every setting, and keeps the values that were read.
+    EXPECT_TRUE(j.at("Log").contains("skip_duplicate"));
+    EXPECT_TRUE(j.contains("General"));
+    EXPECT_EQ(j.at("Log").at("sync"), false);
 }
 
 TEST_F(SettingsTest, MissingVersionIsRewritten) {
-	WriteConfig(json{{"Log", {{"sync", false}}}});
-	ASSERT_TRUE(settings.Load());
-	EXPECT_EQ(settings.GetConfigVersion(), std::string{Common::g_scm_rev});
-	EXPECT_EQ(ReadConfig().at("Debug").at("config_version"), std::string{Common::g_scm_rev});
+    WriteConfig(json{{"Log", {{"sync", false}}}});
+    ASSERT_TRUE(settings.Load());
+    EXPECT_EQ(settings.GetConfigVersion(), std::string{Common::g_scm_rev});
+    EXPECT_EQ(ReadConfig().at("Debug").at("config_version"), std::string{Common::g_scm_rev});
 }
 
 TEST_F(SettingsTest, NoTopLevelVersionKey) {
-	// shadPS4 keeps the version inside Debug; config.json has no top-level "Version".
-	ASSERT_TRUE(settings.Save());
-	EXPECT_FALSE(ReadConfig().contains("Version"));
+    // shadPS4 keeps the version inside Debug; config.json has no top-level "Version".
+    ASSERT_TRUE(settings.Save());
+    EXPECT_FALSE(ReadConfig().contains("Version"));
 }
 
 TEST_F(SettingsTest, CurrentVersionIsNotRewritten) {
-	WriteConfig(CurrentConfig({{"Log", {{"sync", false}}}}));
-	const auto before = ReadConfigText();
-	ASSERT_TRUE(settings.Load());
-	EXPECT_EQ(ReadConfigText(), before);
+    WriteConfig(CurrentConfig({{"Log", {{"sync", false}}}}));
+    const auto before = ReadConfigText();
+    ASSERT_TRUE(settings.Load());
+    EXPECT_EQ(ReadConfigText(), before);
 }
 
 // --- Save --------------------------------------------------------------------
 
 TEST_F(SettingsTest, SaveAndLoadRoundTrip) {
-	// "παιχνίδια" (Greek), written as UTF-8 bytes.
-	const std::string greek = "\xCF\x80\xCE\xB1\xCE\xB9\xCF\x87\xCE\xBD\xCE\xAF\xCE\xB4\xCE\xB9\xCE\xB1";
-	const auto non_ascii = root / fs::path{std::u8string{greek.begin(), greek.end()}};
+    // "παιχνίδια" (Greek), written as UTF-8 bytes.
+    const std::string greek =
+        "\xCF\x80\xCE\xB1\xCE\xB9\xCF\x87\xCE\xBD\xCE\xAF\xCE\xB4\xCE\xB9\xCE\xB1";
+    const auto non_ascii = root / fs::path{std::u8string{greek.begin(), greek.end()}};
 
-	settings.SetLogAppend(true);
-	settings.SetLogEnable(false);
-	settings.SetLogFilter("Loader:Debug");
-	settings.SetLogFlushLevel("error");
-	settings.SetLogMaxSkipDuration(10);
-	settings.SetLogSeparate(true);
-	settings.SetLogSizeLimit(4096);
-	settings.SetLogSkipDuplicate(false);
-	settings.SetLogSync(false);
-	settings.AddGameInstallDir(root / "a");
-	settings.AddGameInstallDir(non_ascii, false);
-	ASSERT_TRUE(settings.Save());
+    settings.SetLogAppend(true);
+    settings.SetLogEnable(false);
+    settings.SetLogFilter("Loader:Debug");
+    settings.SetLogFlushLevel("error");
+    settings.SetLogMaxSkipDuration(10);
+    settings.SetLogSeparate(true);
+    settings.SetLogSizeLimit(4096);
+    settings.SetLogSkipDuplicate(false);
+    settings.SetLogSync(false);
+    settings.AddGameInstallDir(root / "a");
+    settings.AddGameInstallDir(non_ascii, false);
+    ASSERT_TRUE(settings.Save());
 
-	EmulatorSettingsImpl loaded;
-	ASSERT_TRUE(loaded.Load());
-	EXPECT_TRUE(loaded.IsLogAppend());
-	EXPECT_FALSE(loaded.IsLogEnable());
-	EXPECT_EQ(loaded.GetLogFilter(), "Loader:Debug");
-	EXPECT_EQ(loaded.GetLogFlushLevel(), "error");
-	EXPECT_EQ(loaded.GetLogMaxSkipDuration(), 10u);
-	EXPECT_TRUE(loaded.IsLogSeparate());
-	EXPECT_EQ(loaded.GetLogSizeLimit(), 4096u);
-	EXPECT_FALSE(loaded.IsLogSkipDuplicate());
-	EXPECT_FALSE(loaded.IsLogSync());
+    EmulatorSettingsImpl loaded;
+    ASSERT_TRUE(loaded.Load());
+    EXPECT_TRUE(loaded.IsLogAppend());
+    EXPECT_FALSE(loaded.IsLogEnable());
+    EXPECT_EQ(loaded.GetLogFilter(), "Loader:Debug");
+    EXPECT_EQ(loaded.GetLogFlushLevel(), "error");
+    EXPECT_EQ(loaded.GetLogMaxSkipDuration(), 10u);
+    EXPECT_TRUE(loaded.IsLogSeparate());
+    EXPECT_EQ(loaded.GetLogSizeLimit(), 4096u);
+    EXPECT_FALSE(loaded.IsLogSkipDuplicate());
+    EXPECT_FALSE(loaded.IsLogSync());
 
-	const auto& dirs = loaded.GetAllGameInstallDirs();
-	ASSERT_EQ(dirs.size(), 2u);
-	EXPECT_EQ(dirs[0].path, root / "a");
-	EXPECT_TRUE(dirs[0].enabled);
-	EXPECT_EQ(dirs[1].path, non_ascii);
-	EXPECT_FALSE(dirs[1].enabled);
+    const auto& dirs = loaded.GetAllGameInstallDirs();
+    ASSERT_EQ(dirs.size(), 2u);
+    EXPECT_EQ(dirs[0].path, root / "a");
+    EXPECT_TRUE(dirs[0].enabled);
+    EXPECT_EQ(dirs[1].path, non_ascii);
+    EXPECT_FALSE(dirs[1].enabled);
 
-	// Paths are stored as UTF-8 on every platform.
-	const auto saved = ReadConfig().at("General").at("install_dirs").at(1).at("path");
-	EXPECT_NE(saved.get<std::string>().find(greek), std::string::npos);
+    // Paths are stored as UTF-8 on every platform.
+    const auto saved = ReadConfig().at("General").at("install_dirs").at(1).at("path");
+    EXPECT_NE(saved.get<std::string>().find(greek), std::string::npos);
 }
 
 TEST_F(SettingsTest, SaveKeepsUnknownKeys) {
-	WriteConfig(CurrentConfig({
-		{"Future", {{"setting", 1}}},
-		{"Log", {{"sync", false}, {"future_log_setting", "x"}}},
-	}));
-	ASSERT_TRUE(settings.Load());
-	settings.SetLogFilter("*:Info");
-	ASSERT_TRUE(settings.Save());
+    WriteConfig(CurrentConfig({
+        {"Future", {{"setting", 1}}},
+        {"Log", {{"sync", false}, {"future_log_setting", "x"}}},
+    }));
+    ASSERT_TRUE(settings.Load());
+    settings.SetLogFilter("*:Info");
+    ASSERT_TRUE(settings.Save());
 
-	const auto j = ReadConfig();
-	EXPECT_EQ(j.at("Future").at("setting"), 1);
-	EXPECT_EQ(j.at("Log").at("future_log_setting"), "x");
-	EXPECT_EQ(j.at("Log").at("sync"), false);
-	EXPECT_EQ(j.at("Log").at("filter"), "*:Info");
+    const auto j = ReadConfig();
+    EXPECT_EQ(j.at("Future").at("setting"), 1);
+    EXPECT_EQ(j.at("Log").at("future_log_setting"), "x");
+    EXPECT_EQ(j.at("Log").at("sync"), false);
+    EXPECT_EQ(j.at("Log").at("filter"), "*:Info");
 }
 
 TEST_F(SettingsTest, SaveReplacesBrokenFile) {
-	WriteConfigText("not json");
-	ASSERT_TRUE(settings.Save());
-	EXPECT_EQ(ReadConfig().at("Debug").at("config_version"), std::string{Common::g_scm_rev});
+    WriteConfigText("not json");
+    ASSERT_TRUE(settings.Save());
+    EXPECT_EQ(ReadConfig().at("Debug").at("config_version"), std::string{Common::g_scm_rev});
 }
 
 TEST_F(SettingsTest, SaveCreatesUserFolder) {
-	// SetUserPath only accepts a folder that exists, so remove it afterwards.
-	const auto nested = root / "new" / "user";
-	fs::create_directories(nested);
-	Common::FS::SetUserPath(PathType::UserDir, nested);
-	fs::remove_all(root / "new");
-	ASSERT_TRUE(settings.Save());
-	EXPECT_TRUE(fs::exists(nested / "config.json"));
+    // SetUserPath only accepts a folder that exists, so remove it afterwards.
+    const auto nested = root / "new" / "user";
+    fs::create_directories(nested);
+    Common::FS::SetUserPath(PathType::UserDir, nested);
+    fs::remove_all(root / "new");
+    ASSERT_TRUE(settings.Save());
+    EXPECT_TRUE(fs::exists(nested / "config.json"));
 }
 
 // --- Game folders ------------------------------------------------------------
 
 TEST_F(SettingsTest, AddGameInstallDirSkipsDuplicates) {
-	EXPECT_TRUE(settings.AddGameInstallDir(root / "a"));
-	EXPECT_FALSE(settings.AddGameInstallDir(root / "a"));
-	EXPECT_FALSE(settings.AddGameInstallDir(root / "a", false));
-	EXPECT_TRUE(settings.AddGameInstallDir(root / "b"));
-	EXPECT_EQ(settings.GetAllGameInstallDirs().size(), 2u);
+    EXPECT_TRUE(settings.AddGameInstallDir(root / "a"));
+    EXPECT_FALSE(settings.AddGameInstallDir(root / "a"));
+    EXPECT_FALSE(settings.AddGameInstallDir(root / "a", false));
+    EXPECT_TRUE(settings.AddGameInstallDir(root / "b"));
+    EXPECT_EQ(settings.GetAllGameInstallDirs().size(), 2u);
 }
 
 TEST_F(SettingsTest, OnlyEnabledFoldersAreSearched) {
-	settings.AddGameInstallDir(root / "a");
-	settings.AddGameInstallDir(root / "b", false);
-	settings.AddGameInstallDir(root / "c");
-	EXPECT_EQ(settings.GetGameInstallDirs(), (std::vector<fs::path>{root / "a", root / "c"}));
+    settings.AddGameInstallDir(root / "a");
+    settings.AddGameInstallDir(root / "b", false);
+    settings.AddGameInstallDir(root / "c");
+    EXPECT_EQ(settings.GetGameInstallDirs(), (std::vector<fs::path>{root / "a", root / "c"}));
 
-	settings.SetGameInstallDirEnabled(root / "b", true);
-	settings.SetGameInstallDirEnabled(root / "a", false);
-	EXPECT_EQ(settings.GetGameInstallDirs(), (std::vector<fs::path>{root / "b", root / "c"}));
+    settings.SetGameInstallDirEnabled(root / "b", true);
+    settings.SetGameInstallDirEnabled(root / "a", false);
+    EXPECT_EQ(settings.GetGameInstallDirs(), (std::vector<fs::path>{root / "b", root / "c"}));
 }
 
 TEST_F(SettingsTest, RemoveGameInstallDir) {
-	settings.AddGameInstallDir(root / "a");
-	settings.AddGameInstallDir(root / "b");
-	settings.RemoveGameInstallDir(root / "a");
-	settings.RemoveGameInstallDir(root / "missing");
-	EXPECT_EQ(settings.GetGameInstallDirs(), (std::vector<fs::path>{root / "b"}));
+    settings.AddGameInstallDir(root / "a");
+    settings.AddGameInstallDir(root / "b");
+    settings.RemoveGameInstallDir(root / "a");
+    settings.RemoveGameInstallDir(root / "missing");
+    EXPECT_EQ(settings.GetGameInstallDirs(), (std::vector<fs::path>{root / "b"}));
 }
 
 TEST_F(SettingsTest, SetGameInstallDirsReplacesAll) {
-	settings.AddGameInstallDir(root / "old", false);
-	settings.SetGameInstallDirs({root / "a", root / "b", root / "a"});
-	const auto& dirs = settings.GetAllGameInstallDirs();
-	ASSERT_EQ(dirs.size(), 2u);
-	EXPECT_EQ(dirs[0].path, root / "a");
-	EXPECT_EQ(dirs[1].path, root / "b");
-	EXPECT_TRUE(dirs[0].enabled && dirs[1].enabled);
+    settings.AddGameInstallDir(root / "old", false);
+    settings.SetGameInstallDirs({root / "a", root / "b", root / "a"});
+    const auto& dirs = settings.GetAllGameInstallDirs();
+    ASSERT_EQ(dirs.size(), 2u);
+    EXPECT_EQ(dirs[0].path, root / "a");
+    EXPECT_EQ(dirs[1].path, root / "b");
+    EXPECT_TRUE(dirs[0].enabled && dirs[1].enabled);
 
-	settings.SetAllGameInstallDirs({{root / "x", false}});
-	EXPECT_TRUE(settings.GetGameInstallDirs().empty());
-	EXPECT_EQ(settings.GetAllGameInstallDirs().size(), 1u);
+    settings.SetAllGameInstallDirs({{root / "x", false}});
+    EXPECT_TRUE(settings.GetGameInstallDirs().empty());
+    EXPECT_EQ(settings.GetAllGameInstallDirs().size(), 1u);
 }
 
 // --- Game's own values and config modes --------------------------------------
 
 TEST_F(SettingsTest, ConfigModes) {
-	settings.SetLogFilter("global");
-	settings.SetLogFilter("game", /*specific=*/true);
+    settings.SetLogFilter("global");
+    settings.SetLogFilter("game", /*specific=*/true);
 
-	EXPECT_EQ(settings.GetLogFilter(), "game");
-	settings.SetConfigMode(ConfigMode::Global);
-	EXPECT_EQ(settings.GetLogFilter(), "global");
-	settings.SetConfigMode(ConfigMode::Clean);
-	EXPECT_EQ(settings.GetLogFilter(), "");
-	settings.SetConfigMode(ConfigMode::Default);
+    EXPECT_EQ(settings.GetLogFilter(), "game");
+    settings.SetConfigMode(ConfigMode::Global);
+    EXPECT_EQ(settings.GetLogFilter(), "global");
+    settings.SetConfigMode(ConfigMode::Clean);
+    EXPECT_EQ(settings.GetLogFilter(), "");
+    settings.SetConfigMode(ConfigMode::Default);
 
-	settings.ClearGameSpecificOverrides();
-	EXPECT_EQ(settings.GetLogFilter(), "global");
+    settings.ClearGameSpecificOverrides();
+    EXPECT_EQ(settings.GetLogFilter(), "global");
 }
 
 TEST_F(SettingsTest, CleanModeIgnoresConfigFile) {
-	WriteConfig(CurrentConfig({{"Log", {{"sync", false}}}}));
-	ASSERT_TRUE(settings.Load());
-	settings.SetConfigMode(ConfigMode::Clean);
-	EXPECT_TRUE(settings.IsLogSync());
+    WriteConfig(CurrentConfig({{"Log", {{"sync", false}}}}));
+    ASSERT_TRUE(settings.Load());
+    settings.SetConfigMode(ConfigMode::Clean);
+    EXPECT_TRUE(settings.IsLogSync());
 }
 
 TEST_F(SettingsTest, GameValuesAreNotSavedAndLoadClearsThem) {
-	settings.SetLogSync(false, /*specific=*/true);
-	ASSERT_TRUE(settings.Save());
-	EXPECT_EQ(ReadConfig().at("Log").at("sync"), true);
+    settings.SetLogSync(false, /*specific=*/true);
+    ASSERT_TRUE(settings.Save());
+    EXPECT_EQ(ReadConfig().at("Log").at("sync"), true);
 
-	ASSERT_TRUE(settings.Load());
-	EXPECT_TRUE(settings.IsLogSync());
+    ASSERT_TRUE(settings.Load());
+    EXPECT_TRUE(settings.IsLogSync());
 }
 
 // --- The shared instance -----------------------------------------------------
 
 TEST(SettingsInstanceTest, GetAndSetInstance) {
-	const auto original = EmulatorSettingsImpl::GetInstance();
-	EXPECT_EQ(EmulatorSettingsImpl::GetInstance(), original);
-	EXPECT_EQ(&EmulatorSettings, original.get());
+    const auto original = EmulatorSettingsImpl::GetInstance();
+    EXPECT_EQ(EmulatorSettingsImpl::GetInstance(), original);
+    EXPECT_EQ(&EmulatorSettings, original.get());
 
-	const auto replacement = std::make_shared<EmulatorSettingsImpl>();
-	EmulatorSettingsImpl::SetInstance(replacement);
-	EXPECT_EQ(&EmulatorSettings, replacement.get());
+    const auto replacement = std::make_shared<EmulatorSettingsImpl>();
+    EmulatorSettingsImpl::SetInstance(replacement);
+    EXPECT_EQ(&EmulatorSettings, replacement.get());
 
-	EmulatorSettingsImpl::SetInstance(original);
-	EXPECT_EQ(&EmulatorSettings, original.get());
+    EmulatorSettingsImpl::SetInstance(original);
+    EXPECT_EQ(&EmulatorSettings, original.get());
 }

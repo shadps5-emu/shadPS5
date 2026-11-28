@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "core/file_format/param.h"
+
 namespace Core {
 
 class Emulator {
@@ -31,6 +33,14 @@ public:
     bool Run(std::filesystem::path file, std::vector<std::string> args,
              std::optional<std::filesystem::path> game_folder = std::nullopt,
              bool append_log = false);
+
+    // The running game's sce_sys/param.json; empty (GameId() is "") if it has none.
+    [[nodiscard]] const Param& GetParam() const {
+        return m_param;
+    }
+
+private:
+    Param m_param;
 };
 
 } // namespace Core
