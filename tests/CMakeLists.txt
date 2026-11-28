@@ -8,6 +8,7 @@ set(TEST_TARGETS
     shadps5_path_util_test
     shadps5_cli_test
     shadps5_emulator_settings_test
+    shadps5_param_test
 )
 
 # Every test program needs the log, and the log reads the emulator settings.
@@ -81,6 +82,26 @@ set(EMULATOR_SETTINGS_TEST_SOURCES
 
 add_executable(shadps5_emulator_settings_test ${EMULATOR_SETTINGS_TEST_SOURCES})
 target_link_libraries(shadps5_emulator_settings_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt)
+
+
+set(PARAM_TEST_SOURCES
+    # Under test
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/param.cpp
+
+    # Needed by param
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_param.cpp
+)
+
+add_executable(shadps5_param_test ${PARAM_TEST_SOURCES})
+target_link_libraries(shadps5_param_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt)
+target_compile_definitions(shadps5_param_test PRIVATE
+    SHADPS5_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE

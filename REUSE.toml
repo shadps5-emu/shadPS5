@@ -13,6 +13,7 @@ path = [
     "docs/**",
     "src/dist/shadPS5.ico",
     "src/dist/shadPS5.rc",
+    "tests/data/**",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "shadPS5 Project"

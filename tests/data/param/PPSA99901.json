@@ -1,0 +1,80 @@
+{
+  "addcont": {
+    "serviceIdForSharing": [
+      "                   ",
+      "                   ",
+      "                   ",
+      "                   ",
+      "                   ",
+      "                   ",
+      "                   "
+    ]
+  },
+  "ageLevel": {
+    "JP": 0,
+    "KR": 6,
+    "US": 10,
+    "default": 7
+  },
+  "amm": {
+    "pagetableMemorySizeInMib": 16
+  },
+  "applicationCategoryType": 0,
+  "applicationDrmType": "upgradable",
+  "attribute": 536870912,
+  "attribute2": 0,
+  "attribute3": 4194308,
+  "conceptId": "99990001",
+  "contentBadgeType": 1,
+  "contentId": "XX0000-PPSA99901_00-CLOCKWORKLANTERN",
+  "contentVersion": "01.320.000",
+  "downloadDataSize": 0,
+  "gameIntent": {
+    "permittedIntents": [
+      {
+        "intentType": "joinSession"
+      },
+      {
+        "intentType": "launchActivity"
+      }
+    ]
+  },
+  "kernel": {
+    "cpuPageTableSize": 33554432,
+    "flexibleMemorySize": 536870912,
+    "gpuPageTableSize": 67108864
+  },
+  "localizedParameters": {
+    "defaultLanguage": "en-US",
+    "en-US": {
+      "titleName": "Clockwork Lanterns™ 2"
+    },
+    "ja-JP": {
+      "titleName": "時計仕掛けのランタン™２"
+    },
+    "ko-KR": {
+      "titleName": "시계태엽 랜턴™ 2"
+    },
+    "zh-Hans": {
+      "titleName": "发条灯笼™ 2"
+    },
+    "zh-Hant": {
+      "titleName": "發條燈籠™ 2"
+    }
+  },
+  "masterVersion": "01.00",
+  "pubtools": {
+    "creationDate": "2026-01-01 00:00:00",
+    "submission": true,
+    "toolVersion": "1.00"
+  },
+  "requiredSystemSoftwareVersion": "0x0320000000000000",
+  "sdkVersion": "0x0100000000000000",
+  "targetContentVersion": "01.310.000",
+  "titleId": "PPSA99901",
+  "userDefinedParam1": 7,
+  "userDefinedParam2": 0,
+  "userDefinedParam3": 0,
+  "userDefinedParam4": -3,
+  "versionFileUri": "https://example.com/PPSA99901/version.xml                                        "
+}

@@ -2,17 +2,19 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <string_view>
+
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "common/scm_rev.h"
 #include "core/emulator_settings.h"
+#include "core/file_format/param.h"
+#include "core/file_sys/ifile.h"
 #include "emulator.h"
 
 namespace Core {
 
 namespace fs = std::filesystem;
-
-constexpr auto MAIN_LOG_FILE = "shadps5.txt";
 
 Emulator::Emulator() = default;
 
@@ -45,19 +47,31 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         return false;
     }
 
-    // TODO: read the title ID, title and versions from sce_sys/param.json. Until then the game
-    // folder's name (usually the title ID, e.g. PPSA01234) stands in for the ID.
-    const auto id = Common::FS::PathToUTF8String(game_root.filename());
+    // Load param.json details if it exists.
+    m_param.Reset();
+    bool param_json_exists = false;
+    if (const auto data = FileSys::ReadGameFile(game_root, "sce_sys/param.json")) {
+        if (m_param.Parse({reinterpret_cast<const char*>(data->data()), data->size()})) {
+            param_json_exists = true;
+        } else {
+            LOG_ERROR(Loader, "Could not read sce_sys/param.json in {}",
+                      Common::FS::PathToUTF8String(game_root));
+        }
+    }
+
+    const std::string id = m_param.GameId();
+    const std::string title = m_param.title.empty() ? "Unknown title" : m_param.title;
+    const std::string app_version = m_param.app_ver.empty() ? "Unknown version" : m_param.app_ver;
+    const u32 fw_version = m_param.system_ver;
+    // Default to the firmware version if the SDK version is not given.
+    const u32 sdk_version = m_param.sdk_ver != 0 ? m_param.sdk_ver : fw_version;
 
     // TODO: load the game's own settings once settings can be loaded per game.
 
-    // Move logging to the game's log file.
     if (EmulatorSettings.IsLogSeparate() && !id.empty()) {
         Common::Log::Switch(id + ".log", append_log);
     } else {
-        // Keep the lines logged before the game: the main file is never truncated.
-        Common::Log::Flush();
-        Common::Log::Switch(MAIN_LOG_FILE, true);
+        Common::Log::Switch(Common::FS::LOG_FILE, append_log);
     }
 
     LOG_INFO(Loader, "Starting shadPS5 v{}", Common::g_version);
@@ -71,8 +85,32 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
     LOG_INFO(Config, "Separate log per game: {}", EmulatorSettings.IsLogSeparate());
 
     LOG_INFO(Loader, "Game folder: {}", Common::FS::PathToUTF8String(game_root));
-    LOG_INFO(Loader, "Game ID: {}", id);
     LOG_INFO(Loader, "Eboot: {}", Common::FS::PathToUTF8String(eboot_name));
+
+    if (param_json_exists) {
+        LOG_INFO(Loader, "Game id: {} Title: {}", id, title);
+        LOG_INFO(Loader, "Fw: {:#x} ({}) App Version: {}", fw_version,
+                 Param::FormatBcdVersion(fw_version), app_version);
+        LOG_INFO(Loader, "param.json SDK version: {:#x} ({})", sdk_version,
+                 Param::FormatBcdVersion(sdk_version));
+        LOG_INFO(Loader,
+                 "Attributes: {:#010x} {:#010x} (HDR: {}, PS5 Pro: {}, resolution "
+                 "detection: {})",
+                 m_param.attribute, m_param.attribute3, m_param.AllowsHdr(),
+                 m_param.SupportsPs5Pro(), m_param.DetectsResolution());
+
+        const auto& mem = m_param.memory;
+        const auto mib = [](u64 bytes) { return bytes / (1024 * 1024); };
+        LOG_INFO(Loader,
+                 "Memory: flexible {} MiB, CPU page table {} MiB, GPU page table {} MiB, AMM "
+                 "page table {} MiB",
+                 mib(mem.flexible_size), mib(mem.cpu_table_memory), mib(mem.gpu_table_memory),
+                 mib(mem.amm_table_memory));
+        const auto& user = m_param.user_defined_params;
+        LOG_INFO(Loader, "User defined params: {} {} {} {}", user[0], user[1], user[2], user[3]);
+    } else {
+        LOG_WARNING(Loader, "No usable sce_sys/param.json, the game has no ID");
+    }
 
     if (!fs::exists(file)) {
         LOG_CRITICAL(Loader, "Eboot not found: {}", Common::FS::PathToUTF8String(file));

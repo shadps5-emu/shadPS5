@@ -149,6 +149,8 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
 
 set(CORE src/core/emulator_settings.cpp
          src/core/emulator_settings.h
+         src/core/file_format/param.cpp
+         src/core/file_format/param.h
 )
 
 set(EMULATOR src/command_line.cpp
