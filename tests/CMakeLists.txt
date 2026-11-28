@@ -6,14 +6,23 @@ include(GoogleTest)
 set(TEST_TARGETS
     shadps5_log_test
     shadps5_path_util_test
+    shadps5_cli_test
+    shadps5_emulator_settings_test
+)
+
+# Every test program needs the log, and the log reads the emulator settings.
+set(SETTINGS_AND_LOG_SOURCES
+    ${CMAKE_BINARY_DIR}/src/common/scm_rev.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/logging/classes.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/logging/log.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/path_util.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/emulator_settings.cpp
 )
 
 
 set(LOG_TEST_SOURCES
-    # Under test
-    ${CMAKE_SOURCE_DIR}/src/common/logging/classes.cpp
-    ${CMAKE_SOURCE_DIR}/src/common/logging/log.cpp
-    ${CMAKE_SOURCE_DIR}/src/common/path_util.cpp
+    # Under test, with what it needs
+    ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
@@ -27,12 +36,8 @@ target_link_libraries(shadps5_log_test PRIVATE GTest::gtest_main spdlog::spdlog 
 
 
 set(PATH_UTIL_TEST_SOURCES
-    # Under test
-    ${CMAKE_SOURCE_DIR}/src/common/path_util.cpp
-
-    # Needed by path_util
-    ${CMAKE_SOURCE_DIR}/src/common/logging/classes.cpp
-    ${CMAKE_SOURCE_DIR}/src/common/logging/log.cpp
+    # Under test (path_util.cpp), with what it needs
+    ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
@@ -44,11 +49,45 @@ set(PATH_UTIL_TEST_SOURCES
 add_executable(shadps5_path_util_test ${PATH_UTIL_TEST_SOURCES})
 target_link_libraries(shadps5_path_util_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt)
 
+
+set(CLI_TEST_SOURCES
+    # Under test
+    ${CMAKE_SOURCE_DIR}/src/command_line.cpp
+
+    # Needed by command_line
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_cli.cpp
+)
+
+add_executable(shadps5_cli_test ${CLI_TEST_SOURCES})
+target_link_libraries(shadps5_cli_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt CLI11::CLI11)
+
+
+set(EMULATOR_SETTINGS_TEST_SOURCES
+    # Under test (emulator_settings.cpp), with what it needs
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_emulator_settings.cpp
+)
+
+add_executable(shadps5_emulator_settings_test ${EMULATOR_SETTINGS_TEST_SOURCES})
+target_link_libraries(shadps5_emulator_settings_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt)
+
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE
         ${CMAKE_SOURCE_DIR}/src
         ${CMAKE_SOURCE_DIR}/stubs/include
     )
+    target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json)
     target_compile_options(${target} PRIVATE ${SHADPS5_WARNINGS})
     gtest_discover_tests(${target}
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}

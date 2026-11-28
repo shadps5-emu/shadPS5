@@ -1,0 +1,232 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+#include <nlohmann/json.hpp>
+
+#include "common/types.h"
+
+#define EmulatorSettings (*EmulatorSettingsImpl::GetInstance())
+
+// Which layer of a setting is read.
+enum class ConfigMode {
+    Default, // The game's own value if it has one, otherwise the global one
+    Global,  // The global value, ignoring the game's own
+    Clean,   // The built-in default, ignoring config.json
+};
+
+template <typename T>
+struct Setting {
+    T default_value{};
+    T value{};
+    std::optional<T> game_specific_value{};
+
+    Setting() = default;
+    // Sets both the default and the value, so Clean mode can always get the default back.
+    /*implicit*/ Setting(T init) : default_value(std::move(init)), value(default_value) {}
+
+    // The value in effect under the given mode.
+    T get(ConfigMode mode = ConfigMode::Default) const {
+        switch (mode) {
+        case ConfigMode::Default:
+            return game_specific_value.value_or(value);
+        case ConfigMode::Global:
+            return value;
+        case ConfigMode::Clean:
+            return default_value;
+        }
+        return value;
+    }
+
+    // Sets the global value, or the game's own value.
+    void set(const T& v, bool game_specific = false) {
+        if (game_specific) {
+            game_specific_value = v;
+        } else {
+            value = v;
+        }
+    }
+
+    // Drops the game's own value; get() falls back to the global one.
+    void reset_game_specific() {
+        game_specific_value = std::nullopt;
+    }
+};
+
+// Only the global value is stored in config.json.
+template <typename T>
+void to_json(nlohmann::json& j, const Setting<T>& s) {
+    j = s.value;
+}
+
+template <typename T>
+void from_json(const nlohmann::json& j, Setting<T>& s) {
+    s.value = j.get<T>();
+}
+
+// -------------------------------
+// Support types
+// -------------------------------
+struct GameInstallDir {
+    std::filesystem::path path;
+    bool enabled;
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GameInstallDir, path, enabled)
+
+// -------------------------------
+// General settings
+// -------------------------------
+struct GeneralSettings {
+    Setting<std::vector<GameInstallDir>> install_dirs;
+
+    void ResetGameSpecific() {
+        install_dirs.reset_game_specific();
+    }
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GeneralSettings, install_dirs)
+
+// -------------------------------
+// Log settings
+// -------------------------------
+struct LogSettings {
+    Setting<bool> append{false}; // specific
+    Setting<bool> enable{true};  // specific
+    Setting<std::string> filter{""};
+    Setting<std::string> flush_level{""};
+    Setting<u32> max_skip_duration{5'000};
+    Setting<bool> separate{false}; // specific
+    Setting<unsigned long long> size_limit{100ULL * 1024 * 1024};
+    Setting<bool> skip_duplicate{true};
+    Setting<bool> sync{true};
+#ifdef _WIN32
+    // "wincolor" for the console, anything else for the debugger output.
+    Setting<std::string> type{"wincolor"};
+#endif
+
+    void ResetGameSpecific() {
+        append.reset_game_specific();
+        enable.reset_game_specific();
+        filter.reset_game_specific();
+        flush_level.reset_game_specific();
+        max_skip_duration.reset_game_specific();
+        separate.reset_game_specific();
+        size_limit.reset_game_specific();
+        skip_duplicate.reset_game_specific();
+        sync.reset_game_specific();
+#ifdef _WIN32
+        type.reset_game_specific();
+#endif
+    }
+};
+#ifdef _WIN32
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(LogSettings, append, enable, filter, flush_level,
+                                   max_skip_duration, separate, size_limit, skip_duplicate, sync,
+                                   type)
+#else
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(LogSettings, append, enable, filter, flush_level,
+                                   max_skip_duration, separate, size_limit, skip_duplicate, sync)
+#endif
+
+// -------------------------------
+// Debug settings
+// -------------------------------
+struct DebugSettings {
+    // The shadPS5 revision that last wrote config.json.
+    Setting<std::string> config_version{""}; // specific
+
+    void ResetGameSpecific() {
+        config_version.reset_game_specific();
+    }
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(DebugSettings, config_version)
+
+// -------------------------------
+// Main manager
+// -------------------------------
+class EmulatorSettingsImpl {
+public:
+    EmulatorSettingsImpl();
+    ~EmulatorSettingsImpl();
+
+    static std::shared_ptr<EmulatorSettingsImpl> GetInstance();
+    static void SetInstance(std::shared_ptr<EmulatorSettingsImpl> instance);
+
+    // Reads <user folder>/config.json. A missing file is created with the default values.
+    bool Load();
+    // Writes <user folder>/config.json, keeping keys it doesn't know about.
+    bool Save();
+    void SetDefaultValues();
+
+    // Config mode
+    ConfigMode GetConfigMode() const {
+        return m_configMode;
+    }
+    void SetConfigMode(ConfigMode mode) {
+        m_configMode = mode;
+    }
+
+    // Drops every game's own value, going back to the global settings.
+    void ClearGameSpecificOverrides();
+
+    // Game folders, searched when a game is given by ID
+    bool AddGameInstallDir(const std::filesystem::path& dir, bool enabled = true);
+    std::vector<std::filesystem::path> GetGameInstallDirs() const; // Enabled ones only
+    const std::vector<GameInstallDir>& GetAllGameInstallDirs() const;
+    void SetAllGameInstallDirs(const std::vector<GameInstallDir>& dirs);
+    void SetGameInstallDirs(const std::vector<std::filesystem::path>& dirs); // All enabled
+    void RemoveGameInstallDir(const std::filesystem::path& dir);
+    void SetGameInstallDirEnabled(const std::filesystem::path& dir, bool enabled);
+
+private:
+    GeneralSettings m_general{};
+    LogSettings m_log{};
+    DebugSettings m_debug{};
+    ConfigMode m_configMode{ConfigMode::Default};
+
+    static std::shared_ptr<EmulatorSettingsImpl> s_instance;
+    static std::mutex s_mutex;
+
+public:
+#define SETTING_FORWARD(group, Name, field)                                                        \
+    auto Get##Name() const {                                                                       \
+        return (group).field.get(m_configMode);                                                    \
+    }                                                                                              \
+    void Set##Name(const decltype((group).field.value)& v, bool specific = false) {                \
+        (group).field.set(v, specific);                                                            \
+    }
+#define SETTING_FORWARD_BOOL(group, Name, field)                                                   \
+    bool Is##Name() const {                                                                        \
+        return (group).field.get(m_configMode);                                                    \
+    }                                                                                              \
+    void Set##Name(bool v, bool specific = false) {                                                \
+        (group).field.set(v, specific);                                                            \
+    }
+
+    // Log settings
+    SETTING_FORWARD_BOOL(m_log, LogAppend, append)
+    SETTING_FORWARD_BOOL(m_log, LogEnable, enable)
+    SETTING_FORWARD(m_log, LogFilter, filter)
+    SETTING_FORWARD(m_log, LogFlushLevel, flush_level)
+    SETTING_FORWARD(m_log, LogMaxSkipDuration, max_skip_duration)
+    SETTING_FORWARD_BOOL(m_log, LogSeparate, separate)
+    SETTING_FORWARD(m_log, LogSizeLimit, size_limit)
+    SETTING_FORWARD_BOOL(m_log, LogSkipDuplicate, skip_duplicate)
+    SETTING_FORWARD_BOOL(m_log, LogSync, sync)
+#ifdef _WIN32
+    SETTING_FORWARD(m_log, LogType, type)
+#endif
+
+    // Debug settings
+    SETTING_FORWARD(m_debug, ConfigVersion, config_version)
+
+#undef SETTING_FORWARD
+#undef SETTING_FORWARD_BOOL
+};
