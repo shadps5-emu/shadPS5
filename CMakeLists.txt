@@ -221,6 +221,10 @@ target_compile_options(shadPS5 PRIVATE ${SHADPS5_WARNINGS})
 
 if (WIN32)
     target_sources(shadPS5 PRIVATE src/dist/shadPS5.rc)
+   if (MSVC)
+        # The resources provide a manifest, so exclude what the linker provides
+        target_link_options(shadps4 PRIVATE /MANIFEST:NO)
+    endif()
     target_link_libraries(shadPS5 PRIVATE mincore)
 endif()
 
