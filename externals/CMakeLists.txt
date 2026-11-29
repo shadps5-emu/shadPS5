@@ -16,6 +16,11 @@ if (MSVC)
     add_definitions(-D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_DEPRECATE -D_SCL_SECURE_NO_WARNINGS)
 endif()
 
+# Boost
+if (NOT TARGET Boost::headers)
+    add_subdirectory(boost)
+endif()
+
 # fmt
 set(FMT_INSTALL ON CACHE BOOL "" FORCE)
 set(FMT_MODULE OFF)

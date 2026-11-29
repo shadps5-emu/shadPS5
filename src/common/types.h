@@ -16,6 +16,18 @@ using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 
 using VAddr = std::uintptr_t;
+using PAddr = std::uintptr_t;
+
+// UDLs for memory size values, as in shadPS4
+constexpr unsigned long long operator""_KB(unsigned long long x) {
+    return 1024ULL * x;
+}
+constexpr unsigned long long operator""_MB(unsigned long long x) {
+    return 1024_KB * x;
+}
+constexpr unsigned long long operator""_GB(unsigned long long x) {
+    return 1024_MB * x;
+}
 
 #if defined(__x86_64__) || defined(_M_X64)
 #define PS5_SYSV_ABI __attribute__((sysv_abi))

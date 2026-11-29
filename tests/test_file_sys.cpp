@@ -776,6 +776,11 @@ TEST_F(RunTest, FolderGame) {
     EXPECT_EQ(emulator.GetParam().title, "Test Game");
     auto* mnt = Common::Singleton<MntPoints>::Instance();
     EXPECT_TRUE(mnt->Exists("/app0/eboot.bin"));
+    if constexpr (Core::CAN_RESERVE_GUEST_RANGES) {
+        ASSERT_NE(emulator.GetAddressSpace(), nullptr);
+        EXPECT_EQ(emulator.GetAddressSpace()->BackingSize(),
+                  Core::GuestMemorySize(emulator.GetParam().memory));
+    }
 }
 
 TEST_F(RunTest, PackedGame) {
@@ -799,6 +804,30 @@ TEST_F(RunTest, MissingEbootInsideArchive) {
 TEST_F(RunTest, BrokenArchive) {
     WriteFile(root / "broken.zar", Pattern(5000, 9));
     EXPECT_FALSE(emulator.Run(root / "broken.zar", {}));
+}
+
+TEST_F(RunTest, MemoryFromParamJson) {
+    // 1 GiB of flexible memory and a 128 MiB CPU page table.
+    const std::string json = R"({"titleId": "PPSA99901", "kernel": {"flexibleMemorySize":)"
+                             R"( 1073741824, "cpuPageTableSize": 134217728}})";
+    WriteFile(folder / "sce_sys" / "param.json", {json.begin(), json.end()});
+    ASSERT_TRUE(emulator.Run(folder, {}));
+    EXPECT_NE(GameLog().find("Flexible memory: 1024 MiB, direct memory: 11648 MiB"),
+              std::string::npos);
+    if constexpr (Core::CAN_RESERVE_GUEST_RANGES) {
+        ASSERT_NE(emulator.GetAddressSpace(), nullptr);
+        EXPECT_EQ(emulator.GetAddressSpace()->BackingSize(), 12672_MB);
+    }
+}
+
+TEST_F(RunTest, TooMuchMemoryInParamJson) {
+    const std::string json =
+        R"({"titleId": "PPSA99901", "kernel": {"flexibleMemorySize": 13421772800}})";
+    WriteFile(folder / "sce_sys" / "param.json", {json.begin(), json.end()});
+    EXPECT_FALSE(emulator.Run(folder, {}));
+    EXPECT_EQ(emulator.GetAddressSpace(), nullptr);
+    EXPECT_NE(GameLog().find("more flexible memory and page tables than a PS5 game has"),
+              std::string::npos);
 }
 
 TEST_F(RunTest, NoParamJson) {

@@ -7,10 +7,12 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "core/address_space.h"
 #include "core/file_format/param.h"
 
 namespace Core {
@@ -39,8 +41,14 @@ public:
         return m_param;
     }
 
+    // The guest's address space; null until Run gets that far.
+    [[nodiscard]] AddressSpace* GetAddressSpace() const {
+        return m_address_space.get();
+    }
+
 private:
     Param m_param;
+    std::unique_ptr<AddressSpace> m_address_space;
 };
 
 } // namespace Core
