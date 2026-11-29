@@ -150,18 +150,24 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/logging/log.cpp
            src/common/logging/log.h
            src/common/logging/log_file_sink.h
+           src/common/multi_level_page_table.h
            src/common/ntapi.cpp
            src/common/ntapi.h
+           src/common/object_pool.h
            src/common/path_util.cpp
            src/common/path_util.h
            src/common/scm_rev.h
            src/common/singleton.h
+           src/common/spin_lock.cpp
+           src/common/spin_lock.h
            src/common/string_util.cpp
            src/common/string_util.h
            src/common/types.h
 )
 
-set(CORE src/core/emulator_settings.cpp
+set(CORE src/core/address_space.cpp
+         src/core/address_space.h
+         src/core/emulator_settings.cpp
          src/core/emulator_settings.h
          src/core/file_format/param.cpp
          src/core/file_format/param.h
@@ -190,14 +196,39 @@ endif()
 
 if (WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+    # Windows 10 1809, as shadPS4 targets: io_file uses CreateFileMapping2.
     add_compile_definitions(NTDDI_VERSION=0x0A000006 _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 
     if (MSVC)
+        # MSVC likes putting opinions on what people can use, disable:
         add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE _SCL_SECURE_NO_WARNINGS)
     endif()
 endif()
 
 add_subdirectory(externals)
+
+# The guest's address ranges are reserved at the same addresses on the host, so the executable
+# must load above them, as in shadPS4. Linux loads it around 0x550000000000 already. For every
+# target that contains core/address_space.cpp.
+function(shadps5_guest_address_space target)
+    if (WIN32)
+        if (MSVC)
+            target_link_options(${target} PRIVATE /BASE:0x700000000000)
+        else()
+            target_link_options(${target} PRIVATE -Wl,--image-base=0x700000000000)
+        endif()
+    elseif (APPLE AND (CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64" OR
+            (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")))
+        # Reserve system-managed memory space: the zerofill sections in address_space.cpp go
+        # at the PS5's ranges. Newer Xcode versions dropped the classic linker.
+        include(CheckLinkerFlag)
+        check_linker_flag(CXX "-Wl,-ld_classic" SHADPS5_HAVE_LD_CLASSIC)
+        if (SHADPS5_HAVE_LD_CLASSIC)
+            target_link_options(${target} PRIVATE -Wl,-ld_classic)
+        endif()
+        target_link_options(${target} PRIVATE -Wl,-no_pie,-no_fixup_chains,-no_huge,-pagezero_size,0x40000,-segaddr,SYSTEM_MANAGED,0x40000,-segaddr,SYSTEM_RESERVED,0x7FFFFC000,-segaddr,USER_AREA,0x7000000000,-image_base,0x700000000000)
+    endif()
+endfunction()
 
 if(NOT ENABLE_TESTS)
 
@@ -214,14 +245,15 @@ target_link_libraries(shadPS5 PRIVATE spdlog::spdlog)
 target_link_libraries(shadPS5 PRIVATE fmt::fmt)
 target_link_libraries(shadPS5 PRIVATE CLI11::CLI11)
 target_link_libraries(shadPS5 PRIVATE nlohmann_json::nlohmann_json)
-target_link_libraries(shadPS5 PRIVATE tsl::robin_map)
-target_link_libraries(shadPS5 PRIVATE ZArchive::zarchive)
+target_link_libraries(shadPS5 PRIVATE tsl::robin_map ZArchive::zarchive)
+target_link_libraries(shadPS5 PRIVATE Boost::headers)
 target_compile_options(shadPS5 PRIVATE ${SHADPS5_WARNINGS})
+shadps5_guest_address_space(shadPS5)
 
 
 if (WIN32)
     target_sources(shadPS5 PRIVATE src/dist/shadPS5.rc)
-   if (MSVC)
+    if (MSVC)
         # The resources provide a manifest, so exclude what the linker provides
         target_link_options(shadPS5 PRIVATE /MANIFEST:NO)
     endif()

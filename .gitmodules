@@ -23,3 +23,6 @@
 [submodule "externals/zstd"]
 	path = externals/zstd
 	url = https://github.com/shadexternals/zstd.git
+[submodule "externals/boost"]
+	path = externals/boost
+	url = https://github.com/shadexternals/boost.git

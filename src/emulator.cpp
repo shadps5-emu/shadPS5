@@ -9,6 +9,7 @@
 #include "common/scm_rev.h"
 #include "common/singleton.h"
 #include "common/thread.h"
+#include "core/address_space.h"
 #include "core/emulator_settings.h"
 #include "core/file_format/param.h"
 #include "core/file_sys/fs.h"
@@ -205,7 +206,34 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         LOG_INFO(Loader, "Game argument {}: {}", i, args[i]);
     }
 
-    // TODO: memory, linker, HLE libraries, window and running the game.
+    // The game's memory: param.json decides how much of it is flexible memory.
+    const u64 memory_size = GuestMemorySize(m_param.memory);
+    if (memory_size == 0) {
+        LOG_CRITICAL(Kernel_Vmm,
+                     "param.json asks for more flexible memory and page tables than a PS5 game "
+                     "has ({} MiB)",
+                     (GUEST_MEMORY_BUDGET - RESERVED_CACHE_SIZE) / 1_MB);
+        return false;
+    }
+    const u64 flexible_size = FlexibleMemorySize(m_param.memory);
+    LOG_INFO(Kernel_Vmm, "Flexible memory: {} MiB, direct memory: {} MiB", flexible_size / 1_MB,
+             (memory_size - flexible_size) / 1_MB);
+
+    m_address_space.reset();
+    if constexpr (CAN_RESERVE_GUEST_RANGES) {
+        try {
+            m_address_space = std::make_unique<AddressSpace>(memory_size);
+        } catch (const std::exception& e) {
+            LOG_CRITICAL(Kernel_Vmm, "Can't set up the guest's address space: {}", e.what());
+            return false;
+        }
+    } else {
+        // Games can't run in these builds anyway.
+        LOG_WARNING(Kernel_Vmm, "This build's sanitizer uses the guest's address ranges, so they "
+                                "are not reserved");
+    }
+
+    // TODO: memory manager, linker, HLE libraries, window and running the game.
     LOG_WARNING(Loader, "Running games is not implemented yet");
     return true;
 }
