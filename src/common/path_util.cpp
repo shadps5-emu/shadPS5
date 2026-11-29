@@ -42,6 +42,7 @@ static auto UserPaths = [] {
 
     create_path(PathType::UserDir, user_dir);
     create_path(PathType::LogDir, user_dir / LOG_DIR);
+    create_path(PathType::CacheDir, user_dir / CACHE_DIR);
 
     return paths;
 }();

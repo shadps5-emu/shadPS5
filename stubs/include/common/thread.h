@@ -9,4 +9,6 @@ namespace Common {
 
 std::string GetCurrentThreadName();
 
+void SetCurrentThreadName(const char* name);
+
 } // namespace Common

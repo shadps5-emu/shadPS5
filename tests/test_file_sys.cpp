@@ -1,0 +1,808 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <zarchive/zarchivereader.h>
+#include <zarchive/zarchivewriter.h>
+
+#include "common/logging/log.h"
+#include "common/path_util.h"
+#include "common/singleton.h"
+#include "core/emulator_settings.h"
+#include "core/file_sys/backends/host_fs.h"
+#include "core/file_sys/backends/zarchive_fs.h"
+#include "core/file_sys/fs.h"
+#include "core/file_sys/ifile.h"
+#include "emulator.h"
+
+namespace fs = std::filesystem;
+using namespace Core::FileSys;
+using Common::FS::FileAccessMode;
+using Common::FS::SeekOrigin;
+
+namespace {
+
+// Bytes that differ at every offset, so a read from the wrong place shows.
+std::vector<u8> Pattern(std::size_t size, u8 seed) {
+    std::vector<u8> data(size);
+    for (std::size_t i = 0; i < size; ++i) {
+        data[i] = static_cast<u8>((i * 31 + seed + (i >> 8)) & 0xFF);
+    }
+    return data;
+}
+
+std::string Text(const std::vector<u8>& data) {
+    return {data.begin(), data.end()};
+}
+
+// The game every test uses. The level file is larger than ZArchive's 64 KiB blocks so reads
+// cross block boundaries.
+const std::string PARAM_JSON = R"({"titleId": "PPSA99901", "contentVersion": "01.000.000",)"
+                               R"( "localizedParameters": {"defaultLanguage": "en-US",)"
+                               R"( "en-US": {"titleName": "Test Game"}}})";
+const std::vector<u8> EBOOT = Pattern(1000, 1);
+const std::vector<u8> LEVEL = Pattern(300'000, 2);
+const std::map<std::string, std::vector<u8>> FILES = {
+    {"sce_sys/param.json", {PARAM_JSON.begin(), PARAM_JSON.end()}},
+    {"eboot.bin", EBOOT},
+    {"Data/Levels/Level1.bin", LEVEL},
+    {"Data/Empty.txt", {}},
+};
+
+void WriteFile(const fs::path& path, const std::vector<u8>& data) {
+    fs::create_directories(path.parent_path());
+    std::ofstream out{path, std::ios::binary};
+    out.write(reinterpret_cast<const char*>(data.data()),
+              static_cast<std::streamsize>(data.size()));
+}
+
+void MakeFolderGame(const fs::path& root) {
+    for (const auto& [name, data] : FILES) {
+        WriteFile(root / name, data);
+    }
+    fs::create_directories(root / "Data" / "EmptyDir");
+}
+
+// Packs the same files into a .zar with ZArchive's own writer.
+void MakeZarGame(const fs::path& zar) {
+    std::ofstream out{zar, std::ios::binary};
+    ZArchiveWriter writer([](int32_t, void*) {},
+                          [](const void* data, size_t length, void* ctx) {
+                              static_cast<std::ofstream*>(ctx)->write(
+                                  static_cast<const char*>(data),
+                                  static_cast<std::streamsize>(length));
+                          },
+                          &out);
+    writer.MakeDir("sce_sys", false);
+    writer.MakeDir("Data/Levels", true);
+    writer.MakeDir("Data/EmptyDir", true);
+    for (const auto& [name, data] : FILES) {
+        ASSERT_TRUE(writer.StartNewFile(name.c_str())) << name;
+        if (!data.empty()) {
+            writer.AppendData(data.data(), data.size());
+        }
+    }
+    writer.Finalize();
+}
+
+// Gives each test a fresh folder with the game unpacked (game/) and packed (game.zar).
+class FileSysTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
+        std::string name = std::string(info->test_suite_name()) + "_" + info->name();
+        std::replace(name.begin(), name.end(), '/', '_');
+        root = fs::temp_directory_path() / "shadps5_file_sys_tests" / name;
+        fs::remove_all(root);
+        fs::create_directories(root);
+        folder = root / "game";
+        zar = root / "game.zar";
+        MakeFolderGame(folder);
+        MakeZarGame(zar);
+    }
+
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
+
+    fs::path root;
+    fs::path folder;
+    fs::path zar;
+};
+
+// The same tests for both backends.
+enum class Kind { Folder, Zar };
+
+class BackendTest : public FileSysTest, public ::testing::WithParamInterface<Kind> {
+protected:
+    void SetUp() override {
+        FileSysTest::SetUp();
+        if (GetParam() == Kind::Folder) {
+            backend = std::make_unique<HostFsBackend>(folder, /*read_only=*/true);
+        } else {
+            auto z = std::make_unique<ZArchiveBackend>(zar);
+            ASSERT_TRUE(z->IsOpen());
+            backend = std::move(z);
+        }
+    }
+
+    std::vector<u8> ReadAll(IFile& file) {
+        std::vector<u8> data(file.Size());
+        const s64 got = file.Read(data.data(), data.size());
+        EXPECT_EQ(got, static_cast<s64>(data.size()));
+        return data;
+    }
+
+    std::unique_ptr<IBackend> backend;
+};
+
+std::string KindName(const ::testing::TestParamInfo<Kind>& info) {
+    return info.param == Kind::Folder ? "Folder" : "Zar";
+}
+
+// Mount points on their own, not the shared instance Run uses.
+class MountTest : public BackendTest {
+protected:
+    void SetUp() override {
+        BackendTest::SetUp();
+        mnt.Mount(GetParam() == Kind::Folder ? folder : zar, "/app0", true);
+    }
+
+    MntPoints mnt;
+};
+
+} // namespace
+
+// --- Backends: folder and .zar behave the same --------------------------------
+
+TEST_P(BackendTest, ExistsAndIsDirectory) {
+    EXPECT_TRUE(backend->Exists("eboot.bin"));
+    EXPECT_FALSE(backend->IsDirectory("eboot.bin"));
+    EXPECT_TRUE(backend->Exists("Data/Levels"));
+    EXPECT_TRUE(backend->IsDirectory("Data/Levels"));
+    EXPECT_TRUE(backend->IsDirectory("Data/EmptyDir"));
+    EXPECT_TRUE(backend->IsDirectory(""));
+    EXPECT_FALSE(backend->Exists("missing.bin"));
+    EXPECT_FALSE(backend->Exists("Data/missing/x"));
+    EXPECT_FALSE(backend->IsDirectory("missing"));
+}
+
+TEST_P(BackendTest, ReadFile) {
+    for (const auto& [name, data] : FILES) {
+        const auto got = backend->ReadFile(name);
+        ASSERT_TRUE(got.has_value()) << name;
+        EXPECT_EQ(*got, data) << name;
+    }
+    EXPECT_FALSE(backend->ReadFile("missing.bin").has_value());
+    EXPECT_FALSE(backend->ReadFile("Data").has_value());
+}
+
+TEST_P(BackendTest, OpenAndReadAll) {
+    auto file = backend->Open("Data/Levels/Level1.bin", FileAccessMode::Read);
+    ASSERT_NE(file, nullptr);
+    EXPECT_TRUE(file->IsOpen());
+    EXPECT_TRUE(file->IsReadOnly());
+    EXPECT_EQ(file->Size(), LEVEL.size());
+    EXPECT_EQ(ReadAll(*file), LEVEL);
+    EXPECT_EQ(file->Tell(), LEVEL.size());
+}
+
+TEST_P(BackendTest, PartialReadsAndSeeks) {
+    auto file = backend->Open("Data/Levels/Level1.bin", FileAccessMode::Read);
+    ASSERT_NE(file, nullptr);
+
+    // Across the 64 KiB block boundary of the archive.
+    std::vector<u8> buf(5000);
+    ASSERT_TRUE(file->Seek(65536 - 2000, SeekOrigin::SetOrigin));
+    ASSERT_EQ(file->Read(buf.data(), buf.size()), 5000);
+    EXPECT_TRUE(std::equal(buf.begin(), buf.end(), LEVEL.begin() + 65536 - 2000));
+    EXPECT_EQ(file->Tell(), 65536u + 3000u);
+
+    // Relative to the current position.
+    ASSERT_TRUE(file->Seek(-1000, SeekOrigin::CurrentPosition));
+    ASSERT_EQ(file->Read(buf.data(), 100), 100);
+    EXPECT_TRUE(std::equal(buf.begin(), buf.begin() + 100, LEVEL.begin() + 65536 + 2000));
+
+    // From the end: only what is left is read.
+    ASSERT_TRUE(file->Seek(-10, SeekOrigin::End));
+    EXPECT_EQ(file->Read(buf.data(), buf.size()), 10);
+    EXPECT_TRUE(std::equal(buf.begin(), buf.begin() + 10, LEVEL.end() - 10));
+    EXPECT_EQ(file->Read(buf.data(), buf.size()), 0);
+
+    // Back to the start.
+    ASSERT_TRUE(file->Seek(0, SeekOrigin::SetOrigin));
+    ASSERT_EQ(file->Read(buf.data(), 16), 16);
+    EXPECT_TRUE(std::equal(buf.begin(), buf.begin() + 16, LEVEL.begin()));
+}
+
+TEST_P(BackendTest, EmptyFile) {
+    auto file = backend->Open("Data/Empty.txt", FileAccessMode::Read);
+    ASSERT_NE(file, nullptr);
+    EXPECT_EQ(file->Size(), 0u);
+    u8 b{};
+    EXPECT_EQ(file->Read(&b, 1), 0);
+    const auto data = backend->ReadFile("Data/Empty.txt");
+    ASSERT_TRUE(data.has_value());
+    EXPECT_TRUE(data->empty());
+}
+
+TEST_P(BackendTest, OpenFailures) {
+    EXPECT_EQ(backend->Open("missing.bin", FileAccessMode::Read), nullptr);
+    EXPECT_EQ(backend->Open("Data", FileAccessMode::Read), nullptr);
+    // Games are read-only.
+    EXPECT_EQ(backend->Open("eboot.bin", FileAccessMode::Write), nullptr);
+    EXPECT_EQ(backend->Open("eboot.bin", FileAccessMode::ReadWrite), nullptr);
+    EXPECT_TRUE(backend->IsReadOnly());
+}
+
+TEST_P(BackendTest, OpenDir) {
+    auto dir = backend->OpenDir("Data");
+    ASSERT_NE(dir, nullptr);
+    std::map<std::string, DirEntry> seen;
+    DirEntry entry;
+    while (dir->Next(entry)) {
+        seen[entry.name] = entry;
+    }
+    ASSERT_EQ(seen.size(), 3u);
+    EXPECT_TRUE(seen.at("Levels").is_directory);
+    EXPECT_TRUE(seen.at("EmptyDir").is_directory);
+    EXPECT_FALSE(seen.at("Empty.txt").is_directory);
+    EXPECT_EQ(seen.at("Empty.txt").size, 0u);
+
+    // Rewind lists them again.
+    dir->Rewind();
+    int again = 0;
+    while (dir->Next(entry)) {
+        ++again;
+    }
+    EXPECT_EQ(again, 3);
+
+    auto levels = backend->OpenDir("Data/Levels");
+    ASSERT_NE(levels, nullptr);
+    ASSERT_TRUE(levels->Next(entry));
+    EXPECT_EQ(entry.name, "Level1.bin");
+    EXPECT_EQ(entry.size, LEVEL.size());
+    EXPECT_FALSE(levels->Next(entry));
+
+    auto empty = backend->OpenDir("Data/EmptyDir");
+    ASSERT_NE(empty, nullptr);
+    EXPECT_FALSE(empty->Next(entry));
+
+    EXPECT_EQ(backend->OpenDir("eboot.bin"), nullptr);
+    EXPECT_EQ(backend->OpenDir("missing"), nullptr);
+}
+
+TEST_P(BackendTest, Stat) {
+    FileStat st{};
+    ASSERT_TRUE(backend->Stat("Data/Levels/Level1.bin", st));
+    EXPECT_EQ(st.size, LEVEL.size());
+    EXPECT_FALSE(st.is_directory);
+    EXPECT_NE(st.inode, 0u);
+
+    // The same file keeps its inode; another file gets a different one.
+    FileStat again{};
+    ASSERT_TRUE(backend->Stat("Data/Levels/Level1.bin", again));
+    EXPECT_EQ(again.inode, st.inode);
+    FileStat other{};
+    ASSERT_TRUE(backend->Stat("eboot.bin", other));
+    EXPECT_NE(other.inode, st.inode);
+
+    FileStat dir{};
+    ASSERT_TRUE(backend->Stat("Data", dir));
+    EXPECT_TRUE(dir.is_directory);
+
+    FileStat missing{};
+    EXPECT_FALSE(backend->Stat("missing.bin", missing));
+}
+
+TEST_P(BackendTest, WrongLetterCase) {
+    // Games often use a different case than the files on disk. ZArchive ignores case, and the
+    // folder backend searches for it where the host file system is case-sensitive.
+    if (GetParam() == Kind::Folder && !NeedsCaseInsensitiveSearch) {
+        GTEST_SKIP() << "Windows file systems ignore case themselves";
+    }
+    EXPECT_TRUE(backend->Exists("data/LEVELS/level1.BIN"));
+    const auto data = backend->ReadFile("DATA/levels/LEVEL1.bin");
+    if (GetParam() == Kind::Zar) {
+        ASSERT_TRUE(data.has_value());
+        EXPECT_EQ(*data, LEVEL);
+    }
+    auto file = backend->Open("data/levels/level1.bin", FileAccessMode::Read);
+    ASSERT_NE(file, nullptr);
+    EXPECT_EQ(file->Size(), LEVEL.size());
+}
+
+INSTANTIATE_TEST_SUITE_P(Backends, BackendTest, ::testing::Values(Kind::Folder, Kind::Zar),
+                         KindName);
+
+// --- Mount points --------------------------------------------------------------
+
+TEST_P(MountTest, ReadThroughApp0) {
+    EXPECT_TRUE(mnt.Exists("/app0/eboot.bin"));
+    EXPECT_TRUE(mnt.IsDirectory("/app0/Data"));
+    EXPECT_TRUE(mnt.IsDirectory("/app0"));
+    EXPECT_FALSE(mnt.Exists("/app0/missing.bin"));
+
+    const auto param = mnt.ReadFile("/app0/sce_sys/param.json");
+    ASSERT_TRUE(param.has_value());
+    EXPECT_EQ(Text(*param), PARAM_JSON);
+
+    auto file = mnt.Open("/app0/Data/Levels/Level1.bin");
+    ASSERT_NE(file, nullptr);
+    EXPECT_EQ(file->Size(), LEVEL.size());
+
+    FileStat st{};
+    ASSERT_TRUE(mnt.Stat("/app0/eboot.bin", st));
+    EXPECT_EQ(st.size, EBOOT.size());
+}
+
+TEST_P(MountTest, GuestPathsAreCleanedUp) {
+    // Double slashes and dot-dot inside the mount still work.
+    EXPECT_TRUE(mnt.Exists("/app0//eboot.bin"));
+    EXPECT_TRUE(mnt.Exists("/app0/Data/../eboot.bin"));
+    EXPECT_TRUE(mnt.Exists("/app0/./Data/Levels/../Levels/Level1.bin"));
+    EXPECT_EQ(mnt.ReadFile("/app0/Data/Levels/../../eboot.bin"), EBOOT);
+
+    EXPECT_EQ(MntPoints::SanitizeGuestPath("/app0//Data/./x/../y"), "/app0/Data/y");
+    EXPECT_FALSE(MntPoints::SanitizeGuestPath("").has_value());
+    EXPECT_FALSE(MntPoints::SanitizeGuestPath(std::string(1024, 'a')).has_value());
+}
+
+TEST_P(MountTest, CannotEscapeTheMount) {
+    // A file next to the game, outside it.
+    WriteFile(root / "secret.txt", {'x'});
+    EXPECT_FALSE(mnt.Exists("/app0/../secret.txt"));
+    EXPECT_FALSE(mnt.Exists("/app0/../../secret.txt"));
+    EXPECT_EQ(mnt.Open("/app0/../secret.txt"), nullptr);
+    EXPECT_FALSE(mnt.ReadFile("/app0/../game/../secret.txt").has_value());
+    EXPECT_EQ(mnt.GetHostPath("/app0/../secret.txt"), fs::path{});
+}
+
+TEST_P(MountTest, ReadOnly) {
+    EXPECT_EQ(mnt.Open("/app0/eboot.bin", /*writable=*/true), nullptr);
+    EXPECT_EQ(mnt.Open("/app0/new.bin", FileAccessMode::Create), nullptr);
+    bool read_only = false;
+    mnt.GetHostPath("/app0/eboot.bin", &read_only);
+    EXPECT_TRUE(read_only);
+}
+
+TEST_P(MountTest, UnmountedPaths) {
+    EXPECT_FALSE(mnt.Exists("/data/x"));
+    EXPECT_EQ(mnt.Open("/data/x"), nullptr);
+    EXPECT_EQ(mnt.GetHostPath("/data/x"), fs::path{});
+    // "/app00" is not inside "/app0".
+    EXPECT_FALSE(mnt.Exists("/app00/eboot.bin"));
+    EXPECT_EQ(mnt.Open("/"), nullptr);
+}
+
+TEST_P(MountTest, OpenDir) {
+    auto dir = mnt.OpenDir("/app0/Data");
+    ASSERT_NE(dir, nullptr);
+    std::set<std::string> names;
+    DirEntry entry;
+    while (dir->Next(entry)) {
+        names.insert(entry.name);
+    }
+    EXPECT_EQ(names, (std::set<std::string>{"Empty.txt", "EmptyDir", "Levels"}));
+    EXPECT_EQ(mnt.OpenDir("/app0/eboot.bin"), nullptr);
+    EXPECT_EQ(mnt.OpenDir("/app0/missing"), nullptr);
+}
+
+TEST_P(MountTest, RootListsTheMounts) {
+    mnt.Mount(folder, "/hostapp", true);
+    auto dir = mnt.OpenDir("/");
+    ASSERT_NE(dir, nullptr);
+    std::set<std::string> names;
+    DirEntry entry;
+    while (dir->Next(entry)) {
+        EXPECT_TRUE(entry.is_directory);
+        names.insert(entry.name);
+    }
+    EXPECT_EQ(names, (std::set<std::string>{"app0", "hostapp"}));
+    EXPECT_TRUE(mnt.Exists("/"));
+    EXPECT_TRUE(mnt.IsDirectory("/"));
+}
+
+TEST_P(MountTest, IterateDirectory) {
+    std::map<std::string, bool> seen; // name -> is_file
+    mnt.IterateDirectory("/app0/Data", [&](const fs::path& path, bool is_file) {
+        seen[Common::FS::PathToUTF8String(path.filename())] = is_file;
+    });
+    // "." and ".." come first, as getdents shows them.
+    EXPECT_EQ(seen.size(), 5u);
+    EXPECT_TRUE(seen.contains("."));
+    EXPECT_TRUE(seen.contains(".."));
+    EXPECT_TRUE(seen.at("Empty.txt"));
+    EXPECT_FALSE(seen.at("Levels"));
+    EXPECT_FALSE(seen.at("EmptyDir"));
+}
+
+TEST_P(MountTest, HostPath) {
+    const auto host = mnt.GetHostPath("/app0/Data/Levels/Level1.bin");
+    if (GetParam() == Kind::Folder) {
+        EXPECT_EQ(host, folder / "Data" / "Levels" / "Level1.bin");
+        EXPECT_TRUE(fs::exists(host));
+    } else {
+        // Files inside an archive have no host path of their own.
+        EXPECT_EQ(host, zar / "Data" / "Levels" / "Level1.bin");
+        EXPECT_FALSE(fs::exists(host));
+    }
+    EXPECT_EQ(mnt.GetHostPath("/app0"), GetParam() == Kind::Folder ? folder : zar);
+}
+
+TEST_P(MountTest, HostPathFindsWrongLetterCase) {
+    if (GetParam() == Kind::Zar || !NeedsCaseInsensitiveSearch) {
+        GTEST_SKIP() << "only for folders where the case search is built in";
+    }
+    const auto host = mnt.GetHostPath("/app0/data/levels/LEVEL1.BIN");
+    const auto expected = folder / "Data" / "Levels" / "Level1.bin";
+    std::error_code ec;
+    EXPECT_TRUE(fs::equivalent(host, expected, ec)) << host;
+    // macOS file systems usually ignore case, like Windows: the path is found as given and
+    // returned unchanged, as in shadPS4. Only a case-sensitive one needs the spelling fixed.
+    if (!fs::exists(folder / "data")) {
+        EXPECT_EQ(host, expected);
+    }
+}
+
+TEST_P(MountTest, RemountAndUnmount) {
+    // Mounting the same thing again is a no-op; a different game replaces it.
+    mnt.Mount(GetParam() == Kind::Folder ? folder : zar, "/app0", true);
+    EXPECT_TRUE(mnt.Exists("/app0/eboot.bin"));
+    const auto other = root / "other";
+    WriteFile(other / "other.bin", {'o'});
+    mnt.Mount(other, "/app0", true);
+    EXPECT_TRUE(mnt.Exists("/app0/other.bin"));
+    EXPECT_FALSE(mnt.Exists("/app0/eboot.bin"));
+
+    mnt.Unmount("/app0/");
+    EXPECT_FALSE(mnt.Exists("/app0/other.bin"));
+    mnt.Mount(folder, "/app0", true);
+    mnt.UnmountAll();
+    EXPECT_FALSE(mnt.Exists("/app0/eboot.bin"));
+}
+
+TEST_P(MountTest, LongestMountWins) {
+    const auto saves = root / "saves";
+    WriteFile(saves / "slot.dat", {'s'});
+    mnt.Mount(saves, "/app0/saves", false);
+    EXPECT_TRUE(mnt.Exists("/app0/saves/slot.dat"));
+    EXPECT_TRUE(mnt.Exists("/app0/eboot.bin"));
+    // The inner mount is writable even though /app0 isn't.
+    bool read_only = true;
+    mnt.GetHostPath("/app0/saves/slot.dat", &read_only);
+    EXPECT_FALSE(read_only);
+}
+
+INSTANTIATE_TEST_SUITE_P(Mounts, MountTest, ::testing::Values(Kind::Folder, Kind::Zar), KindName);
+
+// --- Helpers in ifile.h ----------------------------------------------------------
+
+TEST_F(FileSysTest, IsZArchiveFile) {
+    EXPECT_TRUE(IsZArchiveFile(zar));
+    EXPECT_FALSE(IsZArchiveFile(folder));
+    EXPECT_FALSE(IsZArchiveFile(root / "missing.zar"));
+    WriteFile(root / "not_zar.bin", {'x'});
+    EXPECT_FALSE(IsZArchiveFile(root / "not_zar.bin"));
+    EXPECT_EQ(StripZArchiveExtension(zar), root / "game");
+    EXPECT_EQ(StripZArchiveExtension(folder), folder);
+}
+
+TEST_F(FileSysTest, ResolveGameRoot) {
+    EXPECT_EQ(ResolveGameRoot(folder), folder);
+    EXPECT_EQ(ResolveGameRoot(zar), zar);
+    fs::remove_all(folder);
+    // Without the folder, "game" finds "game.zar".
+    EXPECT_EQ(ResolveGameRoot(root / "game"), zar);
+    EXPECT_FALSE(ResolveGameRoot(root / "missing").has_value());
+}
+
+TEST_F(FileSysTest, ReadGameFile) {
+    EXPECT_EQ(Text(*ReadGameFile(folder, "sce_sys/param.json")), PARAM_JSON);
+    EXPECT_EQ(Text(*ReadGameFile(zar, "sce_sys/param.json")), PARAM_JSON);
+    EXPECT_EQ(*ReadGameFile(zar, "Data/Levels/Level1.bin"), LEVEL);
+    EXPECT_FALSE(ReadGameFile(zar, "missing").has_value());
+    EXPECT_FALSE(ReadGameFile(root / "missing", "eboot.bin").has_value());
+}
+
+TEST_F(FileSysTest, BrokenArchive) {
+    WriteFile(root / "broken.zar", Pattern(5000, 9));
+    EXPECT_TRUE(IsZArchiveFile(root / "broken.zar"));
+    EXPECT_EQ(OpenGameBackend(root / "broken.zar"), nullptr);
+    EXPECT_FALSE(ReadGameFile(root / "broken.zar", "eboot.bin").has_value());
+    MntPoints mnt;
+    EXPECT_EQ(mnt.CreateBackend(root / "broken.zar", true), nullptr);
+}
+
+// --- ZArchive reader fixes (shadexternals/ZArchive) ------------------------------
+
+namespace {
+
+using ZarFiles = std::vector<std::pair<std::string, std::vector<u8>>>;
+
+std::vector<u8> PackZar(const ZarFiles& files) {
+    std::vector<u8> bytes;
+    ZArchiveWriter writer([](int32_t, void*) {},
+                          [](const void* data, size_t length, void* ctx) {
+                              const auto* p = static_cast<const u8*>(data);
+                              auto* out = static_cast<std::vector<u8>*>(ctx);
+                              out->insert(out->end(), p, p + length);
+                          },
+                          &bytes);
+    for (const auto& [name, data] : files) {
+        const auto slash = name.rfind('/');
+        if (slash != std::string::npos) {
+            writer.MakeDir(name.substr(0, slash).c_str(), true);
+        }
+        EXPECT_TRUE(writer.StartNewFile(name.c_str())) << name;
+        if (!data.empty()) {
+            writer.AppendData(data.data(), data.size());
+        }
+    }
+    writer.Finalize();
+    return bytes;
+}
+
+std::unique_ptr<ZArchiveReader> OpenZar(const std::vector<u8>& bytes) {
+    auto stream = std::make_unique<std::istringstream>(std::string(bytes.begin(), bytes.end()),
+                                                       std::ios::binary);
+    return std::unique_ptr<ZArchiveReader>(ZArchiveReader::OpenFromStream(std::move(stream)));
+}
+
+// Touches everything a game could: every entry, every name, every file's bytes. A damaged
+// archive may fail anywhere here, but must not read out of bounds (run this under ASan).
+// There is no depth limit: the reader rejects trees that loop.
+void WalkZar(ZArchiveReader& reader, const std::string& dir) {
+    const ZArchiveNodeHandle node = reader.LookUp(dir, false, true);
+    if (node == ZARCHIVE_INVALID_NODE) {
+        return;
+    }
+    const u32 count = std::min<u32>(reader.GetDirEntryCount(node), 64);
+    for (u32 i = 0; i < count; ++i) {
+        ZArchiveReader::DirEntry entry{};
+        if (!reader.GetDirEntry(node, i, entry)) {
+            continue;
+        }
+        const std::string path =
+            dir.empty() ? std::string(entry.name) : dir + "/" + std::string(entry.name);
+        if (entry.isDirectory) {
+            WalkZar(reader, path);
+            continue;
+        }
+        const ZArchiveNodeHandle file = reader.LookUp(path, true, false);
+        if (file == ZARCHIVE_INVALID_NODE) {
+            continue;
+        }
+        const u64 size = std::min<u64>(reader.GetFileSize(file), 1 << 20);
+        std::vector<u8> buffer(size);
+        EXPECT_LE(reader.ReadFromFile(file, 0, size, buffer.data()), size);
+    }
+}
+
+// Small enough to damage every byte, with a long name and a nested folder.
+const ZarFiles SMALL_GAME = {
+    {"sce_sys/param.json", {PARAM_JSON.begin(), PARAM_JSON.end()}},
+    {"eboot.bin", Pattern(700, 3)},
+    {"Data/" + std::string(150, 'n') + ".bin", Pattern(40, 4)},
+};
+
+} // namespace
+
+TEST_F(FileSysTest, LongFileNames) {
+    // Names over 127 bytes use a two-byte length; unpatched ZArchive read them as empty.
+    const std::string dir = "Data/" + std::string(140, 'd');
+    const std::string name = dir + "/" + std::string(200, 'f') + ".bin";
+    const std::vector<u8> data = Pattern(5000, 5);
+    WriteFile(root / "long.zar", PackZar({{name, data}, {"eboot.bin", EBOOT}}));
+
+    ZArchiveBackend backend(root / "long.zar");
+    ASSERT_TRUE(backend.IsOpen());
+    EXPECT_TRUE(backend.IsDirectory(dir));
+    ASSERT_TRUE(backend.ReadFile(name).has_value());
+    EXPECT_EQ(*backend.ReadFile(name), data);
+
+    auto listing = backend.OpenDir(dir);
+    ASSERT_NE(listing, nullptr);
+    DirEntry entry;
+    ASSERT_TRUE(listing->Next(entry));
+    EXPECT_EQ(entry.name, std::string(200, 'f') + ".bin");
+    EXPECT_EQ(entry.size, data.size());
+    EXPECT_FALSE(listing->Next(entry));
+
+    MntPoints mnt;
+    mnt.Mount(root / "long.zar", "/app0", true);
+    const auto through_mount = mnt.ReadFile("/app0/" + name);
+    ASSERT_TRUE(through_mount.has_value());
+    EXPECT_EQ(*through_mount, data);
+}
+
+TEST_F(FileSysTest, LoopingTree) {
+    // A folder that lists its parent's children, itself included. The archive is otherwise
+    // valid, and a recursive walk over it would never end.
+    auto bytes = PackZar(SMALL_GAME);
+    const auto be32 = [&](std::size_t at) {
+        return u32{bytes[at]} << 24 | u32{bytes[at + 1]} << 16 | u32{bytes[at + 2]} << 8 |
+               u32{bytes[at + 3]};
+    };
+    const auto set_be32 = [&](std::size_t at, u32 value) {
+        for (int i = 0; i < 4; ++i) {
+            bytes[at + i] = static_cast<u8>(value >> (24 - 8 * i));
+        }
+    };
+    // The footer is the last 144 bytes, big-endian; the file tree is its fourth section.
+    // Tree entries are 16 bytes: name offset with the file flag in the top bit, then a
+    // folder's first child and child count.
+    const std::size_t footer = bytes.size() - 144;
+    const std::size_t tree = (std::size_t{be32(footer + 48)} << 32) | be32(footer + 52);
+    const u32 root_start = be32(tree + 4);
+    const u32 root_count = be32(tree + 8);
+    std::size_t folder = 0;
+    for (u32 i = root_start; i < root_start + root_count; ++i) {
+        if ((be32(tree + i * 16) & 0x80000000) == 0) {
+            folder = tree + i * 16;
+            break;
+        }
+    }
+    ASSERT_NE(folder, 0u);
+    set_be32(folder + 4, root_start);
+    set_be32(folder + 8, root_count);
+
+    EXPECT_EQ(OpenZar(bytes), nullptr);
+}
+
+TEST_F(FileSysTest, TruncatedArchives) {
+    const auto bytes = PackZar(SMALL_GAME);
+    ASSERT_NE(OpenZar(bytes), nullptr);
+    for (std::size_t length = 0; length < bytes.size(); ++length) {
+        const std::vector<u8> cut(bytes.begin(),
+                                  bytes.begin() + static_cast<std::ptrdiff_t>(length));
+        // The footer is at the end, so every cut loses it.
+        EXPECT_EQ(OpenZar(cut), nullptr) << "length " << length;
+    }
+}
+
+TEST_F(FileSysTest, DamagedArchives) {
+    const auto bytes = PackZar(SMALL_GAME);
+    {
+        auto reader = OpenZar(bytes);
+        ASSERT_NE(reader, nullptr);
+        WalkZar(*reader, "");
+    }
+    int opened = 0;
+    for (std::size_t offset = 0; offset < bytes.size(); ++offset) {
+        for (const u8 flip : {0x01, 0x80, 0xFF}) {
+            auto damaged = bytes;
+            damaged[offset] ^= flip;
+            if (auto reader = OpenZar(damaged)) {
+                ++opened;
+                WalkZar(*reader, "");
+            }
+        }
+    }
+    // Damage to file contents is only caught by zstd, so some archives still open.
+    EXPECT_GT(opened, 0);
+
+    // The same through the backend: a damaged footer is rejected.
+    auto damaged = bytes;
+    damaged.back() ^= 0xFF;
+    WriteFile(root / "damaged.zar", damaged);
+    EXPECT_EQ(OpenGameBackend(root / "damaged.zar"), nullptr);
+}
+
+TEST_F(FileSysTest, ResolveGameFilePath) {
+    // A folder game gives the real file; an archive extracts it into the cache folder.
+    EXPECT_EQ(ResolveGameFilePath(folder, "eboot.bin"), folder / "eboot.bin");
+    EXPECT_FALSE(ResolveGameFilePath(folder, "missing").has_value());
+
+    const auto saved = Common::FS::GetUserPath(Common::FS::PathType::CacheDir);
+    fs::create_directories(root / "cache");
+    Common::FS::SetUserPath(Common::FS::PathType::CacheDir, root / "cache");
+    const auto extracted = ResolveGameFilePath(zar, "sce_sys/param.json");
+    Common::FS::SetUserPath(Common::FS::PathType::CacheDir, saved);
+    ASSERT_TRUE(extracted.has_value());
+    EXPECT_TRUE(extracted->string().starts_with((root / "cache").string()));
+    std::ifstream in{*extracted, std::ios::binary};
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), PARAM_JSON);
+}
+
+TEST_F(FileSysTest, GameRootSize) {
+    std::size_t total = 0;
+    for (const auto& [name, data] : FILES) {
+        total += data.size();
+    }
+    EXPECT_EQ(GetGameRootSize(folder), total);
+    EXPECT_EQ(GetGameRootSize(zar), fs::file_size(zar));
+    EXPECT_EQ(GetGameRootSize(root / "missing"), 0u);
+}
+
+TEST_F(FileSysTest, FindGameByIdFindsArchives) {
+    const auto games = root / "games";
+    fs::create_directories(games);
+    fs::rename(zar, games / "PPSA99901.zar");
+    const auto found = Common::FS::FindGameByID(games, "PPSA99901", 0);
+    ASSERT_TRUE(found.has_value());
+    // The archive itself; Run adds eboot.bin.
+    EXPECT_EQ(*found, games / "PPSA99901.zar");
+}
+
+// --- Emulator::Run ---------------------------------------------------------------
+
+namespace {
+
+class RunTest : public FileSysTest {
+protected:
+    void SetUp() override {
+        FileSysTest::SetUp();
+        saved_log = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
+        fs::create_directories(root / "log");
+        Common::FS::SetUserPath(Common::FS::PathType::LogDir, root / "log");
+        Common::Log::Setup("run_test.txt");
+    }
+
+    void TearDown() override {
+        Common::Singleton<MntPoints>::Instance()->UnmountAll();
+        Common::Log::Shutdown();
+        Common::FS::SetUserPath(Common::FS::PathType::LogDir, saved_log);
+        FileSysTest::TearDown();
+    }
+
+    std::string GameLog() const {
+        Common::Log::Flush();
+        std::ifstream in{root / "log" / Common::FS::LOG_FILE};
+        return {std::istreambuf_iterator<char>(in), {}};
+    }
+
+    fs::path saved_log;
+    Core::Emulator emulator;
+};
+
+} // namespace
+
+TEST_F(RunTest, FolderGame) {
+    ASSERT_TRUE(emulator.Run(folder, {}));
+    EXPECT_EQ(emulator.GetParam().GameId(), "PPSA99901");
+    EXPECT_EQ(emulator.GetParam().title, "Test Game");
+    auto* mnt = Common::Singleton<MntPoints>::Instance();
+    EXPECT_TRUE(mnt->Exists("/app0/eboot.bin"));
+}
+
+TEST_F(RunTest, PackedGame) {
+    ASSERT_TRUE(emulator.Run(zar, {}));
+    EXPECT_EQ(emulator.GetParam().GameId(), "PPSA99901");
+    EXPECT_EQ(Common::Singleton<MntPoints>::Instance()->ReadFile("/app0/Data/Levels/Level1.bin"),
+              LEVEL);
+    EXPECT_NE(GameLog().find("Game id: PPSA99901 Title: Test Game"), std::string::npos);
+}
+
+TEST_F(RunTest, EbootInsideArchive) {
+    ASSERT_TRUE(emulator.Run(zar / "eboot.bin", {}));
+    EXPECT_NE(GameLog().find("Eboot: eboot.bin"), std::string::npos);
+}
+
+TEST_F(RunTest, MissingEbootInsideArchive) {
+    EXPECT_FALSE(emulator.Run(zar / "missing.bin", {}));
+    EXPECT_NE(GameLog().find("/app0/missing.bin does not exist"), std::string::npos);
+}
+
+TEST_F(RunTest, BrokenArchive) {
+    WriteFile(root / "broken.zar", Pattern(5000, 9));
+    EXPECT_FALSE(emulator.Run(root / "broken.zar", {}));
+}
+
+TEST_F(RunTest, NoParamJson) {
+    fs::remove(folder / "sce_sys" / "param.json");
+    ASSERT_TRUE(emulator.Run(folder, {}));
+    EXPECT_EQ(emulator.GetParam().GameId(), "");
+}

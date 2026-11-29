@@ -14,3 +14,12 @@
 [submodule "externals/json"]
 	path = externals/json
 	url = https://github.com/shadexternals/json.git
+[submodule "externals/robin-map"]
+	path = externals/robin-map
+	url = https://github.com/shadexternals/robin-map.git
+[submodule "externals/zarchive"]
+	path = externals/zarchive
+	url = https://github.com/shadexternals/ZArchive.git
+[submodule "externals/zstd"]
+	path = externals/zstd
+	url = https://github.com/shadexternals/zstd.git

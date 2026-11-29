@@ -7,55 +7,127 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "common/scm_rev.h"
+#include "common/singleton.h"
+#include "common/thread.h"
 #include "core/emulator_settings.h"
 #include "core/file_format/param.h"
-#include "core/file_sys/ifile.h"
+#include "core/file_sys/fs.h"
 #include "emulator.h"
+
+#ifdef _WIN32
+#include "common/ntapi.h"
+#endif
 
 namespace Core {
 
 namespace fs = std::filesystem;
 
-Emulator::Emulator() = default;
+Emulator::Emulator() {
+    // Initialize NT API functions
+#ifdef _WIN32
+    Common::NtApi::Initialize();
+#endif
+}
 
 Emulator::~Emulator() = default;
 
 bool Emulator::Run(fs::path file, std::vector<std::string> args,
-                   std::optional<fs::path> game_folder, bool append_log) {
+                   std::optional<fs::path> p_game_folder, bool append_log) {
+    Common::SetCurrentThreadName("shadPS5:Main");
+
     if (fs::is_directory(file)) {
         file /= "eboot.bin";
     }
 
-    // Packed games: a folder in the path is really a .zar archive file.
+    fs::path game_folder;
+
+    // Archive detection.
+    fs::path archive_path;
+    fs::path archive_inner;
     {
         fs::path accum;
+        bool found = false;
         for (const auto& comp : file) {
-            accum /= comp;
-            if (comp.extension() == ".zar" && fs::is_regular_file(accum)) {
-                LOG_CRITICAL(Loader, "Packed games (.zar) are not supported yet: {}",
-                             Common::FS::PathToUTF8String(accum));
-                return false;
+            if (!found) {
+                accum /= comp;
+                if (comp.extension() == ".zar") {
+                    found = true;
+                    archive_path = accum;
+                }
+            } else {
+                archive_inner /= comp;
             }
+        }
+        // Only treat it as an archive if the .zar element is a real file.
+        if (found && !fs::is_regular_file(archive_path)) {
+            found = false;
+            archive_path.clear();
+        }
+        if (found && archive_inner.empty()) {
+            archive_inner = "eboot.bin";
+        }
+    }
+    const bool from_archive = !archive_path.empty();
+
+    fs::path eboot_name;
+
+    if (from_archive) {
+        game_folder = archive_path;
+        file = archive_path / archive_inner;
+        eboot_name = archive_inner;
+    }
+
+    const auto resolve_relative_path = [](const fs::path& path, const fs::path& base) {
+        // WinFSP-backed mounts can reject canonical path queries while normal reads still work.
+        std::error_code relative_error;
+        auto relative_path = fs::relative(path, base, relative_error);
+        if (relative_error) {
+            LOG_WARNING(Common_Filesystem,
+                        "Failed to canonicalize executable path {} relative to {}: {}. Falling "
+                        "back to lexical path resolution.",
+                        Common::FS::PathToUTF8String(path), Common::FS::PathToUTF8String(base),
+                        relative_error.message());
+
+            relative_path = path.lexically_relative(base);
+        }
+        return relative_path;
+    };
+
+    if (!from_archive) {
+        if (p_game_folder.has_value()) {
+            game_folder = p_game_folder.value();
+            eboot_name = resolve_relative_path(file, game_folder);
+        } else {
+            game_folder = file.parent_path();
+            eboot_name = resolve_relative_path(file, game_folder);
         }
     }
 
-    const auto game_root = game_folder.value_or(file.parent_path());
-    const auto eboot_name = file.lexically_relative(game_root);
     if (eboot_name.empty() || *eboot_name.begin() == "..") {
         LOG_CRITICAL(Loader, "{} is not inside the game folder {}",
-                     Common::FS::PathToUTF8String(file), Common::FS::PathToUTF8String(game_root));
+                     Common::FS::PathToUTF8String(file), Common::FS::PathToUTF8String(game_folder));
         return false;
     }
+
+    if (!FileSys::OpenGameBackend(game_folder)) {
+        LOG_CRITICAL(Loader, "Can't open the game at {}",
+                     Common::FS::PathToUTF8String(game_folder));
+        return false;
+    }
+
+    // Applications expect to be run from /app0 so mount the file's parent path as app0.
+    auto* mnt = Common::Singleton<FileSys::MntPoints>::Instance();
+    mnt->Mount(game_folder, "/app0", true);
 
     // Load param.json details if it exists.
     m_param.Reset();
     bool param_json_exists = false;
-    if (const auto data = FileSys::ReadGameFile(game_root, "sce_sys/param.json")) {
+    if (const auto data = mnt->ReadFile("/app0/sce_sys/param.json")) {
         if (m_param.Parse({reinterpret_cast<const char*>(data->data()), data->size()})) {
             param_json_exists = true;
         } else {
             LOG_ERROR(Loader, "Could not read sce_sys/param.json in {}",
-                      Common::FS::PathToUTF8String(game_root));
+                      Common::FS::PathToUTF8String(game_folder));
         }
     }
 
@@ -84,7 +156,7 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
     LOG_INFO(Config, "Log filter: {}", EmulatorSettings.GetLogFilter());
     LOG_INFO(Config, "Separate log per game: {}", EmulatorSettings.IsLogSeparate());
 
-    LOG_INFO(Loader, "Game folder: {}", Common::FS::PathToUTF8String(game_root));
+    LOG_INFO(Loader, "Game folder: {}", Common::FS::PathToUTF8String(game_folder));
     LOG_INFO(Loader, "Eboot: {}", Common::FS::PathToUTF8String(eboot_name));
 
     if (param_json_exists) {
@@ -112,8 +184,10 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         LOG_WARNING(Loader, "No usable sce_sys/param.json, the game has no ID");
     }
 
-    if (!fs::exists(file)) {
-        LOG_CRITICAL(Loader, "Eboot not found: {}", Common::FS::PathToUTF8String(file));
+    const auto guest_eboot_path = "/app0/" + eboot_name.generic_string();
+    // shadPS4 asserts here; shadPS5 reports it and returns.
+    if (!mnt->Exists(guest_eboot_path)) {
+        LOG_CRITICAL(Loader, "Guest app's main executable {} does not exist", guest_eboot_path);
         return false;
     }
 

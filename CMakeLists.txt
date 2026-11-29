@@ -12,7 +12,7 @@ if (NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-project(shadPS5 CXX)
+project(shadPS5 CXX C ASM)
 
 option(ENABLE_TESTS "Build unit tests (requires the externals/googletest submodule)" OFF)
 
@@ -129,21 +129,35 @@ message("-- end git things, remote: ${GIT_REMOTE_NAME}, branch: ${GIT_BRANCH}, l
 
 # STUBS for logging lib,to be removed when the logging lib is fully implemented and integrated into the emulator
 set(STUBS stubs/src/stubs.cpp
-          stubs/include/common/assert.h
           stubs/include/common/thread.h
-          stubs/include/core/file_sys/ifile.h
 )
 
 set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
+           src/common/alignment.h
+           src/common/arch.h
+           src/common/assert.cpp
+           src/common/assert.h
+           src/common/concepts.h
+           src/common/enum.h
+           src/common/error.cpp
+           src/common/error.h
+           src/common/hash.h
+           src/common/io_file.cpp
+           src/common/io_file.h
            src/common/logging/classes.cpp
            src/common/logging/classes.h
            src/common/logging/formatter.h
            src/common/logging/log.cpp
            src/common/logging/log.h
            src/common/logging/log_file_sink.h
+           src/common/ntapi.cpp
+           src/common/ntapi.h
            src/common/path_util.cpp
            src/common/path_util.h
            src/common/scm_rev.h
+           src/common/singleton.h
+           src/common/string_util.cpp
+           src/common/string_util.h
            src/common/types.h
 )
 
@@ -151,6 +165,14 @@ set(CORE src/core/emulator_settings.cpp
          src/core/emulator_settings.h
          src/core/file_format/param.cpp
          src/core/file_format/param.h
+         src/core/file_sys/backends/host_fs.cpp
+         src/core/file_sys/backends/host_fs.h
+         src/core/file_sys/backends/zarchive_fs.cpp
+         src/core/file_sys/backends/zarchive_fs.h
+         src/core/file_sys/fs.cpp
+         src/core/file_sys/fs.h
+         src/core/file_sys/ifile.cpp
+         src/core/file_sys/ifile.h
 )
 
 set(EMULATOR src/command_line.cpp
@@ -168,6 +190,11 @@ endif()
 
 if (WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+    add_compile_definitions(NTDDI_VERSION=0x0A000006 _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+
+    if (MSVC)
+        add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE _SCL_SECURE_NO_WARNINGS)
+    endif()
 endif()
 
 add_subdirectory(externals)
@@ -187,11 +214,14 @@ target_link_libraries(shadPS5 PRIVATE spdlog::spdlog)
 target_link_libraries(shadPS5 PRIVATE fmt::fmt)
 target_link_libraries(shadPS5 PRIVATE CLI11::CLI11)
 target_link_libraries(shadPS5 PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(shadPS5 PRIVATE tsl::robin_map)
+target_link_libraries(shadPS5 PRIVATE ZArchive::zarchive)
 target_compile_options(shadPS5 PRIVATE ${SHADPS5_WARNINGS})
 
 
 if (WIN32)
     target_sources(shadPS5 PRIVATE src/dist/shadPS5.rc)
+    target_link_libraries(shadPS5 PRIVATE mincore)
 endif()
 
 install(TARGETS shadPS5 RUNTIME DESTINATION .)
