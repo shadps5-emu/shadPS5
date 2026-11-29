@@ -9,15 +9,26 @@ set(TEST_TARGETS
     shadps5_cli_test
     shadps5_emulator_settings_test
     shadps5_param_test
+    shadps5_file_sys_test
 )
 
-# Every test program needs the log, and the log reads the emulator settings.
+# Every test program needs the log, and the log reads the emulator settings. path_util finds
+# games through the file system, which needs the file helpers.
 set(SETTINGS_AND_LOG_SOURCES
     ${CMAKE_BINARY_DIR}/src/common/scm_rev.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/assert.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/error.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/io_file.cpp
     ${CMAKE_SOURCE_DIR}/src/common/logging/classes.cpp
     ${CMAKE_SOURCE_DIR}/src/common/logging/log.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/ntapi.cpp
     ${CMAKE_SOURCE_DIR}/src/common/path_util.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/string_util.cpp
     ${CMAKE_SOURCE_DIR}/src/core/emulator_settings.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/backends/host_fs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/backends/zarchive_fs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/fs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/ifile.cpp
 )
 
 
@@ -103,12 +114,33 @@ target_link_libraries(shadps5_param_test PRIVATE GTest::gtest_main spdlog::spdlo
 target_compile_definitions(shadps5_param_test PRIVATE
     SHADPS5_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 
+set(FILE_SYS_TEST_SOURCES
+    # Under test: the file system (in SETTINGS_AND_LOG_SOURCES) and Emulator::Run
+    ${SETTINGS_AND_LOG_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/param.cpp
+    ${CMAKE_SOURCE_DIR}/src/emulator.cpp
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_file_sys.cpp
+)
+
+add_executable(shadps5_file_sys_test ${FILE_SYS_TEST_SOURCES})
+target_link_libraries(shadps5_file_sys_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt)
+
+
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE
         ${CMAKE_SOURCE_DIR}/src
         ${CMAKE_SOURCE_DIR}/stubs/include
     )
-    target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json)
+    target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json tsl::robin_map
+                          ZArchive::zarchive)
+    if (WIN32)
+        target_link_libraries(${target} PRIVATE mincore)
+    endif()
     target_compile_options(${target} PRIVATE ${SHADPS5_WARNINGS})
     gtest_discover_tests(${target}
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}

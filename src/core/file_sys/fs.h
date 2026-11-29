@@ -1,0 +1,120 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-11-23  Mount points from shadPS4's fs.h, without the update/patch/mod overlays, the
+//               file handle table and devices.
+
+#pragma once
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+#include <tsl/robin_map.h>
+#include "common/io_file.h"
+#include "common/logging/formatter.h"
+#include "core/file_sys/ifile.h"
+
+namespace Core::FileSys {
+
+[[nodiscard]] std::optional<std::filesystem::path> ResolveGameRoot(
+    const std::filesystem::path& root);
+
+#ifdef _WIN64
+inline constexpr bool NeedsCaseInsensitiveSearch = false;
+#else
+inline constexpr bool NeedsCaseInsensitiveSearch = true;
+#endif
+
+class MntPoints {
+public:
+    // TODO: update, patch and mod overlays (shadPS4's ignore_game_patches and HostPathType).
+    struct MntPair {
+        std::filesystem::path host_path;
+        std::string mount; // e.g /app0
+        bool read_only;
+        std::vector<std::shared_ptr<IBackend>> backends;
+    };
+
+    explicit MntPoints() = default;
+    ~MntPoints() = default;
+
+    std::shared_ptr<IBackend> CreateBackend(const std::filesystem::path& host_path, bool read_only);
+
+    void Mount(const std::filesystem::path& host_folder, const std::string& guest_folder,
+               bool read_only = false);
+    void Unmount(const std::string& guest_folder);
+    void UnmountAll();
+
+    std::filesystem::path GetHostPath(std::string_view guest_directory,
+                                      bool* is_read_only = nullptr);
+    using IterateDirectoryCallback =
+        std::function<void(const std::filesystem::path& host_path, bool is_file)>;
+    void IterateDirectory(std::string_view guest_directory,
+                          const IterateDirectoryCallback& callback);
+
+    /// Returns true if the guest path exists in any backend of the
+    /// mount stack. Mirrors fs::exists() on the resolved host path.
+    bool Exists(std::string_view guest_path);
+
+    /// Returns true if the guest path resolves to a directory in any
+    /// backend of the mount stack.
+    bool IsDirectory(std::string_view guest_path);
+    bool Stat(std::string_view guest_path, FileStat& out);
+
+    /// Opens the guest path through the mount's backend stack. Returns
+    /// nullptr when the path does not exist or the caller requested
+    /// writable access on a read-only mount.
+    std::unique_ptr<IFile> Open(std::string_view guest_path, bool writable = false);
+    // Open with an explicit host access mode.
+    std::unique_ptr<IFile> Open(std::string_view guest_path, Common::FS::FileAccessMode mode);
+
+    /// Opens a directory through the mount's backend stack.
+    std::unique_ptr<IDirectory> OpenDir(std::string_view guest_path);
+
+    /// open + read the whole file as bytes. Returns nullopt
+    /// when the file does not exist or is unreadable.
+    std::optional<std::vector<u8>> ReadFile(std::string_view guest_path);
+
+    /// Normalizes and validates a guest path (resolves dot and dot-dot components).
+    static std::optional<std::string> SanitizeGuestPath(std::string_view path);
+
+    /// Invalidates path and case caches for the given guest path or all caches if empty.
+    void InvalidateCache(std::string_view guest_path = "");
+    const MntPair* GetMountFromHostPath(const std::string& host_path) {
+        const auto host_norm = std::filesystem::path(host_path).generic_string();
+        std::scoped_lock lock{m_mutex};
+        const auto it = std::ranges::find_if(m_mnt_pairs, [&](const MntPair& mount) {
+            const auto mnt_host = mount.host_path.generic_string();
+            return host_norm == mnt_host || host_norm.starts_with(mnt_host + "/");
+        });
+        return it == m_mnt_pairs.end() ? nullptr : &*it;
+    }
+
+    const MntPair* GetMount(std::string_view guest_path) {
+        std::string normalized;
+        if (guest_path.find("..") != std::string_view::npos ||
+            guest_path.find("//") != std::string_view::npos) {
+            normalized = std::filesystem::path(guest_path).lexically_normal().generic_string();
+            guest_path = normalized;
+        }
+        std::scoped_lock lock{m_mutex};
+        const auto it = std::ranges::find_if(m_mnt_pairs, [&](const auto& mount) {
+            // When doing starts-with check, add a trailing slash to make sure we don't match
+            // against only part of the mount path.
+            return guest_path == mount.mount || guest_path.starts_with(mount.mount + "/");
+        });
+        return it == m_mnt_pairs.end() ? nullptr : &*it;
+    }
+
+private:
+    std::vector<MntPair> m_mnt_pairs;
+    std::vector<std::filesystem::path> path_parts;
+    tsl::robin_map<std::filesystem::path, std::filesystem::path> path_cache;
+    std::mutex m_mutex;
+};
+
+} // namespace Core::FileSys

@@ -46,6 +46,37 @@ if (NOT TARGET nlohmann_json::nlohmann_json)
     add_subdirectory(json)
 endif()
 
+# robin-map
+if (NOT TARGET tsl::robin_map)
+    add_subdirectory(robin-map)
+endif()
+
+# zstd (dependency of ZArchive)
+if (NOT TARGET zstd::libzstd)
+    set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
+    set(ZSTD_MULTITHREAD_SUPPORT OFF CACHE BOOL "" FORCE)
+    add_subdirectory(zstd/build/cmake EXCLUDE_FROM_ALL)
+    add_library(zstd::libzstd ALIAS libzstd_static)
+endif()
+
+# ZArchive (.zar archive support)
+if (NOT TARGET ZArchive::zarchive)
+    add_library(zarchive STATIC
+        zarchive/src/zarchivereader.cpp
+        zarchive/src/zarchivewriter.cpp
+        zarchive/src/sha_256.c
+    )
+    target_include_directories(zarchive PUBLIC zarchive/include)
+    target_include_directories(zarchive PRIVATE zstd/lib)
+    target_link_libraries(zarchive PRIVATE zstd::libzstd)
+    target_compile_features(zarchive PRIVATE cxx_std_20)
+    add_library(ZArchive::zarchive ALIAS zarchive)
+endif()
+
 # GoogleTest
 if (NOT TARGET GTest::gtest_main)
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)

@@ -14,14 +14,16 @@
 namespace Common::FS {
 
 enum class PathType {
-    UserDir, // Where shadPS5 stores its data.
-    LogDir,  // Where log files are stored.
+    UserDir,  // Where shadPS5 stores its data.
+    LogDir,   // Where log files are stored.
+    CacheDir, // Where pipeline,shader cache,zar meta is stored.
 };
 
 constexpr auto PORTABLE_DIR = "user";
 
 // Sub-directories contained within a user data directory
 constexpr auto LOG_DIR = "log";
+constexpr auto CACHE_DIR = "cache";
 
 // Filenames
 constexpr auto LOG_FILE = "shad_log.txt";
