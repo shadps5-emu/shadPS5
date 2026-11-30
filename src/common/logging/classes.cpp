@@ -18,6 +18,8 @@ std::string_view NameOf(Class log_class) {
         return "Common.Filesystem";
     case Class::Core:
         return "Core";
+    case Class::Core_Linker:
+        return "Core.Linker";
     case Class::Config:
         return "Config";
     case Class::Debug:

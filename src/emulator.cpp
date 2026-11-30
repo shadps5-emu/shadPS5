@@ -6,6 +6,8 @@
 #include <array>
 #include <cstring>
 #include <string_view>
+#include <vector>
+#include <fmt/ranges.h>
 
 #include "common/elf_info.h"
 #include "common/logging/log.h"
@@ -18,6 +20,8 @@
 #include "core/file_format/param.h"
 #include "core/file_sys/fs.h"
 #include "core/loader/elf.h"
+#include "core/memory.h"
+#include "core/module.h"
 #include "emulator.h"
 
 #ifdef _WIN32
@@ -76,6 +80,7 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
     Common::SetCurrentThreadName("shadPS5:Main");
     // Nothing about the previous game stays valid if this one fails.
     Common::ElfInfo::Instance().initialized = false;
+    m_eboot.reset();
 
     if (fs::is_directory(file)) {
         file /= "eboot.bin";
@@ -298,21 +303,43 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
     LOG_INFO(Kernel_Vmm, "Flexible memory: {} MiB, direct memory: {} MiB", flexible_size / 1_MB,
              (memory_size - flexible_size) / 1_MB);
 
-    m_address_space.reset();
     if constexpr (CAN_RESERVE_GUEST_RANGES) {
+        // The address space is reserved the first time, and stays for the rest of the run.
+        MemoryManager* memory = nullptr;
         try {
-            m_address_space = std::make_unique<AddressSpace>(memory_size);
+            memory = Memory::Instance();
         } catch (const std::exception& e) {
             LOG_CRITICAL(Kernel_Vmm, "Can't set up the guest's address space: {}", e.what());
             return false;
         }
+        if (!memory->SetupMemoryRegions(m_param.memory)) {
+            LOG_CRITICAL(Kernel_Vmm, "Can't set up the game's memory");
+            return false;
+        }
+
+        // TODO: the linker loads the eboot, as in shadPS4, then the modules it needs.
+        u32 max_tls_index = 0;
+        auto eboot = std::make_unique<Module>(memory, guest_eboot_path, mnt->Open(guest_eboot_path),
+                                              max_tls_index, 0);
+        if (!eboot->IsValid()) {
+            LOG_CRITICAL(Loader, "Can't load {}", guest_eboot_path);
+            return false;
+        }
+        LOG_INFO(Loader, "Loaded {} at {:#x}, entry point {:#x}", guest_eboot_path,
+                 eboot->GetBaseAddress(), eboot->GetEntryAddress());
+        std::vector<std::string_view> needed;
+        for (const auto& module : eboot->GetImportModules()) {
+            needed.push_back(module.name);
+        }
+        LOG_INFO(Loader, "It needs {} modules: {}", needed.size(), fmt::join(needed, ", "));
+        m_eboot = std::move(eboot);
     } else {
         // Games can't run in these builds anyway.
         LOG_WARNING(Kernel_Vmm, "This build's sanitizer uses the guest's address ranges, so they "
                                 "are not reserved");
     }
 
-    // TODO: memory manager, linker, HLE libraries, window and running the game.
+    // TODO: linker, HLE libraries, window and running the game.
     LOG_WARNING(Loader, "Running games is not implemented yet");
     return true;
 }

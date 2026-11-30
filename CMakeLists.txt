@@ -158,6 +158,7 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/path_util.cpp
            src/common/path_util.h
            src/common/scm_rev.h
+           src/common/shared_first_mutex.h
            src/common/singleton.h
            src/common/spin_lock.cpp
            src/common/spin_lock.h
@@ -180,8 +181,15 @@ set(CORE src/core/address_space.cpp
          src/core/file_sys/fs.h
          src/core/file_sys/ifile.cpp
          src/core/file_sys/ifile.h
+         src/core/libraries/error_codes.h
+         src/core/libraries/kernel/memory.h
+         src/core/libraries/kernel/orbis_error.h
          src/core/loader/elf.cpp
          src/core/loader/elf.h
+         src/core/memory.cpp
+         src/core/memory.h
+         src/core/module.cpp
+         src/core/module.h
 )
 
 set(EMULATOR src/command_line.cpp

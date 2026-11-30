@@ -40,11 +40,12 @@ inline void Put(std::vector<u8>& out, u64 at, u64 value, int size) {
 
 // The program headers' count.
 inline u16 SegmentCount(const Options& options) {
-    return options.procparam ? 2 : 1;
+    return options.procparam ? 3 : 1;
 }
 
 // ELF header at 0, program headers at 0x40, the code at 0x100, PROCPARAM at 0x140, optional
-// section headers at 0x180.
+// section headers at 0x180. The code is loaded at 0, PROCPARAM at 0x4000 by a read-only
+// segment of its own.
 inline std::vector<u8> MakeElf(const Options& options = {}) {
     std::vector<u8> elf(0x180);
     const u8 ident[16] = {0x7F, 'E', 'L', 'F', 2, 1, 1, 9, options.abi_version};
@@ -80,6 +81,7 @@ inline std::vector<u8> MakeElf(const Options& options = {}) {
         Put(elf, PROCPARAM_OFFSET + 12, 3, 4);
         Put(elf, PROCPARAM_OFFSET + 0x10, options.ps4_sdk, 4);
         Put(elf, PROCPARAM_OFFSET + 0x14, options.ps5_sdk, 4);
+        phdr(2, 1 /*PT_LOAD*/, 4 /*R*/, PROCPARAM_OFFSET, 0x4000, PROCPARAM_SIZE);
     }
     if (options.section_headers) {
         // One empty (SHT_NULL) section header.
@@ -115,8 +117,8 @@ inline std::vector<u8> MakeSelf(const Options& options = {}, bool ps5 = true,
     Put(self, elf_pos + 0x28, 0, 8);
     Put(self, elf_pos + 0x3A, 0, 4);
 
-    const u64 offsets[] = {CODE_OFFSET, PROCPARAM_OFFSET};
-    const u64 sizes[] = {CODE_SIZE, PROCPARAM_SIZE};
+    const u64 offsets[] = {CODE_OFFSET, PROCPARAM_OFFSET, PROCPARAM_OFFSET};
+    const u64 sizes[] = {CODE_SIZE, PROCPARAM_SIZE, PROCPARAM_SIZE};
     u64 data_at = 0x200;
     for (u16 i = 0; i < segments; ++i) {
         const u64 at = 0x20 + 0x20 * i;
@@ -131,6 +133,103 @@ inline std::vector<u8> MakeSelf(const Options& options = {}, bool ps5 = true,
     }
     Put(self, 0x10, self.size(), 4); // file size
     return self;
+}
+
+// A segment for MakeModule.
+struct Segment {
+    u32 type = 1;  // PT_LOAD
+    u32 flags = 4; // R
+    u64 vaddr = 0;
+    std::vector<u8> data;
+    u64 memsz = 0; // the data's size when 0
+    u64 align = 0x4000;
+};
+
+// Where program header index's field at offset (as in Put's offsets: 4 is p_flags, 8 p_offset,
+// 16 p_vaddr, 32 p_filesz, 40 p_memsz, 48 p_align) is in a MakeModule ELF.
+inline u64 PhdrField(u64 index, u64 offset) {
+    return 0x40 + index * 56 + offset;
+}
+
+// An ELF with these segments: the headers, then each segment's data, in order.
+inline std::vector<u8> MakeModule(const std::vector<Segment>& segments, const Options& options = {},
+                                  u64 entry = ENTRY) {
+    std::vector<u8> elf(0x40 + 56 * segments.size());
+    const u8 ident[16] = {0x7F, 'E', 'L', 'F', 2, 1, 1, 9, options.abi_version};
+    std::memcpy(elf.data(), ident, sizeof(ident));
+    Put(elf, 0x10, options.type, 2);
+    Put(elf, 0x12, options.machine, 2);
+    Put(elf, 0x14, 1, 4);
+    Put(elf, 0x18, entry, 8);
+    Put(elf, 0x20, 0x40, 8);
+    Put(elf, 0x34, 0x40, 2);
+    Put(elf, 0x36, 56, 2);
+    Put(elf, 0x38, segments.size(), 2);
+    for (u64 i = 0; i < segments.size(); ++i) {
+        const Segment& segment = segments[i];
+        const u64 offset = (elf.size() + 15) & ~u64{15};
+        Put(elf, PhdrField(i, 0), segment.type, 4);
+        Put(elf, PhdrField(i, 4), segment.flags, 4);
+        Put(elf, PhdrField(i, 8), offset, 8);
+        Put(elf, PhdrField(i, 16), segment.vaddr, 8);
+        Put(elf, PhdrField(i, 24), segment.vaddr, 8);
+        Put(elf, PhdrField(i, 32), segment.data.size(), 8);
+        Put(elf, PhdrField(i, 40), segment.memsz != 0 ? segment.memsz : segment.data.size(), 8);
+        Put(elf, PhdrField(i, 48), segment.align, 8);
+        elf.resize(offset + segment.data.size());
+        if (!segment.data.empty()) {
+            std::memcpy(elf.data() + offset, segment.data.data(), segment.data.size());
+        }
+    }
+    return elf;
+}
+
+// Bytes to put in a segment.
+struct Blob {
+    std::vector<u8> bytes;
+
+    // Appends value, size bytes; returns where it went.
+    u64 Add(u64 value, int size = 8) {
+        const u64 at = bytes.size();
+        Put(bytes, at, value, size);
+        return at;
+    }
+    // Appends a string and its terminator; returns where it went.
+    u64 AddString(const char* text) {
+        const u64 at = bytes.size();
+        bytes.insert(bytes.end(), text, text + std::strlen(text) + 1);
+        return at;
+    }
+    void Pad(u64 size) {
+        bytes.resize(size);
+    }
+};
+
+// A dynamic segment: the tags, then DT_NULL.
+struct Dynamic {
+    Blob blob;
+
+    Dynamic& Tag(s64 tag, u64 value) {
+        blob.Add(static_cast<u64>(tag));
+        blob.Add(value);
+        return *this;
+    }
+    std::vector<u8> Bytes() const {
+        Blob out = blob;
+        out.Add(0);
+        out.Add(0);
+        return out.bytes;
+    }
+};
+
+// DT_SCE_NEEDED_MODULE's and DT_SCE_MODULE_INFO's value.
+inline u64 ModuleValue(u64 name_offset, u8 major, u8 minor, u16 id) {
+    return name_offset | (u64{minor} << 32) | (u64{major} << 40) | (u64{id} << 48);
+}
+
+// DT_SCE_IMPORT_LIB's and DT_SCE_EXPORT_LIB's value.
+inline u64 LibraryValue(u64 name_offset, u16 version, u16 id) {
+    return name_offset | (u64{version} << 32) | (u64{id} << 48);
 }
 
 } // namespace TestElf

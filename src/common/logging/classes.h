@@ -19,6 +19,7 @@ enum class Class {
     Common,            ///< Library routines
     Common_Filesystem, ///< FileSystem
     Core,              ///< LLE emulation core
+    Core_Linker,       ///< The module loader
     Config,            ///< Emulator configuration (including commandline)
     Debug,             ///< Debugging tools
     Kernel,            ///< The HLE implementation of the PS5 kernel.

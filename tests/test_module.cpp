@@ -1,0 +1,606 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <gtest/gtest.h>
+
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core/libraries/kernel/orbis_error.h"
+#include "core/memory.h"
+#include "core/module.h"
+#include "elf_builder.h"
+#include "memory_file.h"
+
+using namespace Core;
+using Libraries::Kernel::OrbisVirtualQueryInfo;
+using TestElf::Blob;
+using TestElf::Dynamic;
+using TestElf::Segment;
+
+namespace {
+
+constexpr u32 R = 4;
+constexpr u32 W = 2;
+constexpr u32 X = 1;
+
+constexpr u32 PT_LOAD_ = 1;
+constexpr u32 PT_DYNAMIC_ = 2;
+constexpr u32 PT_TLS_ = 7;
+constexpr u32 PT_NOTE_ = 4;
+constexpr u32 PT_DYNLIBDATA_ = 0x61000000;
+constexpr u32 PT_PROCPARAM_ = 0x61000001;
+
+// Dynamic tags, as the PS4 and PS5 write them.
+constexpr s64 NEEDED = 1;
+constexpr s64 PLTRELSZ = 2;
+constexpr s64 STRTAB = 5;
+constexpr s64 SYMTAB = 6;
+constexpr s64 RELA = 7;
+constexpr s64 RELASZ = 8;
+constexpr s64 RELAENT = 9;
+constexpr s64 STRSZ = 10;
+constexpr s64 SYMENT = 11;
+constexpr s64 INIT = 12;
+constexpr s64 SONAME = 14;
+constexpr s64 PLTREL = 20;
+constexpr s64 JMPREL = 23;
+constexpr s64 INIT_ARRAY = 25;
+constexpr s64 INIT_ARRAYSZ = 27;
+constexpr s64 RELACOUNT = 0x6ffffff9;
+constexpr s64 SCE_ORIGINAL_FILENAME = 0x61000009;
+constexpr s64 SCE_MODULE_INFO = 0x6100000d;
+constexpr s64 SCE_NEEDED_MODULE = 0x6100000f;
+constexpr s64 SCE_EXPORT_LIB = 0x61000013;
+constexpr s64 SCE_IMPORT_LIB = 0x61000015;
+constexpr s64 SCE_HASH = 0x61000025;
+constexpr s64 SCE_JMPREL = 0x61000029;
+constexpr s64 SCE_PLTREL = 0x6100002b;
+constexpr s64 SCE_PLTRELSZ = 0x6100002d;
+constexpr s64 SCE_RELA = 0x6100002f;
+constexpr s64 SCE_RELASZ = 0x61000031;
+constexpr s64 SCE_RELAENT = 0x61000033;
+constexpr s64 SCE_STRTAB = 0x61000035;
+constexpr s64 SCE_STRSZ = 0x61000037;
+constexpr s64 SCE_SYMTAB = 0x61000039;
+constexpr s64 SCE_SYMENT = 0x6100003b;
+constexpr s64 SCE_HASHSZ = 0x6100003d;
+constexpr s64 SCE_SYMTABSZ = 0x6100003f;
+constexpr s64 SCE_ORIGINAL_FILENAME_1 = 0x61000041;
+constexpr s64 SCE_MODULE_INFO_1 = 0x61000043;
+constexpr s64 SCE_NEEDED_MODULE_1 = 0x61000045;
+constexpr s64 SCE_EXPORT_LIB_1 = 0x61000047;
+constexpr s64 SCE_IMPORT_LIB_1 = 0x61000049;
+
+u8* Ptr(VAddr addr) {
+    return reinterpret_cast<u8*>(addr);
+}
+
+std::vector<u8> Code() {
+    std::vector<u8> code(TestElf::CODE_SIZE);
+    for (u64 i = 0; i < code.size(); ++i) {
+        code[i] = TestElf::CodeByte(i);
+    }
+    return code;
+}
+
+const std::vector<u8> DATA = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+
+// Code at 0, then data with 0x5FF0 bytes of zeros after it from 0x4000: 0xC000 bytes in all.
+std::vector<Segment> Segments() {
+    return {
+        {PT_LOAD_, R | X, 0, Code()},
+        {PT_LOAD_, R | W, 0x4000, DATA, 0x6000},
+    };
+}
+
+// The module loads the guest's memory singleton; every test gives back what it took.
+class ModuleTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        if constexpr (!CAN_RESERVE_GUEST_RANGES) {
+            GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+        }
+        memory = Memory::Instance();
+        ASSERT_TRUE(memory->SetupMemoryRegions({}));
+    }
+
+    void TearDown() override {
+        if (memory == nullptr) {
+            return;
+        }
+        EXPECT_EQ(memory->GetAvailableFlexibleSize(), memory->GetTotalFlexibleSize());
+        EXPECT_TRUE(memory->SetupMemoryRegions({})) << "the test left memory in use";
+    }
+
+    std::unique_ptr<Module> Load(std::vector<u8> bytes, const char* name = "eboot.bin") {
+        return std::make_unique<Module>(memory, name,
+                                        std::make_unique<TestElf::MemoryFile>(std::move(bytes)),
+                                        max_tls_index, 0);
+    }
+
+    u64 FlexibleUsed() const {
+        return memory->GetTotalFlexibleSize() - memory->GetAvailableFlexibleSize();
+    }
+
+    OrbisVirtualQueryInfo Query(VAddr addr) {
+        OrbisVirtualQueryInfo info{};
+        EXPECT_EQ(memory->VirtualQuery(addr, 0, &info), ORBIS_OK) << std::hex << addr;
+        return info;
+    }
+
+    MemoryManager* memory = nullptr;
+    u32 max_tls_index = 0;
+};
+
+// A module with a dynamic segment, and the given segments after it.
+std::vector<u8> WithDynamic(const Dynamic& dynamic, std::vector<Segment> extra = {},
+                            const TestElf::Options& options = {}) {
+    auto segments = Segments();
+    segments.push_back({PT_DYNAMIC_, R, 0, dynamic.Bytes()});
+    for (auto& segment : extra) {
+        segments.push_back(std::move(segment));
+    }
+    return TestElf::MakeModule(segments, options);
+}
+
+// A PS4 module's dynamic data: strings first, then a symbol and three relocations.
+struct Ps4Data {
+    Blob data;
+    u64 kernel, libc, eboot, prx, file, strsz, symtab, rela, jmprel;
+
+    Ps4Data() {
+        data.AddString("");
+        kernel = data.AddString("libkernel");
+        libc = data.AddString("libc");
+        eboot = data.AddString("eboot");
+        prx = data.AddString("libkernel.prx");
+        file = data.AddString("eboot.bin");
+        strsz = data.bytes.size();
+        data.Pad((data.bytes.size() + 7) & ~u64{7});
+        symtab = data.Add(0);
+        data.Add(0);
+        data.Add(0);
+        rela = data.Add(0x4000);
+        data.Add(8);
+        data.Add(0);
+        data.Add(0x4008);
+        data.Add(8);
+        data.Add(0);
+        jmprel = data.Add(0x4010);
+        data.Add(7);
+        data.Add(0);
+    }
+
+    Dynamic Tags() const {
+        Dynamic dynamic;
+        dynamic.Tag(SCE_STRTAB, 0)
+            .Tag(SCE_STRSZ, strsz)
+            .Tag(SCE_SYMTAB, symtab)
+            .Tag(SCE_SYMTABSZ, 24)
+            .Tag(SCE_SYMENT, 24)
+            .Tag(SCE_HASH, symtab)
+            .Tag(SCE_HASHSZ, 8)
+            .Tag(SCE_RELA, rela)
+            .Tag(SCE_RELASZ, 48)
+            .Tag(SCE_RELAENT, 24)
+            .Tag(SCE_JMPREL, jmprel)
+            .Tag(SCE_PLTRELSZ, 24)
+            .Tag(SCE_PLTREL, RELA)
+            .Tag(INIT, 0x10)
+            .Tag(NEEDED, prx)
+            .Tag(SCE_ORIGINAL_FILENAME, file)
+            .Tag(SCE_MODULE_INFO, TestElf::ModuleValue(eboot, 1, 2, 0))
+            .Tag(SCE_NEEDED_MODULE, TestElf::ModuleValue(kernel, 1, 1, 1))
+            .Tag(SCE_IMPORT_LIB, TestElf::LibraryValue(kernel, 1, 1))
+            .Tag(SCE_IMPORT_LIB, TestElf::LibraryValue(libc, 1, 0x41))
+            .Tag(SCE_EXPORT_LIB, TestElf::LibraryValue(eboot, 1, 0));
+        return dynamic;
+    }
+
+    Segment DataSegment() const {
+        return {PT_DYNLIBDATA_, R, 0, data.bytes};
+    }
+};
+
+// The same for a PS5 module. As in PS5 eboots, the tables are in a no-access segment that
+// starts on the last page of the data.
+constexpr u64 TABLES = 0xA010;
+
+Dynamic Ps5Tags(const Ps4Data& d) {
+    Dynamic dynamic;
+    dynamic.Tag(STRTAB, TABLES)
+        .Tag(STRSZ, d.strsz)
+        .Tag(SYMTAB, TABLES + d.symtab)
+        .Tag(SYMENT, 24)
+        .Tag(RELA, TABLES + d.rela)
+        .Tag(RELASZ, 48)
+        .Tag(RELAENT, 24)
+        .Tag(RELACOUNT, 2)
+        .Tag(JMPREL, TABLES + d.jmprel)
+        .Tag(PLTRELSZ, 24)
+        .Tag(PLTREL, RELA)
+        .Tag(INIT, 0x10)
+        .Tag(SONAME, d.prx)
+        .Tag(SCE_ORIGINAL_FILENAME_1, d.file)
+        .Tag(SCE_MODULE_INFO_1, TestElf::ModuleValue(d.eboot, 1, 2, 0))
+        .Tag(SCE_NEEDED_MODULE_1, TestElf::ModuleValue(d.kernel, 1, 1, 1))
+        .Tag(SCE_IMPORT_LIB_1, TestElf::LibraryValue(d.kernel, 1, 1))
+        .Tag(SCE_IMPORT_LIB_1, TestElf::LibraryValue(d.libc, 1, 0x41))
+        .Tag(SCE_EXPORT_LIB_1, TestElf::LibraryValue(d.eboot, 1, 0));
+    return dynamic;
+}
+
+Segment Ps5Tables(const Ps4Data& d) {
+    return {PT_LOAD_, 0, TABLES, d.data.bytes, 0x4000};
+}
+
+} // namespace
+
+TEST_F(ModuleTest, LoadsTheSegments) {
+    const auto module = Load(TestElf::MakeModule(Segments()));
+    ASSERT_TRUE(module->IsValid());
+    const VAddr base = module->GetBaseAddress();
+    EXPECT_GE(base, 0x400000u) << "executables load from 0x400000";
+    EXPECT_EQ(module->aligned_base_size, 0xC000u);
+    EXPECT_EQ(module->GetEntryAddress(), base + TestElf::ENTRY);
+    EXPECT_EQ(FlexibleUsed(), 0xC000u) << "a game's segments are flexible memory";
+
+    EXPECT_EQ(std::vector<u8>(Ptr(base), Ptr(base) + TestElf::CODE_SIZE), Code());
+    EXPECT_EQ(std::vector<u8>(Ptr(base + 0x4000), Ptr(base + 0x4010)), DATA);
+    for (u64 i = 0x10; i < 0x6000; ++i) {
+        ASSERT_EQ(Ptr(base + 0x4000)[i], 0) << "memory past the data is zero, at " << std::hex << i;
+    }
+
+    const auto code = Query(base);
+    EXPECT_EQ(code.start, base);
+    EXPECT_EQ(code.end, base + 0x4000);
+    EXPECT_EQ(code.protection, static_cast<s32>(MemoryProt::CpuRead | MemoryProt::CpuExec));
+    EXPECT_TRUE(code.is_flexible);
+    EXPECT_STREQ(code.name, "eboot.bin");
+    const auto data = Query(base + 0x4000);
+    EXPECT_EQ(data.end, base + 0xC000);
+    EXPECT_EQ(data.protection, static_cast<s32>(MemoryProt::CpuReadWrite));
+
+    const auto info = module->GetModuleInfo();
+    ASSERT_EQ(info.num_segments, 2u);
+    EXPECT_EQ(info.segments[1].address, base + 0x4000);
+    EXPECT_EQ(info.segments[1].size, 0x8000u);
+    EXPECT_EQ(info.segments[1].prot, static_cast<s32>(R | W));
+}
+
+TEST_F(ModuleTest, GivesItsMemoryBack) {
+    VAddr base = 0;
+    {
+        const auto module = Load(TestElf::MakeModule(Segments()));
+        ASSERT_TRUE(module->IsValid());
+        base = module->GetBaseAddress();
+        std::memset(Ptr(base + 0x4000), 0xAB, 0x8000);
+    }
+    EXPECT_EQ(FlexibleUsed(), 0u);
+
+    // The next module gets zeroed memory, not what the last one left.
+    const auto module = Load(TestElf::MakeModule(Segments()));
+    ASSERT_TRUE(module->IsValid());
+    EXPECT_EQ(Ptr(module->GetBaseAddress() + 0x4000)[0x10], 0);
+}
+
+TEST_F(ModuleTest, ModulesGetTheirOwnPlace) {
+    TestElf::Options library;
+    library.type = 0xFE18;
+    const auto first = Load(TestElf::MakeModule(Segments()));
+    const auto second = Load(TestElf::MakeModule(Segments()));
+    const auto lib = Load(TestElf::MakeModule(Segments(), library), "libgame.prx");
+    ASSERT_TRUE(first->IsValid());
+    ASSERT_TRUE(second->IsValid());
+    ASSERT_TRUE(lib->IsValid());
+    EXPECT_GE(second->GetBaseAddress(), first->GetBaseAddress() + 0xC000);
+    EXPECT_GE(lib->GetBaseAddress(), 0x80000000u) << "game libraries load from 0x80000000";
+    EXPECT_TRUE(lib->IsSharedLib());
+    EXPECT_EQ(FlexibleUsed(), 3 * 0xC000u);
+}
+
+TEST_F(ModuleTest, NotEnoughFlexibleMemory) {
+    // Leave room for the code, not for the data.
+    const u64 fill = memory->GetAvailableFlexibleSize() - 0x4000;
+    void* filler = nullptr;
+    ASSERT_EQ(memory->MapMemory(&filler, 0, fill, MemoryProt::CpuReadWrite, MemoryMapFlags::NoFlags,
+                                VMAType::Flexible, "filler"),
+              ORBIS_OK);
+
+    const auto module = Load(TestElf::MakeModule(Segments()));
+    EXPECT_FALSE(module->IsValid());
+    EXPECT_EQ(memory->GetAvailableFlexibleSize(), 0x4000u) << "the code's memory came back";
+
+    ASSERT_EQ(memory->UnmapMemory(reinterpret_cast<VAddr>(filler), fill), ORBIS_OK);
+}
+
+TEST_F(ModuleTest, BrokenModules) {
+    using TestElf::PhdrField;
+    const struct {
+        u64 at;
+        u64 value;
+        const char* what;
+        int size = 8;
+    } changes[] = {
+        {PhdrField(0, 32), 0x50, "more data than memory"},
+        {PhdrField(1, 16), 0, "overlapping segments"},
+        {PhdrField(1, 16), 0x20, "overlapping inside a page"},
+        {PhdrField(1, 16), 0xFFFFFFFFFFFFC000, "past the end of the address space"},
+        {PhdrField(1, 40), 0x400000000, "bigger than the PS5's memory"},
+        {PhdrField(1, 48), 0x3000, "alignment not a power of two"},
+        {PhdrField(1, 8), 0x10000, "data past the end of the file"},
+        {0x18, 0xC000, "entry point outside"},
+    };
+    for (const auto& change : changes) {
+        auto bytes = TestElf::MakeModule(Segments());
+        TestElf::Put(bytes, change.at, change.value, change.size);
+        const auto module = Load(bytes);
+        EXPECT_FALSE(module->IsValid()) << change.what;
+        EXPECT_EQ(FlexibleUsed(), 0u) << change.what;
+    }
+
+    auto nothing = TestElf::MakeModule(Segments());
+    TestElf::Put(nothing, PhdrField(0, 0), PT_NOTE_, 4);
+    TestElf::Put(nothing, PhdrField(1, 0), PT_NOTE_, 4);
+    EXPECT_FALSE(Load(nothing)->IsValid()) << "nothing to load";
+    EXPECT_FALSE(Load({1, 2, 3})->IsValid()) << "not an ELF";
+    EXPECT_FALSE(Load(TestElf::MakeSelf({}, true, true))->IsValid()) << "encrypted";
+}
+
+TEST_F(ModuleTest, ParamsAndTls) {
+    auto segments = Segments();
+    segments.push_back({PT_PROCPARAM_, R, 0x4000, DATA});
+    segments.push_back({PT_TLS_, R, 0x4008, {1, 2, 3, 4, 5, 6, 7, 8}, 0x20, 16});
+    max_tls_index = 3;
+    const auto module = Load(TestElf::MakeModule(segments));
+    ASSERT_TRUE(module->IsValid());
+    const VAddr base = module->GetBaseAddress();
+    EXPECT_EQ(module->GetProcParam(), base + 0x4000);
+    EXPECT_EQ(module->tls.modid, 4u);
+    EXPECT_EQ(max_tls_index, 4u);
+    EXPECT_EQ(module->tls.image_virtual_addr, base + 0x4008);
+    EXPECT_EQ(module->tls.init_image_size, 8u);
+    EXPECT_EQ(module->tls.image_size, 0x20u);
+    EXPECT_EQ(module->tls.align, 16u);
+
+    // More initial data than the image holds: only the image's part initializes it.
+    segments.back() = {PT_TLS_, R, 0x4000, DATA, 0xC, 4};
+    const auto bigger = Load(TestElf::MakeModule(segments));
+    ASSERT_TRUE(bigger->IsValid());
+    EXPECT_EQ(bigger->tls.init_image_size, 0xCu);
+}
+
+TEST_F(ModuleTest, ParamsAndTlsOutside) {
+    const std::vector<Segment> cases[] = {
+        {{PT_TLS_, R, 0xB000, DATA, 0x2000}},
+        {{PT_TLS_, R, 0x4000, DATA, 0x20, 3}},
+        {{PT_PROCPARAM_, R, 0xC000, DATA}},
+        {{PT_PROCPARAM_, R, 0x4000, DATA}, {PT_PROCPARAM_, R, 0x4000, DATA}},
+        {{0x61000002 /*PT_SCE_MODULE_PARAM*/, R, 0x10000, DATA}},
+    };
+    for (const auto& extra : cases) {
+        auto segments = Segments();
+        segments.insert(segments.end(), extra.begin(), extra.end());
+        const auto module = Load(TestElf::MakeModule(segments));
+        EXPECT_FALSE(module->IsValid()) << std::hex << extra[0].type << " at " << extra[0].vaddr;
+        EXPECT_EQ(FlexibleUsed(), 0u);
+    }
+}
+
+TEST_F(ModuleTest, NoAccessSegments) {
+    auto segments = Segments();
+    segments.push_back({PT_LOAD_, 0, 0xC000, DATA});
+    const auto ps5 = Load(TestElf::MakeModule(segments));
+    ASSERT_TRUE(ps5->IsValid());
+    const auto tables = Query(ps5->GetBaseAddress() + 0xC000);
+    EXPECT_EQ(tables.protection, static_cast<s32>(MemoryProt::CpuReadWrite | MemoryProt::CpuExec))
+        << "a PS5 module's no-access segment stays accessible";
+    EXPECT_FALSE(tables.is_flexible) << "and isn't flexible memory";
+    EXPECT_EQ(FlexibleUsed(), 0xC000u);
+
+    TestElf::Options ps4;
+    ps4.abi_version = 0;
+    const auto old = Load(TestElf::MakeModule(segments, ps4));
+    ASSERT_TRUE(old->IsValid());
+    EXPECT_EQ(Query(old->GetBaseAddress() + 0xC000).protection, 0);
+    EXPECT_EQ(FlexibleUsed(), 0xC000u + 0x10000u) << "a PS4 module's is";
+}
+
+TEST_F(ModuleTest, SegmentsSharingAPage) {
+    // As in PS5 eboots: the data's last page is also the no-access segment's first.
+    auto segments = Segments();
+    segments.push_back({PT_LOAD_, 0, 0xA010, DATA, 0x4000});
+    // And one that starts inside a page of its own.
+    segments.push_back({PT_LOAD_, R, 0x10010, DATA});
+    const auto module = Load(TestElf::MakeModule(segments));
+    ASSERT_TRUE(module->IsValid());
+    const VAddr base = module->GetBaseAddress();
+    // shadPS4 size a segment from its start: 0x10010 + 0x4000, on pages.
+    EXPECT_EQ(module->aligned_base_size, 0x18000u);
+    EXPECT_EQ(std::vector<u8>(Ptr(base + 0xA010), Ptr(base + 0xA020)), DATA);
+    EXPECT_EQ(std::vector<u8>(Ptr(base + 0x4000), Ptr(base + 0x4010)), DATA);
+    EXPECT_EQ(Ptr(base + 0xA00F)[0], 0);
+
+    const auto shared = Query(base + 0xA010);
+    EXPECT_EQ(shared.protection, static_cast<s32>(MemoryProt::CpuReadWrite))
+        << "the shared page is the data's";
+    EXPECT_TRUE(shared.is_flexible);
+    const auto own = Query(base + 0xC000);
+    EXPECT_EQ(own.start, base + 0xC000);
+    EXPECT_EQ(own.end, base + 0x10000);
+    EXPECT_EQ(own.protection, static_cast<s32>(MemoryProt::CpuReadWrite | MemoryProt::CpuExec));
+    EXPECT_FALSE(own.is_flexible);
+    Ptr(base + 0xFFFF)[0] = 1; // mapped to its end
+
+    const auto last = Query(base + 0x10010);
+    EXPECT_EQ(last.start, base + 0x10000);
+    EXPECT_EQ(last.protection, static_cast<s32>(MemoryProt::CpuRead));
+    EXPECT_EQ(std::vector<u8>(Ptr(base + 0x10010), Ptr(base + 0x10020)), DATA);
+    EXPECT_EQ(FlexibleUsed(), 0x14000u);
+}
+
+TEST_F(ModuleTest, Ps4DynamicInfo) {
+    const Ps4Data d;
+    const auto module = Load(WithDynamic(d.Tags(), {d.DataSegment()}));
+    ASSERT_TRUE(module->IsValid());
+    const auto& info = module->dynamic_info;
+    const u8* data = module->m_dynamic_data.data();
+
+    EXPECT_EQ(reinterpret_cast<const u8*>(info.str_table), data);
+    EXPECT_EQ(info.str_table_size, d.strsz);
+    EXPECT_EQ(reinterpret_cast<const u8*>(info.symbol_table), data + d.symtab);
+    EXPECT_EQ(info.symbol_table_total_size, 24u);
+    EXPECT_EQ(reinterpret_cast<const u8*>(info.hash_table), data + d.symtab);
+    EXPECT_EQ(reinterpret_cast<const u8*>(info.relocation_table), data + d.rela);
+    EXPECT_EQ(reinterpret_cast<const u8*>(info.jmp_relocation_table), data + d.jmprel);
+    EXPECT_EQ(info.relocation_table_size, 48u);
+    EXPECT_EQ(info.jmp_relocation_table_size, 24u);
+    EXPECT_EQ(info.jmp_relocation_type, RELA);
+    EXPECT_EQ(info.init_virtual_addr, 0x10u);
+    ASSERT_EQ(info.needed.size(), 1u);
+    EXPECT_STREQ(info.needed[0], "libkernel.prx");
+    EXPECT_EQ(info.filename, "eboot.bin");
+
+    ASSERT_EQ(module->GetExportModules().size(), 1u);
+    EXPECT_EQ(module->GetExportModules()[0].name, "eboot");
+    EXPECT_EQ(module->GetExportModules()[0].version_major, 1);
+    EXPECT_EQ(module->GetExportModules()[0].version_minor, 2);
+    EXPECT_STREQ(module->GetModuleInfo().name.data(), "eboot.sprx");
+    ASSERT_EQ(module->GetImportModules().size(), 1u);
+    EXPECT_EQ(module->GetImportModules()[0].name, "libkernel");
+    EXPECT_EQ(module->GetImportModules()[0].enc_id, "B");
+    ASSERT_EQ(module->GetImportLibs().size(), 2u);
+    EXPECT_EQ(module->GetImportLibs()[1].name, "libc");
+    EXPECT_EQ(module->GetImportLibs()[1].enc_id, "BB");
+    ASSERT_EQ(module->GetExportLibs().size(), 1u);
+    EXPECT_EQ(module->GetExportLibs()[0].enc_id, "A");
+
+    std::vector<u64> offsets;
+    module->ForEachRelocation(
+        [&](const elf_relocation* rel, u32, bool) { offsets.push_back(rel->rel_offset); });
+    EXPECT_EQ(offsets, (std::vector<u64>{0x4000, 0x4008, 0x4010}));
+    EXPECT_EQ(module->rela_bits.size(), 1u);
+}
+
+TEST_F(ModuleTest, Ps5DynamicInfo) {
+    const Ps4Data d;
+    const auto module = Load(WithDynamic(Ps5Tags(d), {Ps5Tables(d)}));
+    ASSERT_TRUE(module->IsValid());
+    const auto& info = module->dynamic_info;
+    const VAddr tables = module->GetBaseAddress() + TABLES;
+
+    EXPECT_EQ(reinterpret_cast<VAddr>(info.str_table), tables) << "in the loaded module";
+    EXPECT_EQ(info.str_table_size, d.strsz);
+    EXPECT_EQ(reinterpret_cast<VAddr>(info.symbol_table), tables + d.symtab);
+    EXPECT_EQ(info.symbol_table_entries_size, 24u);
+    EXPECT_EQ(reinterpret_cast<VAddr>(info.relocation_table), tables + d.rela);
+    EXPECT_EQ(reinterpret_cast<VAddr>(info.jmp_relocation_table), tables + d.jmprel);
+    EXPECT_EQ(info.relocation_table_size, 48u);
+    EXPECT_EQ(info.relocation_table_entries_size, 24u);
+    EXPECT_EQ(info.relative_relocation_count, 2u);
+    EXPECT_EQ(info.jmp_relocation_table_size, 24u);
+    EXPECT_EQ(info.jmp_relocation_type, RELA);
+    EXPECT_EQ(info.so_name, "libkernel.prx");
+    EXPECT_EQ(info.filename, "eboot.bin");
+
+    ASSERT_EQ(module->GetExportModules().size(), 1u);
+    EXPECT_STREQ(module->GetModuleInfo().name.data(), "eboot.sprx");
+    ASSERT_EQ(module->GetImportModules().size(), 1u);
+    EXPECT_EQ(module->GetImportModules()[0].name, "libkernel");
+    ASSERT_EQ(module->GetImportLibs().size(), 2u);
+    EXPECT_EQ(module->GetImportLibs()[1].enc_id, "BB");
+    ASSERT_EQ(module->GetExportLibs().size(), 1u);
+    EXPECT_EQ(module->GetExportLibs()[0].name, "eboot");
+
+    u32 count = 0;
+    module->ForEachRelocation([&](const elf_relocation*, u32, bool) { ++count; });
+    EXPECT_EQ(count, 3u);
+}
+
+TEST_F(ModuleTest, Ps4AndPs5TagsForTheSameThing) {
+    const Ps4Data d;
+    const std::pair<s64, u64> extra[] = {
+        {STRTAB, TABLES},
+        {SCE_NEEDED_MODULE_1, TestElf::ModuleValue(d.kernel, 1, 1, 1)},
+        {SCE_ORIGINAL_FILENAME_1, d.file},
+    };
+    for (const auto& [tag, value] : extra) {
+        Dynamic dynamic = d.Tags();
+        dynamic.Tag(tag, value);
+        const auto module = Load(WithDynamic(dynamic, {d.DataSegment(), Ps5Tables(d)}));
+        EXPECT_FALSE(module->IsValid()) << std::hex << tag;
+        EXPECT_EQ(FlexibleUsed(), 0u);
+    }
+}
+
+TEST_F(ModuleTest, BrokenDynamicInfo) {
+    const Ps4Data d;
+    const struct {
+        Dynamic dynamic;
+        const char* what;
+    } cases[] = {
+        {Dynamic{}.Tag(SCE_STRTAB, 0).Tag(SCE_STRSZ, d.strsz).Tag(NEEDED, d.strsz),
+         "name past the string table"},
+        {Dynamic{}.Tag(SCE_STRTAB, 0).Tag(SCE_STRSZ, d.file + 3).Tag(NEEDED, d.file),
+         "name without its terminator"},
+        {Dynamic{}.Tag(NEEDED, d.prx), "name without a string table"},
+        {Dynamic{}.Tag(SCE_NEEDED_MODULE, TestElf::ModuleValue(d.kernel, 1, 1, 1)),
+         "module name without a string table"},
+        {Dynamic{}.Tag(SCE_STRTAB, 8).Tag(SCE_STRSZ, d.data.bytes.size()),
+         "string table past the dynamic data"},
+        {Dynamic{}.Tag(SCE_RELA, d.rela).Tag(SCE_RELASZ, 25), "part of a relocation"},
+        {Dynamic{}.Tag(SCE_JMPREL, d.jmprel).Tag(SCE_PLTRELSZ, 23), "part of a jump slot"},
+        {Dynamic{}.Tag(SCE_JMPREL, d.jmprel).Tag(SCE_PLTRELSZ, 48), "jump slots past the data"},
+        {Dynamic{}.Tag(STRTAB, 0xC000 - 4).Tag(STRSZ, 8), "PS5 string table past the module"},
+        {Dynamic{}.Tag(STRTAB, ~u64{0}).Tag(STRSZ, 8), "PS5 string table far away"},
+        {Dynamic{}.Tag(INIT, 0x20000), "init outside the module"},
+        {Dynamic{}.Tag(INIT_ARRAY, 0xBFF8).Tag(INIT_ARRAYSZ, 16), "init array past the module"},
+    };
+    for (const auto& test : cases) {
+        const auto module = Load(WithDynamic(test.dynamic, {d.DataSegment()}));
+        EXPECT_FALSE(module->IsValid()) << test.what;
+        EXPECT_EQ(FlexibleUsed(), 0u) << test.what;
+    }
+
+    // The same, right.
+    const Dynamic good[] = {
+        Dynamic{}.Tag(SCE_STRTAB, 0).Tag(SCE_STRSZ, d.strsz).Tag(NEEDED, d.file),
+        Dynamic{}.Tag(SCE_STRTAB, 8).Tag(SCE_STRSZ, d.data.bytes.size() - 8),
+        Dynamic{}.Tag(STRTAB, 0xC000 - 8).Tag(STRSZ, 8),
+        Dynamic{}.Tag(INIT_ARRAY, 0xBFF8).Tag(INIT_ARRAYSZ, 8),
+    };
+    for (const auto& dynamic : good) {
+        EXPECT_TRUE(Load(WithDynamic(dynamic, {d.DataSegment()}))->IsValid());
+    }
+}
+
+TEST_F(ModuleTest, DynamicWithoutEnd) {
+    const Ps4Data d;
+    auto tags = d.Tags().Bytes();
+    tags.resize(tags.size() - 16); // no DT_NULL
+    auto segments = Segments();
+    segments.push_back({PT_DYNAMIC_, R, 0, tags});
+    segments.push_back(d.DataSegment());
+    const auto module = Load(TestElf::MakeModule(segments));
+    ASSERT_TRUE(module->IsValid()) << "the segment's end ends the tags";
+    EXPECT_EQ(module->GetExportLibs().size(), 1u);
+}
+
+TEST_F(ModuleTest, LongModuleName) {
+    Blob strings;
+    strings.AddString("");
+    const std::string long_name(300, 'm');
+    const u64 name = strings.AddString(long_name.c_str());
+    Dynamic dynamic;
+    dynamic.Tag(SCE_STRTAB, 0)
+        .Tag(SCE_STRSZ, strings.bytes.size())
+        .Tag(SCE_MODULE_INFO, TestElf::ModuleValue(name, 1, 0, 0));
+    const auto module = Load(WithDynamic(dynamic, {{PT_DYNLIBDATA_, R, 0, strings.bytes}}));
+    ASSERT_TRUE(module->IsValid());
+    EXPECT_EQ(module->GetExportModules()[0].name, long_name);
+    EXPECT_EQ(std::string(module->GetModuleInfo().name.data()), std::string(255, 'm'))
+        << "the kernel's name is cut to fit";
+}
