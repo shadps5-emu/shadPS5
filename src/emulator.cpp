@@ -2,8 +2,12 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <array>
+#include <cstring>
 #include <string_view>
 
+#include "common/elf_info.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "common/scm_rev.h"
@@ -13,6 +17,7 @@
 #include "core/emulator_settings.h"
 #include "core/file_format/param.h"
 #include "core/file_sys/fs.h"
+#include "core/loader/elf.h"
 #include "emulator.h"
 
 #ifdef _WIN32
@@ -32,9 +37,48 @@ Emulator::Emulator() {
 
 Emulator::~Emulator() = default;
 
+namespace {
+
+struct SdkVersions {
+    u32 ps5 = 0;
+    u32 ps4 = 0;
+};
+
+// The SDK versions in the eboot's PROCPARAM, as shadPS4's ReadCompiledSdkVersion reads it. A PS5
+// one holds u64 size, u32 magic, u32 entry count, then the PS4 SDK version at +0x10 and the PS5
+// one at +0x14 .Zero when it has none.
+SdkVersions ReadCompiledSdkVersions(Loader::Elf& elf) {
+    const auto elf_pheader = elf.GetProgramHeader();
+    auto i_procparam = std::find_if(elf_pheader.begin(), elf_pheader.end(), [](const auto& entry) {
+        return entry.p_type == PT_SCE_PROCPARAM;
+    });
+    constexpr u64 used_size = 0x18;
+    if (i_procparam == elf_pheader.end() || i_procparam->p_filesz < used_size) {
+        return {};
+    }
+    std::array<u8, used_size> param{};
+    if (!elf.TryLoadSegment(reinterpret_cast<u64>(param.data()), i_procparam->p_offset,
+                            used_size)) {
+        return {};
+    }
+    u64 size = 0;
+    std::memcpy(&size, param.data(), sizeof(size));
+    if (size < used_size) {
+        return {};
+    }
+    SdkVersions versions;
+    std::memcpy(&versions.ps4, param.data() + 0x10, sizeof(u32));
+    std::memcpy(&versions.ps5, param.data() + 0x14, sizeof(u32));
+    return versions;
+}
+
+} // namespace
+
 bool Emulator::Run(fs::path file, std::vector<std::string> args,
                    std::optional<fs::path> p_game_folder, bool append_log) {
     Common::SetCurrentThreadName("shadPS5:Main");
+    // Nothing about the previous game stays valid if this one fails.
+    Common::ElfInfo::Instance().initialized = false;
 
     if (fs::is_directory(file)) {
         file /= "eboot.bin";
@@ -191,6 +235,44 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         LOG_CRITICAL(Loader, "Guest app's main executable {} does not exist", guest_eboot_path);
         return false;
     }
+
+    // The eboot must be a decrypted PS5 executable. shadPS4 only reads its SDK version here.
+    Loader::Elf elf;
+    elf.Open(mnt->Open(guest_eboot_path));
+    if (!elf.IsElfFile()) {
+        LOG_CRITICAL(Loader, "{} is not a PS5 executable (ELF or SELF)", guest_eboot_path);
+        return false;
+    }
+    if (elf.IsEncrypted()) {
+        LOG_CRITICAL(Loader, "{} is encrypted, shadPS5 needs a decrypted dump", guest_eboot_path);
+        return false;
+    }
+    if (!elf.IsNextGen()) {
+        LOG_CRITICAL(Loader, "{} is a PS4 executable, PS4 games run on shadPS4", guest_eboot_path);
+        return false;
+    }
+    if (elf.IsSharedLib()) {
+        LOG_CRITICAL(Loader, "{} is a library, not an executable", guest_eboot_path);
+        return false;
+    }
+    LOG_DEBUG(Loader, "{}", elf.ElfHeaderStr());
+    const SdkVersions eboot_sdk = ReadCompiledSdkVersions(elf);
+    LOG_INFO(Loader, "eboot SDK version: {:#x} ({}), PS4 SDK version: {:#x} ({})", eboot_sdk.ps5,
+             Param::FormatBcdVersion(eboot_sdk.ps5), eboot_sdk.ps4,
+             Param::FormatBcdVersion(eboot_sdk.ps4));
+
+    auto& game_info = Common::ElfInfo::Instance();
+    game_info.game_serial = id;
+    game_info.title = title;
+    game_info.app_ver = app_version;
+    game_info.firmware_ver = fw_version & 0xFFF00000;
+    game_info.raw_firmware_ver = fw_version;
+    game_info.sdk_ver = eboot_sdk.ps5;
+    game_info.ps4_sdk_ver = eboot_sdk.ps4;
+    game_info.attribute = m_param.attribute;
+    game_info.attribute3 = m_param.attribute3;
+    game_info.game_folder = game_folder;
+    game_info.initialized = true;
 
     // The game sees its eboot as its first argument when it's given none.
     if (args.empty()) {
