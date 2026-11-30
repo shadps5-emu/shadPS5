@@ -10,7 +10,6 @@
 #include <fstream>
 #include <memory>
 #include <vector>
-#include <thread>
 
 #include "core/file_sys/fs.h"
 #include "core/loader/elf.h"
@@ -314,34 +313,14 @@ TEST(ElfTest, DamagedSelf) {
     Sweep(TestElf::MakeSelf());
 }
 
-namespace {
-
-// Windows won't delete a file anything has open, and a virus scanner may hold one that was
-// just written for a moment. A file of ours left open stays open, so after two seconds of
-// retries it is ours.
-bool RemoveAllRetrying(const fs::path& dir) {
-    for (int attempt = 0; attempt < 40; attempt++) {
-        std::error_code ec;
-        fs::remove_all(dir, ec);
-        if (!ec) {
-            return true;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return false;
-}
-
-} // namespace
-
 TEST(ElfTest, FromHostFileAndMount) {
     const fs::path dir = fs::temp_directory_path() / "shadps5_elf_test";
-    ASSERT_TRUE(RemoveAllRetrying(dir)) << "a folder left by an earlier run can't be deleted";
+    fs::remove_all(dir);
     fs::create_directories(dir);
     const auto bytes = TestElf::MakeSelf();
     std::ofstream(dir / "eboot.bin", std::ios::binary)
         .write(reinterpret_cast<const char*>(bytes.data()),
                static_cast<std::streamsize>(bytes.size()));
-
     Elf elf;
     elf.Open(dir / "eboot.bin");
     ExpectReadable(elf);
@@ -360,5 +339,6 @@ TEST(ElfTest, FromHostFileAndMount) {
     EXPECT_FALSE(missing_mounted.IsElfFile());
 
     mnt.UnmountAll();
-    EXPECT_TRUE(RemoveAllRetrying(dir)) << "a file in " << dir.string() << " is still open";
+
+    fs::remove_all(dir);
 }
