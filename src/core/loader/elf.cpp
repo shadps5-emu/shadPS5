@@ -18,7 +18,6 @@ namespace Core::Loader {
 
 using namespace Common::FS;
 
-// For the SELF program ID dump, which is left out for now.
 [[maybe_unused]] static std::string_view GetProgramTypeName(program_type_es type) {
     switch (type) {
     case PT_FAKE:

@@ -44,9 +44,6 @@ struct SdkVersions {
     u32 ps4 = 0;
 };
 
-// The SDK versions in the eboot's PROCPARAM, as shadPS4's ReadCompiledSdkVersion reads it. A PS5
-// one holds u64 size, u32 magic, u32 entry count, then the PS4 SDK version at +0x10 and the PS5
-// one at +0x14 .Zero when it has none.
 SdkVersions ReadCompiledSdkVersions(Loader::Elf& elf) {
     const auto elf_pheader = elf.GetProgramHeader();
     auto i_procparam = std::find_if(elf_pheader.begin(), elf_pheader.end(), [](const auto& entry) {
