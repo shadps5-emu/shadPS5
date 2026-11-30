@@ -127,7 +127,7 @@ protected:
 
     ProsperoVirtualQueryInfo Query(VAddr addr) {
         ProsperoVirtualQueryInfo info{};
-        EXPECT_EQ(memory->VirtualQuery(addr, 0, &info), ORBIS_OK) << std::hex << addr;
+        EXPECT_EQ(memory->VirtualQuery(addr, 0, &info), PROSPERO_OK) << std::hex << addr;
         return info;
     }
 
@@ -308,13 +308,13 @@ TEST_F(ModuleTest, NotEnoughFlexibleMemory) {
     void* filler = nullptr;
     ASSERT_EQ(memory->MapMemory(&filler, 0, fill, MemoryProt::CpuReadWrite, MemoryMapFlags::NoFlags,
                                 VMAType::Flexible, "filler"),
-              ORBIS_OK);
+              PROSPERO_OK);
 
     const auto module = Load(TestElf::MakeModule(Segments()));
     EXPECT_FALSE(module->IsValid());
     EXPECT_EQ(memory->GetAvailableFlexibleSize(), 0x4000u) << "the code's memory came back";
 
-    ASSERT_EQ(memory->UnmapMemory(reinterpret_cast<VAddr>(filler), fill), ORBIS_OK);
+    ASSERT_EQ(memory->UnmapMemory(reinterpret_cast<VAddr>(filler), fill), PROSPERO_OK);
 }
 
 TEST_F(ModuleTest, BrokenModules) {

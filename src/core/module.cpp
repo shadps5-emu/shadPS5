@@ -169,7 +169,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
     void** out_addr = reinterpret_cast<void**>(&base_virtual_addr);
     s32 result = memory->MapMemory(out_addr, load_base, aligned_base_size, MemoryProt::NoAccess,
                                    MemoryMapFlags::NoFlags, VMAType::Reserved, name);
-    if (result != ORBIS_OK) {
+    if (result != PROSPERO_OK) {
         LOG_ERROR(Core_Linker, "Failed to reserve memory for module {}", name);
         base_virtual_addr = 0;
         return false;
@@ -205,7 +205,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
             }
             void* piece_addr = std::bit_cast<void*>(base_virtual_addr + at);
             if (memory->MapMemory(&piece_addr, base_virtual_addr + at, piece_end - at, prot,
-                                  MemoryMapFlags::Fixed, type, name) != ORBIS_OK) {
+                                  MemoryMapFlags::Fixed, type, name) != PROSPERO_OK) {
                 return false;
             }
             mapped_pages.emplace_back(at, piece_end);

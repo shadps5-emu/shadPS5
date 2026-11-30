@@ -215,7 +215,7 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
         if (is_checked) {
             return PROSPERO_KERNEL_ERROR_ENOENT;
         }
-        return ORBIS_OK;
+        return PROSPERO_OK;
     }
 
     std::scoped_lock lk{unmap_mutex};
@@ -300,7 +300,7 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
         MergeAdjacent(dmem_map, dmem_handle);
     }
 
-    return ORBIS_OK;
+    return PROSPERO_OK;
 }
 
 s32 MemoryManager::PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32 mtype) {
@@ -395,7 +395,7 @@ s32 MemoryManager::PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32
     lk2.unlock();
     // TODO: rasterizer->MapMemory(mapped_addr, size) if IsValidGpuMapping.
 
-    return ORBIS_OK;
+    return PROSPERO_OK;
 }
 
 MemoryManager::VMAHandle MemoryManager::CreateArea(VAddr virtual_addr, u64 size, MemoryProt prot,
@@ -625,7 +625,7 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
         // TODO: rasterizer->MapMemory(mapped_addr, size) if IsValidGpuMapping.
     }
 
-    return ORBIS_OK;
+    return PROSPERO_OK;
 }
 
 s32 MemoryManager::PoolDecommit(VAddr virtual_addr, u64 size) {
@@ -716,12 +716,12 @@ s32 MemoryManager::PoolDecommit(VAddr virtual_addr, u64 size) {
     // Tracy memory tracking breaks from merging memory areas. Disabled for now.
     // TRACK_FREE(virtual_addr, "VMEM");
 
-    return ORBIS_OK;
+    return PROSPERO_OK;
 }
 
 s32 MemoryManager::UnmapMemory(VAddr virtual_addr, u64 size) {
     if (size == 0) {
-        return ORBIS_OK;
+        return PROSPERO_OK;
     }
 
     std::scoped_lock lk{unmap_mutex};
@@ -838,7 +838,7 @@ s32 MemoryManager::UnmapMemoryImpl(VAddr virtual_addr, u64 size) {
         unmapped_bytes += unmapped;
     } while (unmapped_bytes < size);
 
-    return ORBIS_OK;
+    return PROSPERO_OK;
 }
 
 s32 MemoryManager::QueryProtection(VAddr addr, void** start, void** end, u32* prot) {
@@ -866,7 +866,7 @@ s32 MemoryManager::QueryProtection(VAddr addr, void** start, void** end, u32* pr
         *prot = static_cast<u32>(vma.prot);
     }
 
-    return ORBIS_OK;
+    return PROSPERO_OK;
 }
 
 s64 MemoryManager::ProtectBytes(VAddr addr, VirtualMemoryArea& vma_base, u64 size,
@@ -937,7 +937,7 @@ s64 MemoryManager::ProtectBytes(VAddr addr, VirtualMemoryArea& vma_base, u64 siz
 s32 MemoryManager::Protect(VAddr addr, u64 size, MemoryProt prot) {
     // If size is zero, then there's nothing to protect
     if (size == 0) {
-        return ORBIS_OK;
+        return PROSPERO_OK;
     }
 
     // Ensure the range to modify is valid
@@ -950,13 +950,13 @@ s32 MemoryManager::Protect(VAddr addr, u64 size, MemoryProt prot) {
     if (addr < vbase) {
         const u64 skip = vbase - addr;
         if (skip >= size) {
-            return ORBIS_OK;
+            return PROSPERO_OK;
         }
         addr += skip;
         size -= skip;
     }
     if (addr >= vend) {
-        return ORBIS_OK;
+        return PROSPERO_OK;
     }
     if (addr + size > vend) {
         size = vend - addr;
@@ -994,7 +994,7 @@ s32 MemoryManager::Protect(VAddr addr, u64 size, MemoryProt prot) {
         protected_bytes += result;
     }
 
-    return ORBIS_OK;
+    return PROSPERO_OK;
 }
 
 s32 MemoryManager::VirtualQuery(VAddr addr, s32 flags,
@@ -1045,7 +1045,7 @@ s32 MemoryManager::VirtualQuery(VAddr addr, s32 flags,
 
     strncpy(info->name, vma.name.data(), ::Libraries::Kernel::PROSPERO_KERNEL_MAXIMUM_NAME_LENGTH);
 
-    return ORBIS_OK;
+    return PROSPERO_OK;
 }
 
 s32 MemoryManager::DirectMemoryQuery(PAddr addr, bool find_next,
@@ -1101,7 +1101,7 @@ s32 MemoryManager::DirectMemoryQuery(PAddr addr, bool find_next,
         dmem_area++;
     }
 
-    return ORBIS_OK;
+    return PROSPERO_OK;
 }
 
 s32 MemoryManager::DirectQueryAvailable(PAddr search_start, PAddr search_end, u64 alignment,
@@ -1148,7 +1148,7 @@ s32 MemoryManager::DirectQueryAvailable(PAddr search_start, PAddr search_end, u6
 
     *phys_addr_out = paddr;
     *size_out = max_size;
-    return ORBIS_OK;
+    return PROSPERO_OK;
 }
 
 s32 MemoryManager::SetDirectMemoryType(VAddr addr, u64 size, s32 memory_type) {
@@ -1204,7 +1204,7 @@ s32 MemoryManager::SetDirectMemoryType(VAddr addr, u64 size, s32 memory_type) {
         }
     }
 
-    return ORBIS_OK;
+    return PROSPERO_OK;
 }
 
 void MemoryManager::NameVirtualRange(VAddr virtual_addr, u64 size, std::string_view name) {
@@ -1285,7 +1285,7 @@ s32 MemoryManager::GetDirectMemoryType(PAddr addr, s32* directMemoryTypeOut,
     *directMemoryStartOut = reinterpret_cast<void*>(start);
     *directMemoryEndOut = reinterpret_cast<void*>(end);
     *directMemoryTypeOut = dmem_area.memory_type;
-    return ORBIS_OK;
+    return PROSPERO_OK;
 }
 
 s32 MemoryManager::IsStack(VAddr addr, void** start, void** end) {
@@ -1310,7 +1310,7 @@ s32 MemoryManager::IsStack(VAddr addr, void** start, void** end) {
     if (end != nullptr) {
         *end = reinterpret_cast<void*>(stack_end);
     }
-    return ORBIS_OK;
+    return PROSPERO_OK;
 }
 
 s32 MemoryManager::GetMemoryPoolStats(::Libraries::Kernel::ProsperoKernelMemoryPoolBlockStats* stats) {
@@ -1334,7 +1334,7 @@ s32 MemoryManager::GetMemoryPoolStats(::Libraries::Kernel::ProsperoKernelMemoryP
     stats->allocated_cached_blocks = 0;
     stats->available_cached_blocks = 0;
 
-    return ORBIS_OK;
+    return PROSPERO_OK;
 }
 
 VAddr MemoryManager::SearchFree(VAddr virtual_addr, u64 size, u32 alignment) {

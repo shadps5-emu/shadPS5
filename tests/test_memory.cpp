@@ -45,7 +45,7 @@ protected:
         // Unmap everything, committed pool memory first.
         VAddr addr = memory->GetAddressSpace().SystemManagedVirtualBase();
         ProsperoVirtualQueryInfo info{};
-        for (int i = 0; i < 1000 && memory->VirtualQuery(addr, 1, &info) == ORBIS_OK; ++i) {
+        for (int i = 0; i < 1000 && memory->VirtualQuery(addr, 1, &info) == PROSPERO_OK; ++i) {
             const u64 size = info.end - info.start;
             if (info.is_pooled && info.is_committed) {
                 memory->PoolDecommit(info.start, size);
@@ -55,7 +55,7 @@ protected:
         }
         // Then free all direct memory.
         ProsperoQueryInfo query{};
-        for (int i = 0; i < 1000 && memory->DirectMemoryQuery(0, true, &query) == ORBIS_OK; ++i) {
+        for (int i = 0; i < 1000 && memory->DirectMemoryQuery(0, true, &query) == PROSPERO_OK; ++i) {
             memory->Free(query.start, query.end - query.start, false);
         }
         EXPECT_TRUE(memory->SetupMemoryRegions({})) << "the test left memory in use";
@@ -69,7 +69,7 @@ protected:
         void* addr = nullptr;
         EXPECT_EQ(memory->MapMemory(&addr, 0, size, prot, MemoryMapFlags::NoFlags, VMAType::Direct,
                                     "direct", false, phys),
-                  ORBIS_OK);
+                  PROSPERO_OK);
         if (phys_out != nullptr) {
             *phys_out = phys;
         }
@@ -80,13 +80,13 @@ protected:
         void* addr = nullptr;
         EXPECT_EQ(memory->MapMemory(&addr, at, size, MemoryProt::CpuReadWrite, flags,
                                     VMAType::Flexible, "flexible"),
-                  ORBIS_OK);
+                  PROSPERO_OK);
         return reinterpret_cast<VAddr>(addr);
     }
 
     ProsperoVirtualQueryInfo Query(VAddr addr) {
         ProsperoVirtualQueryInfo info{};
-        EXPECT_EQ(memory->VirtualQuery(addr, 0, &info), ORBIS_OK) << std::hex << addr;
+        EXPECT_EQ(memory->VirtualQuery(addr, 0, &info), PROSPERO_OK) << std::hex << addr;
         return info;
     }
 
@@ -119,18 +119,18 @@ TEST_F(MemoryTest, RegionsCantChangeWhileInUse) {
     const PAddr phys = memory->Allocate(0, DEFAULT_DIRECT, 64_KB, 0, 0);
     ASSERT_NE(phys, NO_MEMORY);
     EXPECT_FALSE(memory->SetupMemoryRegions({}));
-    ASSERT_EQ(memory->Free(phys, 64_KB, true), ORBIS_OK);
+    ASSERT_EQ(memory->Free(phys, 64_KB, true), PROSPERO_OK);
 
     const VAddr addr = MapFlexible(64_KB);
     EXPECT_FALSE(memory->SetupMemoryRegions({}));
-    ASSERT_EQ(memory->UnmapMemory(addr, 64_KB), ORBIS_OK);
+    ASSERT_EQ(memory->UnmapMemory(addr, 64_KB), PROSPERO_OK);
 
     void* reserved = nullptr;
     ASSERT_EQ(memory->MapMemory(&reserved, 0, 64_KB, MemoryProt::NoAccess, MemoryMapFlags::NoFlags,
                                 VMAType::Reserved),
-              ORBIS_OK);
+              PROSPERO_OK);
     EXPECT_FALSE(memory->SetupMemoryRegions({}));
-    ASSERT_EQ(memory->UnmapMemory(reinterpret_cast<VAddr>(reserved), 64_KB), ORBIS_OK);
+    ASSERT_EQ(memory->UnmapMemory(reinterpret_cast<VAddr>(reserved), 64_KB), PROSPERO_OK);
 
     EXPECT_TRUE(memory->SetupMemoryRegions({}));
 }
@@ -146,14 +146,14 @@ TEST_F(MemoryTest, AllocateDirectMemory) {
 
     // The two neighbours have different types, so they are reported apart.
     ProsperoQueryInfo query{};
-    ASSERT_EQ(memory->DirectMemoryQuery(0, false, &query), ORBIS_OK);
+    ASSERT_EQ(memory->DirectMemoryQuery(0, false, &query), PROSPERO_OK);
     EXPECT_EQ(query.start, 0u);
     EXPECT_EQ(query.end, 64_KB);
     EXPECT_EQ(query.memoryType, 1);
-    ASSERT_EQ(memory->DirectMemoryQuery(64_KB, false, &query), ORBIS_OK);
+    ASSERT_EQ(memory->DirectMemoryQuery(64_KB, false, &query), PROSPERO_OK);
     EXPECT_EQ(query.memoryType, 2);
     // Find the next allocation after free memory.
-    ASSERT_EQ(memory->DirectMemoryQuery(1_MB, true, &query), ORBIS_OK);
+    ASSERT_EQ(memory->DirectMemoryQuery(1_MB, true, &query), PROSPERO_OK);
     EXPECT_EQ(query.start, 2_MB);
     EXPECT_EQ(memory->DirectMemoryQuery(1_MB, false, &query), PROSPERO_KERNEL_ERROR_EACCES);
     EXPECT_EQ(memory->DirectMemoryQuery(DEFAULT_DIRECT, false, &query), PROSPERO_KERNEL_ERROR_EACCES);
@@ -161,7 +161,7 @@ TEST_F(MemoryTest, AllocateDirectMemory) {
     s32 type = 0;
     void* start = nullptr;
     void* end = nullptr;
-    ASSERT_EQ(memory->GetDirectMemoryType(64_KB + 100, &type, &start, &end), ORBIS_OK);
+    ASSERT_EQ(memory->GetDirectMemoryType(64_KB + 100, &type, &start, &end), PROSPERO_OK);
     EXPECT_EQ(type, 2);
     EXPECT_EQ(reinterpret_cast<PAddr>(start), 64_KB);
     EXPECT_EQ(memory->GetDirectMemoryType(1_MB, &type, &start, &end), PROSPERO_KERNEL_ERROR_ENOENT);
@@ -169,7 +169,7 @@ TEST_F(MemoryTest, AllocateDirectMemory) {
     // The largest free block left in a range.
     PAddr free_start = 0;
     u64 free_size = 0;
-    ASSERT_EQ(memory->DirectQueryAvailable(0, 2_MB, 0, &free_start, &free_size), ORBIS_OK);
+    ASSERT_EQ(memory->DirectQueryAvailable(0, 2_MB, 0, &free_start, &free_size), PROSPERO_OK);
     EXPECT_EQ(free_start, 128_KB);
     EXPECT_EQ(free_size, 2_MB - 128_KB);
 }
@@ -180,8 +180,8 @@ TEST_F(MemoryTest, FreeDirectMemory) {
     // A checked free fails on memory that isn't allocated; an unchecked one skips it.
     EXPECT_EQ(memory->Free(phys, 256_KB, true), PROSPERO_KERNEL_ERROR_ENOENT);
     EXPECT_EQ(memory->Free(DEFAULT_DIRECT + 1, 16_KB, true), PROSPERO_KERNEL_ERROR_ENOENT);
-    EXPECT_EQ(memory->Free(phys, 64_KB, true), ORBIS_OK);
-    EXPECT_EQ(memory->Free(phys, 256_KB, false), ORBIS_OK);
+    EXPECT_EQ(memory->Free(phys, 64_KB, true), PROSPERO_OK);
+    EXPECT_EQ(memory->Free(phys, 256_KB, false), PROSPERO_OK);
     ProsperoQueryInfo query{};
     EXPECT_EQ(memory->DirectMemoryQuery(phys, false, &query), PROSPERO_KERNEL_ERROR_EACCES);
 }
@@ -199,7 +199,7 @@ TEST_F(MemoryTest, MapDirectMemory) {
     void* alias = nullptr;
     ASSERT_EQ(memory->MapMemory(&alias, 0, 64_KB, MemoryProt::CpuRead, MemoryMapFlags::NoFlags,
                                 VMAType::Direct, "alias", false, phys),
-              ORBIS_OK);
+              PROSPERO_OK);
     EXPECT_NE(alias, reinterpret_cast<void*>(addr));
     EXPECT_EQ(static_cast<u8*>(alias)[10], 0x5A);
 
@@ -230,7 +230,7 @@ TEST_F(MemoryTest, MapDirectMemory) {
 TEST_F(MemoryTest, FreeingDirectMemoryUnmapsIt) {
     PAddr phys = 0;
     const VAddr addr = MapDirect(64_KB, &phys);
-    ASSERT_EQ(memory->Free(phys, 64_KB, true), ORBIS_OK);
+    ASSERT_EQ(memory->Free(phys, 64_KB, true), PROSPERO_OK);
     ProsperoVirtualQueryInfo info{};
     EXPECT_EQ(memory->VirtualQuery(addr, 0, &info), PROSPERO_KERNEL_ERROR_EACCES);
 }
@@ -243,7 +243,7 @@ TEST_F(MemoryTest, FlexibleMemory) {
     EXPECT_TRUE(info.is_flexible);
     EXPECT_FALSE(info.is_direct);
 
-    ASSERT_EQ(memory->UnmapMemory(addr, 1_MB), ORBIS_OK);
+    ASSERT_EQ(memory->UnmapMemory(addr, 1_MB), PROSPERO_OK);
     EXPECT_EQ(memory->GetAvailableFlexibleSize(), DEFAULT_FLEXIBLE);
     // Freed flexible memory is cleared.
     const VAddr again = MapFlexible(1_MB);
@@ -271,7 +271,7 @@ TEST_F(MemoryTest, FixedMappings) {
     void* replaced = nullptr;
     ASSERT_EQ(memory->MapMemory(&replaced, AT, 16_KB, MemoryProt::CpuReadWrite,
                                 MemoryMapFlags::Fixed, VMAType::Flexible, "replacement"),
-              ORBIS_OK);
+              PROSPERO_OK);
     EXPECT_EQ(replaced, Ptr(AT));
     EXPECT_EQ(Ptr(AT)[0], 0) << "new memory";
     EXPECT_EQ(Ptr(AT + 32_KB)[0], 3) << "the rest of the old mapping stays";
@@ -295,9 +295,9 @@ TEST_F(MemoryTest, AlignmentFromFlags) {
     void* addr = nullptr;
     ASSERT_EQ(memory->MapMemory(&addr, 0, 64_KB, MemoryProt::CpuReadWrite,
                                 MemoryMapFlags::Aligned2MB, VMAType::Flexible),
-              ORBIS_OK);
+              PROSPERO_OK);
     EXPECT_EQ(reinterpret_cast<VAddr>(addr) % 2_MB, 0u);
-    EXPECT_EQ(memory->UnmapMemory(reinterpret_cast<VAddr>(addr), 64_KB), ORBIS_OK);
+    EXPECT_EQ(memory->UnmapMemory(reinterpret_cast<VAddr>(addr), 64_KB), PROSPERO_OK);
 
     // Above the maximum alignment.
     EXPECT_EQ(memory->MapMemory(&addr, 0, 64_KB, MemoryProt::CpuReadWrite,
@@ -310,7 +310,7 @@ TEST_F(MemoryTest, ReservedRanges) {
     void* addr = nullptr;
     ASSERT_EQ(memory->MapMemory(&addr, 0, 1_MB, MemoryProt::CpuReadWrite, MemoryMapFlags::NoFlags,
                                 VMAType::Reserved, "reserved"),
-              ORBIS_OK);
+              PROSPERO_OK);
     const VAddr base = reinterpret_cast<VAddr>(addr);
     auto info = Query(base);
     EXPECT_EQ(info.protection, 0) << "hidden for reserved ranges";
@@ -329,7 +329,7 @@ TEST_F(MemoryTest, PartialUnmap) {
     for (u64 i = 0; i < 3; ++i) {
         Ptr(addr + i * 64_KB)[0] = static_cast<u8>(20 + i);
     }
-    ASSERT_EQ(memory->UnmapMemory(addr + 64_KB, 64_KB), ORBIS_OK);
+    ASSERT_EQ(memory->UnmapMemory(addr + 64_KB, 64_KB), PROSPERO_OK);
 
     EXPECT_EQ(Query(addr).end, addr + 64_KB);
     ProsperoVirtualQueryInfo info{};
@@ -341,12 +341,12 @@ TEST_F(MemoryTest, PartialUnmap) {
 
     // The middle is still allocated direct memory, and can be mapped back.
     ProsperoQueryInfo query{};
-    ASSERT_EQ(memory->DirectMemoryQuery(phys + 64_KB, false, &query), ORBIS_OK);
+    ASSERT_EQ(memory->DirectMemoryQuery(phys + 64_KB, false, &query), PROSPERO_OK);
     void* back = nullptr;
     ASSERT_EQ(memory->MapMemory(&back, addr + 64_KB, 64_KB, MemoryProt::CpuReadWrite,
                                 MemoryMapFlags::Fixed, VMAType::Direct, "direct", false,
                                 phys + 64_KB),
-              ORBIS_OK);
+              PROSPERO_OK);
     EXPECT_EQ(Ptr(addr + 64_KB)[0], 21);
     // Same memory, protection and name in order: the three parts are one area again.
     EXPECT_EQ(Query(addr).end, addr + 3 * 64_KB);
@@ -354,33 +354,33 @@ TEST_F(MemoryTest, PartialUnmap) {
 
 TEST_F(MemoryTest, Protect) {
     const VAddr addr = MapDirect(2 * 64_KB);
-    ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::CpuRead), ORBIS_OK);
+    ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::CpuRead), PROSPERO_OK);
 
     void* start = nullptr;
     void* end = nullptr;
     u32 prot = 0;
-    ASSERT_EQ(memory->QueryProtection(addr, &start, &end, &prot), ORBIS_OK);
+    ASSERT_EQ(memory->QueryProtection(addr, &start, &end, &prot), PROSPERO_OK);
     EXPECT_EQ(prot, static_cast<u32>(MemoryProt::CpuRead));
     EXPECT_EQ(end, reinterpret_cast<void*>(addr + 64_KB));
-    ASSERT_EQ(memory->QueryProtection(addr + 64_KB, &start, &end, &prot), ORBIS_OK);
+    ASSERT_EQ(memory->QueryProtection(addr + 64_KB, &start, &end, &prot), PROSPERO_OK);
     EXPECT_EQ(prot, static_cast<u32>(MemoryProt::CpuReadWrite));
 
     // Write gets read added, as on the console.
-    ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::CpuWrite), ORBIS_OK);
-    ASSERT_EQ(memory->QueryProtection(addr, &start, &end, &prot), ORBIS_OK);
+    ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::CpuWrite), PROSPERO_OK);
+    ASSERT_EQ(memory->QueryProtection(addr, &start, &end, &prot), PROSPERO_OK);
     EXPECT_EQ(prot, static_cast<u32>(MemoryProt::CpuReadWrite));
     Ptr(addr)[0] = 1;
 
     // Free memory is skipped, and so are addresses below the guest's memory.
-    EXPECT_EQ(memory->Protect(0x10000, 64_KB, MemoryProt::CpuRead), ORBIS_OK);
-    EXPECT_EQ(memory->Protect(addr, 0, MemoryProt::CpuRead), ORBIS_OK);
+    EXPECT_EQ(memory->Protect(0x10000, 64_KB, MemoryProt::CpuRead), PROSPERO_OK);
+    EXPECT_EQ(memory->Protect(addr, 0, MemoryProt::CpuRead), PROSPERO_OK);
     EXPECT_EQ(memory->QueryProtection(0x10000, &start, &end, &prot), PROSPERO_KERNEL_ERROR_EACCES);
 }
 
 TEST_F(MemoryTest, ReadOnlyMemoryCrashesOnWrite) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     const VAddr addr = MapDirect(64_KB);
-    ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::CpuRead), ORBIS_OK);
+    ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::CpuRead), PROSPERO_OK);
     EXPECT_DEATH({ *reinterpret_cast<volatile u8*>(addr) = 1; }, "");
 }
 
@@ -395,7 +395,7 @@ TEST_F(MemoryTest, TryWriteBacking) {
     void* reserved = nullptr;
     ASSERT_EQ(memory->MapMemory(&reserved, 0, 64_KB, MemoryProt::NoAccess, MemoryMapFlags::NoFlags,
                                 VMAType::Reserved),
-              ORBIS_OK);
+              PROSPERO_OK);
     EXPECT_FALSE(memory->TryWriteBacking(reserved, data, sizeof(data)));
 }
 
@@ -406,23 +406,23 @@ TEST_F(MemoryTest, NamesTypesAndStacks) {
     EXPECT_EQ(std::string(Query(addr).name), "first half");
     EXPECT_EQ(std::string(Query(addr + 64_KB).name), "direct");
 
-    ASSERT_EQ(memory->SetDirectMemoryType(addr, 2 * 64_KB, 5), ORBIS_OK);
+    ASSERT_EQ(memory->SetDirectMemoryType(addr, 2 * 64_KB, 5), PROSPERO_OK);
     EXPECT_EQ(Query(addr).memory_type, 5);
     ProsperoQueryInfo query{};
-    ASSERT_EQ(memory->DirectMemoryQuery(phys, false, &query), ORBIS_OK);
+    ASSERT_EQ(memory->DirectMemoryQuery(phys, false, &query), PROSPERO_OK);
     EXPECT_EQ(query.memoryType, 5);
 
     void* stack = nullptr;
     ASSERT_EQ(memory->MapMemory(&stack, 0, 64_KB, MemoryProt::CpuReadWrite, MemoryMapFlags::NoFlags,
                                 VMAType::Stack, "stack"),
-              ORBIS_OK);
+              PROSPERO_OK);
     void* start = nullptr;
     void* end = nullptr;
-    ASSERT_EQ(memory->IsStack(reinterpret_cast<VAddr>(stack) + 100, &start, &end), ORBIS_OK);
+    ASSERT_EQ(memory->IsStack(reinterpret_cast<VAddr>(stack) + 100, &start, &end), PROSPERO_OK);
     EXPECT_EQ(start, stack);
     EXPECT_EQ(end, static_cast<u8*>(stack) + 64_KB);
     EXPECT_TRUE(Query(reinterpret_cast<VAddr>(stack)).is_stack);
-    ASSERT_EQ(memory->IsStack(addr, &start, &end), ORBIS_OK);
+    ASSERT_EQ(memory->IsStack(addr, &start, &end), PROSPERO_OK);
     EXPECT_EQ(start, nullptr);
 }
 
@@ -432,16 +432,16 @@ TEST_F(MemoryTest, MemoryPools) {
     void* addr = nullptr;
     ASSERT_EQ(memory->MapMemory(&addr, 0, 1_MB, MemoryProt::NoAccess, MemoryMapFlags::NoFlags,
                                 VMAType::PoolReserved),
-              ORBIS_OK);
+              PROSPERO_OK);
     const VAddr base = reinterpret_cast<VAddr>(addr);
     EXPECT_TRUE(Query(base).is_pooled);
     EXPECT_FALSE(Query(base).is_committed);
 
-    ASSERT_EQ(memory->PoolCommit(base, 128_KB, MemoryProt::CpuReadWrite, 3), ORBIS_OK);
+    ASSERT_EQ(memory->PoolCommit(base, 128_KB, MemoryProt::CpuReadWrite, 3), PROSPERO_OK);
     EXPECT_TRUE(Query(base).is_committed);
     Ptr(base)[0] = 9;
     ProsperoKernelMemoryPoolBlockStats stats{};
-    ASSERT_EQ(memory->GetMemoryPoolStats(&stats), ORBIS_OK);
+    ASSERT_EQ(memory->GetMemoryPoolStats(&stats), PROSPERO_OK);
     EXPECT_EQ(stats.allocated_flushed_blocks, 2);
 
     // Not outside the reservation, nor more than the pool has.
@@ -453,9 +453,9 @@ TEST_F(MemoryTest, MemoryPools) {
     EXPECT_EQ(memory->PoolCommit(base + 128_KB, 1_MB - 128_KB, MemoryProt::CpuReadWrite, 3),
               PROSPERO_KERNEL_ERROR_ENOMEM);
 
-    ASSERT_EQ(memory->PoolDecommit(base, 128_KB), ORBIS_OK);
+    ASSERT_EQ(memory->PoolDecommit(base, 128_KB), PROSPERO_OK);
     EXPECT_FALSE(Query(base).is_committed);
-    ASSERT_EQ(memory->GetMemoryPoolStats(&stats), ORBIS_OK);
+    ASSERT_EQ(memory->GetMemoryPoolStats(&stats), PROSPERO_OK);
     EXPECT_EQ(stats.allocated_flushed_blocks, 0);
 
     // Pool memory isn't freed through the direct memory calls.
