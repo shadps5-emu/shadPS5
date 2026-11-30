@@ -11,6 +11,7 @@ set(TEST_TARGETS
     shadps5_param_test
     shadps5_file_sys_test
     shadps5_address_space_test
+    shadps5_elf_test
 )
 
 # Every test program needs the log, and the log reads the emulator settings. path_util finds
@@ -126,6 +127,7 @@ set(FILE_SYS_TEST_SOURCES
     # Under test: the file system (in SETTINGS_AND_LOG_SOURCES) and Emulator::Run
     ${SETTINGS_AND_LOG_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
     ${CMAKE_SOURCE_DIR}/src/emulator.cpp
 
     # Stubs that replace dependencies
@@ -156,6 +158,24 @@ add_executable(shadps5_address_space_test ${ADDRESS_SPACE_TEST_SOURCES})
 target_link_libraries(shadps5_address_space_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 shadps5_guest_address_space(shadps5_address_space_test)
 
+
+
+set(ELF_TEST_SOURCES
+    # Under test
+    ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
+
+    # Needed by the loader: reading through the file system, from folders and archives
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_elf.cpp
+)
+
+add_executable(shadps5_elf_test ${ELF_TEST_SOURCES})
+target_link_libraries(shadps5_elf_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE

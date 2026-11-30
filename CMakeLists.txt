@@ -138,6 +138,7 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/assert.cpp
            src/common/assert.h
            src/common/concepts.h
+           src/common/elf_info.h
            src/common/enum.h
            src/common/error.cpp
            src/common/error.h
@@ -179,6 +180,8 @@ set(CORE src/core/address_space.cpp
          src/core/file_sys/fs.h
          src/core/file_sys/ifile.cpp
          src/core/file_sys/ifile.h
+         src/core/loader/elf.cpp
+         src/core/loader/elf.h
 )
 
 set(EMULATOR src/command_line.cpp

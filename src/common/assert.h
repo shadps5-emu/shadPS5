@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project
+//   2026-11-30  Fixed ASSERT macro
 
 #pragma once
 
@@ -47,7 +48,7 @@ template <typename... Args>
     do {                                                                                           \
         if (!(_a_)) [[unlikely]] {                                                                 \
             [&, shad_func_ = __func__]() SHAD_NO_INLINE {                                          \
-                Common::Detail::AssertFail(__FILE__, __LINE__, __func__, "Assertion Failed!\n");   \
+                Common::Detail::AssertFail(__FILE__, __LINE__, shad_func_, "Assertion Failed!\n"); \
             }();                                                                                   \
         }                                                                                          \
     } while (false)

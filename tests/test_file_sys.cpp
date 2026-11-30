@@ -16,6 +16,7 @@
 #include <zarchive/zarchivereader.h>
 #include <zarchive/zarchivewriter.h>
 
+#include "common/elf_info.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "common/singleton.h"
@@ -24,6 +25,7 @@
 #include "core/file_sys/backends/zarchive_fs.h"
 #include "core/file_sys/fs.h"
 #include "core/file_sys/ifile.h"
+#include "elf_builder.h"
 #include "emulator.h"
 
 namespace fs = std::filesystem;
@@ -51,7 +53,7 @@ std::string Text(const std::vector<u8>& data) {
 const std::string PARAM_JSON = R"({"titleId": "PPSA99901", "contentVersion": "01.000.000",)"
                                R"( "localizedParameters": {"defaultLanguage": "en-US",)"
                                R"( "en-US": {"titleName": "Test Game"}}})";
-const std::vector<u8> EBOOT = Pattern(1000, 1);
+const std::vector<u8> EBOOT = TestElf::MakeElf();
 const std::vector<u8> LEVEL = Pattern(300'000, 2);
 const std::map<std::string, std::vector<u8>> FILES = {
     {"sce_sys/param.json", {PARAM_JSON.begin(), PARAM_JSON.end()}},
@@ -828,6 +830,62 @@ TEST_F(RunTest, TooMuchMemoryInParamJson) {
     EXPECT_EQ(emulator.GetAddressSpace(), nullptr);
     EXPECT_NE(GameLog().find("more flexible memory and page tables than a PS5 game has"),
               std::string::npos);
+}
+
+TEST_F(RunTest, EbootDetails) {
+    ASSERT_TRUE(emulator.Run(folder, {}));
+    EXPECT_NE(GameLog().find("eboot SDK version: 0x2000009"), std::string::npos);
+    EXPECT_NE(GameLog().find("PS4 SDK version: 0x8050001"), std::string::npos);
+
+    const auto& info = Common::ElfInfo::Instance();
+    ASSERT_TRUE(info.IsInitialized());
+    EXPECT_EQ(info.GameSerial(), "PPSA99901");
+    EXPECT_EQ(info.Title(), "Test Game");
+    EXPECT_EQ(info.AppVer(), "01.000.000");
+    EXPECT_EQ(info.CompiledSdkVer(), 0x02000009u);
+    EXPECT_EQ(info.CompiledPs4SdkVer(), 0x08050001u);
+    EXPECT_EQ(info.GetGameFolder(), folder);
+}
+
+TEST_F(RunTest, EbootWithoutProcParam) {
+    TestElf::Options options;
+    options.procparam = false;
+    WriteFile(folder / "eboot.bin", TestElf::MakeElf(options));
+    ASSERT_TRUE(emulator.Run(folder, {}));
+    EXPECT_EQ(Common::ElfInfo::Instance().CompiledSdkVer(), 0u);
+}
+
+TEST_F(RunTest, DecryptedSelfEboot) {
+    WriteFile(folder / "eboot.bin", TestElf::MakeSelf());
+    ASSERT_TRUE(emulator.Run(folder, {}));
+    EXPECT_EQ(Common::ElfInfo::Instance().CompiledSdkVer(), 0x02000009u);
+}
+
+TEST_F(RunTest, EbootsThatCantRun) {
+    TestElf::Options ps4;
+    ps4.abi_version = 0;
+    TestElf::Options library;
+    library.type = 0xFE18;
+    const struct {
+        std::vector<u8> eboot;
+        std::string message;
+    } cases[] = {
+        {Pattern(1000, 1), "is not a PS5 executable"},
+        {TestElf::MakeSelf({}, true, true), "is encrypted, shadPS5 needs a decrypted dump"},
+        {TestElf::MakeSelf(ps4, false), "is a PS4 executable"},
+        {TestElf::MakeElf(library), "is a library, not an executable"},
+    };
+    for (const auto& test : cases) {
+        // A game that ran leaves nothing behind when the next one fails.
+        WriteFile(folder / "eboot.bin", EBOOT);
+        ASSERT_TRUE(emulator.Run(folder, {}));
+        ASSERT_TRUE(Common::ElfInfo::Instance().IsInitialized());
+
+        WriteFile(folder / "eboot.bin", test.eboot);
+        EXPECT_FALSE(emulator.Run(folder, {})) << test.message;
+        EXPECT_NE(GameLog().find(test.message), std::string::npos) << test.message;
+        EXPECT_FALSE(Common::ElfInfo::Instance().IsInitialized()) << test.message;
+    }
 }
 
 TEST_F(RunTest, NoParamJson) {
