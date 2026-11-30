@@ -321,24 +321,26 @@ TEST(ElfTest, FromHostFileAndMount) {
     std::ofstream(dir / "eboot.bin", std::ios::binary)
         .write(reinterpret_cast<const char*>(bytes.data()),
                static_cast<std::streamsize>(bytes.size()));
-    Elf elf;
-    elf.Open(dir / "eboot.bin");
-    ExpectReadable(elf);
+    {
+        Elf elf;
+        elf.Open(dir / "eboot.bin");
+        ExpectReadable(elf);
 
-    Core::FileSys::MntPoints mnt;
-    mnt.Mount(dir, "/app0", true);
-    Elf mounted;
-    mounted.Open(mnt.Open("/app0/eboot.bin"));
-    ExpectReadable(mounted);
+        Core::FileSys::MntPoints mnt;
+        mnt.Mount(dir, "/app0", true);
+        Elf mounted;
+        mounted.Open(mnt.Open("/app0/eboot.bin"));
+        ExpectReadable(mounted);
 
-    Elf missing;
-    missing.Open(dir / "missing.bin");
-    EXPECT_FALSE(missing.IsElfFile());
-    Elf missing_mounted;
-    missing_mounted.Open(mnt.Open("/app0/missing.bin"));
-    EXPECT_FALSE(missing_mounted.IsElfFile());
+        Elf missing;
+        missing.Open(dir / "missing.bin");
+        EXPECT_FALSE(missing.IsElfFile());
+        Elf missing_mounted;
+        missing_mounted.Open(mnt.Open("/app0/missing.bin"));
+        EXPECT_FALSE(missing_mounted.IsElfFile());
 
-    mnt.UnmountAll();
+        mnt.UnmountAll();
+    }
 
     fs::remove_all(dir);
 }
