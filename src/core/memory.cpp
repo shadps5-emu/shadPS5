@@ -28,12 +28,12 @@ MemoryManager::MemoryManager() : impl{GUEST_MEMORY_BUDGET - RESERVED_CACHE_SIZE}
     LOG_INFO(Kernel_Vmm, "Virtual memory space initialized with regions:");
 
     // Construct vma_map using the regions reserved by the address space
-    for (const auto& [lower, upper] : impl.GetUsableRegions()) {
+    for (const auto& region : impl.GetUsableRegions()) {
         VirtualMemoryArea vma{};
-        vma.base = lower;
-        vma.size = upper - lower;
-        vma_map.emplace(lower, vma);
-        LOG_INFO(Kernel_Vmm, "{:#x} - {:#x}", lower, upper);
+        vma.base = region.lower();
+        vma.size = region.upper() - region.lower();
+        vma_map.emplace(region.lower(), vma);
+        LOG_INFO(Kernel_Vmm, "{:#x} - {:#x}", region.lower(), region.upper());
     }
 
     // The default split, until the game's param.json is read.
