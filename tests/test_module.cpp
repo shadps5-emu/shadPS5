@@ -15,7 +15,7 @@
 #include "memory_file.h"
 
 using namespace Core;
-using Libraries::Kernel::OrbisVirtualQueryInfo;
+using Libraries::Kernel::ProsperoVirtualQueryInfo;
 using TestElf::Blob;
 using TestElf::Dynamic;
 using TestElf::Segment;
@@ -125,8 +125,8 @@ protected:
         return memory->GetTotalFlexibleSize() - memory->GetAvailableFlexibleSize();
     }
 
-    OrbisVirtualQueryInfo Query(VAddr addr) {
-        OrbisVirtualQueryInfo info{};
+    ProsperoVirtualQueryInfo Query(VAddr addr) {
+        ProsperoVirtualQueryInfo info{};
         EXPECT_EQ(memory->VirtualQuery(addr, 0, &info), ORBIS_OK) << std::hex << addr;
         return info;
     }

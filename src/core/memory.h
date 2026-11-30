@@ -21,7 +21,7 @@
 #include "core/libraries/kernel/memory.h"
 
 namespace Libraries::Kernel {
-struct OrbisQueryInfo;
+struct ProsperoQueryInfo;
 }
 
 namespace Core {
@@ -36,9 +36,16 @@ enum class MemoryProt : u32 {
     CpuWrite = 2,
     CpuReadWrite = 3,
     CpuExec = 4,
+    CpuAll = 7,
     GpuRead = 16,
     GpuWrite = 32,
     GpuReadWrite = 48,
+    AmprRead = 0x40,
+    AmprWrite = 0x80,
+    AmprReadWrite = 0xC0,
+    AcpRead = 0x100,
+    AcpWrite = 0x200,
+    AcpReadWrite = 0x300,
 };
 DECLARE_ENUM_FLAG_OPERATORS(MemoryProt)
 
@@ -50,13 +57,25 @@ enum class MemoryMapFlags : u32 {
     NoOverwrite = 0x80,
     Void = 0x100,
     Stack = 0x400,
+    DmemCompat = 0x400, // SCE_KERNEL_MAP_DMEM_COMPAT, the same bit as Stack.
     NoSync = 0x800,
     Anon = 0x1000,
     System = 0x2000,
     NoCore = 0x20000,
     NoCoalesce = 0x400000,
+    Aligned16KB = 14 << 24,
+    Aligned64KB = 16 << 24,
+    Aligned2MB = 21 << 24,
 };
 DECLARE_ENUM_FLAG_OPERATORS(MemoryMapFlags)
+
+// Bits 24-31 of the map flags hold log2 of the requested alignment, 0 for none.
+constexpr u32 MAP_ALIGNMENT_SHIFT = 24;
+constexpr u32 MAX_MAP_ALIGNMENT = 31;
+
+constexpr u32 MapFlagsAlignmentLog2(MemoryMapFlags flags) {
+    return static_cast<u32>(flags) >> MAP_ALIGNMENT_SHIFT;
+}
 
 enum class PhysicalMemoryType : u32 {
     Free = 0,
@@ -285,10 +304,10 @@ public:
 
     s64 ProtectBytes(VAddr addr, VirtualMemoryArea& vma_base, u64 size, MemoryProt prot);
 
-    s32 VirtualQuery(VAddr addr, s32 flags, ::Libraries::Kernel::OrbisVirtualQueryInfo* info);
+    s32 VirtualQuery(VAddr addr, s32 flags, ::Libraries::Kernel::ProsperoVirtualQueryInfo* info);
 
     s32 DirectMemoryQuery(PAddr addr, bool find_next,
-                          ::Libraries::Kernel::OrbisQueryInfo* out_info);
+                          ::Libraries::Kernel::ProsperoQueryInfo* out_info);
 
     s32 DirectQueryAvailable(PAddr search_start, PAddr search_end, u64 alignment,
                              PAddr* phys_addr_out, u64* size_out);
@@ -302,7 +321,7 @@ public:
 
     void NameVirtualRange(VAddr virtual_addr, u64 size, std::string_view name);
 
-    s32 GetMemoryPoolStats(::Libraries::Kernel::OrbisKernelMemoryPoolBlockStats* stats);
+    s32 GetMemoryPoolStats(::Libraries::Kernel::ProsperoKernelMemoryPoolBlockStats* stats);
 
     // TODO: InvalidateMemory, for the GPU caches.
 

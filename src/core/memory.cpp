@@ -442,6 +442,16 @@ MemoryManager::VMAHandle MemoryManager::CreateArea(VAddr virtual_addr, u64 size,
 s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, MemoryProt prot,
                              MemoryMapFlags flags, VMAType type, std::string_view name,
                              bool validate_dmem, PAddr phys_addr, u64 alignment) {
+    // The flags can carry the alignment too. An explicit alignment wins.
+    const u32 flags_alignment = MapFlagsAlignmentLog2(flags);
+    if (flags_alignment > MAX_MAP_ALIGNMENT) {
+        LOG_ERROR(Kernel_Vmm, "Alignment bits {} are above the maximum {}", flags_alignment,
+                  MAX_MAP_ALIGNMENT);
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    if (alignment == 0 && flags_alignment != 0) {
+        alignment = 1ULL << flags_alignment;
+    }
     // Certain games perform flexible mappings on loop to determine
     // the available flexible memory size. Questionable but we need to handle this.
     if (type == VMAType::Flexible && flexible_usage + size > total_flexible_size) {
@@ -988,7 +998,7 @@ s32 MemoryManager::Protect(VAddr addr, u64 size, MemoryProt prot) {
 }
 
 s32 MemoryManager::VirtualQuery(VAddr addr, s32 flags,
-                                ::Libraries::Kernel::OrbisVirtualQueryInfo* info) {
+                                ::Libraries::Kernel::ProsperoVirtualQueryInfo* info) {
     // FindVMA on addresses before the vma_map return garbage data.
     auto query_addr =
         addr < impl.SystemManagedVirtualBase() ? impl.SystemManagedVirtualBase() : addr;
@@ -1000,7 +1010,8 @@ s32 MemoryManager::VirtualQuery(VAddr addr, s32 flags,
     std::shared_lock lk{mutex};
     auto it = FindVMA(query_addr);
 
-    while (it != vma_map.end() && it->second.type == VMAType::Free && flags == 1) {
+    while (it != vma_map.end() && it->second.type == VMAType::Free &&
+           flags == Libraries::Kernel::PROSPERO_KERNEL_VQ_FIND_NEXT) {
         ++it;
     }
     if (it == vma_map.end() || it->second.type == VMAType::Free) {
@@ -1032,13 +1043,13 @@ s32 MemoryManager::VirtualQuery(VAddr addr, s32 flags,
         info->protection = 0;
     }
 
-    strncpy(info->name, vma.name.data(), ::Libraries::Kernel::ORBIS_KERNEL_MAXIMUM_NAME_LENGTH);
+    strncpy(info->name, vma.name.data(), ::Libraries::Kernel::PROSPERO_KERNEL_MAXIMUM_NAME_LENGTH);
 
     return ORBIS_OK;
 }
 
 s32 MemoryManager::DirectMemoryQuery(PAddr addr, bool find_next,
-                                     ::Libraries::Kernel::OrbisQueryInfo* out_info) {
+                                     ::Libraries::Kernel::ProsperoQueryInfo* out_info) {
     if (addr >= total_direct_size) {
         LOG_WARNING(Kernel_Vmm, "Unable to find allocated direct memory region to query!");
         return PROSPERO_KERNEL_ERROR_EACCES;
@@ -1302,7 +1313,7 @@ s32 MemoryManager::IsStack(VAddr addr, void** start, void** end) {
     return ORBIS_OK;
 }
 
-s32 MemoryManager::GetMemoryPoolStats(::Libraries::Kernel::OrbisKernelMemoryPoolBlockStats* stats) {
+s32 MemoryManager::GetMemoryPoolStats(::Libraries::Kernel::ProsperoKernelMemoryPoolBlockStats* stats) {
     std::shared_lock lk{mutex};
 
     // Run through dmem_map, determine how much physical memory is currently committed
