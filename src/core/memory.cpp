@@ -1313,7 +1313,8 @@ s32 MemoryManager::IsStack(VAddr addr, void** start, void** end) {
     return PROSPERO_OK;
 }
 
-s32 MemoryManager::GetMemoryPoolStats(::Libraries::Kernel::ProsperoKernelMemoryPoolBlockStats* stats) {
+s32 MemoryManager::GetMemoryPoolStats(
+    ::Libraries::Kernel::ProsperoKernelMemoryPoolBlockStats* stats) {
     std::shared_lock lk{mutex};
 
     // Run through dmem_map, determine how much physical memory is currently committed
