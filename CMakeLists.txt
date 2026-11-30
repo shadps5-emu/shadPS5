@@ -183,7 +183,7 @@ set(CORE src/core/address_space.cpp
          src/core/file_sys/ifile.h
          src/core/libraries/error_codes.h
          src/core/libraries/kernel/memory.h
-         src/core/libraries/kernel/orbis_error.h
+         src/core/libraries/kernel/prospero_error.h
          src/core/loader/elf.cpp
          src/core/loader/elf.h
          src/core/memory.cpp

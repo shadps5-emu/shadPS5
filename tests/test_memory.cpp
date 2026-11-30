@@ -6,7 +6,7 @@
 #include <cstring>
 #include <string>
 
-#include "core/libraries/kernel/orbis_error.h"
+#include "core/libraries/kernel/prospero_error.h"
 #include "core/memory.h"
 
 using namespace Core;
@@ -155,8 +155,8 @@ TEST_F(MemoryTest, AllocateDirectMemory) {
     // Find the next allocation after free memory.
     ASSERT_EQ(memory->DirectMemoryQuery(1_MB, true, &query), ORBIS_OK);
     EXPECT_EQ(query.start, 2_MB);
-    EXPECT_EQ(memory->DirectMemoryQuery(1_MB, false, &query), ORBIS_KERNEL_ERROR_EACCES);
-    EXPECT_EQ(memory->DirectMemoryQuery(DEFAULT_DIRECT, false, &query), ORBIS_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(memory->DirectMemoryQuery(1_MB, false, &query), PROSPERO_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(memory->DirectMemoryQuery(DEFAULT_DIRECT, false, &query), PROSPERO_KERNEL_ERROR_EACCES);
 
     s32 type = 0;
     void* start = nullptr;
@@ -164,7 +164,7 @@ TEST_F(MemoryTest, AllocateDirectMemory) {
     ASSERT_EQ(memory->GetDirectMemoryType(64_KB + 100, &type, &start, &end), ORBIS_OK);
     EXPECT_EQ(type, 2);
     EXPECT_EQ(reinterpret_cast<PAddr>(start), 64_KB);
-    EXPECT_EQ(memory->GetDirectMemoryType(1_MB, &type, &start, &end), ORBIS_KERNEL_ERROR_ENOENT);
+    EXPECT_EQ(memory->GetDirectMemoryType(1_MB, &type, &start, &end), PROSPERO_KERNEL_ERROR_ENOENT);
 
     // The largest free block left in a range.
     PAddr free_start = 0;
@@ -178,12 +178,12 @@ TEST_F(MemoryTest, FreeDirectMemory) {
     const PAddr phys = memory->Allocate(0, DEFAULT_DIRECT, 128_KB, 0, 0);
     ASSERT_NE(phys, NO_MEMORY);
     // A checked free fails on memory that isn't allocated; an unchecked one skips it.
-    EXPECT_EQ(memory->Free(phys, 256_KB, true), ORBIS_KERNEL_ERROR_ENOENT);
-    EXPECT_EQ(memory->Free(DEFAULT_DIRECT + 1, 16_KB, true), ORBIS_KERNEL_ERROR_ENOENT);
+    EXPECT_EQ(memory->Free(phys, 256_KB, true), PROSPERO_KERNEL_ERROR_ENOENT);
+    EXPECT_EQ(memory->Free(DEFAULT_DIRECT + 1, 16_KB, true), PROSPERO_KERNEL_ERROR_ENOENT);
     EXPECT_EQ(memory->Free(phys, 64_KB, true), ORBIS_OK);
     EXPECT_EQ(memory->Free(phys, 256_KB, false), ORBIS_OK);
     OrbisQueryInfo query{};
-    EXPECT_EQ(memory->DirectMemoryQuery(phys, false, &query), ORBIS_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(memory->DirectMemoryQuery(phys, false, &query), PROSPERO_KERNEL_ERROR_EACCES);
 }
 
 TEST_F(MemoryTest, MapDirectMemory) {
@@ -218,13 +218,13 @@ TEST_F(MemoryTest, MapDirectMemory) {
     void* other = nullptr;
     EXPECT_EQ(memory->MapMemory(&other, 0, 64_KB, MemoryProt::CpuRead, MemoryMapFlags::NoFlags,
                                 VMAType::Direct, "again", true, phys),
-              ORBIS_KERNEL_ERROR_EBUSY);
+              PROSPERO_KERNEL_ERROR_EBUSY);
     EXPECT_EQ(memory->MapMemory(&other, 0, 64_KB, MemoryProt::CpuRead, MemoryMapFlags::NoFlags,
                                 VMAType::Direct, "free", false, phys + 1_MB),
-              ORBIS_KERNEL_ERROR_ENOMEM);
+              PROSPERO_KERNEL_ERROR_ENOMEM);
     EXPECT_EQ(memory->MapMemory(&other, 0, 64_KB, MemoryProt::CpuRead, MemoryMapFlags::NoFlags,
                                 VMAType::Direct, "outside", false, DEFAULT_DIRECT),
-              ORBIS_KERNEL_ERROR_ENOMEM);
+              PROSPERO_KERNEL_ERROR_ENOMEM);
 }
 
 TEST_F(MemoryTest, FreeingDirectMemoryUnmapsIt) {
@@ -232,7 +232,7 @@ TEST_F(MemoryTest, FreeingDirectMemoryUnmapsIt) {
     const VAddr addr = MapDirect(64_KB, &phys);
     ASSERT_EQ(memory->Free(phys, 64_KB, true), ORBIS_OK);
     OrbisVirtualQueryInfo info{};
-    EXPECT_EQ(memory->VirtualQuery(addr, 0, &info), ORBIS_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(memory->VirtualQuery(addr, 0, &info), PROSPERO_KERNEL_ERROR_EACCES);
 }
 
 TEST_F(MemoryTest, FlexibleMemory) {
@@ -253,7 +253,7 @@ TEST_F(MemoryTest, FlexibleMemory) {
     void* too_much = nullptr;
     EXPECT_EQ(memory->MapMemory(&too_much, 0, DEFAULT_FLEXIBLE, MemoryProt::CpuReadWrite,
                                 MemoryMapFlags::NoFlags, VMAType::Flexible),
-              ORBIS_KERNEL_ERROR_EINVAL);
+              PROSPERO_KERNEL_ERROR_EINVAL);
 }
 
 TEST_F(MemoryTest, FixedMappings) {
@@ -266,7 +266,7 @@ TEST_F(MemoryTest, FixedMappings) {
     EXPECT_EQ(memory->MapMemory(&addr, AT, 16_KB, MemoryProt::CpuReadWrite,
                                 MemoryMapFlags::Fixed | MemoryMapFlags::NoOverwrite,
                                 VMAType::Flexible),
-              ORBIS_KERNEL_ERROR_ENOMEM);
+              PROSPERO_KERNEL_ERROR_ENOMEM);
     Ptr(AT + 32_KB)[0] = 3;
     void* replaced = nullptr;
     ASSERT_EQ(memory->MapMemory(&replaced, AT, 16_KB, MemoryProt::CpuReadWrite,
@@ -283,7 +283,7 @@ TEST_F(MemoryTest, FixedMappings) {
     EXPECT_EQ(memory->MapMemory(&addr, 0x10000, 16_KB, MemoryProt::CpuReadWrite,
                                 MemoryMapFlags::Fixed | MemoryMapFlags::NoOverwrite,
                                 VMAType::Flexible),
-              ORBIS_KERNEL_ERROR_ENOMEM);
+              PROSPERO_KERNEL_ERROR_ENOMEM);
 }
 
 TEST_F(MemoryTest, ReservedRanges) {
@@ -313,7 +313,7 @@ TEST_F(MemoryTest, PartialUnmap) {
 
     EXPECT_EQ(Query(addr).end, addr + 64_KB);
     OrbisVirtualQueryInfo info{};
-    EXPECT_EQ(memory->VirtualQuery(addr + 64_KB, 0, &info), ORBIS_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(memory->VirtualQuery(addr + 64_KB, 0, &info), PROSPERO_KERNEL_ERROR_EACCES);
     const auto last = Query(addr + 2 * 64_KB);
     EXPECT_EQ(last.offset, phys + 2 * 64_KB);
     EXPECT_EQ(Ptr(addr)[0], 20);
@@ -354,7 +354,7 @@ TEST_F(MemoryTest, Protect) {
     // Free memory is skipped, and so are addresses below the guest's memory.
     EXPECT_EQ(memory->Protect(0x10000, 64_KB, MemoryProt::CpuRead), ORBIS_OK);
     EXPECT_EQ(memory->Protect(addr, 0, MemoryProt::CpuRead), ORBIS_OK);
-    EXPECT_EQ(memory->QueryProtection(0x10000, &start, &end, &prot), ORBIS_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(memory->QueryProtection(0x10000, &start, &end, &prot), PROSPERO_KERNEL_ERROR_EACCES);
 }
 
 TEST_F(MemoryTest, ReadOnlyMemoryCrashesOnWrite) {
@@ -426,12 +426,12 @@ TEST_F(MemoryTest, MemoryPools) {
 
     // Not outside the reservation, nor more than the pool has.
     EXPECT_EQ(memory->PoolCommit(base + 1_MB - 64_KB, 128_KB, MemoryProt::CpuReadWrite, 3),
-              ORBIS_KERNEL_ERROR_EINVAL);
+              PROSPERO_KERNEL_ERROR_EINVAL);
     const VAddr flexible = MapFlexible(64_KB);
     EXPECT_EQ(memory->PoolCommit(flexible, 64_KB, MemoryProt::CpuReadWrite, 3),
-              ORBIS_KERNEL_ERROR_EINVAL);
+              PROSPERO_KERNEL_ERROR_EINVAL);
     EXPECT_EQ(memory->PoolCommit(base + 128_KB, 1_MB - 128_KB, MemoryProt::CpuReadWrite, 3),
-              ORBIS_KERNEL_ERROR_ENOMEM);
+              PROSPERO_KERNEL_ERROR_ENOMEM);
 
     ASSERT_EQ(memory->PoolDecommit(base, 128_KB), ORBIS_OK);
     EXPECT_FALSE(Query(base).is_committed);
@@ -439,7 +439,7 @@ TEST_F(MemoryTest, MemoryPools) {
     EXPECT_EQ(stats.allocated_flushed_blocks, 0);
 
     // Pool memory isn't freed through the direct memory calls.
-    EXPECT_EQ(memory->Free(pool, 1_MB, true), ORBIS_KERNEL_ERROR_ENOENT);
+    EXPECT_EQ(memory->Free(pool, 1_MB, true), PROSPERO_KERNEL_ERROR_ENOENT);
 }
 
 TEST_F(MemoryTest, ValidMappings) {

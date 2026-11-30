@@ -16,7 +16,7 @@
 #include <fmt/format.h>
 #include "common/alignment.h"
 #include "common/logging/log.h"
-#include "core/libraries/kernel/orbis_error.h"
+#include "core/libraries/kernel/prospero_error.h"
 #include "core/memory.h"
 #include "core/module.h"
 

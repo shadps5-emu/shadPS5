@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "core/libraries/kernel/orbis_error.h"
+#include "core/libraries/kernel/prospero_error.h"
 #include "core/memory.h"
 #include "core/module.h"
 #include "elf_builder.h"

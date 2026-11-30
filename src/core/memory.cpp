@@ -19,7 +19,7 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/libraries/kernel/memory.h"
-#include "core/libraries/kernel/orbis_error.h"
+#include "core/libraries/kernel/prospero_error.h"
 #include "core/memory.h"
 
 namespace Core {
@@ -213,7 +213,7 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
     if (phys_addr > total_direct_size || (is_checked && phys_addr + size > total_direct_size)) {
         LOG_ERROR(Kernel_Vmm, "phys_addr {:#x}, size {:#x} goes outside dmem map", phys_addr, size);
         if (is_checked) {
-            return ORBIS_KERNEL_ERROR_ENOENT;
+            return PROSPERO_KERNEL_ERROR_ENOENT;
         }
         return ORBIS_OK;
     }
@@ -242,7 +242,7 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
                 // Checked frees will error if anything in the area isn't allocated.
                 // Unchecked frees will just ignore free areas.
                 LOG_ERROR(Kernel_Vmm, "Attempting to release a free dmem area");
-                return ORBIS_KERNEL_ERROR_ENOENT;
+                return PROSPERO_KERNEL_ERROR_ENOENT;
             }
             remaining_size -= size_in_dma;
             continue;
@@ -317,7 +317,7 @@ s32 MemoryManager::PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32
     if (vma.type != VMAType::PoolReserved) {
         // If we're attempting to commit non-pooled memory, return EINVAL
         LOG_ERROR(Kernel_Vmm, "Attempting to commit non-pooled memory at {:#x}", mapped_addr);
-        return ORBIS_KERNEL_ERROR_EINVAL;
+        return PROSPERO_KERNEL_ERROR_EINVAL;
     }
 
     if (!vma.Contains(mapped_addr, size)) {
@@ -325,13 +325,13 @@ s32 MemoryManager::PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32
         LOG_ERROR(Kernel_Vmm,
                   "Pooled region {:#x} to {:#x} is not large enough to commit from {:#x} to {:#x}",
                   vma.base, vma.base + vma.size, mapped_addr, mapped_addr + size);
-        return ORBIS_KERNEL_ERROR_EINVAL;
+        return PROSPERO_KERNEL_ERROR_EINVAL;
     }
 
     if (pool_budget <= size) {
         // If there isn't enough pooled memory to perform the mapping, return ENOMEM
         LOG_ERROR(Kernel_Vmm, "Not enough pooled memory to perform mapping");
-        return ORBIS_KERNEL_ERROR_ENOMEM;
+        return PROSPERO_KERNEL_ERROR_ENOMEM;
     } else {
         // Track how much pooled memory this commit will take
         pool_budget -= size;
@@ -449,7 +449,7 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
                   "Out of flexible memory, available flexible memory = {:#x}"
                   " requested size = {:#x}",
                   total_flexible_size - flexible_usage, size);
-        return ORBIS_KERNEL_ERROR_EINVAL;
+        return PROSPERO_KERNEL_ERROR_EINVAL;
     }
     std::scoped_lock lk{unmap_mutex};
 
@@ -459,7 +459,7 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
         if (total_direct_size < phys_addr + size) {
             LOG_ERROR(Kernel_Vmm, "Unable to map {:#x} bytes at physical address {:#x}", size,
                       phys_addr);
-            return ORBIS_KERNEL_ERROR_ENOMEM;
+            return PROSPERO_KERNEL_ERROR_ENOMEM;
         }
 
         // Validate direct memory areas involved in this call.
@@ -470,14 +470,14 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
                 dmem_area->second.dma_type != PhysicalMemoryType::Mapped) {
                 LOG_ERROR(Kernel_Vmm, "Unable to map {:#x} bytes at physical address {:#x}", size,
                           phys_addr);
-                return ORBIS_KERNEL_ERROR_ENOMEM;
+                return PROSPERO_KERNEL_ERROR_ENOMEM;
             }
 
             // If we need to perform extra validation, then check for Mapped dmem areas too.
             if (validate_dmem && dmem_area->second.dma_type == PhysicalMemoryType::Mapped) {
                 LOG_ERROR(Kernel_Vmm, "Unable to map {:#x} bytes at physical address {:#x}", size,
                           phys_addr);
-                return ORBIS_KERNEL_ERROR_EBUSY;
+                return PROSPERO_KERNEL_ERROR_EBUSY;
             }
 
             dmem_area++;
@@ -489,13 +489,13 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
         if (!IsValidMapping(virtual_addr, size)) {
             LOG_ERROR(Kernel_Vmm, "addr = {:#x} size = {:#x} is outside the memory map",
                       virtual_addr, size);
-            return ORBIS_KERNEL_ERROR_ENOMEM;
+            return PROSPERO_KERNEL_ERROR_ENOMEM;
         }
         auto vma = FindVMA(virtual_addr)->second;
         auto remaining_size = vma.base + vma.size - virtual_addr;
         if (!vma.IsFree() || remaining_size < size) {
             LOG_ERROR(Kernel_Vmm, "Unable to map {:#x} bytes at address {:#x}", size, virtual_addr);
-            return ORBIS_KERNEL_ERROR_ENOMEM;
+            return PROSPERO_KERNEL_ERROR_ENOMEM;
         }
     } else if (False(flags & MemoryMapFlags::Fixed)) {
         // Find a free virtual addr to map
@@ -504,7 +504,7 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
         virtual_addr = SearchFree(virtual_addr, size, alignment);
         if (virtual_addr == VAddr(-1)) {
             // No suitable memory areas to map to
-            return ORBIS_KERNEL_ERROR_ENOMEM;
+            return PROSPERO_KERNEL_ERROR_ENOMEM;
         }
     }
 
@@ -628,7 +628,7 @@ s32 MemoryManager::PoolDecommit(VAddr virtual_addr, u64 size) {
     while (it != vma_map.end() && it->second.base + it->second.size <= virtual_addr + size) {
         if (it->second.type != VMAType::PoolReserved && it->second.type != VMAType::Pooled) {
             LOG_ERROR(Kernel_Vmm, "Attempting to decommit non-pooled memory!");
-            return ORBIS_KERNEL_ERROR_EINVAL;
+            return PROSPERO_KERNEL_ERROR_EINVAL;
         }
         it++;
     }
@@ -721,7 +721,7 @@ s32 MemoryManager::UnmapMemory(VAddr virtual_addr, u64 size) {
     if (!IsValidMapping(virtual_addr, size)) {
         LOG_ERROR(Kernel_Vmm, "addr = {:#x} size = {:#x} is outside the memory map", virtual_addr,
                   size);
-        return ORBIS_KERNEL_ERROR_EINVAL;
+        return PROSPERO_KERNEL_ERROR_EINVAL;
     }
 
     // If the requested range has GPU access, unmap from GPU.
@@ -836,14 +836,14 @@ s32 MemoryManager::QueryProtection(VAddr addr, void** start, void** end, u32* pr
     VAddr min_query_addr = impl.SystemManagedVirtualBase();
     if (addr < min_query_addr) {
         LOG_ERROR(Kernel_Vmm, "Address {:#x} is not mapped", addr);
-        return ORBIS_KERNEL_ERROR_EACCES;
+        return PROSPERO_KERNEL_ERROR_EACCES;
     }
 
     const auto it = FindVMA(addr);
     const auto& vma = it->second;
     if (vma.IsFree()) {
         LOG_ERROR(Kernel_Vmm, "Address {:#x} is not mapped", addr);
-        return ORBIS_KERNEL_ERROR_EACCES;
+        return PROSPERO_KERNEL_ERROR_EACCES;
     }
 
     if (start != nullptr) {
@@ -994,7 +994,7 @@ s32 MemoryManager::VirtualQuery(VAddr addr, s32 flags,
         addr < impl.SystemManagedVirtualBase() ? impl.SystemManagedVirtualBase() : addr;
     if (addr < query_addr && flags == 0) {
         LOG_WARNING(Kernel_Vmm, "VirtualQuery on free memory region");
-        return ORBIS_KERNEL_ERROR_EACCES;
+        return PROSPERO_KERNEL_ERROR_EACCES;
     }
 
     std::shared_lock lk{mutex};
@@ -1005,7 +1005,7 @@ s32 MemoryManager::VirtualQuery(VAddr addr, s32 flags,
     }
     if (it == vma_map.end() || it->second.type == VMAType::Free) {
         LOG_WARNING(Kernel_Vmm, "VirtualQuery on free memory region");
-        return ORBIS_KERNEL_ERROR_EACCES;
+        return PROSPERO_KERNEL_ERROR_EACCES;
     }
 
     const auto& vma = it->second;
@@ -1041,7 +1041,7 @@ s32 MemoryManager::DirectMemoryQuery(PAddr addr, bool find_next,
                                      ::Libraries::Kernel::OrbisQueryInfo* out_info) {
     if (addr >= total_direct_size) {
         LOG_WARNING(Kernel_Vmm, "Unable to find allocated direct memory region to query!");
-        return ORBIS_KERNEL_ERROR_EACCES;
+        return PROSPERO_KERNEL_ERROR_EACCES;
     }
 
     std::shared_lock lk{mutex};
@@ -1058,7 +1058,7 @@ s32 MemoryManager::DirectMemoryQuery(PAddr addr, bool find_next,
         (dmem_area->second.dma_type != PhysicalMemoryType::Mapped &&
          dmem_area->second.dma_type != PhysicalMemoryType::Allocated)) {
         LOG_WARNING(Kernel_Vmm, "Unable to find allocated direct memory region to query!");
-        return ORBIS_KERNEL_ERROR_EACCES;
+        return PROSPERO_KERNEL_ERROR_EACCES;
     }
 
     out_info->start = dmem_area->second.base;
@@ -1239,7 +1239,7 @@ s32 MemoryManager::GetDirectMemoryType(PAddr addr, s32* directMemoryTypeOut,
                                        void** directMemoryStartOut, void** directMemoryEndOut) {
     if (addr >= total_direct_size) {
         LOG_ERROR(Kernel_Vmm, "Unable to find allocated direct memory region to check type!");
-        return ORBIS_KERNEL_ERROR_ENOENT;
+        return PROSPERO_KERNEL_ERROR_ENOENT;
     }
 
     std::shared_lock lk{mutex};
@@ -1249,7 +1249,7 @@ s32 MemoryManager::GetDirectMemoryType(PAddr addr, s32* directMemoryTypeOut,
         dmem_area.dma_type == PhysicalMemoryType::Pooled ||
         dmem_area.dma_type == PhysicalMemoryType::Committed) {
         LOG_ERROR(Kernel_Vmm, "Unable to find allocated direct memory region to check type!");
-        return ORBIS_KERNEL_ERROR_ENOENT;
+        return PROSPERO_KERNEL_ERROR_ENOENT;
     }
 
     // Mapping state splits dmem areas, but the hardware reports the whole run of allocated memory
@@ -1282,7 +1282,7 @@ s32 MemoryManager::IsStack(VAddr addr, void** start, void** end) {
     ASSERT_MSG(IsValidMapping(addr), "Attempted to access invalid address {:#x}", addr);
     const auto& vma = FindVMA(addr)->second;
     if (vma.IsFree()) {
-        return ORBIS_KERNEL_ERROR_EACCES;
+        return PROSPERO_KERNEL_ERROR_EACCES;
     }
 
     u64 stack_start = 0;
