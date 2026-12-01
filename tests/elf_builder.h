@@ -261,4 +261,94 @@ inline std::vector<u8> MakeModuleNeeding(const std::vector<const char*>& needed,
         options);
 }
 
+struct Rela {
+    u64 offset;
+    u32 type;
+    u32 symbol;
+    s64 addend = 0;
+};
+
+constexpr u32 R_64 = 1;
+constexpr u32 R_GLOB_DAT = 6;
+constexpr u32 R_JUMP_SLOT = 7;
+constexpr u32 R_RELATIVE = 8;
+constexpr u32 R_DTPMOD64 = 16;
+
+// Symbols: 1 is local, at 0x40; 2 an import.
+constexpr u32 LOCAL = 1;
+constexpr u32 IMPORT = 2;
+constexpr u64 LOCAL_ADDR = 0x40;
+
+// What relocation targets hold before they are relocated.
+constexpr u64 UNTOUCHED = 0xAAAAAAAAAAAAAAAA;
+
+// A module with TLS, data at 0x4000 full of UNTOUCHED, and these relocations. As on the PS4,
+// its tables are in PT_SCE_DYNLIBDATA; as on the PS5, in a no-access segment at 0xC000.
+std::vector<u8> RelocModule(const std::vector<Rela>& relas, const std::vector<Rela>& jmprels,
+                            bool ps5 = false, u64 data_at = 0x4000) {
+    Blob t;
+    t.AddString("");
+    const u64 kernel = t.AddString("libkernel");
+    const u64 local = t.AddString("local");
+    const u64 import = t.AddString("imported#A#A");
+    const u64 strsz = t.bytes.size();
+    t.Pad((t.bytes.size() + 7) & ~u64{7});
+    const u64 symtab = t.bytes.size();
+    const auto symbol = [&t](u64 name, u8 info, u64 value) {
+        t.Add(name, 4);
+        t.Add(info, 1);
+        t.Add(0, 1);
+        t.Add(0, 2);
+        t.Add(value);
+        t.Add(0);
+    };
+    symbol(0, 0, 0);
+    symbol(local, 0 << 4 | 2 /*local function*/, LOCAL_ADDR);
+    symbol(import, 1 << 4 | 2 /*global function*/, 0);
+    // Past the table's end: a good symbol, so only the index's check refuses it.
+    symbol(local, 0 << 4 | 2, LOCAL_ADDR);
+    const auto table = [&t](const std::vector<Rela>& entries) {
+        const u64 at = t.bytes.size();
+        for (const auto& rela : entries) {
+            t.Add(rela.offset);
+            t.Add(u64{rela.symbol} << 32 | rela.type);
+            t.Add(static_cast<u64>(rela.addend));
+        }
+        return at;
+    };
+    const u64 rela = table(relas);
+    const u64 jmprel = table(jmprels);
+
+    const u64 base = ps5 ? 0xC000 : 0;
+    Dynamic dynamic;
+    dynamic
+        .Tag(ps5 ? 5 : 0x61000035, base)                // STRTAB
+        .Tag(ps5 ? 10 : 0x61000037, strsz)              // STRSZ
+        .Tag(ps5 ? 6 : 0x61000039, base + symtab)       // SYMTAB
+        .Tag(0x6100003f, 3 * 24)                        // DT_SCE_SYMTABSZ, on both
+        .Tag(ps5 ? 7 : 0x6100002f, base + rela)         // RELA
+        .Tag(ps5 ? 8 : 0x61000031, relas.size() * 24)   // RELASZ
+        .Tag(ps5 ? 23 : 0x61000029, base + jmprel)      // JMPREL
+        .Tag(ps5 ? 2 : 0x6100002d, jmprels.size() * 24) // PLTRELSZ
+        .Tag(0x6100000f /*DT_SCE_NEEDED_MODULE*/, ModuleValue(kernel, 1, 1, 0))
+        .Tag(0x61000015 /*DT_SCE_IMPORT_LIB*/, LibraryValue(kernel, 1, 0));
+
+    std::vector<u8> data(0x40);
+    for (auto& byte : data) {
+        byte = 0xAA;
+    }
+    std::vector<Segment> segments = {
+        {1, 5, 0, {0xC3}},
+        {1, 6, data_at, data, 0x6000},
+        {7 /*PT_TLS*/, 4, data_at, {}, 0x10, 8},
+        {2 /*PT_DYNAMIC*/, 4, 0, dynamic.Bytes()},
+    };
+    if (ps5) {
+        segments.push_back({1, 0, 0xC000, t.bytes});
+    } else {
+        segments.push_back({0x61000000 /*PT_SCE_DYNLIBDATA*/, 4, 0, t.bytes});
+    }
+    return MakeModule(segments);
+}
+
 } // namespace TestElf

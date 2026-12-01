@@ -339,6 +339,10 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         if (!linker->LoadNeededModules()) {
             return false;
         }
+        if (!linker->RelocateAllImports()) {
+            LOG_CRITICAL(Loader, "Can't relocate the game's modules");
+            return false;
+        }
         m_linker = std::move(linker);
     } else {
         // Games can't run in these builds anyway.

@@ -5,9 +5,12 @@
 //   2026-11-24  From shadPS4's linker.cpp: loading and finding modules. Modules are opened by
 //               their guest path only, and one that can't be loaded is reported, not asserted.
 //               LoadNeededModules is shadPS5's: shadPS4 waits for the game to load them.
+//               Relocate refuses relocations outside the module, symbols outside the symbol
+//               table, and types it doesn't handle, where shadPS4 asserts or writes nothing.
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <string>
 #include <vector>
 #include <fmt/ranges.h>
@@ -118,6 +121,119 @@ Module* Linker::FindByAddress(VAddr address) {
         }
     }
     return nullptr;
+}
+
+bool Linker::RelocateAllImports() {
+    for (auto& module : m_modules) {
+        if (!Relocate(module.get())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Linker::Relocate(Module* module) {
+    const u64 num_symbols = module->dynamic_info.symbol_table_total_size / sizeof(elf_symbol);
+    bool ok = true;
+    u32 applied = 0;
+    u32 waiting = 0;
+    module->ForEachRelocation([&](elf_relocation* rel, u32 i, bool is_jmp_rel) {
+        if (!ok) {
+            return;
+        }
+        const u32 num_relocs = module->dynamic_info.relocation_table_size / sizeof(elf_relocation);
+        const u32 bit_idx = (is_jmp_rel ? num_relocs : 0) + i;
+        if (module->TestRelaBit(bit_idx)) {
+            return;
+        }
+        auto type = rel->GetType();
+        auto symbol = rel->GetSymbol();
+        auto addend = rel->rel_addend;
+        auto* symbol_table = module->dynamic_info.symbol_table;
+
+        const VAddr rel_base_virtual_addr = module->GetBaseAddress();
+        const VAddr rel_virtual_addr = rel_base_virtual_addr + rel->rel_offset;
+        // The 8 bytes written must be on the module's mapped pages.
+        if (!module->IsMapped(rel->rel_offset, sizeof(u64))) {
+            LOG_ERROR(Core_Linker, "{}: relocation {:#x} is outside the module", module->name,
+                      rel->rel_offset);
+            ok = false;
+            return;
+        }
+        bool rel_is_resolved = false;
+        u64 rel_value = 0;
+
+        switch (type) {
+        case R_X86_64_RELATIVE:
+            rel_value = rel_base_virtual_addr + addend;
+            rel_is_resolved = true;
+            module->SetRelaBit(bit_idx);
+            break;
+        case R_X86_64_DTPMOD64:
+            rel_value = static_cast<u64>(module->tls.modid);
+            rel_is_resolved = true;
+            module->SetRelaBit(bit_idx);
+            break;
+        case R_X86_64_GLOB_DAT:
+        case R_X86_64_JUMP_SLOT:
+            addend = 0;
+            [[fallthrough]];
+        case R_X86_64_64: {
+            if (symbol_table == nullptr || symbol >= num_symbols) {
+                LOG_ERROR(Core_Linker, "{}: relocation {:#x} names symbol {}, which isn't there",
+                          module->name, rel->rel_offset, symbol);
+                ok = false;
+                return;
+            }
+            auto sym = symbol_table[symbol];
+            auto sym_bind = sym.GetBind();
+            auto sym_type = sym.GetType();
+            if (sym_type != STT_FUN && sym_type != STT_OBJECT && sym_type != STT_NOTYPE) {
+                LOG_ERROR(Core_Linker, "{}: unknown symbol type {}", module->name, sym_type);
+                ok = false;
+                return;
+            }
+
+            switch (sym_bind) {
+            case STB_LOCAL:
+                if (sym.st_value >= module->aligned_base_size) {
+                    LOG_ERROR(Core_Linker, "{}: local symbol {} is outside the module",
+                              module->name, symbol);
+                    ok = false;
+                    return;
+                }
+                rel_value = rel_base_virtual_addr + sym.st_value + addend;
+                rel_is_resolved = true;
+                module->SetRelaBit(bit_idx);
+                break;
+            case STB_GLOBAL:
+            case STB_WEAK:
+                // TODO: Resolve, with imports.
+                waiting++;
+                break;
+            default:
+                LOG_ERROR(Core_Linker, "{}: unknown bind type {}", module->name, sym_bind);
+                ok = false;
+                return;
+            }
+            break;
+        }
+        default:
+            LOG_ERROR(Core_Linker, "{}: relocation type {:#x} isn't handled", module->name, type);
+            ok = false;
+            return;
+        }
+
+        if (rel_is_resolved) {
+            std::memcpy(reinterpret_cast<void*>(rel_virtual_addr), &rel_value, sizeof(rel_value));
+            applied++;
+        }
+    });
+    if (ok) {
+        LOG_INFO(Core_Linker, "{}: {} relocations applied, {} wait for symbols", module->name,
+                 applied, waiting);
+    }
+    return ok;
 }
 
 } // namespace Core
