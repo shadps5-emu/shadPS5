@@ -132,6 +132,7 @@ set(FILE_SYS_TEST_SOURCES
     ${ADDRESS_SPACE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
     ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
     ${CMAKE_SOURCE_DIR}/src/core/module.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
@@ -226,6 +227,7 @@ shadps5_guest_address_space(shadps5_module_test)
 
 set(LINKER_TEST_SOURCES
     # Under test, with what it needs
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
     ${CMAKE_SOURCE_DIR}/src/core/module.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp

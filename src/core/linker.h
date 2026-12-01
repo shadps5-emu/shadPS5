@@ -27,7 +27,10 @@ public:
     explicit Linker(MemoryManager* memory);
     ~Linker();
 
-    // TODO: GetHLESymbols, with HLE libraries. GetProcParam, with ProsperoProcParam.
+    Loader::SymbolsResolver& GetHLESymbols() {
+        return m_hle_symbols;
+    }
+    // TODO: GetProcParam, with ProsperoProcParam.
 
     Module* GetModule(s32 index) const {
         if (index >= 0 && index < static_cast<s32>(m_modules.size())) {
@@ -93,6 +96,7 @@ private:
     u32 max_tls_index{};
     u32 num_static_modules{};
     std::vector<std::unique_ptr<Module>> m_modules;
+    Loader::SymbolsResolver m_hle_symbols{};
 };
 
 } // namespace Core

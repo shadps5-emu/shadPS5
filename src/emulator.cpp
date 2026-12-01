@@ -19,6 +19,7 @@
 #include "core/emulator_settings.h"
 #include "core/file_format/param.h"
 #include "core/file_sys/fs.h"
+#include "core/libraries/libs.h"
 #include "core/linker.h"
 #include "core/loader/elf.h"
 #include "core/memory.h"
@@ -322,6 +323,7 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         }
 
         auto linker = std::make_unique<Linker>(memory);
+        Libraries::InitHLELibs(&linker->GetHLESymbols());
         if (linker->LoadModule(guest_eboot_path) != 0) {
             LOG_CRITICAL(Loader, "Can't load {}", guest_eboot_path);
             return false;
