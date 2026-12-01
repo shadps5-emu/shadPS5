@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-24  From shadPS4's module.cpp. A module that can't be loaded is reported and its memory
-//               given back, instead of asserting; its segments, TLS, params and dynamic info must
+//               given back, instead of asserting, its segments, TLS, params and dynamic info must
 //               lie inside the module. Segments are placed on 16 KiB pages. PS5 modules'
 //               no-access segments stay accessible, and their dynamic info uses the standard tags.
 //               No trampoline, CPU patches, EH frame decoding, memory patches or symbols

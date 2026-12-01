@@ -23,21 +23,21 @@ static constexpr size_t SCE_DBG_MAX_NAME_LENGTH = 256;
 static constexpr size_t SCE_DBG_MAX_SEGMENTS = 4;
 static constexpr size_t SCE_DBG_NUM_FINGERPRINT = 20;
 
-struct OrbisKernelModuleSegmentInfo {
+struct ProsperoKernelModuleSegmentInfo {
     VAddr address;
     u32 size;
     s32 prot;
 };
 
-struct OrbisKernelModuleInfo {
-    u64 st_size = sizeof(OrbisKernelModuleInfo);
+struct ProsperoKernelModuleInfo {
+    u64 st_size = sizeof(ProsperoKernelModuleInfo);
     std::array<char, SCE_DBG_MAX_NAME_LENGTH> name;
-    std::array<OrbisKernelModuleSegmentInfo, SCE_DBG_MAX_SEGMENTS> segments;
+    std::array<ProsperoKernelModuleSegmentInfo, SCE_DBG_MAX_SEGMENTS> segments;
     u32 num_segments;
     std::array<u8, SCE_DBG_NUM_FINGERPRINT> fingerprint;
 };
 
-// TODO: OrbisKernelModuleInfoEx, with the kernel's module queries.
+// TODO: ProsperoKernelModuleInfoEx, with the kernel's module queries.
 
 struct ModuleInfo {
     bool operator==(const ModuleInfo& other) const {
@@ -154,7 +154,7 @@ public:
         return base_virtual_addr + elf.GetElfEntry();
     }
 
-    OrbisKernelModuleInfo GetModuleInfo() const noexcept {
+    ProsperoKernelModuleInfo GetModuleInfo() const noexcept {
         return info;
     }
 
@@ -235,7 +235,7 @@ public:
     std::vector<u8> m_dynamic;
     std::vector<u8> m_dynamic_data;
     ThreadLocalImage tls{};
-    OrbisKernelModuleInfo info{};
+    ProsperoKernelModuleInfo info{};
     std::vector<u8> rela_bits;
 
 private:
