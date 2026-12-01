@@ -186,6 +186,8 @@ set(CORE src/core/address_space.cpp
          src/core/libraries/kernel/prospero_error.h
          src/core/loader/elf.cpp
          src/core/loader/elf.h
+         src/core/loader/symbols_resolver.cpp
+         src/core/loader/symbols_resolver.h
          src/core/memory.cpp
          src/core/memory.h
          src/core/module.cpp

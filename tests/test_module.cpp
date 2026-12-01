@@ -150,6 +150,18 @@ std::vector<u8> WithDynamic(const Dynamic& dynamic, std::vector<Segment> extra =
 struct Ps4Data {
     Blob data;
     u64 kernel, libc, eboot, prx, file, strsz, symtab, rela, jmprel;
+    static constexpr u64 SYMBOLS = 7;
+    static constexpr u64 EXPORTED = 0x10;
+
+    // A symbol table entry.
+    void Symbol(u64 name, u8 bind, u8 type, u64 value) {
+        data.Add(name, 4);
+        data.Add(u64(bind << 4 | type), 1);
+        data.Add(0, 1);
+        data.Add(0, 2);
+        data.Add(value);
+        data.Add(0);
+    }
 
     Ps4Data() {
         data.AddString("");
@@ -158,11 +170,23 @@ struct Ps4Data {
         eboot = data.AddString("eboot");
         prx = data.AddString("libkernel.prx");
         file = data.AddString("eboot.bin");
+        // Library and module IDs: B is libkernel, BB libc, A the module itself.
+        const u64 imported_function = data.AddString("importedFunc#B#B");
+        const u64 imported_object = data.AddString("importedObj#BB#B");
+        const u64 exported = data.AddString("exportedFunc#A#A");
+        const u64 local = data.AddString("localFunc#B#B");
+        const u64 untyped = data.AddString("untyped#B#B");
+        const u64 plain = data.AddString("plainName");
         strsz = data.bytes.size();
         data.Pad((data.bytes.size() + 7) & ~u64{7});
-        symtab = data.Add(0);
-        data.Add(0);
-        data.Add(0);
+        symtab = data.bytes.size();
+        Symbol(0, 0, 0, 0);
+        Symbol(imported_function, 1 /*global*/, 2 /*function*/, 0);
+        Symbol(imported_object, 2 /*weak*/, 1 /*object*/, 0);
+        Symbol(exported, 1, 2, EXPORTED);
+        Symbol(local, 0 /*local*/, 2, 0);
+        Symbol(untyped, 1, 0 /*no type*/, 0);
+        Symbol(plain, 1, 2, 0);
         rela = data.Add(0x4000);
         data.Add(8);
         data.Add(0);
@@ -174,12 +198,12 @@ struct Ps4Data {
         data.Add(0);
     }
 
-    Dynamic Tags() const {
+    Dynamic Tags(bool with_libc = true) const {
         Dynamic dynamic;
         dynamic.Tag(SCE_STRTAB, 0)
             .Tag(SCE_STRSZ, strsz)
             .Tag(SCE_SYMTAB, symtab)
-            .Tag(SCE_SYMTABSZ, 24)
+            .Tag(SCE_SYMTABSZ, SYMBOLS * 24)
             .Tag(SCE_SYMENT, 24)
             .Tag(SCE_HASH, symtab)
             .Tag(SCE_HASHSZ, 8)
@@ -195,7 +219,7 @@ struct Ps4Data {
             .Tag(SCE_MODULE_INFO, TestElf::ModuleValue(eboot, 1, 2, 0))
             .Tag(SCE_NEEDED_MODULE, TestElf::ModuleValue(kernel, 1, 1, 1))
             .Tag(SCE_IMPORT_LIB, TestElf::LibraryValue(kernel, 1, 1))
-            .Tag(SCE_IMPORT_LIB, TestElf::LibraryValue(libc, 1, 0x41))
+            .Tag(SCE_IMPORT_LIB, TestElf::LibraryValue(libc, 1, with_libc ? 0x41 : 0x42))
             .Tag(SCE_EXPORT_LIB, TestElf::LibraryValue(eboot, 1, 0));
         return dynamic;
     }
@@ -214,6 +238,7 @@ Dynamic Ps5Tags(const Ps4Data& d) {
     dynamic.Tag(STRTAB, TABLES)
         .Tag(STRSZ, d.strsz)
         .Tag(SYMTAB, TABLES + d.symtab)
+        .Tag(SCE_SYMTABSZ, Ps4Data::SYMBOLS * 24) // PS5 modules have it too
         .Tag(SYMENT, 24)
         .Tag(RELA, TABLES + d.rela)
         .Tag(RELASZ, 48)
@@ -230,6 +255,20 @@ Dynamic Ps5Tags(const Ps4Data& d) {
         .Tag(SCE_IMPORT_LIB_1, TestElf::LibraryValue(d.kernel, 1, 1))
         .Tag(SCE_IMPORT_LIB_1, TestElf::LibraryValue(d.libc, 1, 0x41))
         .Tag(SCE_EXPORT_LIB_1, TestElf::LibraryValue(d.eboot, 1, 0));
+    return dynamic;
+}
+
+// The tags with the first tag's value changed.
+Dynamic Replaced(Dynamic dynamic, s64 tag, u64 value) {
+    auto& bytes = dynamic.blob.bytes;
+    for (u64 at = 0; at < bytes.size(); at += 16) {
+        s64 found;
+        std::memcpy(&found, bytes.data() + at, sizeof(found));
+        if (found == tag) {
+            TestElf::Put(bytes, at + 8, value, 8);
+            break;
+        }
+    }
     return dynamic;
 }
 
@@ -452,7 +491,7 @@ TEST_F(ModuleTest, Ps4DynamicInfo) {
     EXPECT_EQ(reinterpret_cast<const u8*>(info.str_table), data);
     EXPECT_EQ(info.str_table_size, d.strsz);
     EXPECT_EQ(reinterpret_cast<const u8*>(info.symbol_table), data + d.symtab);
-    EXPECT_EQ(info.symbol_table_total_size, 24u);
+    EXPECT_EQ(info.symbol_table_total_size, Ps4Data::SYMBOLS * 24);
     EXPECT_EQ(reinterpret_cast<const u8*>(info.hash_table), data + d.symtab);
     EXPECT_EQ(reinterpret_cast<const u8*>(info.relocation_table), data + d.rela);
     EXPECT_EQ(reinterpret_cast<const u8*>(info.jmp_relocation_table), data + d.jmprel);
@@ -518,6 +557,90 @@ TEST_F(ModuleTest, Ps5DynamicInfo) {
     u32 count = 0;
     module->ForEachRelocation([&](const elf_relocation*, u32, bool) { ++count; });
     EXPECT_EQ(count, 3u);
+}
+
+TEST_F(ModuleTest, Symbols) {
+    const Ps4Data d;
+    const std::vector<u8> modules[] = {
+        WithDynamic(d.Tags(), {d.DataSegment()}),
+        WithDynamic(Ps5Tags(d), {Ps5Tables(d)}),
+    };
+    for (const auto& bytes : modules) {
+        const auto module = Load(bytes);
+        ASSERT_TRUE(module->IsValid());
+
+        // Global and weak functions and objects with three-part names; the rest are skipped.
+        const auto imports = module->import_sym.GetSymbols();
+        ASSERT_EQ(imports.size(), 2u);
+        EXPECT_EQ(imports[0].symbol.name, "importedFunc");
+        EXPECT_EQ(imports[0].symbol.library, "libkernel");
+        EXPECT_EQ(imports[0].symbol.library_version, 1);
+        EXPECT_EQ(imports[0].symbol.module, "libkernel");
+        EXPECT_EQ(imports[0].symbol.type, Loader::SymbolType::Function);
+        EXPECT_EQ(imports[0].virtual_address, 0u);
+        EXPECT_EQ(imports[1].symbol.name, "importedObj");
+        EXPECT_EQ(imports[1].symbol.library, "libc");
+        EXPECT_EQ(imports[1].symbol.type, Loader::SymbolType::Object);
+
+        const auto exports = module->export_sym.GetSymbols();
+        ASSERT_EQ(exports.size(), 1u);
+        EXPECT_EQ(exports[0].symbol.name, "exportedFunc");
+        EXPECT_EQ(exports[0].symbol.library, "eboot");
+        EXPECT_EQ(exports[0].symbol.module, "eboot");
+        const VAddr exported = module->GetBaseAddress() + Ps4Data::EXPORTED;
+        EXPECT_EQ(exports[0].virtual_address, exported);
+        EXPECT_EQ(module->FindByNid("exportedFunc"), reinterpret_cast<void*>(exported));
+        EXPECT_EQ(module->FindByNid("importedFunc"), nullptr) << "only exports";
+
+        Loader::SymbolResolver wanted{};
+        wanted.name = "exportedFunc";
+        wanted.library = "eboot";
+        wanted.module = "eboot";
+        wanted.library_version = 9; // ignored, as on the console
+        const auto* found = module->export_sym.FindSymbol(wanted);
+        ASSERT_NE(found, nullptr);
+        EXPECT_EQ(found->virtual_address, exported);
+        wanted.library = "libc";
+        EXPECT_EQ(module->export_sym.FindSymbol(wanted), nullptr);
+
+        EXPECT_EQ(module->FindLibrary("BB")->name, "libc");
+        EXPECT_EQ(module->FindLibrary("A")->name, "eboot");
+        EXPECT_EQ(module->FindLibrary("")->name, "eboot") << "the first export";
+        EXPECT_EQ(module->FindLibrary("C"), nullptr);
+        EXPECT_EQ(module->FindModule("B")->name, "libkernel");
+        EXPECT_EQ(module->FindModule("")->name, "eboot");
+    }
+}
+
+TEST_F(ModuleTest, NoExportsToFind) {
+    const auto module = Load(TestElf::MakeModule(Segments()));
+    ASSERT_TRUE(module->IsValid());
+    EXPECT_EQ(module->FindLibrary(""), nullptr) << "shadPS4 reads past an empty list here";
+    EXPECT_EQ(module->FindModule(""), nullptr);
+    EXPECT_EQ(module->import_sym.GetSize(), 0u);
+}
+
+TEST_F(ModuleTest, BrokenSymbols) {
+    const Ps4Data d;
+    auto outside = d;
+    TestElf::Put(outside.data.bytes, d.symtab + 3 * 24 + 8, 0xC000, 8); // the export's address
+    const struct {
+        std::vector<u8> bytes;
+        const char* what;
+    } cases[] = {
+        {WithDynamic(d.Tags(false), {d.DataSegment()}), "a library the module doesn't have"},
+        {WithDynamic(d.Tags(), {outside.DataSegment()}), "an export outside the module"},
+        {WithDynamic(Replaced(d.Tags(), SCE_STRSZ, d.file + 10), {d.DataSegment()}),
+         "names past the string table"},
+        {WithDynamic(Replaced(d.Tags(), SCE_SYMTABSZ, Ps4Data::SYMBOLS * 24 - 1),
+                     {d.DataSegment()}),
+         "part of a symbol"},
+    };
+    for (const auto& test : cases) {
+        const auto module = Load(test.bytes);
+        EXPECT_FALSE(module->IsValid()) << test.what;
+        EXPECT_EQ(FlexibleUsed(), 0u) << test.what;
+    }
 }
 
 TEST_F(ModuleTest, Ps4AndPs5TagsForTheSameThing) {

@@ -918,6 +918,7 @@ TEST_F(RunTest, EbootIsLoaded) {
         EXPECT_EQ(*reinterpret_cast<const u32*>(base + 0x4000 + 0x14), 0x02000009u);
         EXPECT_NE(GameLog().find(fmt::format("Loaded /app0/eboot.bin at {:#x}", base)),
                   std::string::npos);
+        EXPECT_NE(GameLog().find("It imports 0 symbols and exports 0"), std::string::npos);
     }
 }
 

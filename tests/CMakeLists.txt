@@ -132,6 +132,7 @@ set(FILE_SYS_TEST_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
     ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/module.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
     ${CMAKE_SOURCE_DIR}/src/emulator.cpp
 
     # Stubs that replace dependencies
@@ -203,6 +204,7 @@ shadps5_guest_address_space(shadps5_memory_test)
 set(MODULE_TEST_SOURCES
     # Under test, with what it needs
     ${CMAKE_SOURCE_DIR}/src/core/module.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
     ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
     ${ADDRESS_SPACE_SOURCES}

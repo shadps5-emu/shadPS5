@@ -4,7 +4,7 @@
 // History:
 //   2026-11-24  From shadPS4's module.h. Loading reports failure instead of asserting, and a
 //               module gives its memory back when it goes. PS5 dynamic info.
-//               No trampoline, symbols, Start, kernel module info queries or system modules yet.
+//               No trampoline, Start, kernel module info queries or system modules yet.
 
 #pragma once
 
@@ -16,6 +16,7 @@
 #include <vector>
 #include "common/types.h"
 #include "core/loader/elf.h"
+#include "core/loader/symbols_resolver.h"
 
 namespace Core {
 
@@ -82,7 +83,7 @@ struct ThreadLocalImage {
 };
 
 // PS4 modules keep their tables in PT_SCE_DYNLIBDATA and point at them with DT_SCE_* offsets. PS5
-// modules use the standard tags, whose addresses are in the loaded image.
+// modules use the standard tags, whose addresses are in the loaded image
 struct DynamicModuleInfo {
     void* hash_table = nullptr;
     u64 hash_table_size = 0;
@@ -211,10 +212,17 @@ public:
         return (rela_bits[index >> 3] >> (index & 7)) & 1;
     }
 
-    // TODO: Start, LoadSymbols, FindByName, FindByNid, GetModuleInfoEx, FindModule and
-    // FindLibrary, with the linker.
+    // TODO: Start, with running modules.
     bool LoadModuleToMemory(u32& max_tls_index);
     bool LoadDynamicInfo();
+    bool LoadSymbols();
+
+    // TODO: FindByName, with libc internal's LLE (it needs the NID hash).
+    void* FindByNid(std::string_view nid);
+
+    // TODO: GetModuleInfoEx, with the kernel's module queries.
+    const ModuleInfo* FindModule(std::string_view id);
+    const LibraryInfo* FindLibrary(std::string_view id);
 
 public:
     Core::MemoryManager* memory;
@@ -234,6 +242,8 @@ public:
     DynamicModuleInfo dynamic_info{};
     std::vector<u8> m_dynamic;
     std::vector<u8> m_dynamic_data;
+    Loader::SymbolsResolver export_sym;
+    Loader::SymbolsResolver import_sym;
     ThreadLocalImage tls{};
     ProsperoKernelModuleInfo info{};
     std::vector<u8> rela_bits;

@@ -332,6 +332,8 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
             needed.push_back(module.name);
         }
         LOG_INFO(Loader, "It needs {} modules: {}", needed.size(), fmt::join(needed, ", "));
+        LOG_INFO(Loader, "It imports {} symbols and exports {}", eboot->import_sym.GetSize(),
+                 eboot->export_sym.GetSize());
         m_eboot = std::move(eboot);
     } else {
         // Games can't run in these builds anyway.
