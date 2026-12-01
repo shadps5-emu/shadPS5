@@ -920,6 +920,7 @@ TEST_F(RunTest, EbootIsLoaded) {
         EXPECT_NE(GameLog().find(fmt::format("Loaded /app0/eboot.bin at {:#x}", base)),
                   std::string::npos);
         EXPECT_NE(GameLog().find("It imports 0 symbols and exports 0"), std::string::npos);
+        EXPECT_NE(GameLog().find("Initializing HLE libraries"), std::string::npos);
     }
 }
 

@@ -12,6 +12,7 @@
 
 #include "common/singleton.h"
 #include "core/file_sys/fs.h"
+#include "core/libraries/libs.h"
 #include "core/linker.h"
 #include "core/memory.h"
 #include "elf_builder.h"
@@ -91,6 +92,31 @@ using TestElf::R_RELATIVE;
 using TestElf::Rela;
 using TestElf::RelocModule;
 using TestElf::UNTOUCHED;
+
+// A library for the registration tests.
+s32 PS5_SYSV_ABI FakeAdd(s32 a, s32 b) {
+    return a + b;
+}
+u64 PS5_SYSV_ABI FakeTwice(u64 value) {
+    return value * 2;
+}
+u32 fake_counter = 7;
+
+void RegisterFakeLib(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("addNid12345", "libSceFake", 1, "libSceFake", FakeAdd);
+    LIB_FUNCTION("twiceNid123", "libSceFake", 1, "libSceFake", FakeTwice);
+    LIB_FUNCTION("addNid12345", "libSceOther", 1, "libSceFake", FakeTwice);
+    LIB_OBJ("counterNid1", "libSceFake", 1, "libSceFake", &fake_counter);
+}
+
+Loader::SymbolResolver Wanted(const char* nid, const char* library, const char* module) {
+    Loader::SymbolResolver wanted{};
+    wanted.name = nid;
+    wanted.library = library;
+    wanted.module = module;
+    wanted.library_version = 1;
+    return wanted;
+}
 
 u64 Read64(VAddr addr) {
     u64 value;
@@ -343,4 +369,52 @@ TEST_F(LinkerTest, RelocationsThatCantBeApplied) {
     linker = std::make_unique<Linker>(memory);
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     EXPECT_TRUE(linker->RelocateAllImports()) << "across two segments";
+}
+
+TEST_F(LinkerTest, HleRegistration) {
+    linker = std::make_unique<Linker>(memory);
+    auto& hle = linker->GetHLESymbols();
+    EXPECT_EQ(hle.GetSize(), 0u);
+    Libraries::InitHLELibs(&hle);
+    EXPECT_EQ(hle.GetSize(), 0u) << "no libraries yet";
+
+    RegisterFakeLib(&hle);
+    ASSERT_EQ(hle.GetSize(), 4u);
+
+    // Functions, called through the address the linker will write into the game.
+    const auto* add = hle.FindSymbol(Wanted("addNid12345", "libSceFake", "libSceFake"));
+    ASSERT_NE(add, nullptr);
+    EXPECT_EQ(add->symbol.type, Loader::SymbolType::Function);
+    EXPECT_EQ(add->symbol.library_version, 1);
+    const auto add_fn = reinterpret_cast<s32(PS5_SYSV_ABI*)(s32, s32)>(add->virtual_address);
+    EXPECT_EQ(add_fn(40, 2), 42);
+    const auto* twice = hle.FindSymbol(Wanted("twiceNid123", "libSceFake", "libSceFake"));
+    ASSERT_NE(twice, nullptr);
+    EXPECT_EQ(reinterpret_cast<u64(PS5_SYSV_ABI*)(u64)>(twice->virtual_address)(21), 42u);
+
+    // The same NID in another library is another symbol.
+    const auto* other = hle.FindSymbol(Wanted("addNid12345", "libSceOther", "libSceFake"));
+    ASSERT_NE(other, nullptr);
+    EXPECT_NE(other->virtual_address, add->virtual_address);
+
+    // Objects are their address.
+    const auto* counter = hle.FindSymbol(Wanted("counterNid1", "libSceFake", "libSceFake"));
+    ASSERT_NE(counter, nullptr);
+    EXPECT_EQ(counter->symbol.type, Loader::SymbolType::Object);
+    EXPECT_EQ(counter->virtual_address, reinterpret_cast<u64>(&fake_counter));
+
+    // The version is ignored; the library and module aren't.
+    auto any_version = Wanted("twiceNid123", "libSceFake", "libSceFake");
+    any_version.library_version = 3;
+    EXPECT_NE(hle.FindSymbol(any_version), nullptr);
+    EXPECT_EQ(hle.FindSymbol(Wanted("twiceNid123", "libSceOther", "libSceFake")), nullptr);
+    EXPECT_EQ(hle.FindSymbol(Wanted("twiceNid123", "libSceFake", "libkernel")), nullptr);
+    EXPECT_EQ(hle.FindSymbol(Wanted("missingNid1", "libSceFake", "libSceFake")), nullptr);
+}
+
+TEST_F(LinkerTest, HleSymbolsBelongToTheLinker) {
+    linker = std::make_unique<Linker>(memory);
+    RegisterFakeLib(&linker->GetHLESymbols());
+    linker = std::make_unique<Linker>(memory);
+    EXPECT_EQ(linker->GetHLESymbols().GetSize(), 0u) << "a new linker starts empty";
 }

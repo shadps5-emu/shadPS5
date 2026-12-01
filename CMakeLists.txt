@@ -184,6 +184,8 @@ set(CORE src/core/address_space.cpp
          src/core/libraries/error_codes.h
          src/core/libraries/kernel/memory.h
          src/core/libraries/kernel/prospero_error.h
+         src/core/libraries/libs.cpp
+         src/core/libraries/libs.h
          src/core/loader/elf.cpp
          src/core/loader/elf.h
          src/core/loader/symbols_resolver.cpp
@@ -194,6 +196,7 @@ set(CORE src/core/address_space.cpp
          src/core/memory.h
          src/core/module.cpp
          src/core/module.h
+         src/core/tls.h
 )
 
 set(EMULATOR src/command_line.cpp
