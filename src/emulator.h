@@ -12,10 +12,11 @@
 #include <string>
 #include <vector>
 
-#include "core/address_space.h"
 #include "core/file_format/param.h"
 
 namespace Core {
+
+class Module;
 
 class Emulator {
 public:
@@ -23,7 +24,7 @@ public:
     ~Emulator();
 
     /**
-     * Prepares a game and logs what will run. Running it is not implemented yet.
+     * Prepares a game, loads its eboot and logs what will run. Running it is not implemented yet.
      *
      * @param file        The game's eboot.bin, or its folder
      * @param args        Arguments for the game; the eboot's path when empty
@@ -41,14 +42,15 @@ public:
         return m_param;
     }
 
-    // The guest's address space; null until Run gets that far.
-    [[nodiscard]] AddressSpace* GetAddressSpace() const {
-        return m_address_space.get();
+    // The loaded eboot, until the next Run; null if it wasn't loaded.
+    // TODO: the linker owns the modules, as in shadPS4.
+    [[nodiscard]] const Module* GetEboot() const {
+        return m_eboot.get();
     }
 
 private:
     Param m_param;
-    std::unique_ptr<AddressSpace> m_address_space;
+    std::unique_ptr<Module> m_eboot;
 };
 
 } // namespace Core

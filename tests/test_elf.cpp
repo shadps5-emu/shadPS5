@@ -14,61 +14,15 @@
 #include "core/file_sys/fs.h"
 #include "core/loader/elf.h"
 #include "elf_builder.h"
+#include "memory_file.h"
 
 namespace fs = std::filesystem;
 using Core::Loader::Elf;
 
 namespace {
 
-// A read-only file in memory, so the damage sweeps don't touch the disk.
-class MemoryFile final : public Core::FileSys::IFile {
-public:
-    explicit MemoryFile(std::vector<u8> data) : m_data(std::move(data)) {}
-
-    s64 Read(void* dst, u64 size) override {
-        const u64 count = std::min<u64>(size, m_data.size() - m_pos);
-        if (count != 0) {
-            std::memcpy(dst, m_data.data() + m_pos, count);
-        }
-        m_pos += count;
-        return static_cast<s64>(count);
-    }
-    s64 Write(const void*, u64) override {
-        return -1;
-    }
-    bool Seek(s64 offset, Common::FS::SeekOrigin origin) override {
-        s64 base = 0;
-        if (origin == Common::FS::SeekOrigin::CurrentPosition) {
-            base = static_cast<s64>(m_pos);
-        } else if (origin == Common::FS::SeekOrigin::End) {
-            base = static_cast<s64>(m_data.size());
-        }
-        if (offset < -base || offset > static_cast<s64>(m_data.size()) - base) {
-            return false;
-        }
-        m_pos = static_cast<u64>(base + offset);
-        return true;
-    }
-    u64 Tell() const override {
-        return m_pos;
-    }
-    u64 Size() const override {
-        return m_data.size();
-    }
-    bool Flush() override {
-        return true;
-    }
-    bool IsOpen() const override {
-        return true;
-    }
-
-private:
-    std::vector<u8> m_data;
-    u64 m_pos = 0;
-};
-
 void Open(Elf& elf, std::vector<u8> bytes) {
-    elf.Open(std::make_unique<MemoryFile>(std::move(bytes)));
+    elf.Open(std::make_unique<TestElf::MemoryFile>(std::move(bytes)));
 }
 
 std::vector<u8> Code() {
@@ -164,7 +118,7 @@ TEST(ElfTest, Ps5Self) {
     Open(elf, TestElf::MakeSelf());
     EXPECT_TRUE(elf.IsSelfFile());
     EXPECT_EQ(elf.GetSElfHeader().magic, self_header::signature_ps5);
-    EXPECT_EQ(elf.GetSegmentHeader().size(), 2u);
+    EXPECT_EQ(elf.GetSegmentHeader().size(), 3u);
     EXPECT_TRUE(elf.IsNextGen());
     ExpectReadable(elf);
 }
@@ -321,6 +275,8 @@ TEST(ElfTest, FromHostFileAndMount) {
     std::ofstream(dir / "eboot.bin", std::ios::binary)
         .write(reinterpret_cast<const char*>(bytes.data()),
                static_cast<std::streamsize>(bytes.size()));
+
+    // The modules keep their files open, and Windows can't delete open files: they go first.
     {
         Elf elf;
         elf.Open(dir / "eboot.bin");
@@ -341,6 +297,5 @@ TEST(ElfTest, FromHostFileAndMount) {
 
         mnt.UnmountAll();
     }
-
     fs::remove_all(dir);
 }

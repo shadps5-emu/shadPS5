@@ -1,0 +1,383 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-11-24  From shadPS4's memory.h. The address space has the PS5 budget, and
+//               SetupMemoryRegions takes param.json's memory sizes. No rasterizer, PRT areas,
+//               sparse copies, MapFile or devtools yet.
+
+#pragma once
+
+#include <map>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include "common/enum.h"
+#include "common/shared_first_mutex.h"
+#include "common/singleton.h"
+#include "common/types.h"
+#include "core/address_space.h"
+#include "core/file_format/param.h"
+#include "core/libraries/kernel/memory.h"
+
+namespace Libraries::Kernel {
+struct ProsperoQueryInfo;
+}
+
+namespace Core {
+
+constexpr u64 DEFAULT_MAPPING_BASE = 0x200000000;
+constexpr u64 GUEST_PAGE_BITS = 14;
+constexpr u64 GUEST_PAGE_SIZE = 1ULL << GUEST_PAGE_BITS;
+
+enum class MemoryProt : u32 {
+    NoAccess = 0,
+    CpuRead = 1,
+    CpuWrite = 2,
+    CpuReadWrite = 3,
+    CpuExec = 4,
+    CpuAll = 7,
+    GpuRead = 16,
+    GpuWrite = 32,
+    GpuReadWrite = 48,
+    AmprRead = 0x40,
+    AmprWrite = 0x80,
+    AmprReadWrite = 0xC0,
+    AcpRead = 0x100,
+    AcpWrite = 0x200,
+    AcpReadWrite = 0x300,
+};
+DECLARE_ENUM_FLAG_OPERATORS(MemoryProt)
+
+enum class MemoryMapFlags : u32 {
+    NoFlags = 0,
+    Shared = 1,
+    Private = 2,
+    Fixed = 0x10,
+    NoOverwrite = 0x80,
+    Void = 0x100,
+    Stack = 0x400,
+    DmemCompat = 0x400, // SCE_KERNEL_MAP_DMEM_COMPAT, the same bit as Stack.
+    NoSync = 0x800,
+    Anon = 0x1000,
+    System = 0x2000,
+    NoCore = 0x20000,
+    NoCoalesce = 0x400000,
+    Aligned16KB = 14 << 24,
+    Aligned64KB = 16 << 24,
+    Aligned2MB = 21 << 24,
+};
+DECLARE_ENUM_FLAG_OPERATORS(MemoryMapFlags)
+
+// Bits 24-31 of the map flags hold log2 of the requested alignment, 0 for none.
+constexpr u32 MAP_ALIGNMENT_SHIFT = 24;
+constexpr u32 MAX_MAP_ALIGNMENT = 31;
+
+constexpr u32 MapFlagsAlignmentLog2(MemoryMapFlags flags) {
+    return static_cast<u32>(flags) >> MAP_ALIGNMENT_SHIFT;
+}
+
+enum class PhysicalMemoryType : u32 {
+    Free = 0,
+    Allocated = 1,
+    Mapped = 2,
+    Pooled = 3,
+    Committed = 4,
+    Flexible = 5,
+};
+
+struct PhysicalMemoryArea {
+    PAddr base = 0;
+    u64 size = 0;
+    s32 memory_type = 0;
+    PhysicalMemoryType dma_type = PhysicalMemoryType::Free;
+
+    PAddr GetEnd() const {
+        return base + size;
+    }
+
+    bool CanMergeWith(const PhysicalMemoryArea& next) const {
+        if (base + size != next.base) {
+            return false;
+        }
+        if (memory_type != next.memory_type) {
+            return false;
+        }
+        if (dma_type != next.dma_type) {
+            return false;
+        }
+        return true;
+    }
+};
+
+enum class VMAType : u32 {
+    Free = 0,
+    Reserved = 1,
+    Direct = 2,
+    Flexible = 3,
+    Pooled = 4,
+    PoolReserved = 5,
+    Stack = 6,
+    Code = 7,
+    File = 8,
+    System = 9,
+};
+
+struct VirtualMemoryArea {
+    VAddr base = 0;
+    u64 size = 0;
+    std::map<uintptr_t, PhysicalMemoryArea> phys_areas;
+    VMAType type = VMAType::Free;
+    MemoryProt prot = MemoryProt::NoAccess;
+    std::string name = "";
+    s32 fd = 0;
+    bool disallow_merge = false;
+
+    bool Contains(VAddr addr, u64 size) const {
+        return addr >= base && (addr + size) <= (base + this->size);
+    }
+
+    bool Overlaps(VAddr addr, u64 size) const {
+        return addr < (base + this->size) && (addr + size) > base;
+    }
+
+    bool IsFree() const noexcept {
+        return type == VMAType::Free;
+    }
+
+    bool IsMapped() const noexcept {
+        return type != VMAType::Free && type != VMAType::Reserved && type != VMAType::PoolReserved;
+    }
+
+    bool CanMergeWith(VirtualMemoryArea& next) {
+        if (disallow_merge || next.disallow_merge) {
+            return false;
+        }
+        if (base + size != next.base) {
+            return false;
+        }
+        if (type == VMAType::Direct && next.type == VMAType::Direct) {
+            auto& last_phys = std::prev(phys_areas.end())->second;
+            auto& first_next_phys = next.phys_areas.begin()->second;
+            if (last_phys.base + last_phys.size != first_next_phys.base ||
+                last_phys.memory_type != first_next_phys.memory_type) {
+                return false;
+            }
+        }
+        if (prot != next.prot || type != next.type) {
+            return false;
+        }
+        if (name.compare(next.name) != 0) {
+            return false;
+        }
+
+        return true;
+    }
+
+    void ForEachPhysArea(u64 offset, u64 size, auto&& func) {
+        if (size == 0) {
+            return;
+        }
+        const u64 end = offset + size;
+        auto it = std::prev(phys_areas.upper_bound(offset));
+        for (; it != phys_areas.end() && it->first < end; ++it) {
+            const auto& pma = it->second;
+            const u64 clip_start = std::max<u64>(it->first, offset);
+            const u64 clip_end = std::min<u64>(it->first + pma.size, end);
+            func(pma.base + (clip_start - it->first), clip_end - clip_start);
+        }
+    }
+};
+
+class MemoryManager {
+    using PhysMap = std::map<PAddr, PhysicalMemoryArea>;
+    using PhysHandle = PhysMap::iterator;
+
+    using VMAMap = std::map<VAddr, VirtualMemoryArea>;
+    using VMAHandle = VMAMap::iterator;
+
+public:
+    // Reserves the guest's address space with the whole PS5 budget behind it, split into direct
+    // and flexible memory with the default sizes.
+    // @throws std::runtime_error if the address space can't be reserved.
+    explicit MemoryManager();
+    ~MemoryManager();
+
+    // TODO: SetRasterizer, once there is a GPU.
+
+    AddressSpace& GetAddressSpace() {
+        return impl;
+    }
+
+    u64 GetTotalDirectSize() const {
+        return total_direct_size;
+    }
+
+    u64 GetTotalFlexibleSize() const {
+        return total_flexible_size;
+    }
+
+    u64 GetAvailableFlexibleSize() const {
+        return total_flexible_size - flexible_usage;
+    }
+
+    VAddr SystemReservedVirtualBase() noexcept {
+        return impl.SystemReservedVirtualBase();
+    }
+
+    bool IsValidGpuMapping(VAddr virtual_addr, u64 size) {
+        // The PS4's GPU can only handle 40 bit addresses.
+        const VAddr max_gpu_address{0x10000000000};
+        return virtual_addr + size < max_gpu_address;
+    }
+
+    bool IsValidMapping(const VAddr virtual_addr, const u64 size = 0) {
+        const auto end_it = std::prev(vma_map.end());
+        const VAddr end_addr = end_it->first + end_it->second.size;
+
+        // If the address fails boundary checks, return early.
+        if (virtual_addr < vma_map.begin()->first || virtual_addr >= end_addr) {
+            return false;
+        }
+
+        // If size is zero and boundary checks succeed, then skip more robust checking
+        if (size == 0) {
+            return true;
+        }
+
+        // Now make sure the full address range is contained in vma_map.
+        auto vma_handle = FindVMA(virtual_addr);
+        auto addr_to_check = virtual_addr;
+        u64 size_to_validate = size;
+        while (vma_handle != vma_map.end() && size_to_validate > 0) {
+            const auto offset_in_vma = addr_to_check - vma_handle->second.base;
+            const auto size_in_vma =
+                std::min<u64>(vma_handle->second.size - offset_in_vma, size_to_validate);
+            size_to_validate -= size_in_vma;
+            addr_to_check += size_in_vma;
+            vma_handle++;
+
+            // Make sure there isn't any gap here
+            if (size_to_validate > 0 && vma_handle != vma_map.end() &&
+                addr_to_check != vma_handle->second.base) {
+                return false;
+            }
+        }
+
+        // If we reach this point and size to validate is not positive, then this mapping is valid.
+        return size_to_validate <= 0;
+    }
+
+    // TODO: ClampRangeSize, SetPrtArea and CopySparseMemory, for the GPU caches.
+
+    bool TryWriteBacking(void* address, const void* data, u64 size);
+
+    /**
+     * Splits the game's memory into direct and flexible memory, as param.json asks.
+     *
+     * @returns False, changing nothing, if param.json asks for more than a PS5 game has, or if
+     *          memory is still allocated or mapped. Unused pool expansions are dropped.
+     */
+    bool SetupMemoryRegions(const Param::MemoryParams& params);
+
+    PAddr PoolExpand(PAddr search_start, PAddr search_end, u64 size, u64 alignment);
+
+    PAddr Allocate(PAddr search_start, PAddr search_end, u64 size, u64 alignment, s32 memory_type);
+
+    s32 Free(PAddr phys_addr, u64 size, bool is_checked);
+
+    s32 PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32 mtype);
+
+    s32 MapMemory(void** out_addr, VAddr virtual_addr, u64 size, MemoryProt prot,
+                  MemoryMapFlags flags, VMAType type, std::string_view name = "anon",
+                  bool validate_dmem = false, PAddr phys_addr = -1, u64 alignment = 0);
+
+    // TODO: MapFile, with the kernel's file descriptors.
+
+    s32 PoolDecommit(VAddr virtual_addr, u64 size);
+
+    s32 UnmapMemory(VAddr virtual_addr, u64 size);
+
+    s32 QueryProtection(VAddr addr, void** start, void** end, u32* prot);
+
+    s32 Protect(VAddr addr, u64 size, MemoryProt prot);
+
+    s64 ProtectBytes(VAddr addr, VirtualMemoryArea& vma_base, u64 size, MemoryProt prot);
+
+    s32 VirtualQuery(VAddr addr, s32 flags, ::Libraries::Kernel::ProsperoVirtualQueryInfo* info);
+
+    s32 DirectMemoryQuery(PAddr addr, bool find_next,
+                          ::Libraries::Kernel::ProsperoQueryInfo* out_info);
+
+    s32 DirectQueryAvailable(PAddr search_start, PAddr search_end, u64 alignment,
+                             PAddr* phys_addr_out, u64* size_out);
+
+    s32 GetDirectMemoryType(PAddr addr, s32* directMemoryTypeOut, void** directMemoryStartOut,
+                            void** directMemoryEndOut);
+
+    s32 IsStack(VAddr addr, void** start, void** end);
+
+    s32 SetDirectMemoryType(VAddr addr, u64 size, s32 memory_type);
+
+    void NameVirtualRange(VAddr virtual_addr, u64 size, std::string_view name);
+
+    s32 GetMemoryPoolStats(::Libraries::Kernel::ProsperoKernelMemoryPoolBlockStats* stats);
+
+    // TODO: InvalidateMemory, for the GPU caches.
+
+private:
+    VMAHandle FindVMA(VAddr target) {
+        return std::prev(vma_map.upper_bound(target));
+    }
+
+    PhysHandle FindDmemArea(PAddr target) {
+        return std::prev(dmem_map.upper_bound(target));
+    }
+
+    PhysHandle FindFmemArea(PAddr target) {
+        return std::prev(fmem_map.upper_bound(target));
+    }
+
+    bool HasPhysicalBacking(const VirtualMemoryArea& vma) {
+        return vma.type == VMAType::Direct || vma.type == VMAType::Flexible ||
+               vma.type == VMAType::Pooled;
+    }
+
+    VMAHandle CreateArea(VAddr virtual_addr, u64 size, MemoryProt prot, MemoryMapFlags flags,
+                         VMAType type, std::string_view name, u64 alignment);
+
+    VAddr SearchFree(VAddr virtual_addr, u64 size, u32 alignment);
+
+    VMAHandle MergeAdjacent(VMAMap& map, VMAHandle iter);
+
+    PhysHandle MergeAdjacent(PhysMap& map, PhysHandle iter);
+
+    VMAHandle CarveVMA(VAddr virtual_addr, u64 size);
+
+    PhysHandle CarvePhysArea(PhysMap& map, PAddr addr, u64 size);
+
+    VMAHandle Split(VMAHandle vma_handle, u64 offset_in_vma);
+
+    PhysHandle Split(PhysMap& map, PhysHandle dmem_handle, u64 offset_in_area);
+
+    u64 UnmapBytesFromEntry(VAddr virtual_addr, VirtualMemoryArea vma_base, u64 size);
+
+    s32 UnmapMemoryImpl(VAddr virtual_addr, u64 size);
+
+private:
+    AddressSpace impl;
+    PhysMap dmem_map;
+    PhysMap fmem_map;
+    VMAMap vma_map;
+    Common::SharedFirstMutex mutex{};
+    std::mutex unmap_mutex{};
+    u64 total_direct_size{};
+    u64 total_flexible_size{};
+    u64 flexible_usage{};
+    u64 pool_budget{};
+    // TODO: the rasterizer and PRT areas, once there is a GPU.
+};
+
+using Memory = Common::Singleton<MemoryManager>;
+
+} // namespace Core

@@ -8,11 +8,13 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include <fmt/format.h>
 #include <zarchive/zarchivereader.h>
 #include <zarchive/zarchivewriter.h>
 
@@ -25,6 +27,8 @@
 #include "core/file_sys/backends/zarchive_fs.h"
 #include "core/file_sys/fs.h"
 #include "core/file_sys/ifile.h"
+#include "core/memory.h"
+#include "core/module.h"
 #include "elf_builder.h"
 #include "emulator.h"
 
@@ -754,6 +758,7 @@ protected:
     }
 
     void TearDown() override {
+        emulator.reset();
         Common::Singleton<MntPoints>::Instance()->UnmountAll();
         Common::Log::Shutdown();
         Common::FS::SetUserPath(Common::FS::PathType::LogDir, saved_log);
@@ -766,46 +771,53 @@ protected:
         return {std::istreambuf_iterator<char>(in), {}};
     }
 
+    // A new emulator, which closes the last game's eboot: Windows can't change or delete a file
+    // that is open.
+    void NewEmulator() {
+        emulator.emplace();
+    }
+
     fs::path saved_log;
-    Core::Emulator emulator;
+    std::optional<Core::Emulator> emulator{std::in_place};
 };
 
 } // namespace
 
 TEST_F(RunTest, FolderGame) {
-    ASSERT_TRUE(emulator.Run(folder, {}));
-    EXPECT_EQ(emulator.GetParam().GameId(), "PPSA99901");
-    EXPECT_EQ(emulator.GetParam().title, "Test Game");
+    ASSERT_TRUE(emulator->Run(folder, {}));
+    EXPECT_EQ(emulator->GetParam().GameId(), "PPSA99901");
+    EXPECT_EQ(emulator->GetParam().title, "Test Game");
     auto* mnt = Common::Singleton<MntPoints>::Instance();
     EXPECT_TRUE(mnt->Exists("/app0/eboot.bin"));
     if constexpr (Core::CAN_RESERVE_GUEST_RANGES) {
-        ASSERT_NE(emulator.GetAddressSpace(), nullptr);
-        EXPECT_EQ(emulator.GetAddressSpace()->BackingSize(),
-                  Core::GuestMemorySize(emulator.GetParam().memory));
+        // The default split: 448 MiB of the 12736 MiB is flexible memory.
+        auto* memory = Core::Memory::Instance();
+        EXPECT_EQ(memory->GetTotalFlexibleSize(), 448_MB);
+        EXPECT_EQ(memory->GetTotalDirectSize(), 12736_MB - 448_MB);
     }
 }
 
 TEST_F(RunTest, PackedGame) {
-    ASSERT_TRUE(emulator.Run(zar, {}));
-    EXPECT_EQ(emulator.GetParam().GameId(), "PPSA99901");
+    ASSERT_TRUE(emulator->Run(zar, {}));
+    EXPECT_EQ(emulator->GetParam().GameId(), "PPSA99901");
     EXPECT_EQ(Common::Singleton<MntPoints>::Instance()->ReadFile("/app0/Data/Levels/Level1.bin"),
               LEVEL);
     EXPECT_NE(GameLog().find("Game id: PPSA99901 Title: Test Game"), std::string::npos);
 }
 
 TEST_F(RunTest, EbootInsideArchive) {
-    ASSERT_TRUE(emulator.Run(zar / "eboot.bin", {}));
+    ASSERT_TRUE(emulator->Run(zar / "eboot.bin", {}));
     EXPECT_NE(GameLog().find("Eboot: eboot.bin"), std::string::npos);
 }
 
 TEST_F(RunTest, MissingEbootInsideArchive) {
-    EXPECT_FALSE(emulator.Run(zar / "missing.bin", {}));
+    EXPECT_FALSE(emulator->Run(zar / "missing.bin", {}));
     EXPECT_NE(GameLog().find("/app0/missing.bin does not exist"), std::string::npos);
 }
 
 TEST_F(RunTest, BrokenArchive) {
     WriteFile(root / "broken.zar", Pattern(5000, 9));
-    EXPECT_FALSE(emulator.Run(root / "broken.zar", {}));
+    EXPECT_FALSE(emulator->Run(root / "broken.zar", {}));
 }
 
 TEST_F(RunTest, MemoryFromParamJson) {
@@ -813,12 +825,13 @@ TEST_F(RunTest, MemoryFromParamJson) {
     const std::string json = R"({"titleId": "PPSA99901", "kernel": {"flexibleMemorySize":)"
                              R"( 1073741824, "cpuPageTableSize": 134217728}})";
     WriteFile(folder / "sce_sys" / "param.json", {json.begin(), json.end()});
-    ASSERT_TRUE(emulator.Run(folder, {}));
+    ASSERT_TRUE(emulator->Run(folder, {}));
     EXPECT_NE(GameLog().find("Flexible memory: 1024 MiB, direct memory: 11648 MiB"),
               std::string::npos);
     if constexpr (Core::CAN_RESERVE_GUEST_RANGES) {
-        ASSERT_NE(emulator.GetAddressSpace(), nullptr);
-        EXPECT_EQ(emulator.GetAddressSpace()->BackingSize(), 12672_MB);
+        auto* memory = Core::Memory::Instance();
+        EXPECT_EQ(memory->GetTotalFlexibleSize(), 1024_MB);
+        EXPECT_EQ(memory->GetTotalDirectSize(), 11648_MB);
     }
 }
 
@@ -826,14 +839,13 @@ TEST_F(RunTest, TooMuchMemoryInParamJson) {
     const std::string json =
         R"({"titleId": "PPSA99901", "kernel": {"flexibleMemorySize": 13421772800}})";
     WriteFile(folder / "sce_sys" / "param.json", {json.begin(), json.end()});
-    EXPECT_FALSE(emulator.Run(folder, {}));
-    EXPECT_EQ(emulator.GetAddressSpace(), nullptr);
+    EXPECT_FALSE(emulator->Run(folder, {}));
     EXPECT_NE(GameLog().find("more flexible memory and page tables than a PS5 game has"),
               std::string::npos);
 }
 
 TEST_F(RunTest, EbootDetails) {
-    ASSERT_TRUE(emulator.Run(folder, {}));
+    ASSERT_TRUE(emulator->Run(folder, {}));
     EXPECT_NE(GameLog().find("eboot SDK version: 0x2000009"), std::string::npos);
     EXPECT_NE(GameLog().find("PS4 SDK version: 0x8050001"), std::string::npos);
 
@@ -851,13 +863,13 @@ TEST_F(RunTest, EbootWithoutProcParam) {
     TestElf::Options options;
     options.procparam = false;
     WriteFile(folder / "eboot.bin", TestElf::MakeElf(options));
-    ASSERT_TRUE(emulator.Run(folder, {}));
+    ASSERT_TRUE(emulator->Run(folder, {}));
     EXPECT_EQ(Common::ElfInfo::Instance().CompiledSdkVer(), 0u);
 }
 
 TEST_F(RunTest, DecryptedSelfEboot) {
     WriteFile(folder / "eboot.bin", TestElf::MakeSelf());
-    ASSERT_TRUE(emulator.Run(folder, {}));
+    ASSERT_TRUE(emulator->Run(folder, {}));
     EXPECT_EQ(Common::ElfInfo::Instance().CompiledSdkVer(), 0x02000009u);
 }
 
@@ -878,18 +890,55 @@ TEST_F(RunTest, EbootsThatCantRun) {
     for (const auto& test : cases) {
         // A game that ran leaves nothing behind when the next one fails.
         WriteFile(folder / "eboot.bin", EBOOT);
-        ASSERT_TRUE(emulator.Run(folder, {}));
+        ASSERT_TRUE(emulator->Run(folder, {}));
         ASSERT_TRUE(Common::ElfInfo::Instance().IsInitialized());
 
+        NewEmulator();
         WriteFile(folder / "eboot.bin", test.eboot);
-        EXPECT_FALSE(emulator.Run(folder, {})) << test.message;
+        EXPECT_FALSE(emulator->Run(folder, {})) << test.message;
         EXPECT_NE(GameLog().find(test.message), std::string::npos) << test.message;
         EXPECT_FALSE(Common::ElfInfo::Instance().IsInitialized()) << test.message;
     }
 }
 
+TEST_F(RunTest, EbootIsLoaded) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+    }
+    for (int run = 0; run < 2; ++run) {
+        // The second run gives back the first one's eboot before loading it again.
+        ASSERT_TRUE(emulator->Run(folder, {})) << run;
+        const Core::Module* eboot = emulator->GetEboot();
+        ASSERT_NE(eboot, nullptr);
+        ASSERT_TRUE(eboot->IsValid());
+        const VAddr base = eboot->GetBaseAddress();
+        EXPECT_EQ(eboot->GetEntryAddress(), base + TestElf::ENTRY);
+        EXPECT_EQ(*reinterpret_cast<const u8*>(base + 1), TestElf::CodeByte(1));
+        EXPECT_EQ(eboot->GetProcParam(), base + 0x4000);
+        EXPECT_EQ(*reinterpret_cast<const u32*>(base + 0x4000 + 0x14), 0x02000009u);
+        EXPECT_NE(GameLog().find(fmt::format("Loaded /app0/eboot.bin at {:#x}", base)),
+                  std::string::npos);
+    }
+}
+
+TEST_F(RunTest, EbootThatCantBeLoaded) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+    }
+    ASSERT_TRUE(emulator->Run(folder, {}));
+    auto eboot = EBOOT;
+    TestElf::Put(eboot, 0x18, 0x100000, 8); // the entry point, far outside
+    NewEmulator();
+    WriteFile(folder / "eboot.bin", eboot);
+    EXPECT_FALSE(emulator->Run(folder, {}));
+    EXPECT_EQ(emulator->GetEboot(), nullptr);
+    EXPECT_NE(GameLog().find("Can't load /app0/eboot.bin"), std::string::npos);
+    EXPECT_EQ(Core::Memory::Instance()->GetAvailableFlexibleSize(),
+              Core::Memory::Instance()->GetTotalFlexibleSize());
+}
+
 TEST_F(RunTest, NoParamJson) {
     fs::remove(folder / "sce_sys" / "param.json");
-    ASSERT_TRUE(emulator.Run(folder, {}));
-    EXPECT_EQ(emulator.GetParam().GameId(), "");
+    ASSERT_TRUE(emulator->Run(folder, {}));
+    EXPECT_EQ(emulator->GetParam().GameId(), "");
 }
