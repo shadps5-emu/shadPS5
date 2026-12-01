@@ -27,6 +27,7 @@
 #include "core/file_sys/backends/zarchive_fs.h"
 #include "core/file_sys/fs.h"
 #include "core/file_sys/ifile.h"
+#include "core/linker.h"
 #include "core/memory.h"
 #include "core/module.h"
 #include "elf_builder.h"
@@ -936,6 +937,46 @@ TEST_F(RunTest, EbootThatCantBeLoaded) {
     EXPECT_NE(GameLog().find("Can't load /app0/eboot.bin"), std::string::npos);
     EXPECT_EQ(Core::Memory::Instance()->GetAvailableFlexibleSize(),
               Core::Memory::Instance()->GetTotalFlexibleSize());
+}
+
+TEST_F(RunTest, NeededModules) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+    }
+    TestElf::Options library;
+    library.type = 0xFE18;
+    const auto eboot = TestElf::MakeModuleNeeding({"libGame.prx", "libSceSystem.prx"});
+    const auto game_lib = TestElf::MakeModuleNeeding({}, library);
+
+    // From a folder and from an archive, with the name's letter case as the folder has it.
+    WriteFile(folder / "eboot.bin", eboot);
+    WriteFile(folder / "sce_module" / "LIBGAME.PRX", game_lib);
+    WriteFile(root / "modules.zar",
+              PackZar({{"eboot.bin", eboot}, {"sce_module/libGame.prx", game_lib}}));
+    for (const auto& game : {folder, root / "modules.zar"}) {
+        ASSERT_TRUE(emulator->Run(game, {})) << game;
+        const Core::Linker* linker = emulator->GetLinker();
+        ASSERT_NE(linker, nullptr);
+        ASSERT_NE(linker->GetModule(1), nullptr) << game;
+        EXPECT_EQ(linker->GetModule(1)->file, "/app0/sce_module/libGame.prx");
+        EXPECT_EQ(linker->GetModule(2), nullptr);
+        EXPECT_NE(GameLog().find("Loaded /app0/sce_module/libGame.prx at 0x"), std::string::npos);
+        EXPECT_NE(GameLog().find("Left to HLE: libSceSystem.prx"), std::string::npos);
+        NewEmulator();
+    }
+}
+
+TEST_F(RunTest, NeededModuleThatCantBeLoaded) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+    }
+    WriteFile(folder / "eboot.bin", TestElf::MakeModuleNeeding({"libGame.prx"}));
+    WriteFile(folder / "sce_module" / "libGame.prx", {1, 2, 3});
+    EXPECT_FALSE(emulator->Run(folder, {}));
+    EXPECT_EQ(emulator->GetLinker(), nullptr);
+    EXPECT_NE(GameLog().find("Can't load /app0/sce_module/libGame.prx"), std::string::npos);
+    auto* memory = Core::Memory::Instance();
+    EXPECT_EQ(memory->GetAvailableFlexibleSize(), memory->GetTotalFlexibleSize());
 }
 
 TEST_F(RunTest, NoParamJson) {

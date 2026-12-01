@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-24  From shadPS4's linker.h: loading and finding modules. The memory manager is
-//               given to it, and loading reports failure instead of asserting.
+//               given to it, and loading reports failure instead of asserting. The game's own
+//               modules that the eboot needs are loaded with it, as the PS5's kernel does.
 
 #pragma once
 
@@ -61,6 +62,15 @@ public:
      * @returns The module's ID, or -1 if it can't be loaded.
      */
     s32 LoadModule(const std::filesystem::path& elf_name, bool is_dynamic = false);
+
+    /**
+     * Loads the game's modules that the loaded modules need (DT_NEEDED), from /app0/sce_module
+     * or else /app0, and the ones those need. Needed modules the game doesn't have are left to
+     * HLE, and libkernel always is.
+     *
+     * @returns False if a module the game has can't be loaded.
+     */
+    bool LoadNeededModules();
     Module* FindByAddress(VAddr address);
 
 private:
