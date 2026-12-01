@@ -991,7 +991,8 @@ TEST_F(RunTest, Relocations) {
     ASSERT_TRUE(emulator->Run(folder, {}));
     const VAddr base = emulator->GetEboot()->GetBaseAddress();
     EXPECT_EQ(*reinterpret_cast<const u64*>(base + 0x4000), base + 0x10);
-    EXPECT_NE(GameLog().find("eboot.bin: 1 relocations applied, 1 wait for symbols"),
+    EXPECT_NE(GameLog().find("eboot.bin: 1 relocations applied, 0 imports resolved (0 HLE, 0 "
+                             "from modules), 1 not resolved"),
               std::string::npos);
 
     NewEmulator();
@@ -1001,6 +1002,34 @@ TEST_F(RunTest, Relocations) {
     EXPECT_EQ(emulator->GetLinker(), nullptr);
     EXPECT_NE(GameLog().find("relocation type 0x12 isn't handled"), std::string::npos);
     EXPECT_NE(GameLog().find("Can't relocate the game's modules"), std::string::npos);
+}
+
+TEST_F(RunTest, ImportsFromGameModules) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+    }
+    using TestElf::R_64;
+    using TestElf::R_JUMP_SLOT;
+    TestElf::Options library;
+    library.type = 0xFE18;
+    WriteFile(folder / "sce_module" / "libGame.prx",
+              TestElf::LinkModule({{"libGame", 1, 0, true}}, {{"libGame", 0, true}},
+                                  {{"funcA#A#A", 1, 2, 0x10}}, {}, {}, library));
+    // funcA twice, and two symbols nothing has.
+    WriteFile(folder / "eboot.bin",
+              TestElf::LinkModule({{"libGame", 1, 1}}, {{"libGame", 1}},
+                                  {{"funcA#B#B", 1, 2}, {"nope#B#B", 1, 2}, {"nah#B#B", 1, 2}},
+                                  {{0x4000, R_64, 1}, {0x4008, R_64, 2}},
+                                  {{0x4010, R_JUMP_SLOT, 1}, {0x4018, R_JUMP_SLOT, 3}}, {},
+                                  {"libGame.prx"}));
+    ASSERT_TRUE(emulator->Run(folder, {}));
+    const VAddr lib = emulator->GetLinker()->GetModule(1)->GetBaseAddress();
+    const VAddr data = emulator->GetEboot()->GetBaseAddress() + 0x4000;
+    EXPECT_EQ(*reinterpret_cast<const u64*>(data), lib + 0x10);
+    EXPECT_EQ(*reinterpret_cast<const u64*>(data + 0x10), lib + 0x10);
+    EXPECT_NE(GameLog().find("eboot.bin: 2 relocations applied, 1 imports resolved (0 HLE, 1 from "
+                             "modules), 2 not resolved"),
+              std::string::npos);
 }
 
 TEST_F(RunTest, NoParamJson) {

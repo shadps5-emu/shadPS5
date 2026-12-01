@@ -11,11 +11,13 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 #include <fmt/ranges.h>
 #include "common/logging/log.h"
 #include "common/singleton.h"
+#include "common/string_util.h"
 #include "core/file_sys/fs.h"
 #include "core/linker.h"
 #include "core/memory.h"
@@ -136,7 +138,10 @@ bool Linker::Relocate(Module* module) {
     const u64 num_symbols = module->dynamic_info.symbol_table_total_size / sizeof(elf_symbol);
     bool ok = true;
     u32 applied = 0;
-    u32 waiting = 0;
+    // Imports, by symbol: a symbol can have many relocations.
+    std::set<u32> from_hle_symbols;
+    std::set<u32> from_module_symbols;
+    std::set<u32> unresolved_symbols;
     module->ForEachRelocation([&](elf_relocation* rel, u32 i, bool is_jmp_rel) {
         if (!ok) {
             return;
@@ -188,7 +193,18 @@ bool Linker::Relocate(Module* module) {
             auto sym = symbol_table[symbol];
             auto sym_bind = sym.GetBind();
             auto sym_type = sym.GetType();
-            if (sym_type != STT_FUN && sym_type != STT_OBJECT && sym_type != STT_NOTYPE) {
+            Loader::SymbolType rel_sym_type;
+            switch (sym_type) {
+            case STT_FUN:
+                rel_sym_type = Loader::SymbolType::Function;
+                break;
+            case STT_OBJECT:
+                rel_sym_type = Loader::SymbolType::Object;
+                break;
+            case STT_NOTYPE:
+                rel_sym_type = Loader::SymbolType::NoType;
+                break;
+            default:
                 LOG_ERROR(Core_Linker, "{}: unknown symbol type {}", module->name, sym_type);
                 ok = false;
                 return;
@@ -207,10 +223,28 @@ bool Linker::Relocate(Module* module) {
                 module->SetRelaBit(bit_idx);
                 break;
             case STB_GLOBAL:
-            case STB_WEAK:
-                // TODO: Resolve, with imports.
-                waiting++;
+            case STB_WEAK: {
+                // LoadSymbols checked the names of a symbol table with a string table.
+                const char* names_tlb = module->dynamic_info.str_table;
+                if (names_tlb == nullptr) {
+                    LOG_ERROR(Core_Linker, "{}: symbol {} has no name", module->name, symbol);
+                    ok = false;
+                    return;
+                }
+                const std::string rel_name = names_tlb + sym.st_name;
+                Loader::SymbolRecord symrec{};
+                bool from_hle = false;
+                if (Resolve(rel_name, rel_sym_type, module, &symrec, &from_hle)) {
+                    // Only set the rela bit if the symbol was actually resolved and not stubbed.
+                    module->SetRelaBit(bit_idx);
+                    (from_hle ? from_hle_symbols : from_module_symbols).insert(symbol);
+                } else {
+                    unresolved_symbols.insert(symbol);
+                }
+                rel_is_resolved = symrec.virtual_address != 0;
+                rel_value = rel_is_resolved ? symrec.virtual_address + addend : 0;
                 break;
+            }
             default:
                 LOG_ERROR(Core_Linker, "{}: unknown bind type {}", module->name, sym_bind);
                 ok = false;
@@ -230,10 +264,77 @@ bool Linker::Relocate(Module* module) {
         }
     });
     if (ok) {
-        LOG_INFO(Core_Linker, "{}: {} relocations applied, {} wait for symbols", module->name,
-                 applied, waiting);
+        LOG_INFO(Core_Linker,
+                 "{}: {} relocations applied, {} imports resolved ({} HLE, {} from modules), {} "
+                 "not resolved",
+                 module->name, applied, from_hle_symbols.size() + from_module_symbols.size(),
+                 from_hle_symbols.size(), from_module_symbols.size(), unresolved_symbols.size());
     }
     return ok;
+}
+
+bool Linker::Resolve(const std::string& name, Loader::SymbolType sym_type, Module* m,
+                     Loader::SymbolRecord* return_info, bool* from_hle) {
+    if (from_hle) {
+        *from_hle = false;
+    }
+    const auto ids = Common::SplitString(name, '#');
+    const LibraryInfo* library = nullptr;
+    const ModuleInfo* module = nullptr;
+    if (ids.size() == 3) {
+        library = m->FindLibrary(ids[1]);
+        module = m->FindModule(ids[2]);
+    } else if (ids.size() == 1 && sym_type == Loader::SymbolType::NoType) {
+        LOG_DEBUG(Core_Linker, "NoType export {}", name);
+        library = m->FindLibrary("");
+        module = m->FindModule("");
+    }
+    // shadPS4 asserts here, and reads past the name's parts if it has two.
+    if (!library || !module) {
+        return_info->virtual_address = 0;
+        return_info->symbol.name = ids.empty() ? name : ids.at(0);
+        LOG_ERROR(Core_Linker, "Not Resolved {}", name);
+        return false;
+    }
+
+    Loader::SymbolResolver sr{};
+    sr.name = ids.at(0);
+    sr.library = library->name;
+    sr.library_version = library->version;
+    sr.module = module->name;
+    sr.type = sym_type;
+
+    const auto* record = m_hle_symbols.FindSymbol(sr);
+    if (record) {
+        *return_info = *record;
+        // TODO: Core::Devtools::Widget::ModuleList::AddModule, with the devtools.
+        if (from_hle) {
+            *from_hle = true;
+        }
+        return true;
+    }
+
+    // Check if it an exported function from one of our loaded libraries
+    for (const auto& mod : m_modules) {
+        if (!std::ranges::contains(mod->GetExportLibs(), *library) ||
+            !std::ranges::contains(mod->GetExportModules(), *module)) {
+            continue;
+        }
+        if (mod->export_sym.GetSize() == 0) {
+            continue;
+        }
+        record = mod->export_sym.FindSymbol(sr);
+        if (record) {
+            *return_info = *record;
+            return true;
+        }
+    }
+
+    // TODO: stubs for functions (AeroLib::GetStub), their names, and the sysmodule flags for
+    // libc and libSceFios2.
+    return_info->symbol = sr;
+    return_info->virtual_address = 0;
+    return false;
 }
 
 } // namespace Core
