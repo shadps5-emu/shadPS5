@@ -16,6 +16,7 @@
 
 namespace Core {
 
+class Linker;
 class Module;
 
 class Emulator {
@@ -42,15 +43,18 @@ public:
         return m_param;
     }
 
-    // The loaded eboot, until the next Run; null if it wasn't loaded.
-    // TODO: the linker owns the modules, as in shadPS4.
-    [[nodiscard]] const Module* GetEboot() const {
-        return m_eboot.get();
+    // The game's modules, until the next Run; null if the eboot wasn't loaded.
+    // TODO: shadPS4's Singleton<Linker>, once an HLE library needs it.
+    [[nodiscard]] Linker* GetLinker() const {
+        return m_linker.get();
     }
+
+    // The loaded eboot, module 0; null if it wasn't loaded.
+    [[nodiscard]] const Module* GetEboot() const;
 
 private:
     Param m_param;
-    std::unique_ptr<Module> m_eboot;
+    std::unique_ptr<Linker> m_linker;
 };
 
 } // namespace Core

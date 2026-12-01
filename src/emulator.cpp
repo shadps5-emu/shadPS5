@@ -19,9 +19,9 @@
 #include "core/emulator_settings.h"
 #include "core/file_format/param.h"
 #include "core/file_sys/fs.h"
+#include "core/linker.h"
 #include "core/loader/elf.h"
 #include "core/memory.h"
-#include "core/module.h"
 #include "emulator.h"
 
 #ifdef _WIN32
@@ -40,6 +40,10 @@ Emulator::Emulator() {
 }
 
 Emulator::~Emulator() = default;
+
+const Module* Emulator::GetEboot() const {
+    return m_linker ? m_linker->GetModule(0) : nullptr;
+}
 
 namespace {
 
@@ -80,7 +84,7 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
     Common::SetCurrentThreadName("shadPS5:Main");
     // Nothing about the previous game stays valid if this one fails.
     Common::ElfInfo::Instance().initialized = false;
-    m_eboot.reset();
+    m_linker.reset();
 
     if (fs::is_directory(file)) {
         file /= "eboot.bin";
@@ -317,14 +321,13 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
             return false;
         }
 
-        // TODO: the linker loads the eboot, as in shadPS4, then the modules it needs.
-        u32 max_tls_index = 0;
-        auto eboot = std::make_unique<Module>(memory, guest_eboot_path, mnt->Open(guest_eboot_path),
-                                              max_tls_index, 0);
-        if (!eboot->IsValid()) {
+        // TODO: then the modules it needs.
+        auto linker = std::make_unique<Linker>(memory);
+        if (linker->LoadModule(guest_eboot_path) != 0) {
             LOG_CRITICAL(Loader, "Can't load {}", guest_eboot_path);
             return false;
         }
+        const Module* eboot = linker->GetModule(0);
         LOG_INFO(Loader, "Loaded {} at {:#x}, entry point {:#x}", guest_eboot_path,
                  eboot->GetBaseAddress(), eboot->GetEntryAddress());
         std::vector<std::string_view> needed;
@@ -334,7 +337,7 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         LOG_INFO(Loader, "It needs {} modules: {}", needed.size(), fmt::join(needed, ", "));
         LOG_INFO(Loader, "It imports {} symbols and exports {}", eboot->import_sym.GetSize(),
                  eboot->export_sym.GetSize());
-        m_eboot = std::move(eboot);
+        m_linker = std::move(linker);
     } else {
         // Games can't run in these builds anyway.
         LOG_WARNING(Kernel_Vmm, "This build's sanitizer uses the guest's address ranges, so they "

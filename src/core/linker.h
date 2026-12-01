@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-11-24  From shadPS4's linker.h: loading and finding modules. The memory manager is
+//               given to it, and loading reports failure instead of asserting.
+
+#pragma once
+
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <vector>
+#include "core/module.h"
+
+namespace Core {
+
+class MemoryManager;
+
+// TODO: ProsperoKernelMemParam and ProsperoProcParam, with the PS5's layout, once the memory params
+// are used. EntryParams and HeapAPI, with running the game.
+
+class Linker {
+public:
+    explicit Linker(MemoryManager* memory);
+    ~Linker();
+
+    // TODO: GetHLESymbols, with HLE libraries. GetProcParam, with ProsperoProcParam.
+
+    Module* GetModule(s32 index) const {
+        if (index >= 0 && index < static_cast<s32>(m_modules.size())) {
+            return m_modules.at(index).get();
+        }
+        return nullptr;
+    }
+
+    u32 FindByName(const std::filesystem::path& name) const {
+        for (u32 i = 0; i < m_modules.size(); i++) {
+            if (name == m_modules[i]->file) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    u32 MaxTlsIndex() const {
+        return max_tls_index;
+    }
+
+    // TODO: GenerationCounter, StaticTlsSize, TlsGetAddr, AllocateTlsForThread and
+    // FreeTlsForNonPrimaryThread, with TLS. RelocateAnyImports, RelocateAllImports, Relocate and
+    // Resolve, with relocations. LoadLibcInternal, SetHeapAPI, LoadAndStartModule, Execute and
+    // DebugDump, with running the game.
+
+    /**
+     * Loads a module.
+     *
+     * @param elf_name   Its guest path, such as /app0/eboot.bin
+     * @param is_dynamic Loaded while the game runs, not with the eboot
+     *
+     * @returns The module's ID, or -1 if it can't be loaded.
+     */
+    s32 LoadModule(const std::filesystem::path& elf_name, bool is_dynamic = false);
+    Module* FindByAddress(VAddr address);
+
+private:
+    MemoryManager* memory;
+    std::mutex mutex;
+    u32 max_tls_index{};
+    u32 num_static_modules{};
+    std::vector<std::unique_ptr<Module>> m_modules;
+};
+
+} // namespace Core
