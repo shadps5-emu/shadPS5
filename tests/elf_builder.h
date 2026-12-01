@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+// Builds small PS5 modules for the tests, byte by byte at the documented offsets rather than with
+// the loader's own structs, so a wrong struct shows up as a failing test.
+
 #pragma once
 
 #include <cstring>
@@ -230,6 +233,32 @@ inline u64 ModuleValue(u64 name_offset, u8 major, u8 minor, u16 id) {
 // DT_SCE_IMPORT_LIB's and DT_SCE_EXPORT_LIB's value.
 inline u64 LibraryValue(u64 name_offset, u16 version, u16 id) {
     return name_offset | (u64{version} << 32) | (u64{id} << 48);
+}
+
+// A module that needs these modules (DT_NEEDED), with its names in PT_SCE_DYNLIBDATA as on the
+// PS4: code at 0 and data at 0x4000, 0xC000 bytes of memory.
+inline std::vector<u8> MakeModuleNeeding(const std::vector<const char*>& needed,
+                                         const Options& options = {}) {
+    Blob strings;
+    strings.AddString("");
+    Dynamic dynamic;
+    dynamic.Tag(0x61000035 /*DT_SCE_STRTAB*/, 0);
+    std::vector<u64> offsets;
+    for (const char* name : needed) {
+        offsets.push_back(strings.AddString(name));
+    }
+    dynamic.Tag(0x61000037 /*DT_SCE_STRSZ*/, strings.bytes.size());
+    for (const u64 offset : offsets) {
+        dynamic.Tag(1 /*DT_NEEDED*/, offset);
+    }
+    return MakeModule(
+        {
+            {1 /*PT_LOAD*/, 5 /*R X*/, 0, {0xC3}},
+            {1, 6 /*R W*/, 0x4000, {1, 2, 3}, 0x6000},
+            {2 /*PT_DYNAMIC*/, 4, 0, dynamic.Bytes()},
+            {0x61000000 /*PT_SCE_DYNLIBDATA*/, 4, 0, strings.bytes},
+        },
+        options);
 }
 
 } // namespace TestElf

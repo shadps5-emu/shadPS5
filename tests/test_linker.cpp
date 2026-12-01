@@ -172,3 +172,68 @@ TEST_F(LinkerTest, GivesItsMemoryBack) {
     linker.reset();
     EXPECT_EQ(FlexibleUsed(), 0u);
 }
+
+TEST_F(LinkerTest, NeededModules) {
+    TestElf::Options library;
+    library.type = 0xFE18;
+    // The eboot needs A, a system library and B; A needs C, and itself.
+    Write("eboot.bin", TestElf::MakeModuleNeeding({"libA.prx", "libSceSystem.prx", "libB.prx"}));
+    Write("sce_module/libA.prx", TestElf::MakeModuleNeeding({"libC.prx", "libA.prx"}, library));
+    Write("libB.prx", TestElf::MakeModuleNeeding({"libA.prx"}, library));
+    Write("sce_module/libC.prx", TestElf::MakeModuleNeeding({}, library));
+    Write("sce_module/unused.prx", TestElf::MakeModuleNeeding({}, library));
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+
+    ASSERT_TRUE(linker->LoadNeededModules());
+    EXPECT_EQ(linker->FindByName("/app0/sce_module/libA.prx"), 1u);
+    EXPECT_EQ(linker->FindByName("/app0/libB.prx"), 2u) << "from the game's root folder";
+    EXPECT_EQ(linker->FindByName("/app0/sce_module/libC.prx"), 3u) << "needed by a needed one";
+    EXPECT_EQ(linker->GetModule(4), nullptr) << "each once, and only what's needed";
+    EXPECT_EQ(FlexibleUsed(), 4 * 0xC000u);
+
+    // Again: everything is already there.
+    ASSERT_TRUE(linker->LoadNeededModules());
+    EXPECT_EQ(linker->GetModule(4), nullptr);
+}
+
+TEST_F(LinkerTest, SceModuleFirst) {
+    Write("eboot.bin", TestElf::MakeModuleNeeding({"libA.prx"}));
+    Write("libA.prx", TestElf::MakeModuleNeeding({}));
+    Write("sce_module/libA.prx", TestElf::MakeModuleNeeding({}));
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_TRUE(linker->LoadNeededModules());
+    EXPECT_EQ(linker->FindByName("/app0/sce_module/libA.prx"), 1u);
+    EXPECT_EQ(linker->FindByName("/app0/libA.prx"), u32(-1));
+}
+
+TEST_F(LinkerTest, NeededModulesLeftToHle) {
+    // libkernel is always HLE, even when the game has it. Names with folders aren't modules'.
+    Write("eboot.bin",
+          TestElf::MakeModuleNeeding({"libkernel.prx", "LibKernel_sys.prx", "../eboot.bin",
+                                      "sce_module/libA.prx", "", "libc.prx"}));
+    Write("sce_module/libkernel.prx", TestElf::MakeModuleNeeding({}));
+    Write("sce_module/LibKernel_sys.prx", TestElf::MakeModuleNeeding({}));
+    Write("sce_module/libA.prx", TestElf::MakeModuleNeeding({}));
+    Write("sce_module/libc.prx", TestElf::MakeModuleNeeding({}));
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_TRUE(linker->LoadNeededModules());
+    EXPECT_EQ(linker->FindByName("/app0/sce_module/libc.prx"), 1u)
+        << "a system library the game has is loaded";
+    EXPECT_EQ(linker->GetModule(2), nullptr);
+}
+
+TEST_F(LinkerTest, NeededModuleThatCantBeLoaded) {
+    auto broken = TestElf::MakeModuleNeeding({});
+    TestElf::Put(broken, 0x18, 0x100000, 8); // the entry point, outside
+    Write("eboot.bin", TestElf::MakeModuleNeeding({"libA.prx", "libBroken.prx"}));
+    Write("sce_module/libA.prx", TestElf::MakeModuleNeeding({}));
+    Write("sce_module/libBroken.prx", broken);
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    EXPECT_FALSE(linker->LoadNeededModules());
+    EXPECT_EQ(linker->GetModule(2), nullptr);
+    // The linker gives everything back when it goes (TearDown checks).
+}

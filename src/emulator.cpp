@@ -321,7 +321,6 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
             return false;
         }
 
-        // TODO: then the modules it needs.
         auto linker = std::make_unique<Linker>(memory);
         if (linker->LoadModule(guest_eboot_path) != 0) {
             LOG_CRITICAL(Loader, "Can't load {}", guest_eboot_path);
@@ -337,6 +336,9 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         LOG_INFO(Loader, "It needs {} modules: {}", needed.size(), fmt::join(needed, ", "));
         LOG_INFO(Loader, "It imports {} symbols and exports {}", eboot->import_sym.GetSize(),
                  eboot->export_sym.GetSize());
+        if (!linker->LoadNeededModules()) {
+            return false;
+        }
         m_linker = std::move(linker);
     } else {
         // Games can't run in these builds anyway.
