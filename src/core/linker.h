@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 #include "core/module.h"
 
@@ -30,6 +31,7 @@ public:
     Loader::SymbolsResolver& GetHLESymbols() {
         return m_hle_symbols;
     }
+
     // TODO: GetProcParam, with ProsperoProcParam.
 
     Module* GetModule(s32 index) const {
@@ -56,9 +58,19 @@ public:
     // TODO: shadPS4 takes the linker's mutex here, once modules are loaded while the game runs.
     bool RelocateAllImports();
 
+    /**
+     * Finds an imported symbol: in the HLE libraries, then in the loaded modules' exports.
+     *
+     * @param from_hle Set to whether it was found in the HLE libraries
+     *
+     * @returns False, with a 0 address, if it isn't found.
+     */
+    bool Resolve(const std::string& name, Loader::SymbolType type, Module* module,
+                 Loader::SymbolRecord* return_info, bool* from_hle = nullptr);
+
     // TODO: GenerationCounter, StaticTlsSize, TlsGetAddr, AllocateTlsForThread and
     // FreeTlsForNonPrimaryThread, with TLS. RelocateAnyImports, with loading modules while the game
-    // runs. Resolve, with imports. LoadLibcInternal, SetHeapAPI, LoadAndStartModule, Execute and
+    // runs. LoadLibcInternal, SetHeapAPI, LoadAndStartModule, Execute and
     // DebugDump, with running the game.
 
     /**
@@ -82,8 +94,8 @@ public:
     Module* FindByAddress(VAddr address);
 
     /**
-     * Applies the module's relocations that need no imported symbol. Each is applied once.
-     * TODO: imports, with Resolve.
+     * Applies the module's relocations: imports that resolve, and the rest. Each is applied once,
+     * so imports that didn't resolve can be on a later call.
      *
      * @returns False if a relocation is outside the module, names a symbol that isn't in the
      *          symbol table, or is of a type that isn't handled.

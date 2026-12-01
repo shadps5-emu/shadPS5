@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "common/logging/log.h"
+#include "common/path_util.h"
 #include "common/singleton.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/libs.h"
@@ -417,4 +419,184 @@ TEST_F(LinkerTest, HleSymbolsBelongToTheLinker) {
     RegisterFakeLib(&linker->GetHLESymbols());
     linker = std::make_unique<Linker>(memory);
     EXPECT_EQ(linker->GetHLESymbols().GetSize(), 0u) << "a new linker starts empty";
+}
+
+namespace {
+
+using TestElf::LinkLib;
+using TestElf::LinkMod;
+using TestElf::LinkModule;
+using TestElf::LinkSymbol;
+
+// A game library that exports two functions and an object. Library and module ID 0 is "A".
+std::vector<u8> GameLibrary(u16 version = 1) {
+    TestElf::Options library;
+    library.type = 0xFE18;
+    return LinkModule({{"libGame", version, 0, true}}, {{"libGame", 0, true}},
+                      {
+                          {"funcA#A#A", 1, 2, 0x10},
+                          {"funcB#A#A", 1, 2, 0x20},
+                          {"objC#A#A", 1, 1, 0x4100},
+                      },
+                      {}, {}, library);
+}
+
+// An eboot that imports libGame (ID 1, "B") and libSceHle (ID 2, "C").
+constexpr u32 FUNC_A = 1, FUNC_B = 2, OBJ_C = 3, HLE_FUNC = 4, MISSING = 5, WEAK_MISSING = 6;
+std::vector<u8> Importer(const std::vector<Rela>& relas, const std::vector<Rela>& jmprels) {
+    return LinkModule({{"libGame", 1, 1}, {"libSceHle", 1, 2}}, {{"libGame", 1}, {"libSceHle", 2}},
+                      {
+                          {"funcA#B#B", 1, 2},
+                          {"funcB#B#B", 1, 2},
+                          {"objC#B#B", 1, 1},
+                          {"hleFunc#C#C", 1, 2},
+                          {"missing#B#B", 1, 2},
+                          {"weakMissing#B#B", 2, 2},
+                      },
+                      relas, jmprels);
+}
+
+u64 PS5_SYSV_ABI HleFunc() {
+    return 0;
+}
+
+void RegisterHle(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("hleFunc", "libSceHle", 1, "libSceHle", HleFunc);
+}
+
+} // namespace
+
+TEST_F(LinkerTest, ImportsFromModules) {
+    Write("eboot.bin", Importer(
+                           {
+                               {0x4000, R_64, FUNC_A, 8},
+                               {0x4008, R_GLOB_DAT, OBJ_C, 5}, // no addend for GLOB_DAT
+                               {0x4010, R_64, MISSING},
+                               {0x4018, R_GLOB_DAT, WEAK_MISSING},
+                           },
+                           {
+                               {0x4020, R_JUMP_SLOT, FUNC_B},
+                               {0x4028, R_JUMP_SLOT, HLE_FUNC},
+                               {0x4030, R_JUMP_SLOT, FUNC_A},
+                           }));
+    Write("sce_module/libGame.prx", GameLibrary());
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_EQ(linker->LoadModule("/app0/sce_module/libGame.prx"), 1);
+    RegisterHle(&linker->GetHLESymbols());
+    ASSERT_TRUE(linker->RelocateAllImports());
+
+    const VAddr data = linker->GetModule(0)->GetBaseAddress() + 0x4000;
+    const VAddr lib = linker->GetModule(1)->GetBaseAddress();
+    EXPECT_EQ(Read64(data), lib + 0x10 + 8);
+    EXPECT_EQ(Read64(data + 0x08), lib + 0x4100);
+    EXPECT_EQ(Read64(data + 0x10), UNTOUCHED) << "nothing has it";
+    EXPECT_EQ(Read64(data + 0x18), UNTOUCHED) << "weak, and nothing has it";
+    EXPECT_EQ(Read64(data + 0x20), lib + 0x20);
+    EXPECT_EQ(Read64(data + 0x28), reinterpret_cast<u64>(HOST_CALL(HleFunc)));
+    EXPECT_EQ(Read64(data + 0x30), lib + 0x10);
+}
+
+TEST_F(LinkerTest, HleFirst) {
+    Write("eboot.bin", Importer({}, {{0x4000, R_JUMP_SLOT, FUNC_A}}));
+    Write("sce_module/libGame.prx", GameLibrary());
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_EQ(linker->LoadModule("/app0/sce_module/libGame.prx"), 1);
+    auto* sym = &linker->GetHLESymbols();
+    LIB_FUNCTION("funcA", "libGame", 1, "libGame", HleFunc);
+    ASSERT_TRUE(linker->RelocateAllImports());
+    EXPECT_EQ(Read64(linker->GetModule(0)->GetBaseAddress() + 0x4000),
+              reinterpret_cast<u64>(HOST_CALL(HleFunc)));
+}
+
+TEST_F(LinkerTest, LibraryVersionMustMatch) {
+    Write("eboot.bin", Importer({{0x4000, R_64, FUNC_A}}, {}));
+    Write("sce_module/libGame.prx", GameLibrary(2));
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_EQ(linker->LoadModule("/app0/sce_module/libGame.prx"), 1);
+    ASSERT_TRUE(linker->RelocateAllImports());
+    EXPECT_EQ(Read64(linker->GetModule(0)->GetBaseAddress() + 0x4000), UNTOUCHED)
+        << "the library is version 2, the import version 1";
+}
+
+TEST_F(LinkerTest, ResolvedOnALaterPass) {
+    Write("eboot.bin", Importer({{0x4000, R_64, FUNC_A, 1}, {0x4008, R_RELATIVE, 0, 2}}, {}));
+    Write("sce_module/libGame.prx", GameLibrary());
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_TRUE(linker->RelocateAllImports());
+    const VAddr data = linker->GetModule(0)->GetBaseAddress() + 0x4000;
+    EXPECT_EQ(Read64(data), UNTOUCHED) << "libGame isn't loaded yet";
+
+    // Once it is, only the import is applied.
+    std::memset(reinterpret_cast<void*>(data + 8), 0, 8);
+    ASSERT_EQ(linker->LoadModule("/app0/sce_module/libGame.prx"), 1);
+    ASSERT_TRUE(linker->RelocateAllImports());
+    EXPECT_EQ(Read64(data), linker->GetModule(1)->GetBaseAddress() + 0x10 + 1);
+    EXPECT_EQ(Read64(data + 8), 0u);
+
+    // And then it isn't applied again.
+    std::memset(reinterpret_cast<void*>(data), 0, 8);
+    ASSERT_TRUE(linker->RelocateAllImports());
+    EXPECT_EQ(Read64(data), 0u);
+}
+
+TEST_F(LinkerTest, ResolveByName) {
+    Write("eboot.bin", Importer({}, {}));
+    Write("sce_module/libGame.prx", GameLibrary());
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_EQ(linker->LoadModule("/app0/sce_module/libGame.prx"), 1);
+    RegisterHle(&linker->GetHLESymbols());
+    Core::Module* eboot = linker->GetModule(0);
+
+    Loader::SymbolRecord record{};
+    bool from_hle = true;
+    ASSERT_TRUE(
+        linker->Resolve("funcB#B#B", Loader::SymbolType::Function, eboot, &record, &from_hle));
+    EXPECT_FALSE(from_hle);
+    EXPECT_EQ(record.virtual_address, linker->GetModule(1)->GetBaseAddress() + 0x20);
+    ASSERT_TRUE(
+        linker->Resolve("hleFunc#C#C", Loader::SymbolType::Function, eboot, &record, &from_hle));
+    EXPECT_TRUE(from_hle);
+
+    // Only a NoType symbol's name can be the NID alone, meaning the module's first export.
+    Core::Module* lib = linker->GetModule(1);
+    EXPECT_FALSE(linker->Resolve("funcA", Loader::SymbolType::Function, lib, &record));
+    ASSERT_TRUE(linker->Resolve("funcA", Loader::SymbolType::NoType, lib, &record));
+    EXPECT_EQ(record.virtual_address, lib->GetBaseAddress() + 0x10);
+
+    // Names that don't say where the symbol is from.
+    for (const char* name : {"missing#B#B", "funcB#Z#B", "funcB#B", "funcB", ""}) {
+        record.virtual_address = 1;
+        EXPECT_FALSE(linker->Resolve(name, Loader::SymbolType::Function, eboot, &record)) << name;
+        EXPECT_EQ(record.virtual_address, 0u) << name;
+    }
+}
+
+TEST_F(LinkerTest, ImportCounts) {
+    const fs::path saved_log = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, root);
+    Common::Log::Setup("linker.txt");
+
+    // funcA twice, an HLE function, and one nothing has.
+    Write("eboot.bin", Importer({{0x4000, R_64, FUNC_A}, {0x4008, R_64, MISSING}},
+                                {{0x4010, R_JUMP_SLOT, FUNC_A}, {0x4018, R_JUMP_SLOT, HLE_FUNC}}));
+    Write("sce_module/libGame.prx", GameLibrary());
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_EQ(linker->LoadModule("/app0/sce_module/libGame.prx"), 1);
+    RegisterHle(&linker->GetHLESymbols());
+    ASSERT_TRUE(linker->RelocateAllImports());
+
+    Common::Log::Shutdown();
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, saved_log);
+    std::ifstream in{root / "linker.txt"};
+    const std::string log{std::istreambuf_iterator<char>(in), {}};
+    EXPECT_NE(log.find("eboot.bin: 3 relocations applied, 2 imports resolved (1 HLE, 1 from "
+                       "modules), 1 not resolved"),
+              std::string::npos)
+        << log;
 }

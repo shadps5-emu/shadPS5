@@ -351,4 +351,103 @@ std::vector<u8> RelocModule(const std::vector<Rela>& relas, const std::vector<Re
     return MakeModule(segments);
 }
 
+// For LinkModule: a library or module the module imports or exports, by name.
+struct LinkLib {
+    const char* name;
+    u16 version;
+    u16 id;
+    bool exported = false;
+};
+struct LinkMod {
+    const char* name;
+    u16 id;
+    bool exported = false;
+};
+struct LinkSymbol {
+    const char* name;
+    u8 bind; // 1 global, 2 weak
+    u8 type; // 1 object, 2 function
+    u64 value = 0;
+};
+
+// A module with these libraries, modules, symbols (after the null symbol: the first is 1)
+// and relocations, its tables in PT_SCE_DYNLIBDATA. Code at 0, data at 0x4000 full of
+// UNTOUCHED: 0xC000 bytes.
+inline std::vector<u8> LinkModule(const std::vector<LinkLib>& libs,
+                                  const std::vector<LinkMod>& mods,
+                                  const std::vector<LinkSymbol>& symbols,
+                                  const std::vector<Rela>& relas, const std::vector<Rela>& jmprels,
+                                  const Options& options = {},
+                                  const std::vector<const char*>& needed = {}) {
+    Blob t;
+    t.AddString("");
+    std::vector<u64> lib_names, mod_names, symbol_names, needed_names;
+    for (const char* name : needed) {
+        needed_names.push_back(t.AddString(name));
+    }
+    for (const auto& lib : libs) {
+        lib_names.push_back(t.AddString(lib.name));
+    }
+    for (const auto& mod : mods) {
+        mod_names.push_back(t.AddString(mod.name));
+    }
+    for (const auto& symbol : symbols) {
+        symbol_names.push_back(t.AddString(symbol.name));
+    }
+    const u64 strsz = t.bytes.size();
+    t.Pad((t.bytes.size() + 7) & ~u64{7});
+    const u64 symtab = t.bytes.size();
+    t.Pad(t.bytes.size() + 24); // the null symbol
+    for (size_t i = 0; i < symbols.size(); ++i) {
+        t.Add(symbol_names[i], 4);
+        t.Add(u64(symbols[i].bind << 4 | symbols[i].type), 1);
+        t.Add(0, 1);
+        t.Add(0, 2);
+        t.Add(symbols[i].value);
+        t.Add(0);
+    }
+    const auto table = [&t](const std::vector<Rela>& entries) {
+        const u64 at = t.bytes.size();
+        for (const auto& rela : entries) {
+            t.Add(rela.offset);
+            t.Add(u64{rela.symbol} << 32 | rela.type);
+            t.Add(static_cast<u64>(rela.addend));
+        }
+        return at;
+    };
+    const u64 rela = table(relas);
+    const u64 jmprel = table(jmprels);
+
+    Dynamic dynamic;
+    dynamic
+        .Tag(0x61000035, 0)                         // DT_SCE_STRTAB
+        .Tag(0x61000037, strsz)                     // DT_SCE_STRSZ
+        .Tag(0x61000039, symtab)                    // DT_SCE_SYMTAB
+        .Tag(0x6100003f, (symbols.size() + 1) * 24) // DT_SCE_SYMTABSZ
+        .Tag(0x6100002f, rela)                      // DT_SCE_RELA
+        .Tag(0x61000031, relas.size() * 24)         // DT_SCE_RELASZ
+        .Tag(0x61000029, jmprel)                    // DT_SCE_JMPREL
+        .Tag(0x6100002d, jmprels.size() * 24);      // DT_SCE_PLTRELSZ
+    for (size_t i = 0; i < libs.size(); ++i) {
+        dynamic.Tag(libs[i].exported ? 0x61000013 : 0x61000015, // DT_SCE_EXPORT/IMPORT_LIB
+                    LibraryValue(lib_names[i], libs[i].version, libs[i].id));
+    }
+    for (const u64 name : needed_names) {
+        dynamic.Tag(1 /*DT_NEEDED*/, name);
+    }
+    for (size_t i = 0; i < mods.size(); ++i) {
+        dynamic.Tag(mods[i].exported ? 0x6100000d : 0x6100000f, // DT_SCE_MODULE_INFO/NEEDED
+                    ModuleValue(mod_names[i], 1, 1, mods[i].id));
+    }
+
+    return MakeModule(
+        {
+            {1, 5, 0, {0xC3}},
+            {1, 6, 0x4000, std::vector<u8>(0x40, 0xAA), 0x6000},
+            {2 /*PT_DYNAMIC*/, 4, 0, dynamic.Bytes()},
+            {0x61000000 /*PT_SCE_DYNLIBDATA*/, 4, 0, t.bytes},
+        },
+        options);
+}
+
 } // namespace TestElf
