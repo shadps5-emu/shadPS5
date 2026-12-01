@@ -5,6 +5,7 @@
 //   2026-11-24  From shadPS4's linker.h: loading and finding modules. The memory manager is
 //               given to it, and loading reports failure instead of asserting. The game's own
 //               modules that the eboot needs are loaded with it, as the PS5's kernel does.
+//               Relocations are checked before they're written.
 
 #pragma once
 
@@ -48,9 +49,13 @@ public:
         return max_tls_index;
     }
 
+    // Relocates every module. False if one has a relocation that can't be applied.
+    // TODO: shadPS4 takes the linker's mutex here, once modules are loaded while the game runs.
+    bool RelocateAllImports();
+
     // TODO: GenerationCounter, StaticTlsSize, TlsGetAddr, AllocateTlsForThread and
-    // FreeTlsForNonPrimaryThread, with TLS. RelocateAnyImports, RelocateAllImports, Relocate and
-    // Resolve, with relocations. LoadLibcInternal, SetHeapAPI, LoadAndStartModule, Execute and
+    // FreeTlsForNonPrimaryThread, with TLS. RelocateAnyImports, with loading modules while the game
+    // runs. Resolve, with imports. LoadLibcInternal, SetHeapAPI, LoadAndStartModule, Execute and
     // DebugDump, with running the game.
 
     /**
@@ -72,6 +77,15 @@ public:
      */
     bool LoadNeededModules();
     Module* FindByAddress(VAddr address);
+
+    /**
+     * Applies the module's relocations that need no imported symbol. Each is applied once.
+     * TODO: imports, with Resolve.
+     *
+     * @returns False if a relocation is outside the module, names a symbol that isn't in the
+     *          symbol table, or is of a type that isn't handled.
+     */
+    bool Relocate(Module* module);
 
 private:
     MemoryManager* memory;

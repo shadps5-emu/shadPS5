@@ -3,9 +3,11 @@
 
 #include <gtest/gtest.h>
 
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "common/singleton.h"
@@ -77,6 +79,24 @@ protected:
     fs::path root;
     std::unique_ptr<Linker> linker;
 };
+
+using TestElf::IMPORT;
+using TestElf::LOCAL;
+using TestElf::LOCAL_ADDR;
+using TestElf::R_64;
+using TestElf::R_DTPMOD64;
+using TestElf::R_GLOB_DAT;
+using TestElf::R_JUMP_SLOT;
+using TestElf::R_RELATIVE;
+using TestElf::Rela;
+using TestElf::RelocModule;
+using TestElf::UNTOUCHED;
+
+u64 Read64(VAddr addr) {
+    u64 value;
+    std::memcpy(&value, reinterpret_cast<const void*>(addr), sizeof(value));
+    return value;
+}
 
 } // namespace
 
@@ -236,4 +256,91 @@ TEST_F(LinkerTest, NeededModuleThatCantBeLoaded) {
     EXPECT_FALSE(linker->LoadNeededModules());
     EXPECT_EQ(linker->GetModule(2), nullptr);
     // The linker gives everything back when it goes (TearDown checks).
+}
+
+TEST_F(LinkerTest, Relocations) {
+    const std::vector<Rela> relas = {
+        {0x4000, R_RELATIVE, 0, 0x123}, {0x4008, R_DTPMOD64, 0},
+        {0x4010, R_64, LOCAL, 8},       {0x4018, R_GLOB_DAT, LOCAL, 99}, // no addend for GLOB_DAT
+        {0x4020, R_64, IMPORT, 8},      {0x4028, R_GLOB_DAT, IMPORT},
+    };
+    const std::vector<Rela> jmprels = {
+        {0x4030, R_JUMP_SLOT, IMPORT},
+        {0x4038, R_JUMP_SLOT, LOCAL},
+    };
+    for (const bool ps5 : {false, true}) {
+        Write("eboot.bin", RelocModule(relas, jmprels, ps5));
+        linker = std::make_unique<Linker>(memory);
+        ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0) << ps5;
+        const Core::Module* module = linker->GetModule(0);
+        const VAddr base = module->GetBaseAddress();
+        const VAddr data = base + 0x4000;
+        ASSERT_EQ(module->tls.modid, 1u);
+
+        for (int pass = 0; pass < 2; ++pass) {
+            // The second time changes nothing.
+            ASSERT_TRUE(linker->RelocateAllImports()) << ps5;
+            EXPECT_EQ(Read64(data), base + 0x123) << ps5;
+            EXPECT_EQ(Read64(data + 0x08), 1u) << "the module's TLS ID";
+            EXPECT_EQ(Read64(data + 0x10), base + LOCAL_ADDR + 8);
+            EXPECT_EQ(Read64(data + 0x18), base + LOCAL_ADDR);
+            EXPECT_EQ(Read64(data + 0x20), UNTOUCHED) << "imports wait for step 6";
+            EXPECT_EQ(Read64(data + 0x28), UNTOUCHED);
+            EXPECT_EQ(Read64(data + 0x30), UNTOUCHED);
+            EXPECT_EQ(Read64(data + 0x38), base + LOCAL_ADDR);
+        }
+        linker.reset();
+    }
+}
+
+TEST_F(LinkerTest, AppliedOnce) {
+    Write("eboot.bin", RelocModule({{0x4000, R_RELATIVE, 0, 0x10}}, {}));
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    const VAddr data = linker->GetModule(0)->GetBaseAddress() + 0x4000;
+    ASSERT_TRUE(linker->RelocateAllImports());
+    std::memset(reinterpret_cast<void*>(data), 0, 8);
+    ASSERT_TRUE(linker->RelocateAllImports());
+    EXPECT_EQ(Read64(data), 0u) << "an applied relocation isn't applied again";
+}
+
+TEST_F(LinkerTest, RelocationsThatCantBeApplied) {
+    const struct {
+        std::vector<Rela> relas;
+        std::vector<Rela> jmprels;
+        const char* what;
+    } cases[] = {
+        {{{0xC000, R_RELATIVE, 0}}, {}, "past the module"},
+        {{{0xBFF9, R_RELATIVE, 0}}, {}, "partly past the module"},
+        {{{0x4000, R_64, 3}}, {}, "a symbol past the table"},
+        {{}, {{0x4000, R_JUMP_SLOT, 3}}, "a jump slot's symbol past the table"},
+        {{{0x4000, 18 /*R_X86_64_TPOFF64*/, 0}}, {}, "a type that isn't handled"},
+        {{{0x4000, R_RELATIVE, 0}, {0x4008, 99, 0}}, {}, "after a good one"},
+        {{{0x4008, 99, 0}, {0x4000, R_RELATIVE, 0}}, {}, "before a good one"},
+    };
+    for (const auto& test : cases) {
+        Write("eboot.bin", RelocModule(test.relas, test.jmprels));
+        linker = std::make_unique<Linker>(memory);
+        ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0) << test.what;
+        EXPECT_FALSE(linker->RelocateAllImports()) << test.what;
+        if (test.what == std::string("before a good one")) {
+            EXPECT_EQ(Read64(linker->GetModule(0)->GetBaseAddress() + 0x4000), UNTOUCHED)
+                << "nothing after the one that can't be applied";
+        }
+        linker.reset();
+    }
+
+    // Data at 0x8000 leaves 0x4000 - 0x8000 inside the module, on no segment.
+    Write("eboot.bin", RelocModule({{0x4000, R_RELATIVE, 0}}, {}, false, 0x8000));
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    EXPECT_EQ(linker->GetModule(0)->aligned_base_size, 0x10000u);
+    EXPECT_FALSE(linker->RelocateAllImports()) << "on no segment";
+    linker.reset();
+
+    // The same across two segments' pages is fine.
+    Write("eboot.bin", RelocModule({{0x3FFC, R_RELATIVE, 0}}, {}));
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    EXPECT_TRUE(linker->RelocateAllImports()) << "across two segments";
 }

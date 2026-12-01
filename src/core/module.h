@@ -217,6 +217,9 @@ public:
     bool LoadDynamicInfo();
     bool LoadSymbols();
 
+    // Whether [offset, offset + size) of the module is on one range of mapped pages.
+    bool IsMapped(u64 offset, u64 size) const;
+
     // TODO: FindByName, with libc internal's LLE (it needs the NID hash).
     void* FindByNid(std::string_view nid);
 
@@ -247,6 +250,8 @@ public:
     ThreadLocalImage tls{};
     ProsperoKernelModuleInfo info{};
     std::vector<u8> rela_bits;
+    // The module's mapped pages, as offsets in it.
+    std::vector<std::pair<u64, u64>> mapped_pages;
 
 private:
     void Unload();

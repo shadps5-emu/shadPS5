@@ -67,7 +67,7 @@ static std::pair<u64, u64> GetPages(const elf_program_header& phdr) {
             Common::AlignUp(phdr.p_vaddr + GetAlignedSize(phdr), GUEST_PAGE_SIZE)};
 }
 
-static bool IsMapped(const elf_program_header& phdr) {
+static bool IsLoadable(const elf_program_header& phdr) {
     return phdr.p_memsz != 0 && (phdr.p_type == PT_LOAD || phdr.p_type == PT_SCE_RELRO);
 }
 
@@ -124,7 +124,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
     std::vector<std::pair<u64, u64>> segment_ranges;
     for (u16 i = 0; i < elf_header.e_phnum; i++) {
         const auto& phdr = elf_pheader[i];
-        if (!IsMapped(phdr)) {
+        if (!IsLoadable(phdr)) {
             continue;
         }
         const auto [first_page, end_page] = GetPages(phdr);
@@ -185,7 +185,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
 
     // The pages mapped so far, as offsets in the module. A page that two segments share is mapped
     // for the first one.
-    std::vector<std::pair<u64, u64>> mapped_pages;
+    mapped_pages.clear();
     const auto map_pages = [&](const elf_program_header& phdr, MemoryProt prot, VMAType type) {
         const auto [first_page, end_page] = GetPages(phdr);
         u64 at = first_page;
@@ -232,7 +232,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
             // TODO: system modules' segments are VMAType::Code.
             auto memory_type = VMAType::Flexible;
             // A PS5 module's no-access segment holds what the loader reads: the dynamic info and
-            // its tables. We leave it as the module's memory is, readable, writable and
+            // its tables. WE leave it as the module's memory is, readable, writable and
             // executable, and doesn't count it as flexible memory.
             if (segment_prot == MemoryProt::NoAccess && phdr.p_type == PT_LOAD && elf.IsNextGen()) {
                 LOG_INFO(Core_Linker, "Segment at {:#x} has no access flags, left accessible",
@@ -445,6 +445,17 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
         }
     }
 
+    // Neighbouring ranges as one, so a range can be checked across segments.
+    std::ranges::sort(mapped_pages);
+    for (size_t i = 1; i < mapped_pages.size();) {
+        if (mapped_pages[i - 1].second == mapped_pages[i].first) {
+            mapped_pages[i - 1].second = mapped_pages[i].second;
+            mapped_pages.erase(mapped_pages.begin() + static_cast<std::ptrdiff_t>(i));
+        } else {
+            i++;
+        }
+    }
+
     const VAddr entry_addr = base_virtual_addr + elf.GetElfEntry();
     LOG_INFO(Core_Linker, "program entry addr ..........: {:#018x}", entry_addr);
 
@@ -473,7 +484,7 @@ bool Module::LoadDynamicInfo() {
         return it != tags.end() ? &*it : nullptr;
     };
 
-    // A PS4 tag and the PS5 tag for the same thing.
+    // A PS4 tag and the PS5 tag for the same thing
     static constexpr std::pair<s64, s64> alternatives[] = {
         {DT_SCE_HASH, DT_HASH},
         {DT_SCE_STRTAB, DT_STRTAB},
@@ -887,6 +898,15 @@ const LibraryInfo* Module::FindLibrary(std::string_view id) {
         i++;
     }
     return id.empty() && !export_libs.empty() ? &export_libs[0] : nullptr;
+}
+
+bool Module::IsMapped(u64 offset, u64 size) const {
+    for (const auto& [start, end] : mapped_pages) {
+        if (offset >= start && offset <= end && size <= end - offset) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void* Module::FindByNid(std::string_view nid) {

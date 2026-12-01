@@ -979,6 +979,29 @@ TEST_F(RunTest, NeededModuleThatCantBeLoaded) {
     EXPECT_EQ(memory->GetAvailableFlexibleSize(), memory->GetTotalFlexibleSize());
 }
 
+TEST_F(RunTest, Relocations) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+    }
+    using TestElf::Rela;
+    WriteFile(folder / "eboot.bin", TestElf::RelocModule({{0x4000, TestElf::R_RELATIVE, 0, 0x10},
+                                                          {0x4008, TestElf::R_64, TestElf::IMPORT}},
+                                                         {}));
+    ASSERT_TRUE(emulator->Run(folder, {}));
+    const VAddr base = emulator->GetEboot()->GetBaseAddress();
+    EXPECT_EQ(*reinterpret_cast<const u64*>(base + 0x4000), base + 0x10);
+    EXPECT_NE(GameLog().find("eboot.bin: 1 relocations applied, 1 wait for symbols"),
+              std::string::npos);
+
+    NewEmulator();
+    WriteFile(folder / "eboot.bin",
+              TestElf::RelocModule({{0x4000, 18 /*R_X86_64_TPOFF64*/, 0}}, {}));
+    EXPECT_FALSE(emulator->Run(folder, {}));
+    EXPECT_EQ(emulator->GetLinker(), nullptr);
+    EXPECT_NE(GameLog().find("relocation type 0x12 isn't handled"), std::string::npos);
+    EXPECT_NE(GameLog().find("Can't relocate the game's modules"), std::string::npos);
+}
+
 TEST_F(RunTest, NoParamJson) {
     fs::remove(folder / "sce_sys" / "param.json");
     ASSERT_TRUE(emulator->Run(folder, {}));
