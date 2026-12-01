@@ -3,11 +3,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-24  From shadPS4's module.cpp. A module that can't be loaded is reported and its memory
-//               given back, instead of asserting, its segments, TLS, params and dynamic info must
+//               given back, instead of asserting; its segments, TLS, params and dynamic info must
 //               lie inside the module. Segments are placed on 16 KiB pages. PS5 modules'
 //               no-access segments stay accessible, and their dynamic info uses the standard tags.
-//               No trampoline, CPU patches, EH frame decoding, memory patches or symbols
-//               yet.
+//               No trampoline, CPU patches, EH frame decoding or memory patches yet.
+//               Symbols must name a library and module the module has, and lie inside it.
 
 #include <algorithm>
 #include <bit>
@@ -16,6 +16,7 @@
 #include <fmt/format.h>
 #include "common/alignment.h"
 #include "common/logging/log.h"
+#include "common/string_util.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/memory.h"
 #include "core/module.h"
@@ -97,10 +98,9 @@ Module::Module(Core::MemoryManager* memory_, const std::filesystem::path& file_,
         LOG_ERROR(Core_Linker, "{} is not a module", name);
         return;
     }
-    if (!LoadModuleToMemory(max_tls_index) || !LoadDynamicInfo()) {
+    if (!LoadModuleToMemory(max_tls_index) || !LoadDynamicInfo() || !LoadSymbols()) {
         Unload();
     }
-    // TODO: LoadSymbols, with the linker.
 }
 
 Module::~Module() {
@@ -341,7 +341,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
             break;
         }
         case PT_SCE_PROCPARAM:
-            //  one, inside the module.
+            // one, inside the module.
             if (proc_param_virtual_addr != 0 || elf_pheader[i].p_vaddr >= aligned_base_size) {
                 LOG_ERROR(Core_Linker, "{}: a second PROCPARAM, or one outside the module", name);
                 return false;
@@ -473,7 +473,7 @@ bool Module::LoadDynamicInfo() {
         return it != tags.end() ? &*it : nullptr;
     };
 
-    // A PS4 tag and the PS5 tag for the same thing
+    // A PS4 tag and the PS5 tag for the same thing.
     static constexpr std::pair<s64, s64> alternatives[] = {
         {DT_SCE_HASH, DT_HASH},
         {DT_SCE_STRTAB, DT_STRTAB},
@@ -772,6 +772,131 @@ bool Module::LoadDynamicInfo() {
                              dynamic_info.jmp_relocation_table_size / sizeof(elf_relocation);
     rela_bits.resize((relabits_num + 7) / 8);
     return true;
+}
+
+bool Module::LoadSymbols() {
+    const auto symbol_database = [this](Loader::SymbolsResolver& symbol, bool export_func) {
+        if (!dynamic_info.symbol_table || !dynamic_info.str_table ||
+            dynamic_info.symbol_table_total_size == 0) {
+            LOG_INFO(Core_Linker, "Symbol table not found!");
+            return true;
+        }
+        if (dynamic_info.symbol_table_total_size % sizeof(elf_symbol) != 0) {
+            LOG_ERROR(Core_Linker, "{}: the symbol table isn't whole symbols", name);
+            return false;
+        }
+        for (auto* sym = dynamic_info.symbol_table;
+             reinterpret_cast<u8*>(sym) < reinterpret_cast<u8*>(dynamic_info.symbol_table) +
+                                              dynamic_info.symbol_table_total_size;
+             sym++) {
+            const u8 bind = sym->GetBind();
+            const u8 type = sym->GetType();
+            // A name in the string table.
+            if (sym->st_name >= dynamic_info.str_table_size ||
+                std::memchr(dynamic_info.str_table + sym->st_name, '\0',
+                            dynamic_info.str_table_size - sym->st_name) == nullptr) {
+                LOG_ERROR(Core_Linker, "{}: symbol name {:#x} is not in the string table", name,
+                          sym->st_name);
+                return false;
+            }
+            const auto id = std::string(dynamic_info.str_table + sym->st_name);
+            const auto ids = Common::SplitString(id, '#');
+            if (ids.size() != 3) {
+                continue;
+            }
+
+            const auto* library = FindLibrary(ids[1]);
+            const auto* module = FindModule(ids[2]);
+            if (!library || !module) {
+                LOG_ERROR(Core_Linker, "{}: unable to find library and module of symbol {}", name,
+                          id);
+                return false;
+            }
+            if ((bind != STB_GLOBAL && bind != STB_WEAK) ||
+                (type != STT_FUN && type != STT_OBJECT) || export_func != (sym->st_value != 0)) {
+                continue;
+            }
+            if (export_func && sym->st_value >= aligned_base_size) {
+                LOG_ERROR(Core_Linker, "{}: symbol {} is outside the module", name, id);
+                return false;
+            }
+
+            // TODO: the NID's name, from aerolib.
+            const auto nid_name = "UNK";
+
+            Loader::SymbolResolver sym_r{};
+            sym_r.name = ids.at(0);
+            sym_r.nidName = nid_name;
+            sym_r.library = library->name;
+            sym_r.library_version = library->version;
+            sym_r.module = module->name;
+            switch (type) {
+            case STT_NOTYPE:
+                sym_r.type = Loader::SymbolType::NoType;
+                break;
+            case STT_FUN:
+                sym_r.type = Loader::SymbolType::Function;
+                break;
+            case STT_OBJECT:
+                sym_r.type = Loader::SymbolType::Object;
+                break;
+            default:
+                sym_r.type = Loader::SymbolType::Unknown;
+                break;
+            }
+            const VAddr sym_addr = export_func ? sym->st_value + base_virtual_addr : 0;
+            symbol.AddSymbol(sym_r, sym_addr);
+        }
+        return true;
+    };
+    return symbol_database(export_sym, true) && symbol_database(import_sym, false);
+}
+
+const ModuleInfo* Module::FindModule(std::string_view id) {
+    const auto& import_modules = dynamic_info.import_modules;
+    for (u32 i = 0; const auto& mod : import_modules) {
+        if (mod.enc_id == id) {
+            return &import_modules[i];
+        }
+        i++;
+    }
+    const auto& export_modules = dynamic_info.export_modules;
+    for (u32 i = 0; const auto& mod : export_modules) {
+        if (mod.enc_id == id) {
+            return &export_modules[i];
+        }
+        i++;
+    }
+    // shadPS4 returns the first export for an empty ID even when there is none.
+    return id.empty() && !export_modules.empty() ? &export_modules[0] : nullptr;
+}
+
+const LibraryInfo* Module::FindLibrary(std::string_view id) {
+    const auto& import_libs = dynamic_info.import_libs;
+    for (u32 i = 0; const auto& lib : import_libs) {
+        if (lib.enc_id == id) {
+            return &import_libs[i];
+        }
+        i++;
+    }
+    const auto& export_libs = dynamic_info.export_libs;
+    for (u32 i = 0; const auto& lib : export_libs) {
+        if (lib.enc_id == id) {
+            return &export_libs[i];
+        }
+        i++;
+    }
+    return id.empty() && !export_libs.empty() ? &export_libs[0] : nullptr;
+}
+
+void* Module::FindByNid(std::string_view nid) {
+    const auto symbols = export_sym.GetSymbols();
+    const auto it = std::ranges::find_if(
+        symbols, [&](const Loader::SymbolRecord& record) { return record.symbol.name == nid; });
+    if (it != symbols.end()) {
+        return reinterpret_cast<void*>(it->virtual_address);
+    }
+    return nullptr;
 }
 
 } // namespace Core
