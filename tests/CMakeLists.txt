@@ -132,6 +132,8 @@ set(FILE_SYS_TEST_SOURCES
     ${ADDRESS_SPACE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
     ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
     ${CMAKE_SOURCE_DIR}/src/core/module.cpp
@@ -206,6 +208,7 @@ shadps5_guest_address_space(shadps5_memory_test)
 
 set(MODULE_TEST_SOURCES
     # Under test, with what it needs
+    ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
     ${CMAKE_SOURCE_DIR}/src/core/module.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
@@ -227,6 +230,8 @@ shadps5_guest_address_space(shadps5_module_test)
 
 set(LINKER_TEST_SOURCES
     # Under test, with what it needs
+    ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
     ${CMAKE_SOURCE_DIR}/src/core/module.cpp
@@ -253,7 +258,7 @@ foreach(target IN LISTS TEST_TARGETS)
         ${CMAKE_SOURCE_DIR}/stubs/include
     )
     target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json tsl::robin_map
-                          ZArchive::zarchive)
+                          ZArchive::zarchive xbyak::xbyak)
     if (WIN32)
         target_link_libraries(${target} PRIVATE mincore)
     endif()

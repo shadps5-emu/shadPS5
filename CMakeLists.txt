@@ -167,7 +167,12 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/types.h
 )
 
-set(CORE src/core/address_space.cpp
+set(CORE src/core/aerolib/aerolib.cpp
+         src/core/aerolib/aerolib.h
+         src/core/aerolib/aerolib.inl
+         src/core/aerolib/stubs.cpp
+         src/core/aerolib/stubs.h
+         src/core/address_space.cpp
          src/core/address_space.h
          src/core/emulator_settings.cpp
          src/core/emulator_settings.h
@@ -265,6 +270,7 @@ target_link_libraries(shadPS5 PRIVATE CLI11::CLI11)
 target_link_libraries(shadPS5 PRIVATE nlohmann_json::nlohmann_json)
 target_link_libraries(shadPS5 PRIVATE tsl::robin_map ZArchive::zarchive)
 target_link_libraries(shadPS5 PRIVATE Boost::headers)
+target_link_libraries(shadPS5 PRIVATE xbyak::xbyak)
 target_compile_options(shadPS5 PRIVATE ${SHADPS5_WARNINGS})
 shadps5_guest_address_space(shadPS5)
 

@@ -13,6 +13,8 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "common/singleton.h"
+#include "core/aerolib/aerolib.h"
+#include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/libs.h"
 #include "core/linker.h"
@@ -312,9 +314,11 @@ TEST_F(LinkerTest, Relocations) {
             EXPECT_EQ(Read64(data + 0x08), 1u) << "the module's TLS ID";
             EXPECT_EQ(Read64(data + 0x10), base + LOCAL_ADDR + 8);
             EXPECT_EQ(Read64(data + 0x18), base + LOCAL_ADDR);
-            EXPECT_EQ(Read64(data + 0x20), UNTOUCHED) << "imports wait for step 6";
-            EXPECT_EQ(Read64(data + 0x28), UNTOUCHED);
-            EXPECT_EQ(Read64(data + 0x30), UNTOUCHED);
+            // Nothing has the import: a stub, with the addend as for the function.
+            const u64 stub = Core::AeroLib::GetStub("imported");
+            EXPECT_EQ(Read64(data + 0x20), stub + 8);
+            EXPECT_EQ(Read64(data + 0x28), stub);
+            EXPECT_EQ(Read64(data + 0x30), stub);
             EXPECT_EQ(Read64(data + 0x38), base + LOCAL_ADDR);
         }
         linker.reset();
@@ -490,8 +494,9 @@ TEST_F(LinkerTest, ImportsFromModules) {
     const VAddr lib = linker->GetModule(1)->GetBaseAddress();
     EXPECT_EQ(Read64(data), lib + 0x10 + 8);
     EXPECT_EQ(Read64(data + 0x08), lib + 0x4100);
-    EXPECT_EQ(Read64(data + 0x10), UNTOUCHED) << "nothing has it";
-    EXPECT_EQ(Read64(data + 0x18), UNTOUCHED) << "weak, and nothing has it";
+    EXPECT_EQ(Read64(data + 0x10), Core::AeroLib::GetStub("missing")) << "nothing has it";
+    EXPECT_EQ(Read64(data + 0x18), Core::AeroLib::GetStub("weakMissing"))
+        << "weak, and nothing has it";
     EXPECT_EQ(Read64(data + 0x20), lib + 0x20);
     EXPECT_EQ(Read64(data + 0x28), reinterpret_cast<u64>(HOST_CALL(HleFunc)));
     EXPECT_EQ(Read64(data + 0x30), lib + 0x10);
@@ -517,7 +522,8 @@ TEST_F(LinkerTest, LibraryVersionMustMatch) {
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     ASSERT_EQ(linker->LoadModule("/app0/sce_module/libGame.prx"), 1);
     ASSERT_TRUE(linker->RelocateAllImports());
-    EXPECT_EQ(Read64(linker->GetModule(0)->GetBaseAddress() + 0x4000), UNTOUCHED)
+    EXPECT_EQ(Read64(linker->GetModule(0)->GetBaseAddress() + 0x4000),
+              Core::AeroLib::GetStub("funcA"))
         << "the library is version 2, the import version 1";
 }
 
@@ -528,7 +534,7 @@ TEST_F(LinkerTest, ResolvedOnALaterPass) {
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     ASSERT_TRUE(linker->RelocateAllImports());
     const VAddr data = linker->GetModule(0)->GetBaseAddress() + 0x4000;
-    EXPECT_EQ(Read64(data), UNTOUCHED) << "libGame isn't loaded yet";
+    EXPECT_EQ(Read64(data), Core::AeroLib::GetStub("funcA") + 1) << "libGame isn't loaded yet";
 
     // Once it is, only the import is applied.
     std::memset(reinterpret_cast<void*>(data + 8), 0, 8);
@@ -568,8 +574,14 @@ TEST_F(LinkerTest, ResolveByName) {
     ASSERT_TRUE(linker->Resolve("funcA", Loader::SymbolType::NoType, lib, &record));
     EXPECT_EQ(record.virtual_address, lib->GetBaseAddress() + 0x10);
 
+    // A function nothing has gets a stub, an object nothing.
+    EXPECT_FALSE(linker->Resolve("missing#B#B", Loader::SymbolType::Function, eboot, &record));
+    EXPECT_EQ(record.virtual_address, Core::AeroLib::GetStub("missing"));
+    EXPECT_FALSE(linker->Resolve("missing#B#B", Loader::SymbolType::Object, eboot, &record));
+    EXPECT_EQ(record.virtual_address, 0u);
+
     // Names that don't say where the symbol is from.
-    for (const char* name : {"missing#B#B", "funcB#Z#B", "funcB#B", "funcB", ""}) {
+    for (const char* name : {"funcB#Z#B", "funcB#B", "funcB", ""}) {
         record.virtual_address = 1;
         EXPECT_FALSE(linker->Resolve(name, Loader::SymbolType::Function, eboot, &record)) << name;
         EXPECT_EQ(record.virtual_address, 0u) << name;
@@ -596,7 +608,128 @@ TEST_F(LinkerTest, ImportCounts) {
     std::ifstream in{root / "linker.txt"};
     const std::string log{std::istreambuf_iterator<char>(in), {}};
     EXPECT_NE(log.find("eboot.bin: 3 relocations applied, 2 imports resolved (1 HLE, 1 from "
-                       "modules), 1 not resolved"),
+                       "modules), 1 stubbed, 0 not resolved"),
               std::string::npos)
         << log;
+}
+
+TEST_F(LinkerTest, Stubs) {
+    const fs::path saved_log = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, root);
+    Common::Log::Setup("stubs.txt");
+
+    // Two imports of one function, another function and an object, none of which anything has.
+    Write("eboot.bin", Importer({{0x4000, R_64, FUNC_A}, {0x4008, R_GLOB_DAT, OBJ_C}},
+                                {{0x4010, R_JUMP_SLOT, FUNC_A}, {0x4018, R_JUMP_SLOT, FUNC_B}}));
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_TRUE(linker->RelocateAllImports());
+    const VAddr data = linker->GetModule(0)->GetBaseAddress() + 0x4000;
+    const u64 stub_a = Read64(data);
+    EXPECT_EQ(Read64(data + 0x10), stub_a) << "one stub per NID";
+    EXPECT_NE(Read64(data + 0x18), stub_a);
+    EXPECT_EQ(Read64(data + 0x08), UNTOUCHED) << "objects get no stub";
+
+    // The game calls it as it would the function: it returns 0, and says which it was.
+    const auto stub = reinterpret_cast<u64(PS5_SYSV_ABI*)(u64, u64)>(stub_a);
+    EXPECT_EQ(stub(1, 2), 0u);
+    EXPECT_EQ(reinterpret_cast<u64(PS5_SYSV_ABI*)()>(Read64(data + 0x18))(), 0u);
+
+    // Another pass, now with the library there, replaces the stubs.
+    Write("sce_module/libGame.prx", GameLibrary());
+    ASSERT_EQ(linker->LoadModule("/app0/sce_module/libGame.prx"), 1);
+    ASSERT_TRUE(linker->RelocateAllImports());
+    const VAddr lib = linker->GetModule(1)->GetBaseAddress();
+    EXPECT_EQ(Read64(data), lib + 0x10);
+    EXPECT_EQ(Read64(data + 0x08), lib + 0x4100);
+    EXPECT_EQ(Read64(data + 0x10), lib + 0x10);
+    EXPECT_EQ(Read64(data + 0x18), lib + 0x20);
+
+    Common::Log::Shutdown();
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, saved_log);
+    std::ifstream in{root / "stubs.txt"};
+    const std::string log{std::istreambuf_iterator<char>(in), {}};
+    EXPECT_NE(log.find("Stub resolved funcA as Unknown !!! (lib: libGame, mod: libGame)"),
+              std::string::npos);
+    EXPECT_NE(log.find("Stub resolved objC as Unknown object (lib: libGame, mod: libGame)"),
+              std::string::npos);
+    EXPECT_NE(log.find("Stub: Unknown (nid: funcA) called, returning zero to"), std::string::npos);
+    EXPECT_NE(log.find("Stub: Unknown (nid: funcB) called, returning zero to"), std::string::npos);
+    EXPECT_NE(log.find("eboot.bin: 0 relocations applied, 0 imports resolved (0 HLE, 0 from "
+                       "modules), 2 stubbed, 1 not resolved"),
+              std::string::npos)
+        << log;
+    EXPECT_NE(log.find("eboot.bin: 4 relocations applied, 3 imports resolved (0 HLE, 3 from "
+                       "modules), 0 stubbed, 0 not resolved"),
+              std::string::npos);
+}
+
+TEST_F(LinkerTest, NidNames) {
+    using Core::AeroLib::FindByNid;
+    ASSERT_NE(FindByNid("1jfXLRVzisc"), nullptr);
+    EXPECT_STREQ(FindByNid("1jfXLRVzisc")->name, "sceKernelUsleep");
+    EXPECT_STREQ(FindByNid("f7uOxY9mM1U")->name, "__stack_chk_guard");
+    // The table's first, middle and last.
+    EXPECT_STREQ(FindByNid("++-URPJNZ18")->name,
+                 "_ZN9Inspector17ScriptDebugServer23removeBreakpointActionsEm");
+    EXPECT_STREQ(FindByNid("U4erA1GQP98")->name, "YGSetLogger");
+    ASSERT_NE(FindByNid("zzwBT4Nl7t0"), nullptr);
+    EXPECT_EQ(FindByNid("23LRUSvYu1M"), nullptr) << "a PS5 Agc NID shadPS4 doesn't have";
+    EXPECT_EQ(FindByNid(""), nullptr);
+    EXPECT_EQ(FindByNid("zzzzzzzzzzz"), nullptr);
+    EXPECT_EQ(FindByNid("+"), nullptr);
+}
+
+TEST_F(LinkerTest, StubsWithNames) {
+    const fs::path saved_log = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, root);
+    Common::Log::Setup("names.txt");
+
+    // sceKernelUsleep twice, __stack_chk_guard, and a NID aerolib doesn't know.
+    Write("eboot.bin", LinkModule({{"libkernel", 1, 1}}, {{"libkernel", 1}},
+                                  {
+                                      {"1jfXLRVzisc#B#B", 1, 2},
+                                      {"f7uOxY9mM1U#B#B", 1, 1},
+                                      {"23LRUSvYu1M#B#B", 1, 2},
+                                  },
+                                  {{0x4000, R_64, 1}, {0x4008, R_GLOB_DAT, 2}},
+                                  {{0x4010, R_JUMP_SLOT, 1}, {0x4018, R_JUMP_SLOT, 3}}));
+    linker = std::make_unique<Linker>(memory);
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    const auto imports = linker->GetModule(0)->import_sym.GetSymbols();
+    ASSERT_EQ(imports.size(), 3u);
+    EXPECT_EQ(imports[0].symbol.nidName, "sceKernelUsleep");
+    EXPECT_EQ(imports[1].symbol.nidName, "__stack_chk_guard");
+    EXPECT_EQ(imports[2].symbol.nidName, "UNK");
+
+    ASSERT_TRUE(linker->RelocateAllImports());
+    const VAddr data = linker->GetModule(0)->GetBaseAddress() + 0x4000;
+    const u64 usleep = Read64(data);
+    EXPECT_EQ(usleep, Core::AeroLib::GetStub("1jfXLRVzisc"));
+    EXPECT_EQ(Read64(data + 0x10), usleep) << "one stub per NID";
+    EXPECT_EQ(Read64(data + 0x08), UNTOUCHED);
+    EXPECT_EQ(reinterpret_cast<u64(PS5_SYSV_ABI*)(u64)>(usleep)(100), 0u);
+    EXPECT_EQ(reinterpret_cast<u64(PS5_SYSV_ABI*)()>(Read64(data + 0x18))(), 0u);
+
+    Loader::SymbolRecord record{};
+    EXPECT_FALSE(linker->Resolve("1jfXLRVzisc#B#B", Loader::SymbolType::Function,
+                                 linker->GetModule(0), &record));
+    EXPECT_EQ(record.symbol.nidName, "sceKernelUsleep");
+
+    Common::Log::Shutdown();
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, saved_log);
+    std::ifstream in{root / "names.txt"};
+    const std::string log{std::istreambuf_iterator<char>(in), {}};
+    EXPECT_NE(log.find("Stub resolved 1jfXLRVzisc as sceKernelUsleep (lib: libkernel, mod: "
+                       "libkernel)"),
+              std::string::npos)
+        << log;
+    EXPECT_NE(log.find("Stub resolved f7uOxY9mM1U as __stack_chk_guard (lib: libkernel"),
+              std::string::npos);
+    EXPECT_NE(log.find("Stub resolved 23LRUSvYu1M as Unknown !!! (lib: libkernel"),
+              std::string::npos);
+    EXPECT_NE(log.find("Stub: sceKernelUsleep (nid: 1jfXLRVzisc) called, returning zero to"),
+              std::string::npos);
+    EXPECT_NE(log.find("Stub: Unknown (nid: 23LRUSvYu1M) called, returning zero to"),
+              std::string::npos);
 }

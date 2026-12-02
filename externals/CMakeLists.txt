@@ -51,6 +51,11 @@ if (NOT TARGET nlohmann_json::nlohmann_json)
     add_subdirectory(json)
 endif()
 
+# Xbyak
+if (NOT TARGET xbyak::xbyak)
+    add_subdirectory(xbyak)
+endif()
+
 # robin-map
 if (NOT TARGET tsl::robin_map)
     add_subdirectory(robin-map)
