@@ -992,7 +992,7 @@ TEST_F(RunTest, Relocations) {
     const VAddr base = emulator->GetEboot()->GetBaseAddress();
     EXPECT_EQ(*reinterpret_cast<const u64*>(base + 0x4000), base + 0x10);
     EXPECT_NE(GameLog().find("eboot.bin: 1 relocations applied, 0 imports resolved (0 HLE, 0 "
-                             "from modules), 1 not resolved"),
+                             "from modules), 1 stubbed, 0 not resolved"),
               std::string::npos);
 
     NewEmulator();
@@ -1028,7 +1028,7 @@ TEST_F(RunTest, ImportsFromGameModules) {
     EXPECT_EQ(*reinterpret_cast<const u64*>(data), lib + 0x10);
     EXPECT_EQ(*reinterpret_cast<const u64*>(data + 0x10), lib + 0x10);
     EXPECT_NE(GameLog().find("eboot.bin: 2 relocations applied, 1 imports resolved (0 HLE, 1 from "
-                             "modules), 2 not resolved"),
+                             "modules), 2 stubbed, 0 not resolved"),
               std::string::npos);
 }
 

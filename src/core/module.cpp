@@ -5,7 +5,7 @@
 //   2026-11-24  From shadPS4's module.cpp. A module that can't be loaded is reported and its memory
 //               given back, instead of asserting; its segments, TLS, params and dynamic info must
 //               lie inside the module. Segments are placed on 16 KiB pages. PS5 modules'
-//               no-access segments stay accessible, and their dynamic info uses the standard tags.
+//               no-access segments stay accessible, and their dynamic info uses the standard tags
 //               No trampoline, CPU patches, EH frame decoding or memory patches yet.
 //               Symbols must name a library and module the module has, and lie inside it.
 
@@ -17,6 +17,7 @@
 #include "common/alignment.h"
 #include "common/logging/log.h"
 #include "common/string_util.h"
+#include "core/aerolib/aerolib.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/memory.h"
 #include "core/module.h"
@@ -232,7 +233,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
             // TODO: system modules' segments are VMAType::Code.
             auto memory_type = VMAType::Flexible;
             // A PS5 module's no-access segment holds what the loader reads: the dynamic info and
-            // its tables. WE leave it as the module's memory is, readable, writable and
+            // its tables. We leave it as the module's memory is, readable, writable and
             // executable, and doesn't count it as flexible memory.
             if (segment_prot == MemoryProt::NoAccess && phdr.p_type == PT_LOAD && elf.IsNextGen()) {
                 LOG_INFO(Core_Linker, "Segment at {:#x} has no access flags, left accessible",
@@ -832,8 +833,8 @@ bool Module::LoadSymbols() {
                 return false;
             }
 
-            // TODO: the NID's name, from aerolib.
-            const auto nid_name = "UNK";
+            const auto aeronid = AeroLib::FindByNid(ids.at(0).c_str());
+            const auto nid_name = aeronid ? aeronid->name : "UNK";
 
             Loader::SymbolResolver sym_r{};
             sym_r.name = ids.at(0);

@@ -18,6 +18,8 @@
 #include "common/logging/log.h"
 #include "common/singleton.h"
 #include "common/string_util.h"
+#include "core/aerolib/aerolib.h"
+#include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
 #include "core/linker.h"
 #include "core/memory.h"
@@ -141,6 +143,7 @@ bool Linker::Relocate(Module* module) {
     // Imports, by symbol: a symbol can have many relocations.
     std::set<u32> from_hle_symbols;
     std::set<u32> from_module_symbols;
+    std::set<u32> stubbed_symbols;
     std::set<u32> unresolved_symbols;
     module->ForEachRelocation([&](elf_relocation* rel, u32 i, bool is_jmp_rel) {
         if (!ok) {
@@ -238,6 +241,8 @@ bool Linker::Relocate(Module* module) {
                     // Only set the rela bit if the symbol was actually resolved and not stubbed.
                     module->SetRelaBit(bit_idx);
                     (from_hle ? from_hle_symbols : from_module_symbols).insert(symbol);
+                } else if (symrec.virtual_address != 0) {
+                    stubbed_symbols.insert(symbol);
                 } else {
                     unresolved_symbols.insert(symbol);
                 }
@@ -260,15 +265,19 @@ bool Linker::Relocate(Module* module) {
 
         if (rel_is_resolved) {
             std::memcpy(reinterpret_cast<void*>(rel_virtual_addr), &rel_value, sizeof(rel_value));
-            applied++;
+            // A stub's address is written but not applied: a later pass may find the function.
+            if (module->TestRelaBit(bit_idx)) {
+                applied++;
+            }
         }
     });
     if (ok) {
         LOG_INFO(Core_Linker,
                  "{}: {} relocations applied, {} imports resolved ({} HLE, {} from modules), {} "
-                 "not resolved",
+                 "stubbed, {} not resolved",
                  module->name, applied, from_hle_symbols.size() + from_module_symbols.size(),
-                 from_hle_symbols.size(), from_module_symbols.size(), unresolved_symbols.size());
+                 from_hle_symbols.size(), from_module_symbols.size(), stubbed_symbols.size(),
+                 unresolved_symbols.size());
     }
     return ok;
 }
@@ -330,10 +339,20 @@ bool Linker::Resolve(const std::string& name, Loader::SymbolType sym_type, Modul
         }
     }
 
-    // TODO: stubs for functions (AeroLib::GetStub), their names, and the sysmodule flags for
-    // libc and libSceFios2.
     return_info->symbol = sr;
-    return_info->virtual_address = 0;
+    const auto aeronid = AeroLib::FindByNid(sr.name.c_str());
+    if (sym_type == Loader::SymbolType::Object) {
+        return_info->symbol.nidName = aeronid ? aeronid->name : "Unknown object";
+        return_info->virtual_address = 0;
+    } else if (aeronid) {
+        return_info->symbol.nidName = aeronid->name;
+        return_info->virtual_address = AeroLib::GetStub(aeronid->nid);
+    } else {
+        return_info->virtual_address = AeroLib::GetStub(sr.name.c_str());
+        return_info->symbol.nidName = "Unknown !!!";
+    }
+    LOG_WARNING(Core_Linker, "Linker: Stub resolved {} as {} (lib: {}, mod: {})", sr.name,
+                return_info->symbol.nidName, library->name, module->name);
     return false;
 }
 

@@ -63,7 +63,7 @@ public:
      *
      * @param from_hle Set to whether it was found in the HLE libraries
      *
-     * @returns False, with a 0 address, if it isn't found.
+     * @returns False if it isn't found. A function then gets a stub's address, an object 0.
      */
     bool Resolve(const std::string& name, Loader::SymbolType type, Module* module,
                  Loader::SymbolRecord* return_info, bool* from_hle = nullptr);
