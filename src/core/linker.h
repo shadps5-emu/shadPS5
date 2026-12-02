@@ -6,6 +6,8 @@
 //               given to it, and loading reports failure instead of asserting. The game's own
 //               modules that the eboot needs are loaded with it, as the PS5's kernel does.
 //               Relocations are checked before they're written.
+//   2026-11-24  shadPS4's TLS: static TLS, the DTV and TLS blocks. The linker is a singleton
+//               again, with Reset for each game.
 
 #pragma once
 
@@ -21,12 +23,30 @@ namespace Core {
 class MemoryManager;
 
 // TODO: ProsperoKernelMemParam and ProsperoProcParam, with the PS5's layout, once the memory params
-// are used. EntryParams and HeapAPI, with running the game.
+// are used. EntryParams, with running the game.
+
+struct HeapAPI {
+    PS5_SYSV_ABI void* (*heap_malloc)(u64);
+    PS5_SYSV_ABI void (*heap_free)(void*);
+    PS5_SYSV_ABI void* (*heap_calloc)(u64, u64);
+    PS5_SYSV_ABI void* (*heap_realloc)(void*, u64);
+    PS5_SYSV_ABI void* (*heap_memalign)(u64, u64);
+    PS5_SYSV_ABI s32 (*heap_posix_memalign)(void**, u64, u64);
+    PS5_SYSV_ABI s32 (*heap_reallocalign)(void*, u64, u64);
+    PS5_SYSV_ABI s32 (*heap_malloc_stats)(void*);
+    PS5_SYSV_ABI s32 (*heap_malloc_stats_fast)(void*);
+    PS5_SYSV_ABI u64 (*heap_malloc_usable_size)(void*);
+};
+
+using AppHeapAPI = HeapAPI*;
 
 class Linker {
 public:
-    explicit Linker(MemoryManager* memory);
+    explicit Linker();
     ~Linker();
+
+    // Unloads every module and forgets the HLE libraries and TLS state, for the next game.
+    void Reset();
 
     Loader::SymbolsResolver& GetHLESymbols() {
         return m_hle_symbols;
@@ -54,6 +74,14 @@ public:
         return max_tls_index;
     }
 
+    u32 GenerationCounter() const {
+        return dtv_generation_counter;
+    }
+
+    size_t StaticTlsSize() const noexcept {
+        return static_tls_size;
+    }
+
     // Relocates every module. False if one has a relocation that can't be applied.
     // TODO: shadPS4 takes the linker's mutex here, once modules are loaded while the game runs.
     bool RelocateAllImports();
@@ -68,10 +96,27 @@ public:
     bool Resolve(const std::string& name, Loader::SymbolType type, Module* module,
                  Loader::SymbolRecord* return_info, bool* from_hle = nullptr);
 
-    // TODO: GenerationCounter, StaticTlsSize, TlsGetAddr, AllocateTlsForThread and
-    // FreeTlsForNonPrimaryThread, with TLS. RelocateAnyImports, with loading modules while the game
-    // runs. LoadLibcInternal, SetHeapAPI, LoadAndStartModule, Execute and
-    // DebugDump, with running the game.
+    void SetHeapAPI(void* func[]) {
+        heap_api = reinterpret_cast<AppHeapAPI>(func);
+    }
+
+    void AdvanceGenerationCounter() noexcept {
+        dtv_generation_counter++;
+    }
+
+    void* TlsGetAddr(u64 module_index, u64 offset);
+    void* AllocateTlsForThread(bool is_primary);
+    void FreeTlsForNonPrimaryThread(void* pointer);
+
+    // Whether the TLS block is the primary thread's, which is flexible memory, not the heap's.
+    bool IsPrimaryTls(const void* pointer) const {
+        return pointer != nullptr && pointer == primary_tls;
+    }
+    // Unmaps the primary thread's TLS block. shadPS4 frees it as heap memory.
+    void FreePrimaryTls();
+
+    // TODO: RelocateAnyImports, with loading modules while the game runs. LoadLibcInternal,
+    // LoadAndStartModule, Execute and DebugDump, with running the game.
 
     /**
      * Loads a module.
@@ -105,8 +150,13 @@ public:
 private:
     MemoryManager* memory;
     std::mutex mutex;
+    u32 dtv_generation_counter{1};
+    size_t static_tls_size{};
     u32 max_tls_index{};
     u32 num_static_modules{};
+    AppHeapAPI heap_api{};
+    void* primary_tls{};
+    u64 primary_tls_size{};
     std::vector<std::unique_ptr<Module>> m_modules;
     Loader::SymbolsResolver m_hle_symbols{};
 };

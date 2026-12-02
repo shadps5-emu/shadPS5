@@ -40,10 +40,23 @@ Emulator::Emulator() {
 #endif
 }
 
-Emulator::~Emulator() = default;
+Emulator::~Emulator() {
+    ReleaseGame();
+}
+
+Linker* Emulator::GetLinker() const {
+    return m_loaded ? Common::Singleton<Linker>::Instance() : nullptr;
+}
 
 const Module* Emulator::GetEboot() const {
-    return m_linker ? m_linker->GetModule(0) : nullptr;
+    return m_loaded ? GetLinker()->GetModule(0) : nullptr;
+}
+
+void Emulator::ReleaseGame() {
+    if (m_loaded) {
+        Common::Singleton<Linker>::Instance()->Reset();
+        m_loaded = false;
+    }
 }
 
 namespace {
@@ -85,7 +98,7 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
     Common::SetCurrentThreadName("shadPS5:Main");
     // Nothing about the previous game stays valid if this one fails.
     Common::ElfInfo::Instance().initialized = false;
-    m_linker.reset();
+    ReleaseGame();
 
     if (fs::is_directory(file)) {
         file /= "eboot.bin";
@@ -322,11 +335,17 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
             return false;
         }
 
-        auto linker = std::make_unique<Linker>(memory);
+        auto* linker = Common::Singleton<Linker>::Instance();
+        // Whatever this game loads is let go if it can't start.
+        m_loaded = true;
+        const auto fail = [this] {
+            ReleaseGame();
+            return false;
+        };
         Libraries::InitHLELibs(&linker->GetHLESymbols());
         if (linker->LoadModule(guest_eboot_path) != 0) {
             LOG_CRITICAL(Loader, "Can't load {}", guest_eboot_path);
-            return false;
+            return fail();
         }
         const Module* eboot = linker->GetModule(0);
         LOG_INFO(Loader, "Loaded {} at {:#x}, entry point {:#x}", guest_eboot_path,
@@ -339,13 +358,12 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         LOG_INFO(Loader, "It imports {} symbols and exports {}", eboot->import_sym.GetSize(),
                  eboot->export_sym.GetSize());
         if (!linker->LoadNeededModules()) {
-            return false;
+            return fail();
         }
         if (!linker->RelocateAllImports()) {
             LOG_CRITICAL(Loader, "Can't relocate the game's modules");
-            return false;
+            return fail();
         }
-        m_linker = std::move(linker);
     } else {
         // Games can't run in these builds anyway.
         LOG_WARNING(Kernel_Vmm, "This build's sanitizer uses the guest's address ranges, so they "

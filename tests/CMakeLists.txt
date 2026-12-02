@@ -15,6 +15,7 @@ set(TEST_TARGETS
     shadps5_memory_test
     shadps5_module_test
     shadps5_linker_test
+    shadps5_tls_test
 )
 
 # Every test program needs the log, and the log reads the emulator settings. path_util finds
@@ -134,8 +135,10 @@ set(FILE_SYS_TEST_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
     ${CMAKE_SOURCE_DIR}/src/core/module.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
     ${CMAKE_SOURCE_DIR}/src/emulator.cpp
@@ -232,11 +235,13 @@ set(LINKER_TEST_SOURCES
     # Under test, with what it needs
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
     ${CMAKE_SOURCE_DIR}/src/core/module.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
     ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
@@ -251,6 +256,21 @@ set(LINKER_TEST_SOURCES
 add_executable(shadps5_linker_test ${LINKER_TEST_SOURCES})
 target_link_libraries(shadps5_linker_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 shadps5_guest_address_space(shadps5_linker_test)
+
+set(TLS_TEST_SOURCES
+    # Under test, with what it needs
+    ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_tls.cpp
+)
+
+add_executable(shadps5_tls_test ${TLS_TEST_SOURCES})
+target_link_libraries(shadps5_tls_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE

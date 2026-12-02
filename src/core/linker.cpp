@@ -7,6 +7,9 @@
 //               LoadNeededModules is shadPS5's: shadPS4 waits for the game to load them.
 //               Relocate refuses relocations outside the module, symbols outside the symbol
 //               table, and types it doesn't handle, where shadPS4 asserts or writes nothing.
+//   2026-11-24  shadPS4's TLS. TlsGetAddr finds a module by its TLS ID, not by its position, and
+//               the primary thread's TLS is unmapped, not freed as heap memory. The eboot's
+//               static TLS is set when it loads, where shadPS4 sets it in Execute.
 
 #include <algorithm>
 #include <cctype>
@@ -15,20 +18,37 @@
 #include <string>
 #include <vector>
 #include <fmt/ranges.h>
+#include "common/alignment.h"
+#include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/singleton.h"
 #include "common/string_util.h"
 #include "core/aerolib/aerolib.h"
 #include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
+#include "core/libraries/kernel/prospero_error.h"
 #include "core/linker.h"
 #include "core/memory.h"
+#include "core/tls.h"
 
 namespace Core {
 
-Linker::Linker(MemoryManager* memory_) : memory{memory_} {}
+Linker::Linker() : memory{Memory::Instance()} {}
 
 Linker::~Linker() = default;
+
+void Linker::Reset() {
+    std::scoped_lock lk{mutex};
+    FreePrimaryTls();
+    // Modules give their memory back as they go.
+    m_modules.clear();
+    m_hle_symbols = {};
+    max_tls_index = 0;
+    num_static_modules = 0;
+    static_tls_size = 0;
+    dtv_generation_counter = 1;
+    heap_api = nullptr;
+}
 
 s32 Linker::LoadModule(const std::filesystem::path& elf_name, bool is_dynamic) {
     std::scoped_lock lk{mutex};
@@ -57,6 +77,13 @@ s32 Linker::LoadModule(const std::filesystem::path& elf_name, bool is_dynamic) {
 
     num_static_modules += !is_dynamic;
     m_modules.emplace_back(std::move(module));
+
+    // The eboot's TLS is the static TLS, in front of each thread's TCB. shadPS4 sets this in
+    // Execute.
+    if (mod_id == 0) {
+        Module* eboot = m_modules[0].get();
+        static_tls_size = eboot->tls.offset = eboot->tls.image_size;
+    }
 
     // TODO: Core::Devtools::Widget::ModuleList::AddModule, with the devtools.
 
@@ -351,9 +378,110 @@ bool Linker::Resolve(const std::string& name, Loader::SymbolType sym_type, Modul
         return_info->virtual_address = AeroLib::GetStub(sr.name.c_str());
         return_info->symbol.nidName = "Unknown !!!";
     }
+    // shadPS4 doesn't warn for libc and libSceFios2, which its sysmodule loads on PS4. PS5 games
+    // bring libc with them, and have no libSceFios2.
     LOG_WARNING(Core_Linker, "Linker: Stub resolved {} as {} (lib: {}, mod: {})", sr.name,
                 return_info->symbol.nidName, library->name, module->name);
     return false;
+}
+
+void* Linker::TlsGetAddr(u64 module_index, u64 offset) {
+    std::scoped_lock lk{mutex};
+
+    DtvEntry* dtv_table = GetTcbBase()->tcb_dtv;
+    if (dtv_table[0].counter != dtv_generation_counter) {
+        // Generation counter changed, a dynamic module was either loaded or unloaded.
+        const u32 old_num_dtvs = dtv_table[1].counter;
+        ASSERT_MSG(max_tls_index > old_num_dtvs, "Module unloading unsupported");
+        // Module was loaded, increase DTV table size.
+        DtvEntry* new_dtv_table = new DtvEntry[max_tls_index + 2]{};
+        std::memcpy(new_dtv_table + 2, dtv_table + 2, old_num_dtvs * sizeof(DtvEntry));
+        new_dtv_table[0].counter = dtv_generation_counter;
+        new_dtv_table[1].counter = max_tls_index;
+        delete[] dtv_table;
+
+        // Update TCB pointer.
+        GetTcbBase()->tcb_dtv = new_dtv_table;
+        dtv_table = new_dtv_table;
+    }
+
+    // shadPS4 reads past the table for an ID that isn't a module's.
+    ASSERT_MSG(module_index > 0 && module_index <= dtv_table[1].counter,
+               "TLS module ID {} isn't a module's", module_index);
+    u8* addr = dtv_table[module_index + 1].pointer;
+    if (!addr) {
+        // Module was just loaded by above code. Allocate TLS block for it.
+        // shadPS4 takes the module at position ID - 1, which is the right one only while every
+        // module before it has TLS.
+        const auto it = std::ranges::find_if(m_modules, [module_index](const auto& module) {
+            return module->tls.modid == module_index;
+        });
+        ASSERT_MSG(it != m_modules.end(), "No module has TLS module ID {}", module_index);
+        Module* module = it->get();
+        const u32 init_image_size = module->tls.init_image_size;
+        u8* dest{};
+        if (heap_api && heap_api->heap_malloc) {
+            dest = reinterpret_cast<u8*>(heap_api->heap_malloc(module->tls.image_size));
+        } else {
+            dest = reinterpret_cast<u8*>(std::malloc(module->tls.image_size));
+        }
+        const u8* src = reinterpret_cast<const u8*>(module->tls.image_virtual_addr);
+        std::memcpy(dest, src, init_image_size);
+        std::memset(dest + init_image_size, 0, module->tls.image_size - init_image_size);
+        dtv_table[module_index + 1].pointer = dest;
+        addr = dest;
+    }
+    return addr + offset;
+}
+
+void* Linker::AllocateTlsForThread(bool is_primary) {
+    static constexpr size_t TcbSize = 0x40;
+    static constexpr size_t TlsAllocAlign = 0x20;
+    const size_t total_tls_size = Common::AlignUp(static_tls_size, TlsAllocAlign) + TcbSize;
+
+    // If sceKernelMapNamedFlexibleMemory is being called from libkernel and addr = 0
+    // it automatically places mappings in system reserved area instead of managed.
+    // Since the system reserved area already has a mapping in it, this address is slightly higher.
+    static constexpr VAddr KernelAllocBase = 0x881000000ULL;
+
+    // The kernel module has a few different paths for TLS allocation.
+    // For SDK < 1.7 it allocates both main and secondary thread blocks using libc mspace/malloc.
+    // In games compiled with newer SDK, the main thread gets mapped from flexible memory,
+    // with addr = 0, so system managed area. Here we will only implement the latter.
+    void* addr_out{reinterpret_cast<void*>(KernelAllocBase)};
+    if (is_primary) {
+        const size_t tls_aligned = Common::AlignUp(total_tls_size, 16_KB);
+        // TODO: shadPS4 calls sceKernelMapNamedFlexibleMemory, with libkernel's memory functions.
+        const s32 ret =
+            memory->MapMemory(&addr_out, KernelAllocBase, tls_aligned, MemoryProt::CpuReadWrite,
+                              MemoryMapFlags::NoFlags, VMAType::Flexible, "SceKernelPrimaryTcbTls");
+        ASSERT_MSG(ret == 0, "Unable to allocate TLS+TCB for the primary thread");
+        primary_tls = addr_out;
+        primary_tls_size = tls_aligned;
+    } else {
+        if (heap_api && heap_api->heap_malloc) {
+            addr_out = heap_api->heap_malloc(total_tls_size);
+        } else {
+            addr_out = std::malloc(total_tls_size);
+        }
+    }
+    return addr_out;
+}
+
+void Linker::FreeTlsForNonPrimaryThread(void* pointer) {
+    if (heap_api && heap_api->heap_free) {
+        heap_api->heap_free(pointer);
+    } else {
+        std::free(pointer);
+    }
+}
+
+void Linker::FreePrimaryTls() {
+    if (primary_tls != nullptr) {
+        memory->UnmapMemory(reinterpret_cast<VAddr>(primary_tls), primary_tls_size);
+        primary_tls = nullptr;
+        primary_tls_size = 0;
+    }
 }
 
 } // namespace Core
