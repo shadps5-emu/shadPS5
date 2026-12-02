@@ -30,6 +30,8 @@ std::string_view NameOf(Class log_class) {
         return "Kernel.Fs";
     case Class::Kernel_Vmm:
         return "Kernel.Vmm";
+    case Class::Lib_Kernel:
+        return "Lib.Kernel";
     case Class::Loader:
         return "Loader";
     case Class::Tty:

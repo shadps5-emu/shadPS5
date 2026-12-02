@@ -14,6 +14,10 @@
 
 #include "common/types.h"
 
+namespace Core::Loader {
+class SymbolsResolver;
+}
+
 namespace Libraries::Kernel {
 
 constexpr u32 PROSPERO_KERNEL_MAXIMUM_NAME_LENGTH = 32;
@@ -139,5 +143,9 @@ static_assert(sizeof(ProsperoKernelMemoryPoolBatchEntry) == 32,
               "ProsperoKernelMemoryPoolBatchEntry struct size is incorrect");
 
 // TODO: the sceKernel* functions.
+
+void PS5_SYSV_ABI _sceKernelRtldSetApplicationHeapAPI(void* func[]);
+
+void RegisterMemory(Core::Loader::SymbolsResolver* sym);
 
 } // namespace Libraries::Kernel

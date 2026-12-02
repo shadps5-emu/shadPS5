@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-24  From shadPS4's tcb.cpp: TcbCtor and TcbDtor. The primary thread's TLS is unmapped,
-//               not freed as heap memory, and the last module's TLS block is freed too. No
-//               __tls_get_addr yet.
+//               not freed as heap memory, and the last module's TLS block is freed too.
+//   2026-11-24  shadPS4's __tls_get_addr.
 
 #include <cstring>
 #include <mutex>
@@ -12,6 +12,7 @@
 #include "common/assert.h"
 #include "common/singleton.h"
 #include "core/libraries/kernel/threads/tcb.h"
+#include "core/libraries/libs.h"
 #include "core/linker.h"
 #include "core/tls.h"
 
@@ -93,6 +94,18 @@ void TcbDtor(Core::Tcb* oldtls) {
     }
 }
 
-// TODO: __tls_get_addr and RegisterRtld, with libkernel.
+struct TlsIndex {
+    u64 ti_module;
+    u64 ti_offset;
+};
+
+void* PS5_SYSV_ABI __tls_get_addr(TlsIndex* index) {
+    auto* linker = Common::Singleton<Core::Linker>::Instance();
+    return linker->TlsGetAddr(index->ti_module, index->ti_offset);
+}
+
+void RegisterRtld(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("vNe1w4diLCs", "libkernel", 1, "libkernel", __tls_get_addr);
+}
 
 } // namespace Libraries::Kernel

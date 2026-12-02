@@ -187,6 +187,9 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/file_sys/ifile.cpp
          src/core/file_sys/ifile.h
          src/core/libraries/error_codes.h
+         src/core/libraries/kernel/kernel.cpp
+         src/core/libraries/kernel/kernel.h
+         src/core/libraries/kernel/memory.cpp
          src/core/libraries/kernel/memory.h
          src/core/libraries/kernel/prospero_error.h
          src/core/libraries/kernel/threads/tcb.cpp
