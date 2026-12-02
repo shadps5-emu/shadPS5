@@ -25,6 +25,7 @@ enum class Class {
     Kernel,            ///< The HLE implementation of the PS5 kernel.
     Kernel_Fs,         ///< The filesystem implementation of the kernel.
     Kernel_Vmm,        ///< The virtual memory implementation of the kernel.
+    Lib_Kernel,        ///< The LibKernel implementation.
     Loader,            ///< ROM loader
     Tty,               ///< Debug output from emu
     Count              ///< Total number of logging classes

@@ -135,6 +135,8 @@ set(FILE_SYS_TEST_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
@@ -235,6 +237,8 @@ set(LINKER_TEST_SOURCES
     # Under test, with what it needs
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp

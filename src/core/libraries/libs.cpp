@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-24  From shadPS4's libs.cpp, with no libraries yet.
+//   2026-11-24  libkernel, the first library.
 
 #include "common/logging/log.h"
+#include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libs.h"
 
 void LinkSymbolImpl(Core::Loader::SymbolsResolver* sym, char const* nid, char const* lib,
@@ -21,10 +23,11 @@ void LinkSymbolImpl(Core::Loader::SymbolsResolver* sym, char const* nid, char co
 
 namespace Libraries {
 
-void InitHLELibs([[maybe_unused]] Core::Loader::SymbolsResolver* sym) {
+void InitHLELibs(Core::Loader::SymbolsResolver* sym) {
     LOG_INFO(Kernel, "Initializing HLE libraries");
+    Libraries::Kernel::RegisterLib(sym);
 
-    // TODO: each library's RegisterLib, as it's ported.
+    // TODO: the other libraries' RegisterLib, as they're ported.
 }
 
 } // namespace Libraries

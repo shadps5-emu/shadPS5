@@ -17,6 +17,7 @@
 #include "core/aerolib/aerolib.h"
 #include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
+#include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/threads/tcb.h"
 #include "core/libraries/libs.h"
 #include "core/linker.h"
@@ -387,10 +388,11 @@ TEST_F(LinkerTest, HleRegistration) {
     auto& hle = linker->GetHLESymbols();
     EXPECT_EQ(hle.GetSize(), 0u);
     Libraries::InitHLELibs(&hle);
-    EXPECT_EQ(hle.GetSize(), 0u) << "no libraries yet";
+    const u32 libkernel = hle.GetSize();
+    EXPECT_EQ(libkernel, 5u) << "libkernel's, so far";
 
     RegisterFakeLib(&hle);
-    ASSERT_EQ(hle.GetSize(), 4u);
+    ASSERT_EQ(hle.GetSize(), libkernel + 4);
 
     // Functions, called through the address the linker will write into the game.
     const auto* add = hle.FindSymbol(Wanted("addNid12345", "libSceFake", "libSceFake"));
@@ -931,4 +933,134 @@ TEST_F(LinkerTest, ResetLetsTheGameGo) {
     tcb = Libraries::Kernel::TcbCtor(nullptr, 0);
     EXPECT_EQ(FakeHeap::mallocs, 0) << "the old game's heap is gone";
     Libraries::Kernel::TcbDtor(tcb);
+}
+
+namespace {
+
+// libkernel's symbol with this NID, from the HLE table.
+const Loader::SymbolRecord* Libkernel(Linker* tls_linker, const char* nid) {
+    return tls_linker->GetHLESymbols().FindSymbol(Wanted(nid, "libkernel", "libkernel"));
+}
+
+struct TlsIndex {
+    u64 ti_module;
+    u64 ti_offset;
+};
+
+} // namespace
+
+TEST_F(LinkerTest, LibkernelSymbols) {
+    auto* tls_linker = Common::Singleton<Linker>::Instance();
+    Libraries::InitHLELibs(&tls_linker->GetHLESymbols());
+    for (const char* nid : {"vNe1w4diLCs", "p5EcQeEeJAE", "Ou3iL1abvng", "9BcDykPmo1I"}) {
+        const auto* function = Libkernel(tls_linker, nid);
+        ASSERT_NE(function, nullptr) << nid;
+        EXPECT_EQ(function->symbol.type, Loader::SymbolType::Function) << nid;
+    }
+    const auto* guard = Libkernel(tls_linker, "f7uOxY9mM1U");
+    ASSERT_NE(guard, nullptr);
+    EXPECT_EQ(guard->symbol.type, Loader::SymbolType::Object);
+    EXPECT_EQ(*reinterpret_cast<const u64*>(guard->virtual_address), 0xDEADBEEF54321ABCu)
+        << "__stack_chk_guard: what the TCB's canary is too";
+}
+
+TEST_F(LinkerTest, TlsGetAddrFromTheGame) {
+    Write("eboot.bin", TlsModuleFile({1, 2, 3}, 0x30, 16));
+    Write("notls.prx", ModuleFile());
+    Write("tls.prx", TlsModuleFile({7, 8}, 0x20, 8));
+    auto* tls_linker = Common::Singleton<Linker>::Instance();
+    ASSERT_EQ(tls_linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_EQ(tls_linker->LoadModule("/app0/notls.prx"), 1);
+    ASSERT_EQ(tls_linker->LoadModule("/app0/tls.prx"), 2);
+    Libraries::InitHLELibs(&tls_linker->GetHLESymbols());
+    const auto* tls_get_addr = Libkernel(tls_linker, "vNe1w4diLCs");
+    ASSERT_NE(tls_get_addr, nullptr);
+    const auto get =
+        reinterpret_cast<void*(PS5_SYSV_ABI*)(TlsIndex*)>(tls_get_addr->virtual_address);
+
+    OnThread([&] {
+        Tcb* tcb = Libraries::Kernel::TcbCtor(nullptr, 1);
+        SetTcbBase(tcb);
+        u8* image = reinterpret_cast<u8*>(tcb) - 0x30;
+        TlsIndex eboot{1, 4};
+        EXPECT_EQ(get(&eboot), image + 4);
+        TlsIndex lib{2, 1};
+        u8* block = static_cast<u8*>(get(&lib)) - 1;
+        EXPECT_EQ(block[0], 7);
+        EXPECT_EQ(block[1], 8);
+        EXPECT_EQ(tls_linker->TlsGetAddr(2, 1), block + 1) << "the same block";
+        Libraries::Kernel::TcbDtor(tcb);
+    });
+}
+
+TEST_F(LinkerTest, HeapApiFromTheGame) {
+    Write("eboot.bin", TlsModuleFile({1}, 0x10, 16));
+    auto* tls_linker = Common::Singleton<Linker>::Instance();
+    ASSERT_EQ(tls_linker->LoadModule("/app0/eboot.bin"), 0);
+    Libraries::InitHLELibs(&tls_linker->GetHLESymbols());
+    const auto* set_heap = Libkernel(tls_linker, "p5EcQeEeJAE");
+    ASSERT_NE(set_heap, nullptr);
+
+    // What libc passes: its heap's functions, malloc first and free second.
+    static HeapAPI api{};
+    api.heap_malloc = &FakeHeap::Malloc;
+    api.heap_free = &FakeHeap::Free;
+    FakeHeap::mallocs = FakeHeap::frees = 0;
+    reinterpret_cast<void(PS5_SYSV_ABI*)(void**)>(set_heap->virtual_address)(
+        reinterpret_cast<void**>(&api));
+
+    Tcb* tcb = Libraries::Kernel::TcbCtor(nullptr, 0);
+    EXPECT_EQ(FakeHeap::mallocs, 1) << "a thread's TLS comes from the game's heap";
+    Libraries::Kernel::TcbDtor(tcb);
+    EXPECT_EQ(FakeHeap::frees, 1);
+}
+
+TEST_F(LinkerTest, ErrnoIsPerThread) {
+    auto* tls_linker = Common::Singleton<Linker>::Instance();
+    Libraries::InitHLELibs(&tls_linker->GetHLESymbols());
+    const auto* error = Libkernel(tls_linker, "9BcDykPmo1I");
+    ASSERT_NE(error, nullptr);
+    const auto get = reinterpret_cast<s32*(PS5_SYSV_ABI*)()>(error->virtual_address);
+
+    s32* mine = get();
+    ASSERT_NE(mine, nullptr);
+    EXPECT_EQ(mine, get()) << "the same each time";
+    Libraries::Kernel::ErrSceToPosix(0x80020016); // ORBIS_KERNEL_ERROR_EINVAL
+    EXPECT_EQ(*mine, 22) << "EINVAL";
+    EXPECT_EQ(Libraries::Kernel::ErrnoToSceKernelError(*mine), 0x80020016);
+
+    OnThread([&] {
+        s32* theirs = get();
+        EXPECT_NE(theirs, mine);
+        EXPECT_EQ(*theirs, 0) << "another thread's starts at 0";
+    });
+    EXPECT_EQ(*mine, 22);
+}
+
+TEST_F(LinkerTest, StackCheckFailStops) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    auto* tls_linker = Common::Singleton<Linker>::Instance();
+    Libraries::InitHLELibs(&tls_linker->GetHLESymbols());
+    const auto* fail = Libkernel(tls_linker, "Ou3iL1abvng");
+    ASSERT_NE(fail, nullptr);
+    const auto call = reinterpret_cast<void(PS5_SYSV_ABI*)()>(fail->virtual_address);
+    EXPECT_DEATH(call(), "");
+}
+
+TEST_F(LinkerTest, GameImportsFromLibkernel) {
+    // Like libc: __tls_get_addr through the PLT and the stack guard as data.
+    Write("eboot.bin", LinkModule({{"libkernel", 1, 1}}, {{"libkernel", 1}},
+                                  {
+                                      {"vNe1w4diLCs#B#B", 1, 2},
+                                      {"f7uOxY9mM1U#B#B", 1, 1},
+                                  },
+                                  {{0x4000, R_GLOB_DAT, 2}}, {{0x4008, R_JUMP_SLOT, 1}}));
+    auto* tls_linker = Common::Singleton<Linker>::Instance();
+    Libraries::InitHLELibs(&tls_linker->GetHLESymbols());
+    ASSERT_EQ(tls_linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_TRUE(tls_linker->RelocateAllImports());
+
+    const VAddr data = tls_linker->GetModule(0)->GetBaseAddress() + 0x4000;
+    EXPECT_EQ(Read64(data), Libkernel(tls_linker, "f7uOxY9mM1U")->virtual_address);
+    EXPECT_EQ(Read64(data + 8), Libkernel(tls_linker, "vNe1w4diLCs")->virtual_address);
 }
