@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-22  Started from shadPS4's emulator.h, start-up only
+//   2026-11-24  The game's modules are in shadPS4's Singleton<Linker>, the emulator resets it
+//               when it runs a game again or goes.
 
 #pragma once
 
@@ -43,18 +45,19 @@ public:
         return m_param;
     }
 
-    // The game's modules, until the next Run; null if the eboot wasn't loaded.
-    // TODO: shadPS4's Singleton<Linker>, once an HLE library needs it.
-    [[nodiscard]] Linker* GetLinker() const {
-        return m_linker.get();
-    }
+    // The linker with the game's modules, until the next Run or the emulator goes; null if the
+    // game wasn't loaded.
+    [[nodiscard]] Linker* GetLinker() const;
 
     // The loaded eboot, module 0; null if it wasn't loaded.
     [[nodiscard]] const Module* GetEboot() const;
 
 private:
+    // Unloads the game's modules from the linker.
+    void ReleaseGame();
+
     Param m_param;
-    std::unique_ptr<Linker> m_linker;
+    bool m_loaded = false;
 };
 
 } // namespace Core

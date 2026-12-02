@@ -967,6 +967,28 @@ TEST_F(RunTest, NeededModules) {
     }
 }
 
+TEST_F(RunTest, TheGameIsLetGo) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+    }
+    auto* linker = Common::Singleton<Core::Linker>::Instance();
+    auto* memory = Core::Memory::Instance();
+    WriteFile(folder / "eboot.bin", TestElf::MakeModuleNeeding({"libGame.prx"}));
+    WriteFile(folder / "sce_module" / "libGame.prx", TestElf::MakeModuleNeeding({}));
+    ASSERT_TRUE(emulator->Run(folder, {}));
+    EXPECT_EQ(emulator->GetLinker(), linker) << "the emulator's linker";
+    ASSERT_NE(linker->GetModule(1), nullptr);
+
+    // Running again starts from nothing.
+    ASSERT_TRUE(emulator->Run(folder, {}));
+    EXPECT_NE(linker->GetModule(1), nullptr);
+    EXPECT_EQ(linker->GetModule(2), nullptr) << "the first run's modules are gone";
+
+    emulator.reset();
+    EXPECT_EQ(linker->GetModule(0), nullptr);
+    EXPECT_EQ(memory->GetAvailableFlexibleSize(), memory->GetTotalFlexibleSize());
+}
+
 TEST_F(RunTest, NeededModuleThatCantBeLoaded) {
     if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
         GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";

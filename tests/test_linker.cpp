@@ -8,6 +8,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "common/logging/log.h"
@@ -16,9 +17,11 @@
 #include "core/aerolib/aerolib.h"
 #include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
+#include "core/libraries/kernel/threads/tcb.h"
 #include "core/libraries/libs.h"
 #include "core/linker.h"
 #include "core/memory.h"
+#include "core/tls.h"
 #include "elf_builder.h"
 
 namespace fs = std::filesystem;
@@ -59,6 +62,8 @@ protected:
             return;
         }
         linker.reset();
+        // The TLS tests use the emulator's linker.
+        Common::Singleton<Linker>::Instance()->Reset();
         mnt()->UnmountAll();
         std::error_code ec;
         fs::remove_all(root, ec);
@@ -135,7 +140,7 @@ TEST_F(LinkerTest, LoadsModules) {
     library.type = 0xFE18;
     Write("eboot.bin", ModuleFile());
     Write("sce_module/libgame.prx", ModuleFile(library));
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
 
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0) << "the eboot is module 0";
     ASSERT_EQ(linker->LoadModule("/app0/sce_module/libgame.prx"), 1);
@@ -158,7 +163,7 @@ TEST_F(LinkerTest, LoadsModules) {
 TEST_F(LinkerTest, FindsModules) {
     Write("eboot.bin", ModuleFile());
     Write("sce_module/libgame.prx", ModuleFile());
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     ASSERT_EQ(linker->LoadModule("/app0/sce_module/libgame.prx"), 1);
 
@@ -181,7 +186,7 @@ TEST_F(LinkerTest, ModulesThatCantBeLoaded) {
     TestElf::Put(broken, 0x18, 0x100000, 8); // the entry point, outside
     Write("broken.prx", broken);
     Write("text.prx", {'h', 'i'});
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
 
     EXPECT_EQ(linker->LoadModule("/app0/missing.prx"), -1);
     EXPECT_EQ(linker->LoadModule("/app0/broken.prx"), -1);
@@ -204,7 +209,7 @@ TEST_F(LinkerTest, TlsIndexes) {
     Write("eboot.bin", TestElf::MakeModule(segments));
     Write("notls.prx", ModuleFile());
     Write("tls.prx", TestElf::MakeModule(segments));
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     ASSERT_EQ(linker->LoadModule("/app0/notls.prx"), 1);
     ASSERT_EQ(linker->LoadModule("/app0/tls.prx"), 2);
@@ -216,7 +221,7 @@ TEST_F(LinkerTest, TlsIndexes) {
 
 TEST_F(LinkerTest, GivesItsMemoryBack) {
     Write("eboot.bin", ModuleFile());
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     EXPECT_NE(FlexibleUsed(), 0u);
     linker.reset();
@@ -232,7 +237,7 @@ TEST_F(LinkerTest, NeededModules) {
     Write("libB.prx", TestElf::MakeModuleNeeding({"libA.prx"}, library));
     Write("sce_module/libC.prx", TestElf::MakeModuleNeeding({}, library));
     Write("sce_module/unused.prx", TestElf::MakeModuleNeeding({}, library));
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
 
     ASSERT_TRUE(linker->LoadNeededModules());
@@ -251,7 +256,7 @@ TEST_F(LinkerTest, SceModuleFirst) {
     Write("eboot.bin", TestElf::MakeModuleNeeding({"libA.prx"}));
     Write("libA.prx", TestElf::MakeModuleNeeding({}));
     Write("sce_module/libA.prx", TestElf::MakeModuleNeeding({}));
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     ASSERT_TRUE(linker->LoadNeededModules());
     EXPECT_EQ(linker->FindByName("/app0/sce_module/libA.prx"), 1u);
@@ -267,7 +272,7 @@ TEST_F(LinkerTest, NeededModulesLeftToHle) {
     Write("sce_module/LibKernel_sys.prx", TestElf::MakeModuleNeeding({}));
     Write("sce_module/libA.prx", TestElf::MakeModuleNeeding({}));
     Write("sce_module/libc.prx", TestElf::MakeModuleNeeding({}));
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     ASSERT_TRUE(linker->LoadNeededModules());
     EXPECT_EQ(linker->FindByName("/app0/sce_module/libc.prx"), 1u)
@@ -281,7 +286,7 @@ TEST_F(LinkerTest, NeededModuleThatCantBeLoaded) {
     Write("eboot.bin", TestElf::MakeModuleNeeding({"libA.prx", "libBroken.prx"}));
     Write("sce_module/libA.prx", TestElf::MakeModuleNeeding({}));
     Write("sce_module/libBroken.prx", broken);
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     EXPECT_FALSE(linker->LoadNeededModules());
     EXPECT_EQ(linker->GetModule(2), nullptr);
@@ -300,7 +305,7 @@ TEST_F(LinkerTest, Relocations) {
     };
     for (const bool ps5 : {false, true}) {
         Write("eboot.bin", RelocModule(relas, jmprels, ps5));
-        linker = std::make_unique<Linker>(memory);
+        linker = std::make_unique<Linker>();
         ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0) << ps5;
         const Core::Module* module = linker->GetModule(0);
         const VAddr base = module->GetBaseAddress();
@@ -327,7 +332,7 @@ TEST_F(LinkerTest, Relocations) {
 
 TEST_F(LinkerTest, AppliedOnce) {
     Write("eboot.bin", RelocModule({{0x4000, R_RELATIVE, 0, 0x10}}, {}));
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     const VAddr data = linker->GetModule(0)->GetBaseAddress() + 0x4000;
     ASSERT_TRUE(linker->RelocateAllImports());
@@ -352,7 +357,7 @@ TEST_F(LinkerTest, RelocationsThatCantBeApplied) {
     };
     for (const auto& test : cases) {
         Write("eboot.bin", RelocModule(test.relas, test.jmprels));
-        linker = std::make_unique<Linker>(memory);
+        linker = std::make_unique<Linker>();
         ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0) << test.what;
         EXPECT_FALSE(linker->RelocateAllImports()) << test.what;
         if (test.what == std::string("before a good one")) {
@@ -364,7 +369,7 @@ TEST_F(LinkerTest, RelocationsThatCantBeApplied) {
 
     // Data at 0x8000 leaves 0x4000 - 0x8000 inside the module, on no segment.
     Write("eboot.bin", RelocModule({{0x4000, R_RELATIVE, 0}}, {}, false, 0x8000));
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     EXPECT_EQ(linker->GetModule(0)->aligned_base_size, 0x10000u);
     EXPECT_FALSE(linker->RelocateAllImports()) << "on no segment";
@@ -372,13 +377,13 @@ TEST_F(LinkerTest, RelocationsThatCantBeApplied) {
 
     // The same across two segments' pages is fine.
     Write("eboot.bin", RelocModule({{0x3FFC, R_RELATIVE, 0}}, {}));
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     EXPECT_TRUE(linker->RelocateAllImports()) << "across two segments";
 }
 
 TEST_F(LinkerTest, HleRegistration) {
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     auto& hle = linker->GetHLESymbols();
     EXPECT_EQ(hle.GetSize(), 0u);
     Libraries::InitHLELibs(&hle);
@@ -419,9 +424,9 @@ TEST_F(LinkerTest, HleRegistration) {
 }
 
 TEST_F(LinkerTest, HleSymbolsBelongToTheLinker) {
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     RegisterFakeLib(&linker->GetHLESymbols());
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     EXPECT_EQ(linker->GetHLESymbols().GetSize(), 0u) << "a new linker starts empty";
 }
 
@@ -484,7 +489,7 @@ TEST_F(LinkerTest, ImportsFromModules) {
                                {0x4030, R_JUMP_SLOT, FUNC_A},
                            }));
     Write("sce_module/libGame.prx", GameLibrary());
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     ASSERT_EQ(linker->LoadModule("/app0/sce_module/libGame.prx"), 1);
     RegisterHle(&linker->GetHLESymbols());
@@ -505,7 +510,7 @@ TEST_F(LinkerTest, ImportsFromModules) {
 TEST_F(LinkerTest, HleFirst) {
     Write("eboot.bin", Importer({}, {{0x4000, R_JUMP_SLOT, FUNC_A}}));
     Write("sce_module/libGame.prx", GameLibrary());
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     ASSERT_EQ(linker->LoadModule("/app0/sce_module/libGame.prx"), 1);
     auto* sym = &linker->GetHLESymbols();
@@ -518,7 +523,7 @@ TEST_F(LinkerTest, HleFirst) {
 TEST_F(LinkerTest, LibraryVersionMustMatch) {
     Write("eboot.bin", Importer({{0x4000, R_64, FUNC_A}}, {}));
     Write("sce_module/libGame.prx", GameLibrary(2));
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     ASSERT_EQ(linker->LoadModule("/app0/sce_module/libGame.prx"), 1);
     ASSERT_TRUE(linker->RelocateAllImports());
@@ -530,7 +535,7 @@ TEST_F(LinkerTest, LibraryVersionMustMatch) {
 TEST_F(LinkerTest, ResolvedOnALaterPass) {
     Write("eboot.bin", Importer({{0x4000, R_64, FUNC_A, 1}, {0x4008, R_RELATIVE, 0, 2}}, {}));
     Write("sce_module/libGame.prx", GameLibrary());
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     ASSERT_TRUE(linker->RelocateAllImports());
     const VAddr data = linker->GetModule(0)->GetBaseAddress() + 0x4000;
@@ -552,7 +557,7 @@ TEST_F(LinkerTest, ResolvedOnALaterPass) {
 TEST_F(LinkerTest, ResolveByName) {
     Write("eboot.bin", Importer({}, {}));
     Write("sce_module/libGame.prx", GameLibrary());
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     ASSERT_EQ(linker->LoadModule("/app0/sce_module/libGame.prx"), 1);
     RegisterHle(&linker->GetHLESymbols());
@@ -597,7 +602,7 @@ TEST_F(LinkerTest, ImportCounts) {
     Write("eboot.bin", Importer({{0x4000, R_64, FUNC_A}, {0x4008, R_64, MISSING}},
                                 {{0x4010, R_JUMP_SLOT, FUNC_A}, {0x4018, R_JUMP_SLOT, HLE_FUNC}}));
     Write("sce_module/libGame.prx", GameLibrary());
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     ASSERT_EQ(linker->LoadModule("/app0/sce_module/libGame.prx"), 1);
     RegisterHle(&linker->GetHLESymbols());
@@ -621,7 +626,7 @@ TEST_F(LinkerTest, Stubs) {
     // Two imports of one function, another function and an object, none of which anything has.
     Write("eboot.bin", Importer({{0x4000, R_64, FUNC_A}, {0x4008, R_GLOB_DAT, OBJ_C}},
                                 {{0x4010, R_JUMP_SLOT, FUNC_A}, {0x4018, R_JUMP_SLOT, FUNC_B}}));
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     ASSERT_TRUE(linker->RelocateAllImports());
     const VAddr data = linker->GetModule(0)->GetBaseAddress() + 0x4000;
@@ -694,7 +699,7 @@ TEST_F(LinkerTest, StubsWithNames) {
                                   },
                                   {{0x4000, R_64, 1}, {0x4008, R_GLOB_DAT, 2}},
                                   {{0x4010, R_JUMP_SLOT, 1}, {0x4018, R_JUMP_SLOT, 3}}));
-    linker = std::make_unique<Linker>(memory);
+    linker = std::make_unique<Linker>();
     ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
     const auto imports = linker->GetModule(0)->import_sym.GetSymbols();
     ASSERT_EQ(imports.size(), 3u);
@@ -732,4 +737,198 @@ TEST_F(LinkerTest, StubsWithNames) {
               std::string::npos);
     EXPECT_NE(log.find("Stub: Unknown (nid: 23LRUSvYu1M) called, returning zero to"),
               std::string::npos);
+}
+
+namespace {
+
+// A module whose TLS image starts with init and is memsz bytes, aligned to align: its first
+// bytes in the module's data at 0x4000. 0xC000 bytes.
+std::vector<u8> TlsModuleFile(const std::vector<u8>& init, u64 memsz, u64 align) {
+    return TestElf::MakeModule({
+        {1, 5, 0, {0xC3}},
+        {1, 6, 0x4000, init, 0x6000},
+        {7 /*PT_TLS*/, 4, 0x4000, init, memsz, align},
+    });
+}
+
+// The game's heap, for the TLS that isn't the primary thread's: its blocks start dirty.
+struct FakeHeap {
+    static inline int mallocs = 0;
+    static inline int frees = 0;
+
+    static void* PS5_SYSV_ABI Malloc(u64 size) {
+        mallocs++;
+        void* block = std::malloc(size);
+        std::memset(block, 0xCC, size);
+        return block;
+    }
+    static void PS5_SYSV_ABI Free(void* block) {
+        frees++;
+        std::free(block);
+    }
+
+    // Sets it as the linker's heap.
+    static void Use(Linker* linker) {
+        mallocs = frees = 0;
+        static HeapAPI api{};
+        api.heap_malloc = &Malloc;
+        api.heap_free = &Free;
+        linker->SetHeapAPI(reinterpret_cast<void**>(&api));
+    }
+};
+
+// Runs f on a thread of its own, so the TCB it sets goes with it.
+template <typename F>
+void OnThread(F&& f) {
+    std::thread(std::forward<F>(f)).join();
+}
+
+bool AllAre(const u8* bytes, size_t size, u8 value) {
+    for (size_t i = 0; i < size; i++) {
+        if (bytes[i] != value) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+TEST_F(LinkerTest, StaticTlsSize) {
+    Write("eboot.bin", TlsModuleFile({1, 2, 3}, 0x24, 16));
+    Write("tls.prx", TlsModuleFile({4}, 0x100, 8));
+    auto* tls_linker = Common::Singleton<Linker>::Instance();
+    ASSERT_EQ(tls_linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_EQ(tls_linker->LoadModule("/app0/tls.prx"), 1);
+    EXPECT_EQ(tls_linker->StaticTlsSize(), 0x30u) << "the eboot's image, aligned";
+    EXPECT_EQ(tls_linker->GetModule(0)->tls.offset, 0x30u);
+    EXPECT_EQ(tls_linker->GetModule(1)->tls.offset, 0u) << "a library's TLS isn't static";
+    EXPECT_EQ(tls_linker->GenerationCounter(), 1u);
+}
+
+TEST_F(LinkerTest, PrimaryThreadTls) {
+    Write("eboot.bin", TlsModuleFile({1, 2, 3}, 0x30, 16));
+    auto* tls_linker = Common::Singleton<Linker>::Instance();
+    ASSERT_EQ(tls_linker->LoadModule("/app0/eboot.bin"), 0);
+    const u64 before = FlexibleUsed();
+
+    Tcb* tcb = Libraries::Kernel::TcbCtor(nullptr, 1);
+    ASSERT_NE(tcb, nullptr);
+    u8* image = reinterpret_cast<u8*>(tcb) - 0x30;
+    EXPECT_EQ(reinterpret_cast<VAddr>(image), 0x881000000u) << "flexible memory, past libkernel's";
+    EXPECT_TRUE(tls_linker->IsPrimaryTls(image));
+    EXPECT_EQ(FlexibleUsed() - before, 0x4000u);
+    EXPECT_EQ(tcb->tcb_self, tcb);
+    EXPECT_EQ(tcb->tcb_canary, 0xDEADBEEF54321ABCu);
+    EXPECT_EQ(tcb->tcb_thread, nullptr);
+
+    const u8 init[] = {1, 2, 3};
+    EXPECT_EQ(std::memcmp(image, init, 3), 0) << "the eboot's init image";
+    EXPECT_TRUE(AllAre(image + 3, 0x30 - 3, 0)) << "the rest is zero";
+
+    DtvEntry* dtv = tcb->tcb_dtv;
+    EXPECT_EQ(dtv[0].counter, 1u) << "generation";
+    EXPECT_EQ(dtv[1].counter, 1u) << "modules with TLS";
+    EXPECT_EQ(dtv[2].pointer, image) << "the eboot's block is its static TLS";
+
+    Libraries::Kernel::TcbDtor(tcb);
+    EXPECT_FALSE(tls_linker->IsPrimaryTls(image));
+    EXPECT_EQ(FlexibleUsed(), before);
+}
+
+TEST_F(LinkerTest, OtherThreadsTls) {
+    Write("eboot.bin", TlsModuleFile({1, 2, 3}, 0x30, 16));
+    auto* tls_linker = Common::Singleton<Linker>::Instance();
+    ASSERT_EQ(tls_linker->LoadModule("/app0/eboot.bin"), 0);
+    FakeHeap::Use(tls_linker);
+    const u64 before = FlexibleUsed();
+
+    Tcb* tcb = Libraries::Kernel::TcbCtor(nullptr, 0);
+    ASSERT_NE(tcb, nullptr);
+    EXPECT_EQ(FakeHeap::mallocs, 1) << "the game's heap";
+    EXPECT_EQ(FlexibleUsed(), before);
+    u8* image = reinterpret_cast<u8*>(tcb) - 0x30;
+    EXPECT_FALSE(tls_linker->IsPrimaryTls(image));
+    EXPECT_EQ(image[0], 1);
+    EXPECT_EQ(image[2], 3);
+    EXPECT_TRUE(AllAre(image + 3, 0x30 - 3, 0)) << "the heap's block was dirty";
+    EXPECT_EQ(tcb->tcb_self, tcb);
+    EXPECT_EQ(tcb->tcb_dtv[2].pointer, image);
+
+    Libraries::Kernel::TcbDtor(tcb);
+    EXPECT_EQ(FakeHeap::frees, 1);
+}
+
+TEST_F(LinkerTest, TlsGetAddr) {
+    Write("eboot.bin", TlsModuleFile({1, 2, 3}, 0x30, 16));
+    Write("notls.prx", ModuleFile());
+    Write("tls.prx", TlsModuleFile({7, 8}, 0x20, 8));
+    Write("later.prx", TlsModuleFile({9}, 0x10, 8));
+    auto* tls_linker = Common::Singleton<Linker>::Instance();
+    ASSERT_EQ(tls_linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_EQ(tls_linker->LoadModule("/app0/notls.prx"), 1);
+    ASSERT_EQ(tls_linker->LoadModule("/app0/tls.prx"), 2);
+    ASSERT_EQ(tls_linker->GetModule(2)->tls.modid, 2u) << "the module at position 1 has no TLS";
+    FakeHeap::Use(tls_linker);
+
+    OnThread([&] {
+        Tcb* tcb = Libraries::Kernel::TcbCtor(nullptr, 1);
+        SetTcbBase(tcb);
+        ASSERT_EQ(GetTcbBase(), tcb);
+        u8* image = reinterpret_cast<u8*>(tcb) - 0x30;
+
+        EXPECT_EQ(tls_linker->TlsGetAddr(1, 4), image + 4) << "the eboot's static TLS";
+        EXPECT_EQ(FakeHeap::mallocs, 0);
+
+        // tls.prx's block, on first use.
+        u8* block = static_cast<u8*>(tls_linker->TlsGetAddr(2, 1)) - 1;
+        EXPECT_EQ(FakeHeap::mallocs, 1);
+        EXPECT_EQ(block[0], 7);
+        EXPECT_EQ(block[1], 8);
+        EXPECT_TRUE(AllAre(block + 2, 0x20 - 2, 0));
+        EXPECT_EQ(tcb->tcb_dtv[3].pointer, block);
+        EXPECT_EQ(tls_linker->TlsGetAddr(2, 0), block) << "once";
+        EXPECT_EQ(FakeHeap::mallocs, 1);
+
+        // A module loaded after the thread started: its DTV grows.
+        ASSERT_EQ(tls_linker->LoadModule("/app0/later.prx"), 3);
+        tls_linker->AdvanceGenerationCounter();
+        u8* later = static_cast<u8*>(tls_linker->TlsGetAddr(3, 0));
+        EXPECT_EQ(later[0], 9);
+        EXPECT_EQ(FakeHeap::mallocs, 2);
+        DtvEntry* dtv = tcb->tcb_dtv;
+        EXPECT_EQ(dtv[0].counter, 2u);
+        EXPECT_EQ(dtv[1].counter, 3u);
+        EXPECT_EQ(dtv[2].pointer, image);
+        EXPECT_EQ(dtv[3].pointer, block);
+        EXPECT_EQ(dtv[4].pointer, later);
+
+        Libraries::Kernel::TcbDtor(tcb);
+        EXPECT_EQ(FakeHeap::frees, 2) << "the last module's block too";
+    });
+}
+
+TEST_F(LinkerTest, ResetLetsTheGameGo) {
+    Write("eboot.bin", TlsModuleFile({1}, 0x10, 16));
+    auto* tls_linker = Common::Singleton<Linker>::Instance();
+    ASSERT_EQ(tls_linker->LoadModule("/app0/eboot.bin"), 0);
+    tls_linker->AdvanceGenerationCounter();
+    FakeHeap::Use(tls_linker);
+    Tcb* tcb = Libraries::Kernel::TcbCtor(nullptr, 1);
+    ASSERT_NE(tcb, nullptr);
+    delete[] tcb->tcb_dtv;
+
+    tls_linker->Reset();
+    EXPECT_EQ(FlexibleUsed(), 0u) << "the modules and the primary thread's TLS";
+    EXPECT_EQ(tls_linker->GetModule(0), nullptr);
+    EXPECT_EQ(tls_linker->MaxTlsIndex(), 0u);
+    EXPECT_EQ(tls_linker->StaticTlsSize(), 0u);
+    EXPECT_EQ(tls_linker->GenerationCounter(), 1u);
+
+    // The next game starts from nothing.
+    ASSERT_EQ(tls_linker->LoadModule("/app0/eboot.bin"), 0);
+    EXPECT_EQ(tls_linker->GetModule(0)->tls.modid, 1u);
+    tcb = Libraries::Kernel::TcbCtor(nullptr, 0);
+    EXPECT_EQ(FakeHeap::mallocs, 0) << "the old game's heap is gone";
+    Libraries::Kernel::TcbDtor(tcb);
 }

@@ -189,6 +189,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/error_codes.h
          src/core/libraries/kernel/memory.h
          src/core/libraries/kernel/prospero_error.h
+         src/core/libraries/kernel/threads/tcb.cpp
+         src/core/libraries/kernel/threads/tcb.h
          src/core/libraries/libs.cpp
          src/core/libraries/libs.h
          src/core/loader/elf.cpp
@@ -201,6 +203,7 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/memory.h
          src/core/module.cpp
          src/core/module.h
+         src/core/tls.cpp
          src/core/tls.h
 )
 
