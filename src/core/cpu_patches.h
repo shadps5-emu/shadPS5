@@ -1,0 +1,25 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-11-24  From shadPS4's cpu_patches.h: the guest's fs accesses only. Modules can be
+//               unregistered, and PrePatchInstructions says how many instructions it patched.
+//               No trampoline area, SSE4a, RCP/RSQRT, TSC or red-zone patches yet.
+
+#pragma once
+
+#include "common/types.h"
+
+namespace Core {
+
+/// Registers a module for patching.
+void RegisterPatchModule(void* module_ptr, u64 module_size);
+
+/// Forgets a module, before its memory goes.
+void UnregisterPatchModule(void* module_ptr);
+
+/// Patches CPU instructions in a registered module's code ahead of time, where the host can't run
+/// them as they are. Returns how many it patched.
+u64 PrePatchInstructions(u64 segment_addr, u64 segment_size);
+
+} // namespace Core

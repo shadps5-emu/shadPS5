@@ -1,0 +1,304 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+#include <fmt/format.h>
+
+#include "common/assert.h"
+#include "common/logging/log.h"
+#include "common/path_util.h"
+#include "common/signal_context.h"
+#include "common/singleton.h"
+#include "core/file_sys/fs.h"
+#include "core/linker.h"
+#include "core/memory.h"
+#include "core/signals.h"
+#include "core/tls.h"
+#include "elf_builder.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+using namespace Core;
+
+namespace {
+
+// clang-format off
+	const std::vector<u8> CODE = {
+		// 0x00: mov rax, [rdi]; ret
+		0x48, 0x8B, 0x07, 0xC3,
+		// 0x04: mov [rdi], rsi; ret
+		0x48, 0x89, 0x37, 0xC3,
+		// 0x08: ud2; ret
+		0x0F, 0x0B, 0xC3,
+		// 0x0B: libc's fatal error: mov dword fs:[0x28], 0xA002000B; int 0x45; ret
+		0x64, 0xC7, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00, 0x0B, 0x00, 0x02, 0xA0, 0xCD, 0x45, 0xC3,
+		// 0x1A: int 0x44; ret; padding
+		0xCD, 0x44, 0xC3, 0xCC, 0xCC, 0xCC,
+		// 0x20: call 0x00; ret
+		0xE8, 0xDB, 0xFF, 0xFF, 0xFF, 0xC3,
+	};
+// clang-format on
+constexpr u64 READ = 0x00, WRITE = 0x04, ILLEGAL = 0x08, FATAL_ERROR = 0x0B, OTHER_INT = 0x1A,
+              CALLS_READ = 0x20;
+
+using Guest = u64(PS5_SYSV_ABI*)(u64, u64);
+
+// Test handlers, which only act while a test wants them to: the dispatcher is the process's.
+std::atomic<bool> g_skip_faults = false;
+std::atomic<int> g_first_calls = 0;
+std::atomic<int> g_second_calls = 0;
+std::atomic<int> g_order = 0;
+std::atomic<int> g_first_order = 0;
+std::atomic<int> g_second_order = 0;
+
+bool FirstHandler(void*, void*) {
+    if (g_skip_faults) {
+        g_first_calls++;
+        g_first_order = ++g_order;
+    }
+    return false;
+}
+
+// Skips the 3-byte instruction that faulted.
+bool SecondHandler(void* context, void*) {
+    if (!g_skip_faults) {
+        return false;
+    }
+    g_second_calls++;
+    g_second_order = ++g_order;
+    Common::IncrementRip(context, 3);
+    return true;
+}
+
+bool SkipIllegal(void* context) {
+    if (!g_skip_faults) {
+        return false;
+    }
+    Common::IncrementRip(context, 2);
+    return true;
+}
+
+// The game's code in a module the emulator's linker has, and the crash handlers installed.
+class SignalsTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        if constexpr (!CAN_RESERVE_GUEST_RANGES) {
+            GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+        }
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        memory = Memory::Instance();
+        ASSERT_TRUE(memory->SetupMemoryRegions({}));
+        root = fs::temp_directory_path() / "shadps5_signals_test" /
+               ::testing::UnitTest::GetInstance()->current_test_info()->name();
+        // A death test's child process runs SetUp too, while this one has the game's files
+        // open, which Windows doesn't let it delete: a game folder per process, and the log
+        // where both see it.
+        game = root / fmt::format("game{}", ProcessId());
+        fs::remove_all(game);
+        fs::create_directories(game);
+        fs::create_directories(root / "log");
+        std::error_code ec;
+        fs::remove(root / "log" / "crash.txt", ec);
+        const auto bytes = TestElf::MakeModule({
+            {1 /*PT_LOAD*/, 5 /*R X*/, 0, CODE},
+            {1, 6 /*R W*/, 0x4000, {1, 2, 3}, 0x6000},
+        });
+        std::ofstream(game / "eboot.bin", std::ios::binary)
+            .write(reinterpret_cast<const char*>(bytes.data()),
+                   static_cast<std::streamsize>(bytes.size()));
+        mnt()->Mount(game, "/app0", true);
+        ASSERT_EQ(linker()->LoadModule("/app0/eboot.bin"), 0);
+        code = linker()->GetModule(0)->GetBaseAddress();
+    }
+
+    void TearDown() override {
+        if (memory == nullptr) {
+            return;
+        }
+        g_skip_faults = false;
+        linker()->Reset();
+        mnt()->UnmountAll();
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        EXPECT_EQ(memory->GetAvailableFlexibleSize(), memory->GetTotalFlexibleSize());
+        EXPECT_TRUE(memory->SetupMemoryRegions({})) << "the test left memory in use";
+    }
+
+    static FileSys::MntPoints* mnt() {
+        return Common::Singleton<FileSys::MntPoints>::Instance();
+    }
+
+    static Linker* linker() {
+        return Common::Singleton<Linker>::Instance();
+    }
+
+    u64 Call(u64 at, u64 a = 0, u64 b = 0) const {
+        return reinterpret_cast<Guest>(code + at)(a, b);
+    }
+
+    // In the process that dies: the log goes to a file the test reads after.
+    // It says so on stderr, which the death tests expect: a child that died before it got
+    // here fails the test with what it wrote.
+    void LogToFile() const {
+        Common::FS::SetUserPath(Common::FS::PathType::LogDir, root / "log");
+        Common::Log::Setup("crash.txt");
+        Signals::Instance();
+        std::fputs("crash test: logging to crash.txt\n", stderr);
+        std::fflush(stderr);
+    }
+
+    std::string ReadLog() const {
+        std::ifstream in{root / "log" / "crash.txt"};
+        return {std::istreambuf_iterator<char>(in), {}};
+    }
+
+    static u64 ProcessId() {
+#ifdef _WIN32
+        return GetCurrentProcessId();
+#else
+        return static_cast<u64>(getpid());
+#endif
+    }
+
+    MemoryManager* memory = nullptr;
+    fs::path root;
+    fs::path game;
+    VAddr code = 0;
+};
+
+bool Has(const std::string& log, const std::string& text) {
+    return log.find(text) != std::string::npos;
+}
+
+} // namespace
+
+TEST_F(SignalsTest, HandlersInPriorityOrder) {
+    auto* signals = Signals::Instance();
+    signals->RegisterAccessViolationHandler(SecondHandler, 20);
+    signals->RegisterAccessViolationHandler(FirstHandler, 10);
+    g_skip_faults = true;
+    g_first_calls = g_second_calls = g_order = 0;
+
+    u64 value = 0x1234;
+    Call(READ, 0x10);
+    EXPECT_EQ(g_first_calls, 1);
+    EXPECT_EQ(g_second_calls, 1);
+    EXPECT_LT(g_first_order, g_second_order) << "the lower priority number first";
+
+    // The skipped read's thread carries on, and so does the code after it.
+    Call(WRITE, 0x10, 5);
+    EXPECT_EQ(g_second_calls, 2);
+    Call(WRITE, reinterpret_cast<u64>(&value), 5);
+    EXPECT_EQ(value, 5u) << "no fault, no handler";
+    EXPECT_EQ(g_second_calls, 2);
+}
+
+TEST_F(SignalsTest, HandledIllegalInstruction) {
+    Signals::Instance()->RegisterIllegalInstructionHandler(SkipIllegal, 10);
+    g_skip_faults = true;
+    Call(ILLEGAL);
+    SUCCEED() << "ud2 was skipped";
+}
+
+TEST_F(SignalsTest, UnhandledRead) {
+    EXPECT_DEATH(
+        {
+            LogToFile();
+            Call(CALLS_READ, 0x10);
+        },
+        "crash test: logging to crash.txt");
+    const auto log = ReadLog();
+    EXPECT_TRUE(Has(log, "Unhandled access violation: read from 0x10")) << log;
+    EXPECT_TRUE(Has(log, "eboot.bin+0x0: mov rax, [rdi]")) << log;
+    EXPECT_TRUE(Has(log, "rdi=0000000000000010")) << log;
+    EXPECT_TRUE(Has(log, "eboot.bin+0x25")) << "the return address on the stack\n" << log;
+}
+
+TEST_F(SignalsTest, UnhandledWrite) {
+    EXPECT_DEATH(
+        {
+            LogToFile();
+            Call(WRITE, 0x20, 7);
+        },
+        "crash test: logging to crash.txt");
+    const auto log = ReadLog();
+    EXPECT_TRUE(Has(log, "Unhandled access violation: write to 0x20")) << log;
+    EXPECT_TRUE(Has(log, "eboot.bin+0x4: mov [rdi], rsi")) << log;
+    EXPECT_TRUE(Has(log, "rsi=0000000000000007")) << log;
+}
+
+TEST_F(SignalsTest, UnhandledIllegalInstruction) {
+    EXPECT_DEATH(
+        {
+            LogToFile();
+            Call(ILLEGAL);
+        },
+        "crash test: logging to crash.txt");
+    const auto log = ReadLog();
+    EXPECT_TRUE(Has(log, "Unhandled illegal instruction")) << log;
+    EXPECT_TRUE(Has(log, "eboot.bin+0x8: ud2")) << log;
+}
+
+TEST_F(SignalsTest, Ps5FatalError) {
+#if !defined(__x86_64__) || defined(_WIN32) || defined(__APPLE__)
+    GTEST_SKIP() << "libc's store to fs:[0x28] is patched on this host in a later step";
+#endif
+    EXPECT_DEATH(
+        {
+            LogToFile();
+            std::thread([this] {
+                Tcb tcb{};
+                tcb.tcb_self = &tcb;
+                SetTcbBase(&tcb);
+                Call(FATAL_ERROR);
+            }).join();
+        },
+        "crash test: logging to crash.txt");
+    const auto log = ReadLog();
+    EXPECT_TRUE(Has(log, "PS5 fatal error 0xA002000B (int 0x45)")) << log;
+    EXPECT_TRUE(Has(log, "eboot.bin+0x17: int 0x45")) << log;
+}
+
+TEST_F(SignalsTest, AssertsStillCrash) {
+    EXPECT_DEATH(
+        {
+            LogToFile();
+            ASSERT_MSG(false, "the assert's own message");
+        },
+        "crash test: logging to crash.txt");
+    const auto log = ReadLog();
+    EXPECT_TRUE(Has(log, "the assert's own message")) << log;
+    EXPECT_FALSE(Has(log, "Unhandled")) << "the assert's crash isn't reported as a fault\n" << log;
+}
+
+TEST_F(SignalsTest, OtherInterruptsAreNotFatalErrors) {
+    EXPECT_DEATH(
+        {
+            LogToFile();
+            std::thread([this] {
+                Tcb tcb{};
+                tcb.tcb_self = &tcb;
+                tcb.tcb_canary = 0xA002000B;
+                SetTcbBase(&tcb);
+                Call(OTHER_INT);
+            }).join();
+        },
+        "crash test: logging to crash.txt");
+    const auto log = ReadLog();
+    EXPECT_FALSE(Has(log, "PS5 fatal error")) << log;
+    EXPECT_TRUE(Has(log, "Unhandled")) << "an access violation on Linux and Windows\n" << log;
+    EXPECT_TRUE(Has(log, "eboot.bin+0x1a: int 0x44")) << log;
+}

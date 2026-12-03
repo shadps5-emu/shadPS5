@@ -56,6 +56,13 @@ if (NOT TARGET xbyak::xbyak)
     add_subdirectory(xbyak)
 endif()
 
+# Zydis
+if (NOT TARGET Zydis::Zydis)
+    option(ZYDIS_BUILD_TOOLS "" OFF)
+    option(ZYDIS_BUILD_EXAMPLES "" OFF)
+    add_subdirectory(zydis)
+endif()
+
 # robin-map
 if (NOT TARGET tsl::robin_map)
     add_subdirectory(robin-map)
