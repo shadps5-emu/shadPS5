@@ -138,6 +138,8 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/assert.cpp
            src/common/assert.h
            src/common/concepts.h
+           src/common/decoder.cpp
+           src/common/decoder.h
            src/common/elf_info.h
            src/common/enum.h
            src/common/error.cpp
@@ -158,6 +160,8 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/path_util.cpp
            src/common/path_util.h
            src/common/scm_rev.h
+           src/common/signal_context.cpp
+           src/common/signal_context.h
            src/common/shared_first_mutex.h
            src/common/singleton.h
            src/common/spin_lock.cpp
@@ -174,6 +178,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/aerolib/stubs.h
          src/core/address_space.cpp
          src/core/address_space.h
+         src/core/cpu_patches.cpp
+         src/core/cpu_patches.h
          src/core/emulator_settings.cpp
          src/core/emulator_settings.h
          src/core/file_format/param.cpp
@@ -206,6 +212,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/memory.h
          src/core/module.cpp
          src/core/module.h
+         src/core/signals.cpp
+         src/core/signals.h
          src/core/tls.cpp
          src/core/tls.h
 )
@@ -277,6 +285,7 @@ target_link_libraries(shadPS5 PRIVATE nlohmann_json::nlohmann_json)
 target_link_libraries(shadPS5 PRIVATE tsl::robin_map ZArchive::zarchive)
 target_link_libraries(shadPS5 PRIVATE Boost::headers)
 target_link_libraries(shadPS5 PRIVATE xbyak::xbyak)
+target_link_libraries(shadPS5 PRIVATE Zydis::Zydis)
 target_compile_options(shadPS5 PRIVATE ${SHADPS5_WARNINGS})
 shadps5_guest_address_space(shadPS5)
 

@@ -23,6 +23,7 @@
 #include "core/linker.h"
 #include "core/loader/elf.h"
 #include "core/memory.h"
+#include "core/signals.h"
 #include "emulator.h"
 
 #ifdef _WIN32
@@ -335,6 +336,8 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
             return false;
         }
 
+        // Faults in the game's code are reported, and the CPU patches can handle some.
+        Signals::Instance();
         auto* linker = Common::Singleton<Linker>::Instance();
         // Whatever this game loads is let go if it can't start.
         m_loaded = true;

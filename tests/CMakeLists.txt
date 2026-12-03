@@ -15,6 +15,7 @@ set(TEST_TARGETS
     shadps5_memory_test
     shadps5_module_test
     shadps5_linker_test
+    shadps5_signals_test
     shadps5_tls_test
 )
 
@@ -141,8 +142,12 @@ set(FILE_SYS_TEST_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
     ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/decoder.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
     ${CMAKE_SOURCE_DIR}/src/core/module.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/signals.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/signal_context.cpp
     ${CMAKE_SOURCE_DIR}/src/emulator.cpp
 
     # Stubs that replace dependencies
@@ -214,10 +219,13 @@ shadps5_guest_address_space(shadps5_memory_test)
 set(MODULE_TEST_SOURCES
     # Under test, with what it needs
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/decoder.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
     ${CMAKE_SOURCE_DIR}/src/core/module.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
     ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
 
@@ -242,6 +250,8 @@ set(LINKER_TEST_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/decoder.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
     ${CMAKE_SOURCE_DIR}/src/core/module.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
@@ -260,6 +270,38 @@ set(LINKER_TEST_SOURCES
 add_executable(shadps5_linker_test ${LINKER_TEST_SOURCES})
 target_link_libraries(shadps5_linker_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 shadps5_guest_address_space(shadps5_linker_test)
+
+set(SIGNALS_TEST_SOURCES
+    # Under test, with what it needs: the linker, to name the module of an address
+    ${CMAKE_SOURCE_DIR}/src/common/signal_context.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/signals.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/decoder.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/module.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_signals.cpp
+)
+
+add_executable(shadps5_signals_test ${SIGNALS_TEST_SOURCES})
+target_link_libraries(shadps5_signals_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+shadps5_guest_address_space(shadps5_signals_test)
 
 set(TLS_TEST_SOURCES
     # Under test, with what it needs
@@ -282,7 +324,7 @@ foreach(target IN LISTS TEST_TARGETS)
         ${CMAKE_SOURCE_DIR}/stubs/include
     )
     target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json tsl::robin_map
-                          ZArchive::zarchive xbyak::xbyak)
+                          ZArchive::zarchive xbyak::xbyak Zydis::Zydis)
     if (WIN32)
         target_link_libraries(${target} PRIVATE mincore)
     endif()

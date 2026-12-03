@@ -6,11 +6,13 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/memory.h"
 #include "core/module.h"
+#include "core/tls.h"
 #include "elf_builder.h"
 #include "memory_file.h"
 
@@ -405,7 +407,7 @@ TEST_F(ModuleTest, ParamsAndTls) {
     EXPECT_EQ(module->tls.image_size, 0x20u);
     EXPECT_EQ(module->tls.align, 16u);
 
-    // More initial data than the image holds: only the image's part initializes it.
+    // More initial data than the image holds: only the image's part initializes it
     segments.back() = {PT_TLS_, R, 0x4000, DATA, 0xC, 4};
     const auto bigger = Load(TestElf::MakeModule(segments));
     ASSERT_TRUE(bigger->IsValid());
@@ -726,4 +728,143 @@ TEST_F(ModuleTest, LongModuleName) {
     EXPECT_EQ(module->GetExportModules()[0].name, long_name);
     EXPECT_EQ(std::string(module->GetModuleInfo().name.data()), std::string(255, 'm'))
         << "the kernel's name is cut to fit";
+}
+
+namespace {
+
+// Guest code that uses the TCB through fs, as PS5 games and libc do, and some that doesn't.
+// clang-format off
+	const std::vector<u8> FS_CODE = {
+		// 0x00: mov rax, fs:[0], with the 66 prefixes the eboots have; ret
+		0x66, 0x66, 0x66, 0x64, 0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00, 0xC3,
+		// 0x0D: libc's fatal error code: mov dword fs:[0x28], 0xA002000B; mov rax, fs:[0x28]; ret
+		0x64, 0xC7, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00, 0x0B, 0x00, 0x02, 0xA0,
+		0x64, 0x48, 0x8B, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00, 0xC3,
+		// 0x23: mov fs:[0x30], rdi; mov rax, rdi; xor rax, fs:[0x30]; ret
+		0x64, 0x48, 0x89, 0x3C, 0x25, 0x30, 0x00, 0x00, 0x00, 0x48, 0x89, 0xF8,
+		0x64, 0x48, 0x33, 0x04, 0x25, 0x30, 0x00, 0x00, 0x00, 0xC3,
+		// 0x39: mov r11, fs:[0]; xor eax, eax; cmp r11, fs:[0]; sete al; ret
+		0x64, 0x4C, 0x8B, 0x1C, 0x25, 0x00, 0x00, 0x00, 0x00, 0x31, 0xC0,
+		0x64, 0x4C, 0x3B, 0x1C, 0x25, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x94, 0xC0, 0xC3,
+		// 0x51: not the TCB through fs: mov rax, gs:[0]; mov rax, fs:[0x100];
+		// mov dword fs:[0x40], 1; ret
+		0x65, 0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00,
+		0x64, 0x48, 0x8B, 0x04, 0x25, 0x00, 0x01, 0x00, 0x00,
+		0x64, 0xC7, 0x04, 0x25, 0x40, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xC3,
+	};
+// clang-format on
+constexpr u64 FS_READ = 0x00, FS_STORE = 0x0D, FS_STORE_REG = 0x23, FS_CMP = 0x39, NOT_TCB = 0x51;
+
+// Whether this host's fs is patched to gs when a module loads.
+#if defined(__x86_64__) && !defined(_WIN32) && !defined(__APPLE__)
+constexpr bool PATCHES_FS = true;
+
+// The host's stack guard, which glibc keeps at fs:[0x28].
+u64 HostStackGuard() {
+    u64 guard = 0;
+    asm volatile("mov %%fs:0x28, %0" : "=r"(guard));
+    return guard;
+}
+#else
+constexpr bool PATCHES_FS = false;
+
+u64 HostStackGuard() {
+    return 0;
+}
+#endif
+
+std::vector<u8> FsModule() {
+    auto segments = Segments();
+    segments[0].data = FS_CODE;
+    // The same bytes as data aren't code.
+    segments[1].data = FS_CODE;
+    return TestElf::MakeModule(segments);
+}
+
+std::vector<u8> Bytes(VAddr at, u64 size) {
+    const auto* p = reinterpret_cast<const u8*>(at);
+    return {p, p + size};
+}
+
+// The code's bytes, with the fs prefix of the instruction at each offset swapped for gs.
+std::vector<u8> WithGs(u64 from, u64 size, std::initializer_list<u64> prefixes) {
+    std::vector<u8> bytes(FS_CODE.begin() + from, FS_CODE.begin() + from + size);
+    for (const u64 at : prefixes) {
+        EXPECT_EQ(bytes[at - from], 0x64);
+        bytes[at - from] = 0x65;
+    }
+    return bytes;
+}
+
+} // namespace
+
+TEST_F(ModuleTest, FsAccessesPatched) {
+    if constexpr (!PATCHES_FS) {
+        GTEST_SKIP() << "fs is patched on this host in a later step";
+    }
+    const auto module = Load(FsModule());
+    ASSERT_TRUE(module->IsValid());
+    const VAddr code = module->GetBaseAddress();
+
+    // The same instruction through gs, with no prefixes left over, then nops to the same length.
+    const std::vector<u8> read = {0x65, 0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00};
+    EXPECT_EQ(Bytes(code + FS_READ, read.size()), read);
+    EXPECT_EQ(Bytes(code + FS_READ + 9, 4), (std::vector<u8>{0x0F, 0x1F, 0x00, 0xC3}))
+        << "a 3-byte nop, and the next instruction where it was";
+
+    EXPECT_EQ(Bytes(code + FS_STORE, 0x23 - FS_STORE),
+              WithGs(FS_STORE, 0x23 - FS_STORE, {0x0D, 0x19}));
+    EXPECT_EQ(Bytes(code + FS_STORE_REG, FS_CMP - FS_STORE_REG),
+              WithGs(FS_STORE_REG, FS_CMP - FS_STORE_REG, {0x23, 0x2F}));
+    EXPECT_EQ(Bytes(code + FS_CMP, NOT_TCB - FS_CMP),
+              WithGs(FS_CMP, NOT_TCB - FS_CMP, {0x39, 0x44}));
+    EXPECT_EQ(Bytes(code + NOT_TCB, FS_CODE.size() - NOT_TCB),
+              std::vector<u8>(FS_CODE.begin() + NOT_TCB, FS_CODE.end()))
+        << "gs, and fs past the TCB";
+    EXPECT_EQ(Bytes(code + 0x4000, FS_CODE.size()), FS_CODE) << "data isn't patched";
+}
+
+TEST_F(ModuleTest, FsAccessesReachTheTcb) {
+    if constexpr (!PATCHES_FS) {
+        GTEST_SKIP() << "fs is patched on this host in a later step";
+    }
+    const auto module = Load(FsModule());
+    ASSERT_TRUE(module->IsValid());
+    const VAddr code = module->GetBaseAddress();
+
+    std::thread([&] {
+        Tcb tcb{};
+        tcb.tcb_self = &tcb;
+        tcb.tcb_canary = 0xDEADBEEF54321ABC;
+        SetTcbBase(&tcb);
+        const u64 host_guard = HostStackGuard();
+
+        using Guest = u64(PS5_SYSV_ABI*)(u64);
+        const auto call = [&](u64 at, u64 arg = 0) {
+            return reinterpret_cast<Guest>(code + at)(arg);
+        };
+        EXPECT_EQ(call(FS_READ), reinterpret_cast<u64>(&tcb));
+        EXPECT_EQ(call(FS_STORE), 0xDEADBEEFA002000Bu) << "the error code in the TCB's canary";
+        EXPECT_EQ(tcb.tcb_canary, 0xDEADBEEFA002000Bu);
+        EXPECT_EQ(call(FS_STORE_REG, 0x1234), 0u);
+        EXPECT_EQ(reinterpret_cast<u64>(tcb.tcb_fiber), 0x1234u) << "the TCB's field at 0x30";
+        EXPECT_EQ(call(FS_CMP), 1u);
+
+        EXPECT_EQ(HostStackGuard(), host_guard) << "the host's stack guard wasn't touched";
+    }).join();
+}
+
+TEST_F(ModuleTest, PatchedAgainWhenLoadedAgain) {
+    if constexpr (!PATCHES_FS) {
+        GTEST_SKIP() << "fs is patched on this host in a later step";
+    }
+    VAddr first_base = 0;
+    {
+        const auto module = Load(FsModule());
+        first_base = module->GetBaseAddress();
+    }
+    // The same place, after the first one went.
+    const auto module = Load(FsModule());
+    ASSERT_EQ(module->GetBaseAddress(), first_base);
+    EXPECT_EQ(Bytes(module->GetBaseAddress() + FS_STORE, 1), std::vector<u8>{0x65});
 }

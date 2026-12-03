@@ -6,6 +6,7 @@
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project
 //   2026-11-30  Fixed ASSERT macro
+//   2026-12-03  SetCrashCleanup, for the signal handlers to be removed before an assert crashes.
 
 #pragma once
 
@@ -17,6 +18,12 @@
 
 void assert_fail_impl();
 [[noreturn]] void unreachable_impl();
+
+namespace Common {
+// What a failed assert does before it crashes: removing the signal handlers, so the crash goes to
+// the OS.
+void SetCrashCleanup(void (*cleanup)());
+} // namespace Common
 
 #ifdef _MSC_VER
 #define SHAD_NO_INLINE __declspec(noinline)

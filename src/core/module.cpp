@@ -8,6 +8,7 @@
 //               no-access segments stay accessible, and their dynamic info uses the standard tags
 //               No trampoline, CPU patches, EH frame decoding or memory patches yet.
 //               Symbols must name a library and module the module has, and lie inside it.
+//   2026-12-03  The guest's fs accesses are patched where the host needs it, no trampoline yet.
 
 #include <algorithm>
 #include <bit>
@@ -15,9 +16,11 @@
 #include <cstring>
 #include <fmt/format.h>
 #include "common/alignment.h"
+#include "common/arch.h"
 #include "common/logging/log.h"
 #include "common/string_util.h"
 #include "core/aerolib/aerolib.h"
+#include "core/cpu_patches.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/memory.h"
 #include "core/module.h"
@@ -31,7 +34,7 @@ static constexpr u64 GameModuleLoadBase = 0x80000000;
 // Neither a module nor any of its parts can be bigger than a PS5 game's memory.
 static constexpr u64 MaxModuleSize = GUEST_MEMORY_BUDGET;
 
-// The standard dynamic tags that PS5 modules use in place of the DT_SCE_* ones
+// The standard dynamic tags that PS5 modules use in place of the DT_SCE_* ones.
 static constexpr s64 DT_PLTRELSZ = 0x00000002;
 static constexpr s64 DT_PLTGOT = 0x00000003;
 static constexpr s64 DT_HASH = 0x00000004;
@@ -110,6 +113,9 @@ Module::~Module() {
 
 void Module::Unload() {
     if (base_virtual_addr != 0) {
+#ifdef ARCH_X86_64
+        UnregisterPatchModule(std::bit_cast<void*>(base_virtual_addr));
+#endif
         memory->UnmapMemory(base_virtual_addr, aligned_base_size);
         base_virtual_addr = 0;
     }
@@ -177,7 +183,10 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
     }
     LOG_INFO(Core_Linker, "Loading module {} to {}", name, fmt::ptr(*out_addr));
 
-    // TODO: the trampoline for CPU patches (RegisterPatchModule), on x86-64.
+#ifdef ARCH_X86_64
+    // TODO: the trampoline area for CPU patches.
+    RegisterPatchModule(*out_addr, aligned_base_size);
+#endif
 
     LOG_INFO(Core_Linker, "======== Load Module to Memory ========");
     LOG_INFO(Core_Linker, "base_virtual_addr ......: {:#018x}", base_virtual_addr);
@@ -274,7 +283,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
         return elf.TryLoadSegment(std::bit_cast<VAddr>(out.data()), phdr.p_offset, phdr.p_filesz);
     };
 
-    // TODO: static CPU patching of the executable segments, on x86-64.
+    u64 patched_instructions = 0;
     for (u16 i = 0; i < elf_header.e_phnum; i++) {
         const auto header_type = elf.ElfPheaderTypeStr(elf_pheader[i].p_type);
         switch (elf_pheader[i].p_type) {
@@ -298,6 +307,11 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
             if (!add_segment(elf_pheader[i])) {
                 return false;
             }
+#ifdef ARCH_X86_64
+            if (elf_pheader[i].p_flags & PF_EXEC) {
+                patched_instructions += PrePatchInstructions(segment_addr, segment_file_size);
+            }
+#endif
             break;
         }
         case PT_DYNAMIC:
@@ -331,7 +345,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
                 LOG_ERROR(Core_Linker, "{}: the TLS image is outside the module", name);
                 return false;
             }
-            // only the part of the file data that is in the image initializes it.
+            // Only the part of the file data that is in the image initializes it.
             tls.init_image_size = std::min(elf_pheader[i].p_filesz, image_size);
             tls.align = elf_pheader[i].p_align;
             tls.image_virtual_addr = elf_pheader[i].p_vaddr + base_virtual_addr;
@@ -342,7 +356,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
             break;
         }
         case PT_SCE_PROCPARAM:
-            // one, inside the module.
+            // One, inside the module.
             if (proc_param_virtual_addr != 0 || elf_pheader[i].p_vaddr >= aligned_base_size) {
                 LOG_ERROR(Core_Linker, "{}: a second PROCPARAM, or one outside the module", name);
                 return false;
@@ -444,6 +458,10 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
         default:
             LOG_ERROR(Core_Linker, "Unimplemented type {}", header_type);
         }
+    }
+    if (patched_instructions != 0) {
+        LOG_INFO(Core_Linker, "{}: {} instructions patched for the host", name,
+                 patched_instructions);
     }
 
     // Neighbouring ranges as one, so a range can be checked across segments.

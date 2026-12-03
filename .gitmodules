@@ -29,3 +29,6 @@
 [submodule "externals/xbyak"]
 	path = externals/xbyak
 	url = https://github.com/shadexternals/xbyak.git
+[submodule "externals/zydis"]
+	path = externals/zydis
+	url = https://github.com/shadexternals/zydis.git

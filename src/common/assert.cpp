@@ -5,7 +5,9 @@
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project. shadPS5 has no signal handlers or emulator
 //               shutdown yet, so a failed assert flushes the log and crashes.
+//  2026-12-03   It removes the signal handlers first, through SetCrashCleanup.
 
+#include <atomic>
 #include <stdexcept>
 
 #include "common/arch.h"
@@ -19,8 +21,19 @@
 #error "Missing Crash() implementation for target CPU architecture."
 #endif
 
+namespace Common {
+static std::atomic<void (*)()> g_crash_cleanup{nullptr};
+
+void SetCrashCleanup(void (*cleanup)()) {
+    g_crash_cleanup = cleanup;
+}
+} // namespace Common
+
 void assert_fail_impl() {
-    // TODO: remove the signal handlers and shut the emulator down first, as shadPS4 does.
+    // TODO: shut the emulator down first, as shadPS4 does.
+    if (auto* cleanup = Common::g_crash_cleanup.load()) {
+        cleanup();
+    }
     Common::Log::Flush();
     Crash();
 }
