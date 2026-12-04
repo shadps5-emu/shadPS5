@@ -222,11 +222,21 @@ TEST(ElfTest, NotModules) {
 TEST(ElfTest, UnknownSelf) {
     // A SELF magic with a header that isn't a known SELF is read as a (broken) ELF.
     auto bytes = TestElf::MakeSelf();
-    TestElf::Put(bytes, 0x04, 0x00, 1); // PS5 magic, PS4 version
+    TestElf::Put(bytes, 0x04, 0x20, 1); // PS5 magic, a version neither has
     Elf elf;
     Open(elf, bytes);
     EXPECT_FALSE(elf.IsSelfFile());
     EXPECT_FALSE(elf.IsElfFile());
+}
+
+TEST(ElfTest, Ps5SelfOfThePs4Version) {
+    // The PS5 magic with the PS4's version 0x00
+    auto bytes = TestElf::MakeSelf();
+    TestElf::Put(bytes, 0x04, 0x00, 1);
+    Elf elf;
+    Open(elf, bytes);
+    EXPECT_TRUE(elf.IsSelfFile());
+    EXPECT_TRUE(elf.IsElfFile());
 }
 
 TEST(ElfTest, SegmentsOutsideTheFile) {
