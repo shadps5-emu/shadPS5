@@ -5,6 +5,7 @@
 //   2026-11-24  From shadPS4's elf.h. PS5 SELF magic, PS5 dynamic tags and ABI versions are
 //   new.Reads are checked against the file, encrypted SELFs are detected, and
 //               the debug dump functions are left out.
+//   2026-12-04  HoldsFileRange.
 
 #pragma once
 
@@ -533,6 +534,8 @@ public:
     // Copies size bytes of the segment data at file_offset (an offset in the ELF, as in
     // p_offset) to virtual_addr. False if they are not all in the file.
     bool TryLoadSegment(u64 virtual_addr, u64 file_offset, u64 size);
+    // PS5 SELFs doesn't have library version data.
+    [[nodiscard]] bool HoldsFileRange(u64 file_offset, u64 size) const;
 
     // TODO: ElfHeaderDebugDump and the other file dumps, once a setting turns them on.
 

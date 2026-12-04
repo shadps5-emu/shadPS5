@@ -6,6 +6,7 @@
 //               DYNEXEC and DYNAMIC modules. Every read is checked against the file,
 //               SELF section headers are skipped, encrypted SELF segments are refused,
 //               and the debug dump functions are left out.
+//   2026-12-04  HoldsFileRange.
 
 #include <algorithm>
 #include <fmt/format.h>
@@ -300,7 +301,7 @@ bool Elf::IsSelfFile() const {
             return false;
         }
     } else if (m_self.magic == self_header::signature_ps5) {
-        if (m_self.version != 0x10) [[unlikely]] {
+        if (m_self.version != 0x00 && m_self.version != 0x10) [[unlikely]] {
             LOG_INFO(Loader, "Unknown PS5 SELF file");
             return false;
         }
@@ -612,6 +613,27 @@ bool Elf::TryLoadSegment(u64 virtual_addr, u64 file_offset, u64 size) {
         }
     }
     LOG_ERROR(Loader, "No SELF segment holds {:#x} - {:#x}", file_offset, file_offset + size);
+    return false;
+}
+
+bool Elf::HoldsFileRange(u64 file_offset, u64 size) const {
+    if (!IsSelfFile()) {
+        const u64 file_size = m_f.GetSize();
+        return file_offset <= file_size && size <= file_size - file_offset;
+    }
+    for (uint16_t i = 0; i < m_self.segment_count; i++) {
+        const auto& seg = m_self_segments[i];
+        if (!seg.IsBlocked() || seg.GetId() >= m_elf_phdr.size()) {
+            continue;
+        }
+        const auto& phdr = m_elf_phdr[seg.GetId()];
+        // Before the segment, the subtraction wraps round.
+        if (file_offset - phdr.p_offset < phdr.p_filesz) {
+            const u64 offset = file_offset - phdr.p_offset;
+            return size <= phdr.p_filesz - offset && offset <= seg.file_size &&
+                   size <= seg.file_size - offset;
+        }
+    }
     return false;
 }
 
