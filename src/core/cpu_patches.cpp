@@ -8,9 +8,16 @@
 //               map has a lock. An instruction that can't be patched is logged, not thrown.
 //               No trampolines, patching at run time (signals), Windows or macOS
 //               patches, SSE4a, RCP/RSQRT, MOVNT, TSC or red-zone patches yet.
+//   2026-12-05  shadPS4's Windows patches: trampolines that read the TCB from its TLS slot,
+//               patched when the instruction faults. The store to fs:[0x28] has a Windows
+//               generator too. cmp and xor keep the flags they set.
+//   2026-12-05  macOS patches like Windows, reading the TCB from its pthread key through gs
+//               instead of shadPS4's LDT.
 
+#include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -22,9 +29,15 @@
 #include "common/assert.h"
 #include "common/decoder.h"
 #include "common/logging/log.h"
+#include "common/signal_context.h"
 #include "common/types.h"
 #include "core/cpu_patches.h"
+#include "core/signals.h"
 #include "core/tls.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 using namespace Xbyak::util;
 
@@ -33,10 +46,17 @@ using namespace Xbyak::util;
 #if !defined(_WIN32) && !defined(__APPLE__)
 #define PATCH_FS_AHEAD_OF_TIME 1
 #endif
+// The guest's fs accesses are patched.
+#define PATCH_FS 1
+// Platforms whose fs register can't be used: the guest's fs accesses fault, and are patched then
+// with a jump to a trampoline that reads the TCB from the host's TLS.
+#if defined(_WIN32) || defined(__APPLE__)
+#define PATCH_FS_WITH_TRAMPOLINES 1
+#endif
 
 namespace Core {
 
-#ifdef PATCH_FS_AHEAD_OF_TIME
+#ifdef PATCH_FS
 static Xbyak::Reg ZydisToXbyakRegister(const ZydisRegister reg) {
     if (reg >= ZYDIS_REGISTER_EAX && reg <= ZYDIS_REGISTER_R15D) {
         return Xbyak::Reg32(reg - ZYDIS_REGISTER_EAX + Xbyak::Operand::EAX);
@@ -60,9 +80,8 @@ static Xbyak::Reg ZydisToXbyakRegisterOperand(const ZydisDecodedOperand& operand
     return ZydisToXbyakRegister(operand.reg.value);
 }
 
-static Xbyak::Address ZydisToXbyakMemoryOperand(void* address,
-                                                const ZydisDecodedInstruction& instruction,
-                                                const ZydisDecodedOperand& operand) {
+[[maybe_unused]] static Xbyak::Address ZydisToXbyakMemoryOperand(
+    void* address, const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand& operand) {
     ASSERT_MSG(operand.type == ZYDIS_OPERAND_TYPE_MEMORY, "Expected memory operand, got type: {}",
                static_cast<u32>(operand.type));
 
@@ -115,34 +134,131 @@ static bool FilterTcbAccess(const ZydisDecodedOperand* operands) {
            dst_op.reg.value >= ZYDIS_REGISTER_RAX && dst_op.reg.value <= ZYDIS_REGISTER_R15;
 }
 
-static void GenerateTcbAccess(void* address, const ZydisDecodedInstruction& instruction,
+#if defined(_WIN32)
+static void RetrieveTcbPointer(Xbyak::Reg dst, Xbyak::CodeGenerator& c, ZyanI64 offset) {
+    // The following logic is based on the Kernel32.dll asm of TlsGetValue
+    static constexpr u32 TlsSlotsOffset = 0x1480;
+    static constexpr u32 TlsExpansionSlotsOffset = 0x1780;
+    static constexpr u32 TlsMinimumAvailable = 64;
+
+    const auto slot = GetTcbKey();
+
+    // Load the pointer to the table of TLS slots.
+    c.putSeg(gs);
+    if (slot < TlsMinimumAvailable) {
+        // Load the pointer to TLS slots.
+        c.mov(dst, ptr[reinterpret_cast<void*>(TlsSlotsOffset + slot * sizeof(LPVOID))]);
+    } else {
+        const u32 tls_index = slot - TlsMinimumAvailable;
+
+        // Load the pointer to the table of TLS expansion slots.
+        c.mov(dst, ptr[reinterpret_cast<void*>(TlsExpansionSlotsOffset)]);
+        // Load the pointer to our buffer.
+        c.mov(dst, qword[dst + tls_index * sizeof(LPVOID)]);
+    }
+    if (offset > 0) {
+        // TCB starts with a pointer to self. Dereference this to get the correct data.
+        c.mov(dst, qword[dst + offset]);
+    }
+}
+#elif defined(__APPLE__)
+static void RetrieveTcbPointer(Xbyak::Reg dst, Xbyak::CodeGenerator& c, ZyanI64 offset) {
+    // gs points at the thread's pthread key values: a key's value is at gs:[key * 8], as Apple's
+    // _os_tsd_get_direct reads it.
+    const u64 slot_offset = u64{GetTcbKey()} * sizeof(void*);
+    ASSERT_MSG(slot_offset <= static_cast<u64>(std::numeric_limits<s32>::max()),
+               "The TCB's pthread key {} is out of reach", GetTcbKey());
+
+    // Load the TCB's address from its key.
+    c.putSeg(gs);
+    c.mov(dst, ptr[reinterpret_cast<void*>(slot_offset)]);
+    if (offset > 0) {
+        // TCB starts with a pointer to self. Dereference this to get the correct data.
+        c.mov(dst, qword[dst + offset]);
+    }
+}
+#endif
+
+static void GenerateTcbAccess([[maybe_unused]] void* address,
+                              [[maybe_unused]] const ZydisDecodedInstruction& instruction,
                               const ZydisDecodedOperand* operands, Xbyak::CodeGenerator& c) {
     const auto dst = ZydisToXbyakRegisterOperand(operands[0]);
+
+#ifdef PATCH_FS_WITH_TRAMPOLINES
+    RetrieveTcbPointer(dst, c, operands[1].mem.disp.value);
+#else
     const auto src = ZydisToXbyakMemoryOperand(address, instruction, operands[1]);
 
     // Replace fs read with gs read.
     c.putSeg(gs);
     c.mov(dst, src);
+#endif
 }
 
-static void GenerateTcbCompare(void* address, const ZydisDecodedInstruction& instruction,
+static void GenerateTcbCompare([[maybe_unused]] void* address,
+                               [[maybe_unused]] const ZydisDecodedInstruction& instruction,
                                const ZydisDecodedOperand* operands, Xbyak::CodeGenerator& c) {
     const auto dst = ZydisToXbyakRegisterOperand(operands[0]);
+
+#ifdef PATCH_FS_WITH_TRAMPOLINES
+    // Prepare a scratch register. Use rax where possible, rbx if rax is in use.
+    const Xbyak::Reg64 scratch = operands[0].reg.value == ZYDIS_REGISTER_RAX ? rbx : rax;
+
+    // Set rsp to before red zone and save scratch register. lea, push, pop and mov leave the
+    // flags alone, and the flags are what the instruction sets: shadPS4's pushfq and popfq
+    // around it threw them away.
+    c.lea(rsp, ptr[rsp - 128]);
+    c.push(scratch);
+
+    // Retrieve value from TCB and store it in the scratch register
+    RetrieveTcbPointer(scratch, c, operands[1].mem.disp.value);
+
+    // Perform compare op
+    c.cmp(dst, scratch);
+
+    // Restore registers
+    c.pop(scratch);
+    c.lea(rsp, ptr[rsp + 128]);
+#else
     const auto src = ZydisToXbyakMemoryOperand(address, instruction, operands[1]);
 
     // Replace fs compare with gs compare.
     c.putSeg(gs);
     c.cmp(dst, src);
+#endif
 }
 
-static void GenerateTcbExclusiveOr(void* address, const ZydisDecodedInstruction& instruction,
+static void GenerateTcbExclusiveOr([[maybe_unused]] void* address,
+                                   [[maybe_unused]] const ZydisDecodedInstruction& instruction,
                                    const ZydisDecodedOperand* operands, Xbyak::CodeGenerator& c) {
     const auto dst = ZydisToXbyakRegisterOperand(operands[0]);
+
+#ifdef PATCH_FS_WITH_TRAMPOLINES
+    // Prepare a scratch register. Use rax where possible, rbx if rax is in use.
+    const Xbyak::Reg64 scratch = operands[0].reg.value == ZYDIS_REGISTER_RAX ? rbx : rax;
+
+    // Set rsp to before red zone and save scratch register. lea, push, pop and mov leave the
+    // flags alone, and the flags are what the instruction sets: shadPS4's pushfq and popfq
+    // around it threw them away.
+    c.lea(rsp, ptr[rsp - 128]);
+    c.push(scratch);
+
+    // Retrieve value from TCB and store it in the scratch register
+    RetrieveTcbPointer(scratch, c, operands[1].mem.disp.value);
+
+    // Perform xor
+    c.xor_(dst, scratch);
+
+    // Restore registers
+    c.pop(scratch);
+    c.lea(rsp, ptr[rsp + 128]);
+#else
     const auto src = ZydisToXbyakMemoryOperand(address, instruction, operands[1]);
 
     // Replace fs xor with gs xor.
     c.putSeg(gs);
     c.xor_(dst, src);
+#endif
 }
 
 // PS5 libc reports a fatal error with 'mov dword fs:[0x28], <code>' and then 'int 0x45'.
@@ -160,11 +276,27 @@ static bool FilterTcbStore(const ZydisDecodedOperand* operands) {
 
 static void GenerateTcbStore(void* /* address */, const ZydisDecodedInstruction& /* instruction */,
                              const ZydisDecodedOperand* operands, Xbyak::CodeGenerator& c) {
+#ifdef PATCH_FS_WITH_TRAMPOLINES
+    // Prepare a scratch register: rax, or rbx if rax is stored.
+    const bool stores_rax = operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                            (operands[1].reg.value == ZYDIS_REGISTER_RAX ||
+                             operands[1].reg.value == ZYDIS_REGISTER_EAX);
+    const Xbyak::Reg64 scratch = stores_rax ? rbx : rax;
+
+    // Set rsp to before red zone and save scratch register. mov doesn't change the flags.
+    c.lea(rsp, ptr[rsp - 128]);
+    c.push(scratch);
+
+    // The TCB's address in the scratch register, and the store through it.
+    RetrieveTcbPointer(scratch, c, 0);
+    const auto disp = scratch + operands[0].mem.disp.value;
+#else
     Xbyak::RegExp disp{};
     disp = disp + operands[0].mem.disp.value;
 
     // Replace fs store with gs store.
     c.putSeg(gs);
+#endif
     if (operands[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
         // The immediate is 32 bits, sign-extended for a 64-bit store, as Zydis decodes it.
         const auto imm = static_cast<u64>(operands[1].imm.value.s);
@@ -176,6 +308,12 @@ static void GenerateTcbStore(void* /* address */, const ZydisDecodedInstruction&
     } else {
         c.mov(ptr[disp], ZydisToXbyakRegisterOperand(operands[1]));
     }
+
+#ifdef PATCH_FS_WITH_TRAMPOLINES
+    // Restore registers
+    c.pop(scratch);
+    c.lea(rsp, ptr[rsp + 128]);
+#endif
 }
 #endif
 
@@ -193,16 +331,29 @@ struct PatchInfo {
     bool trampoline;
 };
 
+constexpr size_t NearJumpSize = 5;
+
+#ifdef PATCH_FS
+#ifdef PATCH_FS_WITH_TRAMPOLINES
+static const bool need_tcb_trampoline = true;
+#else
+static const bool need_tcb_trampoline = false;
+#endif
+#endif
+
 static const std::unordered_map<ZydisMnemonic, std::vector<PatchInfo>> Patches = {
-#ifdef PATCH_FS_AHEAD_OF_TIME
+#ifdef PATCH_FS
     // FS segment patches
-    // TODO: Windows (trampolines) and macOS.
-    {ZYDIS_MNEMONIC_XOR, {{FilterTcbAccess, GenerateTcbExclusiveOr, false}}},
+    // For most of these, Windows and macOS need a trampoline while other platforms do not.
+    {ZYDIS_MNEMONIC_XOR, {{FilterTcbAccess, GenerateTcbExclusiveOr, need_tcb_trampoline}}},
     {ZYDIS_MNEMONIC_MOV,
-     {{FilterTcbAccess, GenerateTcbAccess, false}, {FilterTcbStore, GenerateTcbStore, false}}},
-    {ZYDIS_MNEMONIC_CMP, {{FilterTcbAccess, GenerateTcbCompare, false}}},
+     {{FilterTcbAccess, GenerateTcbAccess, need_tcb_trampoline},
+      {FilterTcbStore, GenerateTcbStore, need_tcb_trampoline}}},
+    {ZYDIS_MNEMONIC_CMP, {{FilterTcbAccess, GenerateTcbCompare, need_tcb_trampoline}}},
 #endif
 };
+
+static std::once_flag init_flag;
 
 struct PatchModule {
     /// Mutex controlling access to module code regions.
@@ -220,11 +371,31 @@ struct PatchModule {
     /// Code generator for patching the module.
     Xbyak::CodeGenerator patch_gen;
 
-    PatchModule(u8* module_ptr, const u64 module_size)
-        : start(module_ptr), end(module_ptr + module_size), patch_gen(module_size, module_ptr) {}
+    /// Code generator for writing trampoline patches.
+    Xbyak::CodeGenerator trampoline_gen;
+
+    /// Prevents repeated generation attempts after the fixed trampoline area is exhausted.
+    bool trampoline_exhausted{};
+
+    PatchModule(u8* module_ptr, const u64 module_size, u8* trampoline_ptr,
+                const u64 trampoline_size)
+        : start(module_ptr), end(module_ptr + module_size), patch_gen(module_size, module_ptr),
+          trampoline_gen(trampoline_size, trampoline_ptr) {}
 };
 static std::mutex modules_mutex;
 static std::map<u64, PatchModule> modules;
+
+static bool HandleTrampolineError(PatchModule* module, const Xbyak::Error& error) {
+    if (static_cast<int>(error) != Xbyak::ERR_CODE_IS_TOO_BIG) {
+        return false;
+    }
+    if (!module->trampoline_exhausted) {
+        LOG_WARNING(Core, "Patch trampoline space exhausted for module at {}",
+                    fmt::ptr(module->start));
+        module->trampoline_exhausted = true;
+    }
+    return true;
+}
 
 // The module that holds ptr.
 static PatchModule* GetModule(const void* ptr) {
@@ -238,7 +409,7 @@ static PatchModule* GetModule(const void* ptr) {
 
 /// Returns a boolean indicating whether the instruction was patched, and the offset to advance past
 /// whatever is at the current code pointer.
-static std::pair<bool, u64> TryPatch(u8* code, PatchModule* module) {
+static std::pair<bool, u64> TryPatch(u8* code, PatchModule* module, bool allow_trampoline = true) {
     ZydisDecodedInstruction instruction;
     ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
     const auto status = Common::Decoder::Instance()->decodeInstruction(instruction, operands, code,
@@ -250,27 +421,59 @@ static std::pair<bool, u64> TryPatch(u8* code, PatchModule* module) {
     if (Patches.contains(instruction.mnemonic)) {
         const auto& patches = Patches.at(instruction.mnemonic);
         for (const auto& patch_info : patches) {
+            bool needs_trampoline = patch_info.trampoline;
             if (patch_info.filter(operands)) {
-                if (patch_info.trampoline) {
-                    // TODO: trampolines, for Windows.
+                auto& patch_gen = module->patch_gen;
+
+                if (needs_trampoline && instruction.length < NearJumpSize) {
+                    // Trampoline is needed but instruction is too short to patch.
+                    // Return false and length to signal to AOT compilation that this instruction
+                    // should be skipped and handled at runtime.
                     return std::make_pair(false, instruction.length);
                 }
-                auto& patch_gen = module->patch_gen;
+
+                if (needs_trampoline && (!allow_trampoline || module->trampoline_exhausted)) {
+                    return std::make_pair(false, instruction.length);
+                }
 
                 // Reset state and move to current code position.
                 patch_gen.reset();
                 patch_gen.setSize(code - patch_gen.getCode());
                 std::array<u8, ZYDIS_MAX_INSTRUCTION_LENGTH> original;
                 std::memcpy(original.data(), code, instruction.length);
-                try {
-                    patch_info.generator(code, instruction, operands, patch_gen);
-                } catch (const Xbyak::Error& error) {
-                    // Put back what the generator wrote before it failed.
-                    std::memcpy(code, original.data(), instruction.length);
-                    LOG_ERROR(Core, "Failed to patch '{}' at {}: {}",
-                              ZydisMnemonicGetString(instruction.mnemonic), fmt::ptr(code),
-                              error.what());
-                    return std::make_pair(false, instruction.length);
+
+                if (needs_trampoline) {
+                    auto& trampoline_gen = module->trampoline_gen;
+                    const size_t trampoline_offset = trampoline_gen.getSize();
+                    const auto trampoline_ptr = trampoline_gen.getCurr();
+                    try {
+                        patch_info.generator(code, instruction, operands, trampoline_gen);
+
+                        // Return to the following instruction at the end of the trampoline.
+                        trampoline_gen.jmp(code + instruction.length);
+                    } catch (const Xbyak::Error& error) {
+                        trampoline_gen.setSize(trampoline_offset);
+                        if (!HandleTrampolineError(module, error)) {
+                            LOG_ERROR(Core, "Failed to patch '{}' at {}: {}",
+                                      ZydisMnemonicGetString(instruction.mnemonic), fmt::ptr(code),
+                                      error.what());
+                        }
+                        return std::make_pair(false, instruction.length);
+                    }
+
+                    // Replace instruction with near jump to the trampoline.
+                    patch_gen.jmp(trampoline_ptr, Xbyak::CodeGenerator::LabelType::T_NEAR);
+                } else {
+                    try {
+                        patch_info.generator(code, instruction, operands, patch_gen);
+                    } catch (const Xbyak::Error& error) {
+                        // Put back what the generator wrote before it failed.
+                        std::memcpy(code, original.data(), instruction.length);
+                        LOG_ERROR(Core, "Failed to patch '{}' at {}: {}",
+                                  ZydisMnemonicGetString(instruction.mnemonic), fmt::ptr(code),
+                                  error.what());
+                        return std::make_pair(false, instruction.length);
+                    }
                 }
 
                 const auto patch_size = patch_gen.getCurr() - code;
@@ -295,6 +498,7 @@ static std::pair<bool, u64> TryPatch(u8* code, PatchModule* module) {
     return std::make_pair(false, instruction.length);
 }
 
+#ifdef PATCH_FS_AHEAD_OF_TIME
 static u64 TryPatchAot(void* code_address, u64 code_size) {
     auto* code = static_cast<u8*>(code_address);
     std::scoped_lock modules_lock{modules_mutex};
@@ -308,20 +512,62 @@ static u64 TryPatchAot(void* code_address, u64 code_size) {
     const auto* end = std::min(code + code_size, module->end);
     u64 patched = 0;
     while (code < end) {
-        const auto [was_patched, length] = TryPatch(code, module);
+        const auto [was_patched, length] = TryPatch(code, module, false);
         patched += was_patched ? 1 : 0;
         code += length;
     }
     return patched;
 }
+#endif
 
-void RegisterPatchModule(void* module_ptr, u64 module_size) {
-    // TODO: the signal handlers that patch at run time.
+static bool TryPatchJit(void* code_address) {
+    auto* code = static_cast<u8*>(code_address);
+    std::scoped_lock modules_lock{modules_mutex};
+    auto* module = GetModule(code);
+    if (module == nullptr) {
+        return false;
+    }
+
+    std::unique_lock lock{module->mutex};
+
+    // Return early if already patched, in case multiple threads signaled at the same time.
+    if (std::ranges::find(module->patched, code) != module->patched.end()) {
+        return true;
+    }
+
+    return TryPatch(code, module).first;
+}
+
+static bool PatchesAccessViolationHandler(void* context, void* /* fault_address */) {
+    return TryPatchJit(Common::GetRip(context));
+}
+
+static bool PatchesIllegalInstructionHandler(void* context) {
+    // TODO: SSE4a's 4-byte EXTRQ and INSERTQ, executed instead of patched.
+    return TryPatchJit(Common::GetRip(context));
+}
+
+static void PatchesInit() {
+    if (!Patches.empty()) {
+        auto* signals = Signals::Instance();
+        // Should be called last.
+        constexpr auto priority = std::numeric_limits<u32>::max();
+        signals->RegisterAccessViolationHandler(PatchesAccessViolationHandler, priority);
+        signals->RegisterIllegalInstructionHandler(PatchesIllegalInstructionHandler, priority);
+    }
+}
+
+void RegisterPatchModule(void* module_ptr, u64 module_size, void* trampoline_area_ptr,
+                         u64 trampoline_area_size) {
+    std::call_once(init_flag, PatchesInit);
+
     std::scoped_lock lock{modules_mutex};
     const auto module_addr = reinterpret_cast<u64>(module_ptr);
     modules.erase(module_addr);
     modules.emplace(std::piecewise_construct, std::forward_as_tuple(module_addr),
-                    std::forward_as_tuple(static_cast<u8*>(module_ptr), module_size));
+                    std::forward_as_tuple(static_cast<u8*>(module_ptr), module_size,
+                                          static_cast<u8*>(trampoline_area_ptr),
+                                          trampoline_area_size));
 }
 
 void UnregisterPatchModule(void* module_ptr) {
@@ -329,7 +575,7 @@ void UnregisterPatchModule(void* module_ptr) {
     modules.erase(reinterpret_cast<u64>(module_ptr));
 }
 
-u64 PrePatchInstructions(u64 segment_addr, u64 segment_size) {
+u64 PrePatchInstructions([[maybe_unused]] u64 segment_addr, [[maybe_unused]] u64 segment_size) {
 #ifdef PATCH_FS_AHEAD_OF_TIME
     // Linux and others have an FS segment pointing to valid memory, so continue to do full
     // ahead-of-time patching for now until a better solution is worked out.

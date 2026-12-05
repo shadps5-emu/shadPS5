@@ -5,6 +5,7 @@
 //   2026-11-24  From shadPS4's cpu_patches.h: the guest's fs accesses only. Modules can be
 //               unregistered, and PrePatchInstructions says how many instructions it patched.
 //               No trampoline area, SSE4a, RCP/RSQRT, TSC or red-zone patches yet.
+//   2026-12-05  The trampoline area.
 
 #pragma once
 
@@ -12,8 +13,9 @@
 
 namespace Core {
 
-/// Registers a module for patching.
-void RegisterPatchModule(void* module_ptr, u64 module_size);
+/// Registers a module for patching, with the area after it where trampolines go.
+void RegisterPatchModule(void* module_ptr, u64 module_size, void* trampoline_area_ptr,
+                         u64 trampoline_area_size);
 
 /// Forgets a module, before its memory goes.
 void UnregisterPatchModule(void* module_ptr);
