@@ -232,7 +232,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
             }
             void* piece_addr = std::bit_cast<void*>(base_virtual_addr + at);
             if (memory->MapMemory(&piece_addr, base_virtual_addr + at, piece_end - at, prot,
-                                  MemoryMapFlags::Fixed, type, name) != ORBIS_OK) {
+                                  MemoryMapFlags::Fixed, type, name) != PROSPERO_OK) {
                 return false;
             }
             mapped_pages.emplace_back(at, piece_end);
