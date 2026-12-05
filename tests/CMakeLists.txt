@@ -128,27 +128,33 @@ set(ADDRESS_SPACE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/file_format/param.cpp
 )
 
-set(FILE_SYS_TEST_SOURCES
-    # Under test: the file system (in SETTINGS_AND_LOG_SOURCES) and Emulator::Run
-    ${SETTINGS_AND_LOG_SOURCES}
-    ${ADDRESS_SPACE_SOURCES}
-    ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
+# Loading and running the game's code: the modules, the linker, the HLE libraries, the CPU patches
+# and the signal handlers, which need each other.
+set(GAME_CODE_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/common/decoder.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/signal_context.cpp
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
-    ${CMAKE_SOURCE_DIR}/src/common/decoder.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/module.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/module.cpp
     ${CMAKE_SOURCE_DIR}/src/core/signals.cpp
-    ${CMAKE_SOURCE_DIR}/src/common/signal_context.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
+)
+
+set(FILE_SYS_TEST_SOURCES
+    # Under test: the file system (in SETTINGS_AND_LOG_SOURCES) and Emulator::Run
+    ${GAME_CODE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/emulator.cpp
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
@@ -218,14 +224,7 @@ shadps5_guest_address_space(shadps5_memory_test)
 
 set(MODULE_TEST_SOURCES
     # Under test, with what it needs
-    ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
-    ${CMAKE_SOURCE_DIR}/src/common/decoder.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/module.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
+    ${GAME_CODE_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
 
@@ -243,20 +242,7 @@ shadps5_guest_address_space(shadps5_module_test)
 
 set(LINKER_TEST_SOURCES
     # Under test, with what it needs
-    ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
-    ${CMAKE_SOURCE_DIR}/src/common/decoder.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/module.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
+    ${GAME_CODE_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
 
@@ -272,23 +258,8 @@ target_link_libraries(shadps5_linker_test PRIVATE GTest::gtest_main spdlog::spdl
 shadps5_guest_address_space(shadps5_linker_test)
 
 set(SIGNALS_TEST_SOURCES
-    # Under test, with what it needs: the linker, to name the module of an address
-    ${CMAKE_SOURCE_DIR}/src/common/signal_context.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/signals.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
-    ${CMAKE_SOURCE_DIR}/src/common/decoder.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/module.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
+    # Under test, with what it needs
+    ${GAME_CODE_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
 

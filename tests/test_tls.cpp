@@ -34,6 +34,14 @@ struct TestTcb {
 Tcb* ReadAsGuest() {
 #ifdef _WIN32
     return static_cast<Tcb*>(TlsGetValue(Core::GetTcbKey()));
+#elif defined(__APPLE__) && defined(ARCH_X86_64)
+    // Patched guest code reads the pthread key's value from the thread's array at gs (step
+    // 7), where pthread_getspecific finds it too.
+    Tcb* tcb;
+    const u64 slot_offset = u64{Core::GetTcbKey()} * sizeof(void*);
+    asm volatile("movq %%gs:(%1), %0" : "=r"(tcb) : "r"(slot_offset));
+    EXPECT_EQ(tcb, pthread_getspecific(Core::GetTcbKey()));
+    return tcb;
 #elif defined(__APPLE__)
     return static_cast<Tcb*>(pthread_getspecific(Core::GetTcbKey()));
 #elif defined(ARCH_X86_64)

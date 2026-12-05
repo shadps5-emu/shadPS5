@@ -253,8 +253,8 @@ TEST_F(SignalsTest, UnhandledIllegalInstruction) {
 }
 
 TEST_F(SignalsTest, Ps5FatalError) {
-#if !defined(__x86_64__) || defined(_WIN32) || defined(__APPLE__)
-    GTEST_SKIP() << "libc's store to fs:[0x28] is patched on this host in a later step";
+#if !defined(__x86_64__) && !defined(_M_X64)
+    GTEST_SKIP() << "the guest's code runs on x86-64 hosts";
 #endif
     EXPECT_DEATH(
         {

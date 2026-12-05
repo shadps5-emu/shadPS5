@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -12,6 +13,7 @@
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/memory.h"
 #include "core/module.h"
+#include "core/signals.h"
 #include "core/tls.h"
 #include "elf_builder.h"
 #include "memory_file.h"
@@ -407,7 +409,7 @@ TEST_F(ModuleTest, ParamsAndTls) {
     EXPECT_EQ(module->tls.image_size, 0x20u);
     EXPECT_EQ(module->tls.align, 16u);
 
-    // More initial data than the image holds: only the image's part initializes it
+    // More initial data than the image holds: only the image's part initializes it.
     segments.back() = {PT_TLS_, R, 0x4000, DATA, 0xC, 4};
     const auto bigger = Load(TestElf::MakeModule(segments));
     ASSERT_TRUE(bigger->IsValid());
@@ -755,9 +757,12 @@ namespace {
 // clang-format on
 constexpr u64 FS_READ = 0x00, FS_STORE = 0x0D, FS_STORE_REG = 0x23, FS_CMP = 0x39, NOT_TCB = 0x51;
 
-// Whether this host's fs is patched to gs when a module loads.
+// Whether this host's fs is patched to gs when a module loads (Linux), or to a trampoline when
+// the code first runs (Windows, macOS). On an Apple Silicon Mac the tests run under Rosetta 2,
+// where the first run of each patched place is slow.
 #if defined(__x86_64__) && !defined(_WIN32) && !defined(__APPLE__)
 constexpr bool PATCHES_FS = true;
+constexpr bool PATCHES_FS_WHEN_RUN = false;
 
 // The host's stack guard, which glibc keeps at fs:[0x28].
 u64 HostStackGuard() {
@@ -767,6 +772,11 @@ u64 HostStackGuard() {
 }
 #else
 constexpr bool PATCHES_FS = false;
+#if defined(_WIN32) || (defined(__APPLE__) && defined(__x86_64__))
+constexpr bool PATCHES_FS_WHEN_RUN = true;
+#else
+constexpr bool PATCHES_FS_WHEN_RUN = false;
+#endif
 
 u64 HostStackGuard() {
     return 0;
@@ -800,7 +810,7 @@ std::vector<u8> WithGs(u64 from, u64 size, std::initializer_list<u64> prefixes) 
 
 TEST_F(ModuleTest, FsAccessesPatched) {
     if constexpr (!PATCHES_FS) {
-        GTEST_SKIP() << "fs is patched on this host in a later step";
+        GTEST_SKIP() << "fs isn't patched when a module loads on this host";
     }
     const auto module = Load(FsModule());
     ASSERT_TRUE(module->IsValid());
@@ -825,7 +835,7 @@ TEST_F(ModuleTest, FsAccessesPatched) {
 }
 
 TEST_F(ModuleTest, FsAccessesReachTheTcb) {
-    if constexpr (!PATCHES_FS) {
+    if constexpr (!PATCHES_FS && !PATCHES_FS_WHEN_RUN) {
         GTEST_SKIP() << "fs is patched on this host in a later step";
     }
     const auto module = Load(FsModule());
@@ -856,7 +866,7 @@ TEST_F(ModuleTest, FsAccessesReachTheTcb) {
 
 TEST_F(ModuleTest, PatchedAgainWhenLoadedAgain) {
     if constexpr (!PATCHES_FS) {
-        GTEST_SKIP() << "fs is patched on this host in a later step";
+        GTEST_SKIP() << "fs isn't patched when a module loads on this host";
     }
     VAddr first_base = 0;
     {
@@ -867,4 +877,115 @@ TEST_F(ModuleTest, PatchedAgainWhenLoadedAgain) {
     const auto module = Load(FsModule());
     ASSERT_EQ(module->GetBaseAddress(), first_base);
     EXPECT_EQ(Bytes(module->GetBaseAddress() + FS_STORE, 1), std::vector<u8>{0x65});
+}
+
+namespace {
+
+constexpr u64 TRAMPOLINE_SIZE = 0x800000;
+
+// Access violations, counted by a handler that runs before the patches' one.
+std::atomic<int> g_faults = 0;
+bool CountFaults(void*, void*) {
+    g_faults++;
+    return false;
+}
+
+// The instruction at code is a near jump into [area, area + size).
+bool JumpsInto(VAddr code, VAddr area, u64 size) {
+    const auto* p = reinterpret_cast<const u8*>(code);
+    if (p[0] != 0xE9) {
+        return false;
+    }
+    s32 rel = 0;
+    std::memcpy(&rel, p + 1, sizeof(rel));
+    const VAddr target = code + 5 + static_cast<s64>(rel);
+    return target >= area && target < area + size;
+}
+
+} // namespace
+
+TEST_F(ModuleTest, TrampolineArea) {
+#if !defined(__x86_64__) && !defined(_M_X64)
+    GTEST_SKIP() << "the trampolines are x86-64 code";
+#endif
+    const auto module = Load(TestElf::MakeModule(Segments()));
+    ASSERT_TRUE(module->IsValid());
+    EXPECT_EQ(FlexibleUsed(), 0xC000u) << "the module, not its trampolines";
+    const VAddr area = module->GetBaseAddress() + module->aligned_base_size;
+    const auto info = Query(area);
+    EXPECT_EQ(info.start, area) << "right after the module";
+    EXPECT_EQ(info.end, area + TRAMPOLINE_SIZE);
+    EXPECT_FALSE(info.is_flexible);
+    EXPECT_EQ(std::string(info.name), "eboot.bin");
+    EXPECT_EQ(info.protection, 7) << "read, write, execute";
+}
+
+TEST_F(ModuleTest, FsAccessesPatchedWhenRun) {
+    if constexpr (!PATCHES_FS_WHEN_RUN) {
+        GTEST_SKIP() << "fs isn't patched when the code runs on this host";
+    }
+    const auto module = Load(FsModule());
+    ASSERT_TRUE(module->IsValid());
+    const VAddr code = module->GetBaseAddress();
+    const VAddr area = code + module->aligned_base_size;
+    EXPECT_EQ(Bytes(code, FS_CODE.size()), FS_CODE) << "nothing patched before it runs";
+    Signals::Instance()->RegisterAccessViolationHandler(CountFaults, 0);
+
+    std::thread([&] {
+        Tcb tcb{};
+        tcb.tcb_self = &tcb;
+        SetTcbBase(&tcb);
+        using Guest = u64(PS5_SYSV_ABI*)(u64);
+        const auto call = [&](u64 at, u64 arg = 0) {
+            return reinterpret_cast<Guest>(code + at)(arg);
+        };
+
+        g_faults = 0;
+        EXPECT_EQ(call(FS_READ), reinterpret_cast<u64>(&tcb));
+        EXPECT_EQ(g_faults, 1) << "fs:[0] faults once, then it's patched";
+        call(FS_STORE);
+        call(FS_STORE_REG, 1);
+        call(FS_CMP);
+        EXPECT_EQ(g_faults, 7) << "each of the 7 instructions once";
+
+        // Every fs instruction is now a jump to its trampoline.
+        for (const u64 at : {FS_READ, FS_STORE, FS_STORE + 12, FS_STORE_REG, FS_STORE_REG + 12,
+                             FS_CMP, FS_CMP + 11}) {
+            EXPECT_TRUE(JumpsInto(code + at, area, TRAMPOLINE_SIZE)) << std::hex << at;
+        }
+        EXPECT_EQ(Bytes(code + NOT_TCB, 9),
+                  std::vector<u8>(FS_CODE.begin() + NOT_TCB, FS_CODE.begin() + NOT_TCB + 9))
+            << "gs isn't patched";
+
+        // No faults the second time.
+        g_faults = 0;
+        EXPECT_EQ(call(FS_READ), reinterpret_cast<u64>(&tcb));
+        EXPECT_EQ(call(FS_STORE), 0xA002000Bu | (u64{0} << 32));
+        EXPECT_EQ(call(FS_CMP), 1u);
+        EXPECT_EQ(g_faults, 0);
+    }).join();
+}
+
+TEST_F(ModuleTest, PatchedWhenRunAgainAfterLoadingAgain) {
+    if constexpr (!PATCHES_FS_WHEN_RUN) {
+        GTEST_SKIP() << "fs isn't patched when the code runs on this host";
+    }
+    VAddr first_base = 0;
+    std::thread([&] {
+        Tcb tcb{};
+        tcb.tcb_self = &tcb;
+        SetTcbBase(&tcb);
+        using Guest = u64(PS5_SYSV_ABI*)(u64);
+        {
+            const auto module = Load(FsModule());
+            first_base = module->GetBaseAddress();
+            EXPECT_EQ(reinterpret_cast<Guest>(first_base + FS_READ)(0),
+                      reinterpret_cast<u64>(&tcb));
+        }
+        const auto module = Load(FsModule());
+        ASSERT_EQ(module->GetBaseAddress(), first_base);
+        EXPECT_EQ(Bytes(first_base, FS_CODE.size()), FS_CODE) << "a fresh copy";
+        EXPECT_EQ(reinterpret_cast<Guest>(first_base + FS_READ)(0), reinterpret_cast<u64>(&tcb))
+            << "patched again, with a trampoline in the new area";
+    }).join();
 }

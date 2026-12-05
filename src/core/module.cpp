@@ -8,7 +8,8 @@
 //               no-access segments stay accessible, and their dynamic info uses the standard tags
 //               No trampoline, CPU patches, EH frame decoding or memory patches yet.
 //               Symbols must name a library and module the module has, and lie inside it.
-//   2026-12-03  The guest's fs accesses are patched where the host needs it, no trampoline yet.
+//   2026-12-05  The guest's fs accesses are patched where the host needs it, with shadPS4's
+//               trampoline area after each module.
 
 #include <algorithm>
 #include <bit>
@@ -33,6 +34,12 @@ static constexpr u64 GameModuleLoadBase = 0x80000000;
 
 // Neither a module nor any of its parts can be bigger than a PS5 game's memory.
 static constexpr u64 MaxModuleSize = GUEST_MEMORY_BUDGET;
+#ifdef ARCH_X86_64
+// After each module, for the code that patched instructions jump to.
+static constexpr u64 TrampolineSize = 8_MB;
+#else
+static constexpr u64 TrampolineSize = 0;
+#endif
 
 // The standard dynamic tags that PS5 modules use in place of the DT_SCE_* ones.
 static constexpr s64 DT_PLTRELSZ = 0x00000002;
@@ -116,7 +123,7 @@ void Module::Unload() {
 #ifdef ARCH_X86_64
         UnregisterPatchModule(std::bit_cast<void*>(base_virtual_addr));
 #endif
-        memory->UnmapMemory(base_virtual_addr, aligned_base_size);
+        memory->UnmapMemory(base_virtual_addr, aligned_base_size + TrampolineSize);
         base_virtual_addr = 0;
     }
 }
@@ -174,8 +181,9 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
         elf_header.e_type == ET_SCE_EXEC || elf_header.e_type == ET_SCE_DYNEXEC;
     const u64 load_base = is_executable ? ExecutableLoadBase : GameModuleLoadBase;
     void** out_addr = reinterpret_cast<void**>(&base_virtual_addr);
-    s32 result = memory->MapMemory(out_addr, load_base, aligned_base_size, MemoryProt::NoAccess,
-                                   MemoryMapFlags::NoFlags, VMAType::Reserved, name);
+    s32 result =
+        memory->MapMemory(out_addr, load_base, aligned_base_size + TrampolineSize,
+                          MemoryProt::NoAccess, MemoryMapFlags::NoFlags, VMAType::Reserved, name);
     if (result != PROSPERO_OK) {
         LOG_ERROR(Core_Linker, "Failed to reserve memory for module {}", name);
         base_virtual_addr = 0;
@@ -184,8 +192,17 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
     LOG_INFO(Core_Linker, "Loading module {} to {}", name, fmt::ptr(*out_addr));
 
 #ifdef ARCH_X86_64
-    // TODO: the trampoline area for CPU patches.
-    RegisterPatchModule(*out_addr, aligned_base_size);
+    // Initialize trampoline generator.
+    VAddr trampoline_vaddr = base_virtual_addr + aligned_base_size;
+    void* trampoline_addr = std::bit_cast<void*>(trampoline_vaddr);
+    result = memory->MapMemory(&trampoline_addr, trampoline_vaddr, TrampolineSize,
+                               MemoryProt::CpuReadWrite | MemoryProt::CpuExec,
+                               MemoryMapFlags::Fixed, VMAType::Code, name);
+    if (result != PROSPERO_OK) {
+        LOG_ERROR(Core_Linker, "Failed to map trampoline area for module {}", name);
+        return false;
+    }
+    RegisterPatchModule(*out_addr, aligned_base_size, trampoline_addr, TrampolineSize);
 #endif
 
     LOG_INFO(Core_Linker, "======== Load Module to Memory ========");
@@ -345,7 +362,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
                 LOG_ERROR(Core_Linker, "{}: the TLS image is outside the module", name);
                 return false;
             }
-            // Only the part of the file data that is in the image initializes it.
+            // only the part of the file data that is in the image initializes it.
             tls.init_image_size = std::min(elf_pheader[i].p_filesz, image_size);
             tls.align = elf_pheader[i].p_align;
             tls.image_virtual_addr = elf_pheader[i].p_vaddr + base_virtual_addr;
@@ -356,7 +373,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
             break;
         }
         case PT_SCE_PROCPARAM:
-            // One, inside the module.
+            // one, inside the module.
             if (proc_param_virtual_addr != 0 || elf_pheader[i].p_vaddr >= aligned_base_size) {
                 LOG_ERROR(Core_Linker, "{}: a second PROCPARAM, or one outside the module", name);
                 return false;
