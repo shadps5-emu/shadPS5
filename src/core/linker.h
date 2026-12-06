@@ -15,15 +15,27 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 #include "core/module.h"
+
+namespace Libraries::Kernel {
+struct Pthread;
+}
 
 namespace Core {
 
 class MemoryManager;
 
 // TODO: ProsperoKernelMemParam and ProsperoProcParam, with the PS5's layout, once the memory params
-// are used. EntryParams, with running the game.
+// are used.
+
+struct EntryParams {
+    int argc;
+    u32 padding;
+    const char* argv[33];
+    VAddr entry_addr;
+};
 
 struct HeapAPI {
     PS5_SYSV_ABI void* (*heap_malloc)(u64);
@@ -52,7 +64,9 @@ public:
         return m_hle_symbols;
     }
 
-    // TODO: GetProcParam, with ProsperoProcParam.
+    void* GetProcParam() const {
+        return m_modules.empty() ? nullptr : m_modules[0]->GetProcParam<void*>();
+    }
 
     Module* GetModule(s32 index) const {
         if (index >= 0 && index < static_cast<s32>(m_modules.size())) {
@@ -85,6 +99,22 @@ public:
     // Relocates every module. False if one has a relocation that can't be applied.
     // TODO: shadPS4 takes the linker's mutex here, once modules are loaded while the game runs.
     bool RelocateAllImports();
+
+    // Starts each dependent module once, after its dependencies when possible.
+    // The caller must set up the guest thread and relocate the modules first.
+    bool StartAllModules();
+
+    // Starts the loaded executable on the first guest pthread.
+    Libraries::Kernel::Pthread* Execute(const std::vector<std::string>& args);
+
+    const EntryParams& GetEntryParams() const {
+        return entry_params;
+    }
+
+    // Read after the first guest thread has been joined.
+    bool StartupFailed() const {
+        return startup_failed;
+    }
 
     /**
      * Finds an imported symbol: in the HLE libraries, then in the loaded modules' exports.
@@ -158,6 +188,10 @@ private:
     void* primary_tls{};
     u64 primary_tls_size{};
     std::vector<std::unique_ptr<Module>> m_modules;
+    std::unordered_set<Module*> started_modules;
+    std::vector<std::string> entry_args;
+    EntryParams entry_params{};
+    bool startup_failed = false;
     Loader::SymbolsResolver m_hle_symbols{};
 };
 

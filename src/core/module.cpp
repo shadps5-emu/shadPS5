@@ -956,6 +956,22 @@ bool Module::IsMapped(u64 offset, u64 size) const {
     return false;
 }
 
+bool Module::IsExecutable(u64 offset) const {
+    if (!IsMapped(offset, 1)) {
+        return false;
+    }
+    u32 prot = 0;
+    return memory->QueryProtection(base_virtual_addr + offset, nullptr, nullptr, &prot) ==
+               PROSPERO_OK &&
+           (prot & static_cast<u32>(MemoryProt::CpuExec)) != 0;
+}
+
+s32 Module::Start(u64 args, const void* argp, void* param) {
+    using EntryFunc = s32(PS5_SYSV_ABI*)(u64, const void*, void*);
+    auto entry = reinterpret_cast<EntryFunc>(base_virtual_addr + dynamic_info.init_virtual_addr);
+    return entry(args, argp, param);
+}
+
 void* Module::FindByNid(std::string_view nid) {
     const auto symbols = export_sym.GetSymbols();
     const auto it = std::ranges::find_if(

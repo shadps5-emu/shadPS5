@@ -15,6 +15,7 @@ set(TEST_TARGETS
     shadps5_memory_test
     shadps5_module_test
     shadps5_linker_test
+    shadps5_pthread_test
     shadps5_signals_test
     shadps5_tls_test
 )
@@ -138,7 +139,13 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/process.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/pthread.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/pthread_attr.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/stack.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/stack_asm.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/thread_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
@@ -146,6 +153,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/module.cpp
     ${CMAKE_SOURCE_DIR}/src/core/signals.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/thread.cpp
     ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
 )
 
@@ -257,6 +265,16 @@ add_executable(shadps5_linker_test ${LINKER_TEST_SOURCES})
 target_link_libraries(shadps5_linker_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 shadps5_guest_address_space(shadps5_linker_test)
 
+add_executable(shadps5_pthread_test
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+    test_pthread.cpp
+)
+target_link_libraries(shadps5_pthread_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+shadps5_guest_address_space(shadps5_pthread_test)
+
 set(SIGNALS_TEST_SOURCES
     # Under test, with what it needs
     ${GAME_CODE_SOURCES}
@@ -276,7 +294,8 @@ shadps5_guest_address_space(shadps5_signals_test)
 
 set(TLS_TEST_SOURCES
     # Under test, with what it needs
-    ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
@@ -287,7 +306,8 @@ set(TLS_TEST_SOURCES
 )
 
 add_executable(shadps5_tls_test ${TLS_TEST_SOURCES})
-target_link_libraries(shadps5_tls_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt)
+target_link_libraries(shadps5_tls_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+shadps5_guest_address_space(shadps5_tls_test)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE

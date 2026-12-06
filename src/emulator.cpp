@@ -20,6 +20,8 @@
 #include "core/file_format/param.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/kernel/threads/pthread.h"
+#include "core/libraries/kernel/threads/thread_state.h"
 #include "core/linker.h"
 #include "core/loader/elf.h"
 #include "core/memory.h"
@@ -55,9 +57,43 @@ const Module* Emulator::GetEboot() const {
 
 void Emulator::ReleaseGame() {
     if (m_loaded) {
+        Libraries::Kernel::ThrState::Instance()->Reset();
         Common::Singleton<Linker>::Instance()->Reset();
         m_loaded = false;
+        Common::ElfInfo::Instance().initialized = false;
     }
+    m_args.clear();
+}
+
+bool Emulator::Run(fs::path file, std::vector<std::string> args,
+                   std::optional<fs::path> game_folder, bool append_log) {
+    if (!Load(std::move(file), std::move(args), std::move(game_folder), append_log)) {
+        return false;
+    }
+    if constexpr (!CAN_RESERVE_GUEST_RANGES) {
+        LOG_ERROR(Loader, "Games can't run in this build");
+        return false;
+    }
+    auto* linker = Common::Singleton<Linker>::Instance();
+    auto* main_thread = linker->Execute(m_args);
+    if (!main_thread) {
+        ReleaseGame();
+        return false;
+    }
+    const int join_result = Libraries::Kernel::posix_pthread_join(main_thread, nullptr);
+    if (join_result != 0) {
+        LOG_ERROR(Loader, "Can't wait for the game's first thread: {}", join_result);
+    }
+    auto& active = Libraries::Kernel::ThrState::Instance()->active_threads;
+    for (s32 count = active.load(); count != 0; count = active.load()) {
+        active.wait(count);
+    }
+    if (join_result != 0 || linker->StartupFailed()) {
+        ReleaseGame();
+        return false;
+    }
+    LOG_INFO(Loader, "The game ended");
+    return true;
 }
 
 namespace {
@@ -94,8 +130,8 @@ SdkVersions ReadCompiledSdkVersions(Loader::Elf& elf) {
 
 } // namespace
 
-bool Emulator::Run(fs::path file, std::vector<std::string> args,
-                   std::optional<fs::path> p_game_folder, bool append_log) {
+bool Emulator::Load(fs::path file, std::vector<std::string> args,
+                    std::optional<fs::path> p_game_folder, bool append_log) {
     Common::SetCurrentThreadName("shadPS5:Main");
     // Nothing about the previous game stays valid if this one fails.
     Common::ElfInfo::Instance().initialized = false;
@@ -373,8 +409,7 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
                                 "are not reserved");
     }
 
-    // TODO: linker, HLE libraries, window and running the game.
-    LOG_WARNING(Loader, "Running games is not implemented yet");
+    m_args = std::move(args);
     return true;
 }
 

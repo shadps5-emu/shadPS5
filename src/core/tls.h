@@ -53,7 +53,7 @@ void SetTcbBase(void* image_address);
 /// Retrieves Tcb structure for the calling thread.
 Tcb* GetTcbBase();
 
-// TODO: InitializeTLS, with guest threads.
+void InitializeTLS();
 
 template <auto f>
 struct HostCallWrapperImpl;

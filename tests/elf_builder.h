@@ -238,7 +238,8 @@ inline u64 LibraryValue(u64 name_offset, u16 version, u16 id) {
 // A module that needs these modules (DT_NEEDED), with its names in PT_SCE_DYNLIBDATA as on the
 // PS4: code at 0 and data at 0x4000, 0xC000 bytes of memory.
 inline std::vector<u8> MakeModuleNeeding(const std::vector<const char*>& needed,
-                                         const Options& options = {}) {
+                                         const Options& options = {},
+                                         const std::vector<u8>& code = {0xC3}, u64 init = 0) {
     Blob strings;
     strings.AddString("");
     Dynamic dynamic;
@@ -251,9 +252,12 @@ inline std::vector<u8> MakeModuleNeeding(const std::vector<const char*>& needed,
     for (const u64 offset : offsets) {
         dynamic.Tag(1 /*DT_NEEDED*/, offset);
     }
+    if (init != 0) {
+        dynamic.Tag(12 /*DT_INIT*/, init);
+    }
     return MakeModule(
         {
-            {1 /*PT_LOAD*/, 5 /*R X*/, 0, {0xC3}},
+            {1 /*PT_LOAD*/, 5 /*R X*/, 0, code},
             {1, 6 /*R W*/, 0x4000, {1, 2, 3}, 0x6000},
             {2 /*PT_DYNAMIC*/, 4, 0, dynamic.Bytes()},
             {0x61000000 /*PT_SCE_DYNLIBDATA*/, 4, 0, strings.bytes},
@@ -285,7 +289,8 @@ constexpr u64 UNTOUCHED = 0xAAAAAAAAAAAAAAAA;
 // A module with TLS, data at 0x4000 full of UNTOUCHED, and these relocations. As on the PS4,
 // its tables are in PT_SCE_DYNLIBDATA; as on the PS5, in a no-access segment at 0xC000.
 std::vector<u8> RelocModule(const std::vector<Rela>& relas, const std::vector<Rela>& jmprels,
-                            bool ps5 = false, u64 data_at = 0x4000) {
+                            bool ps5 = false, u64 data_at = 0x4000,
+                            const std::vector<u8>& code = {0xC3}) {
     Blob t;
     t.AddString("");
     const u64 kernel = t.AddString("libkernel");
@@ -338,7 +343,7 @@ std::vector<u8> RelocModule(const std::vector<Rela>& relas, const std::vector<Re
         byte = 0xAA;
     }
     std::vector<Segment> segments = {
-        {1, 5, 0, {0xC3}},
+        {1, 5, 0, code},
         {1, 6, data_at, data, 0x6000},
         {7 /*PT_TLS*/, 4, data_at, {}, 0x10, 8},
         {2 /*PT_DYNAMIC*/, 4, 0, dynamic.Bytes()},
