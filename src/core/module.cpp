@@ -280,9 +280,8 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
                 return false;
             }
         }
-        const bool ps5_loader_segment =
-            elf.IsNextGen() && phdr.p_type == PT_LOAD &&
-            (phdr.p_flags & (PF_READ | PF_WRITE | PF_EXEC)) == 0;
+        const bool ps5_loader_segment = elf.IsNextGen() && phdr.p_type == PT_LOAD &&
+                                        (phdr.p_flags & (PF_READ | PF_WRITE | PF_EXEC)) == 0;
         if (elf.IsNextGen() && (phdr.p_type == PT_DYNAMIC || ps5_loader_segment)) {
             return true;
         }
