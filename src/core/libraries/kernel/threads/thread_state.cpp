@@ -1,0 +1,271 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-11-24  From shadPS4's thread_state.cpp, without sleep queues. The thread heap is mapped on
+//               first use instead of when the state is made, and Reset gives it back with the
+//               stacks.
+//   2026-12-06  A stack and its guard page get back the protection and name they were mapped with
+//               before they are unmapped, so that Windows unmaps them as the one mapping they are.
+//               Reset asserts that they are one area.
+
+#include <cstring>
+#include <memory>
+#include <vector>
+#include "common/alignment.h"
+#include "common/assert.h"
+#include "common/scope_exit.h"
+#include "core/libraries/kernel/posix_error.h"
+#include "core/libraries/kernel/prospero_error.h"
+#include "core/libraries/kernel/threads/pthread.h"
+#include "core/libraries/kernel/threads/tcb.h"
+#include "core/libraries/kernel/threads/thread_state.h"
+#include "core/memory.h"
+#include "core/tls.h"
+
+namespace Libraries::Kernel {
+
+thread_local Pthread* g_curthread{};
+
+static constexpr u64 ThrHeapSize =
+    Common::AlignUp(sizeof(Pthread) * ThreadState::MaxThreads, 16_KB);
+
+ThreadState::ThreadState() = default;
+
+bool ThreadState::MapHeap() {
+    std::scoped_lock lk{heap_map_lock};
+    if (heap_addr != 0) {
+        return true;
+    }
+    // Reserve memory for maximum amount of threads allowed.
+    auto* memory = Core::Memory::Instance();
+    auto& impl = memory->GetAddressSpace();
+    void* addr{};
+    const int ret = memory->MapMemory(&addr, impl.SystemReservedVirtualBase(), ThrHeapSize,
+                                      Core::MemoryProt::CpuReadWrite, Core::MemoryMapFlags::NoFlags,
+                                      Core::VMAType::File, "ThrHeap");
+    if (ret != PROSPERO_OK) {
+        LOG_ERROR(Lib_Kernel, "Unable to allocate thread heap memory {:#x}", ret);
+        return false;
+    }
+    heap_addr = reinterpret_cast<VAddr>(addr);
+    thread_heap.Initialize(addr, ThrHeapSize);
+    return true;
+}
+
+void ThreadState::Reset() {
+    ASSERT_MSG(active_threads == 0, "{} guest threads are still running", active_threads.load());
+    // Threads that ended without being joined or detached, with the others.
+    {
+        std::scoped_lock lk{thread_list_lock};
+        for (Pthread* thread : threads) {
+            gc_list.push_back(thread);
+        }
+        threads.clear();
+    }
+    for (Pthread* thread : gc_list) {
+        // A thread that ran is ending: its tid becomes TidTerminated last.
+        for (s32 tid = thread->tid.load(); tid != TidTerminated; tid = thread->tid.load()) {
+            thread->tid.wait(tid);
+        }
+    }
+    Collect(nullptr);
+    {
+        std::scoped_lock lk{free_thread_lock};
+        for (Pthread* thread : free_threads) {
+            thread_heap.Free(thread);
+        }
+        free_threads.clear();
+    }
+    total_threads = 0;
+
+    // The stacks, which the cache keeps at their top.
+    auto* memory = Core::Memory::Instance();
+    const auto unmap = [memory](Stack* stack) {
+        const VAddr addr = reinterpret_cast<VAddr>(stack->stackaddr) - stack->guardsize;
+        const u64 size = stack->stacksize + stack->guardsize;
+        // The guard and the stack were mapped together, and must be unmapped together: on
+        // Windows, a part of an anonymous mapping can't be unmapped on its own. The guard's
+        // protection and a thread's name on its stack split them into areas of their own, so
+        // they get back the protection and name they were mapped with, which makes them one
+        // area again.
+        memory->Protect(addr, size, Core::MemoryProt::CpuReadWrite);
+        memory->NameVirtualRange(addr, size, "anon");
+        ::Libraries::Kernel::ProsperoVirtualQueryInfo info{};
+        ASSERT_MSG(memory->VirtualQuery(addr, 0, &info) == PROSPERO_OK && info.start <= addr &&
+                       info.end >= addr + size,
+                   "The stack at {:#x} is in more than one memory area", addr);
+        memory->UnmapMemory(addr, size);
+    };
+    while (!dstackq.empty()) {
+        unmap(dstackq.top());
+        dstackq.pop();
+    }
+    for (Stack* stack : mstackq) {
+        unmap(stack);
+    }
+    mstackq.clear();
+    last_stack = 0;
+
+    if (heap_addr != 0) {
+        memory->UnmapMemory(heap_addr, ThrHeapSize);
+        heap_addr = 0;
+        std::destroy_at(&thread_heap);
+        std::construct_at(&thread_heap);
+    }
+}
+
+void ThreadState::Collect(Pthread* curthread) {
+    std::vector<Pthread*> work_list;
+    {
+        std::scoped_lock lk{thread_list_lock};
+        for (auto it = gc_list.begin(); it != gc_list.end();) {
+            Pthread* td = *it;
+            if (td->tid != TidTerminated) {
+                ++it;
+                continue;
+            }
+            work_list.push_back(td);
+            it = gc_list.erase(it);
+        }
+    }
+    for (Pthread* td : work_list) {
+        // The host thread may still be on the guest stack, ending.
+        if (td->native_thr) {
+            td->native_thr->Join();
+        }
+        {
+            std::scoped_lock lk{thread_list_lock};
+            FreeStack(&td->attr);
+        }
+        Free(curthread, td);
+    }
+}
+
+void ThreadState::TryCollect(Pthread* thread) {
+    SCOPE_EXIT {
+        thread->lock->unlock();
+    };
+    if (!thread->ShouldCollect()) {
+        return;
+    }
+
+    thread->refcount++;
+    thread->lock->unlock();
+    std::scoped_lock lk{thread_list_lock};
+    thread->lock->lock();
+    thread->refcount--;
+    if (thread->ShouldCollect()) {
+        threads.erase(thread);
+        gc_list.push_back(thread);
+    }
+}
+
+Pthread* ThreadState::Alloc(Pthread* curthread) {
+    Pthread* thread = nullptr;
+    if (curthread != nullptr) {
+        if (GcNeeded()) {
+            Collect(curthread);
+        }
+        std::scoped_lock lk{free_thread_lock};
+        if (!free_threads.empty()) {
+            thread = free_threads.back();
+            free_threads.pop_back();
+        }
+    }
+    if (thread == nullptr) {
+        if (!MapHeap()) {
+            return nullptr;
+        }
+        total_threads.fetch_add(1);
+        thread = thread_heap.Allocate();
+        if (thread == nullptr) {
+            total_threads.fetch_sub(1);
+            return nullptr;
+        }
+    }
+    Core::Tcb* tcb = nullptr;
+    if (curthread != nullptr) {
+        std::scoped_lock lk{tcb_lock};
+        tcb = TcbCtor(thread, 0 /* not initial tls */);
+    } else {
+        tcb = TcbCtor(thread, 1 /* initial tls */);
+    }
+    if (tcb != nullptr) {
+        // Initialize thread struct memory to 0. This is safe since it will be constructed
+        // immediately after.
+        std::destroy_at(thread);
+        std::memset(static_cast<void*>(thread), 0, sizeof(Pthread));
+        std::construct_at(thread);
+        thread->tcb = tcb;
+    } else {
+        thread_heap.Free(thread);
+        total_threads.fetch_sub(1);
+        thread = nullptr;
+    }
+    return thread;
+}
+
+void ThreadState::Free(Pthread* curthread, Pthread* thread) {
+    if (curthread != nullptr) {
+        std::scoped_lock lk{tcb_lock};
+        TcbDtor(thread->tcb);
+    } else {
+        TcbDtor(thread->tcb);
+    }
+    thread->tcb = nullptr;
+    bool should_free;
+    {
+        std::scoped_lock lk{free_thread_lock};
+        if (free_threads.size() >= MaxCachedThreads) {
+            should_free = true;
+        } else {
+            should_free = false;
+            free_threads.push_back(thread);
+        }
+    }
+    if (should_free) {
+        thread_heap.Free(thread);
+        total_threads.fetch_sub(1);
+    }
+}
+
+int ThreadState::FindThread(Pthread* thread, const bool include_dead) {
+    if (thread == nullptr) {
+        return POSIX_EINVAL;
+    }
+    std::scoped_lock lk{thread_list_lock};
+    const auto it = threads.find(thread);
+    if (it == threads.end()) {
+        return POSIX_ESRCH;
+    }
+    thread->lock->lock();
+    if (!include_dead && thread->state == PthreadState::Dead) {
+        thread->lock->unlock();
+        return POSIX_ESRCH;
+    }
+    return 0;
+}
+
+int ThreadState::RefAdd(Pthread* thread, bool include_dead) {
+    if (thread == nullptr) {
+        /* Invalid thread: */
+        return POSIX_EINVAL;
+    }
+
+    if (int ret = FindThread(thread, include_dead); ret != 0) {
+        return ret;
+    }
+
+    thread->refcount++;
+    thread->lock->unlock();
+    return 0;
+}
+
+void ThreadState::RefDelete(Pthread* thread) {
+    thread->lock->lock();
+    thread->refcount--;
+    TryCollect(thread);
+}
+
+} // namespace Libraries::Kernel

@@ -27,7 +27,7 @@ public:
     ~Emulator();
 
     /**
-     * Prepares a game, loads its eboot and logs what will run. Running it is not implemented yet.
+     * Prepares a game and loads its eboot and dependent modules.
      *
      * @param file        The game's eboot.bin, or its folder
      * @param args        Arguments for the game; the eboot's path when empty
@@ -36,6 +36,11 @@ public:
      *
      * @returns False if the game can't be started.
      */
+    bool Load(std::filesystem::path file, std::vector<std::string> args,
+              std::optional<std::filesystem::path> game_folder = std::nullopt,
+              bool append_log = false);
+
+    // Loads and executes a game. Guest exit terminates the emulator process.
     bool Run(std::filesystem::path file, std::vector<std::string> args,
              std::optional<std::filesystem::path> game_folder = std::nullopt,
              bool append_log = false);
@@ -45,8 +50,8 @@ public:
         return m_param;
     }
 
-    // The linker with the game's modules, until the next Run or the emulator goes; null if the
-    // game wasn't loaded.
+    // The linker with the game's modules, until the next Load or Run or the emulator goes; null if
+    // the game wasn't loaded.
     [[nodiscard]] Linker* GetLinker() const;
 
     // The loaded eboot, module 0; null if it wasn't loaded.
@@ -57,6 +62,7 @@ private:
     void ReleaseGame();
 
     Param m_param;
+    std::vector<std::string> m_args;
     bool m_loaded = false;
 };
 

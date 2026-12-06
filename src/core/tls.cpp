@@ -5,11 +5,12 @@
 //   2026-11-24  From shadPS4's tls.cpp. macOS keeps the TCB in a pthread key, as on POSIX hosts
 //               that aren't x86-64, instead of an LDT entry: guest fs reads are patched there as
 //               on Windows. Linux reads the TCB through gs, where shadPS4 uses the guest
-//               thread's pointer (no guest threads yet).
+//               thread's pointer.
 
 #include <mutex>
 #include "common/arch.h"
 #include "common/assert.h"
+#include "core/libraries/kernel/threads/pthread.h"
 #include "core/tls.h"
 
 #ifdef _WIN32
@@ -74,8 +75,7 @@ void SetTcbBase(void* image_address) {
 #endif
 
 Tcb* GetTcbBase() {
-    // TODO: shadPS4 returns the guest thread's TCB (g_curthread->tcb), with guest threads. Until
-    // then, the TCB's first field points to itself.
+    // The TCB's first field points to itself.
     if (!tcb_set) {
         return nullptr;
     }
@@ -119,6 +119,10 @@ Tcb* GetTcbBase() {
 
 #endif
 
-// TODO: InitializeTLS, with guest threads.
+thread_local std::once_flag init_tls_flag;
+
+void InitializeTLS() {
+    std::call_once(init_tls_flag, [] { SetTcbBase(Libraries::Kernel::g_curthread->tcb); });
+}
 
 } // namespace Core

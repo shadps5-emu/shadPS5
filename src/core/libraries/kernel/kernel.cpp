@@ -5,12 +5,15 @@
 //   2026-11-24  From shadPS4's kernel.cpp: the stack guard, stack_chk_fail, errno and RegisterLib,
 //               with the runtime linker's and the memory functions only. No service thread,
 //               environment or program name yet.
+//   2026-11-25  The mutexes.
 
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/singleton.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
+#include "core/libraries/kernel/process.h"
+#include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/tcb.h"
 #include "core/libraries/libs.h"
 #include "core/linker.h"
@@ -51,6 +54,10 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     // registers the runtime linker's functions in RegisterThreads.
     Libraries::Kernel::RegisterRtld(sym);
     Libraries::Kernel::RegisterMemory(sym);
+    Libraries::Kernel::RegisterProcess(sym);
+    Libraries::Kernel::RegisterThreadAttr(sym);
+    Libraries::Kernel::RegisterThread(sym);
+    Libraries::Kernel::RegisterMutex(sym);
 
     LIB_OBJ("f7uOxY9mM1U", "libkernel", 1, "libkernel", &g_stack_chk_guard);
     LIB_FUNCTION("Ou3iL1abvng", "libkernel", 1, "libkernel", stack_chk_fail);

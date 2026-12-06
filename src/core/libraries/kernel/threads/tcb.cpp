@@ -25,7 +25,9 @@ Core::Tcb* TcbCtor(Pthread* thread, int initial) {
 
     auto* linker = Common::Singleton<Core::Linker>::Instance();
     auto* addr_out = linker->AllocateTlsForThread(initial);
-    ASSERT_MSG(addr_out, "Unable to allocate guest TCB");
+    if (!addr_out) {
+        return nullptr;
+    }
 
     // Initialize allocated memory and allocate DTV table.
     const u32 num_dtvs = linker->MaxTlsIndex();

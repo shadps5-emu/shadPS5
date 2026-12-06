@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <cstring>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -11,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include "common/arch.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "common/singleton.h"
@@ -18,7 +20,9 @@
 #include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/kernel/kernel.h"
+#include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/tcb.h"
+#include "core/libraries/kernel/threads/thread_state.h"
 #include "core/libraries/libs.h"
 #include "core/linker.h"
 #include "core/memory.h"
@@ -64,6 +68,7 @@ protected:
         }
         linker.reset();
         // The TLS tests use the emulator's linker.
+        Libraries::Kernel::ThrState::Instance()->Reset();
         Common::Singleton<Linker>::Instance()->Reset();
         mnt()->UnmountAll();
         std::error_code ec;
@@ -253,6 +258,205 @@ TEST_F(LinkerTest, NeededModules) {
     EXPECT_EQ(linker->GetModule(4), nullptr);
 }
 
+#ifdef ARCH_X86_64
+namespace {
+u32 start_counter = 0;
+
+std::vector<u8> StartingModule(const std::vector<const char*>& needed, u64 init = 0x10) {
+    std::vector<u8> code(0x10, 0xCC);
+    const std::vector<u8> start = {
+        0x48, 0xB8, 0,    0,    0,    0,    0,    0, 0, 0, // mov rax, counter
+        0x8B, 0x08, 0xFF, 0xC1, 0x89, 0x08,                   // increment counter
+        0x89, 0x0D, 0xDA, 0x3F, 0x00, 0x00,                   // store at base+0x4000
+        0x31, 0xC0, 0xC3,
+    };
+    code.insert(code.end(), start.begin(), start.end());
+    const u64 counter = reinterpret_cast<u64>(&start_counter);
+    std::memcpy(code.data() + 0x12, &counter, sizeof(counter));
+    TestElf::Options library;
+    library.type = 0xFE18;
+    return TestElf::MakeModuleNeeding(needed, library, code, init);
+}
+
+u32 StartedAs(const Module* module) {
+    u32 value;
+    std::memcpy(&value, reinterpret_cast<const void*>(module->GetBaseAddress() + 0x4000),
+                sizeof(value));
+    return value;
+}
+} // namespace
+
+TEST_F(LinkerTest, StartsDependenciesOnceInDependencyOrder) {
+    Write("eboot.bin", TestElf::MakeModuleNeeding({"libB.prx", "libA.prx", "libN.prx"}));
+    Write("sce_module/libA.prx", StartingModule({"libC.prx", "libA.prx"}));
+    Write("sce_module/libB.prx", StartingModule({"libA.prx"}));
+    Write("sce_module/libC.prx", StartingModule({}));
+    Write("sce_module/libN.prx", TestElf::MakeModuleNeeding({}));
+    linker = std::make_unique<Linker>();
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_TRUE(linker->LoadNeededModules());
+    ASSERT_TRUE(linker->RelocateAllImports());
+    start_counter = 0;
+    ASSERT_TRUE(linker->StartAllModules());
+    EXPECT_EQ(StartedAs(linker->GetModule(4)), 1u);
+    EXPECT_EQ(StartedAs(linker->GetModule(2)), 2u);
+    EXPECT_EQ(StartedAs(linker->GetModule(1)), 3u);
+    EXPECT_EQ(StartedAs(linker->GetModule(3)), 0x030201u);
+    ASSERT_TRUE(linker->StartAllModules());
+    EXPECT_EQ(start_counter, 3u);
+}
+
+TEST_F(LinkerTest, StartsDependencyCyclesInLoadOrder) {
+    Write("eboot.bin", TestElf::MakeModuleNeeding({"libX.prx"}));
+    Write("sce_module/libX.prx", StartingModule({"libY.prx"}));
+    Write("sce_module/libY.prx", StartingModule({"libX.prx"}));
+    linker = std::make_unique<Linker>();
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_TRUE(linker->LoadNeededModules());
+    ASSERT_TRUE(linker->RelocateAllImports());
+    start_counter = 0;
+    ASSERT_TRUE(linker->StartAllModules());
+    EXPECT_EQ(StartedAs(linker->GetModule(1)), 1u);
+    EXPECT_EQ(StartedAs(linker->GetModule(2)), 2u);
+}
+
+TEST_F(LinkerTest, RejectsNonExecutableModuleStartBeforeStartingAny) {
+    Write("eboot.bin", TestElf::MakeModuleNeeding({"libGood.prx", "libBad.prx"}));
+    Write("sce_module/libGood.prx", StartingModule({}));
+    Write("sce_module/libBad.prx", StartingModule({}, 0x4000));
+    linker = std::make_unique<Linker>();
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_TRUE(linker->LoadNeededModules());
+    ASSERT_TRUE(linker->RelocateAllImports());
+    start_counter = 0;
+    EXPECT_FALSE(linker->StartAllModules());
+    EXPECT_EQ(start_counter, 0u);
+}
+
+namespace {
+bool expect_module_started = false;
+
+u32 PS5_SYSV_ABI StartOnGuestThread(u64, const void*, void*) {
+    const auto* tcb = GetTcbBase();
+    if (!tcb || !tcb->tcb_thread || tcb->tcb_thread != Libraries::Kernel::g_curthread) {
+        std::_Exit(47);
+    }
+    ++start_counter;
+    return 0;
+}
+
+void PS5_SYSV_ABI VerifyGuestEntry(const EntryParams* params, void(PS5_SYSV_ABI* exit_func)(),
+                                   const u64* initial_stack) {
+    const auto* tcb = GetTcbBase();
+    void* stack_start = nullptr;
+    void* stack_end = nullptr;
+    const auto stack_address = reinterpret_cast<VAddr>(initial_stack);
+    const bool valid =
+        params && params->argc == 2 && std::strcmp(params->argv[0], "eboot.bin") == 0 &&
+        std::strcmp(params->argv[1], "argument") == 0 && params->argv[2] == nullptr &&
+        initial_stack[0] == 2 && initial_stack[1] == reinterpret_cast<u64>(params->argv[0]) &&
+        tcb && tcb->tcb_self == tcb && tcb->tcb_thread == Libraries::Kernel::g_curthread &&
+        tcb->tcb_thread != nullptr && (!expect_module_started || start_counter == 1) &&
+        Memory::Instance()->IsStack(stack_address, &stack_start, &stack_end) == 0 &&
+        stack_address >= reinterpret_cast<VAddr>(stack_start) &&
+        stack_address < reinterpret_cast<VAddr>(stack_end);
+    if (!valid) {
+        std::_Exit(42);
+    }
+    exit_func();
+    auto* linker = Common::Singleton<Linker>::Instance();
+    const auto* record =
+        linker->GetHLESymbols().FindSymbol(Wanted("6Z83sYWFlA8", "libkernel", "libkernel"));
+    if (!record) {
+        std::_Exit(43);
+    }
+    reinterpret_cast<void(PS5_SYSV_ABI*)(s32)>(record->virtual_address)(0);
+    std::_Exit(44);
+}
+
+std::vector<u8> GuestEntryCode() {
+    std::vector<u8> code(0x10, 0xCC);
+    // Pass the initial stack as the third argument, then enter the test callback.
+    const std::vector<u8> entry = {0x48, 0x89, 0xE2, 0x48, 0xB8, 0, 0, 0, 0, 0,
+                                   0,    0,    0,    0xFF, 0xE0};
+    code.insert(code.end(), entry.begin(), entry.end());
+    const u64 callback = reinterpret_cast<u64>(&VerifyGuestEntry);
+    std::memcpy(code.data() + 0x15, &callback, sizeof(callback));
+    return code;
+}
+} // namespace
+
+TEST_F(LinkerTest, ExecutesMainEntryWithGuestStackAndTls) {
+    ASSERT_EXIT(
+        ([&] {
+            expect_module_started = true;
+            start_counter = 0;
+            Write("eboot.bin",
+                  TestElf::MakeModuleNeeding({"libStart.prx"}, {}, GuestEntryCode()));
+            std::vector<u8> start_code(0x10, 0xCC);
+            const std::vector<u8> entry = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};
+            start_code.insert(start_code.end(), entry.begin(), entry.end());
+            const u64 callback = reinterpret_cast<u64>(&StartOnGuestThread);
+            std::memcpy(start_code.data() + 0x12, &callback, sizeof(callback));
+            TestElf::Options library;
+            library.type = 0xFE18;
+            Write("sce_module/libStart.prx",
+                  TestElf::MakeModuleNeeding({}, library, start_code, 0x10));
+            auto* runtime_linker = Common::Singleton<Linker>::Instance();
+            Libraries::InitHLELibs(&runtime_linker->GetHLESymbols());
+            if (runtime_linker->LoadModule("/app0/eboot.bin") != 0 ||
+                !runtime_linker->LoadNeededModules() ||
+                !runtime_linker->RelocateAllImports()) {
+                std::_Exit(45);
+            }
+            auto* thread = runtime_linker->Execute({"eboot.bin", "argument"});
+            if (!thread || Libraries::Kernel::posix_pthread_join(thread, nullptr) != 0) {
+                std::_Exit(45);
+            }
+            std::_Exit(46);
+        }()),
+        ::testing::ExitedWithCode(0), "");
+}
+
+TEST_F(LinkerTest, ExecutesWithStubbedImports) {
+    ASSERT_EXIT(
+        ([&] {
+            Write("eboot.bin",
+                  RelocModule({{0x4000, R_64, IMPORT}}, {}, false, 0x4000, GuestEntryCode()));
+            auto* runtime_linker = Common::Singleton<Linker>::Instance();
+            Libraries::InitHLELibs(&runtime_linker->GetHLESymbols());
+            if (runtime_linker->LoadModule("/app0/eboot.bin") != 0 ||
+                !runtime_linker->RelocateAllImports()) {
+                std::_Exit(45);
+            }
+            auto* thread = runtime_linker->Execute({"eboot.bin", "argument"});
+            if (!thread || Libraries::Kernel::posix_pthread_join(thread, nullptr) != 0) {
+                std::_Exit(45);
+            }
+            std::_Exit(46);
+        }()),
+        ::testing::ExitedWithCode(0), "");
+}
+
+TEST_F(LinkerTest, GuestStartupFailureReleasesStackAndTls) {
+    Write("eboot.bin", TestElf::MakeModuleNeeding({"libBad.prx"}));
+    Write("sce_module/libBad.prx", StartingModule({}, 0x4000));
+    auto* runtime_linker = Common::Singleton<Linker>::Instance();
+    ASSERT_EQ(runtime_linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_TRUE(runtime_linker->LoadNeededModules());
+    ASSERT_TRUE(runtime_linker->RelocateAllImports());
+    const auto flexible_before = memory->GetAvailableFlexibleSize();
+    for (int i = 0; i < 2; ++i) {
+        auto* thread = runtime_linker->Execute({"eboot.bin"});
+        ASSERT_NE(thread, nullptr);
+        EXPECT_EQ(Libraries::Kernel::posix_pthread_join(thread, nullptr), 0);
+        EXPECT_TRUE(runtime_linker->StartupFailed());
+        Libraries::Kernel::ThrState::Instance()->Reset();
+        EXPECT_EQ(memory->GetAvailableFlexibleSize(), flexible_before);
+    }
+}
+#endif
+
 TEST_F(LinkerTest, SceModuleFirst) {
     Write("eboot.bin", TestElf::MakeModuleNeeding({"libA.prx"}));
     Write("libA.prx", TestElf::MakeModuleNeeding({}));
@@ -389,7 +593,7 @@ TEST_F(LinkerTest, HleRegistration) {
     EXPECT_EQ(hle.GetSize(), 0u);
     Libraries::InitHLELibs(&hle);
     const u32 libkernel = hle.GetSize();
-    EXPECT_EQ(libkernel, 5u) << "libkernel's, so far";
+    EXPECT_NE(hle.FindSymbol(Wanted("6UgtwV+0zb4", "libkernel", "libkernel")), nullptr);
 
     RegisterFakeLib(&hle);
     ASSERT_EQ(hle.GetSize(), libkernel + 4);
@@ -1050,7 +1254,7 @@ TEST_F(LinkerTest, ErrnoIsPerThread) {
     s32* mine = get();
     ASSERT_NE(mine, nullptr);
     EXPECT_EQ(mine, get()) << "the same each time";
-    Libraries::Kernel::ErrSceToPosix(0x80020016); // ORBIS_KERNEL_ERROR_EINVAL
+    Libraries::Kernel::ErrSceToPosix(0x80020016); // PROSPERO_KERNEL_ERROR_EINVAL
     EXPECT_EQ(*mine, 22) << "EINVAL";
     EXPECT_EQ(Libraries::Kernel::ErrnoToSceKernelError(*mine), 0x80020016);
 

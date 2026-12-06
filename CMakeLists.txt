@@ -160,9 +160,11 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/path_util.cpp
            src/common/path_util.h
            src/common/scm_rev.h
+           src/common/scope_exit.h
            src/common/signal_context.cpp
            src/common/signal_context.h
            src/common/shared_first_mutex.h
+           src/common/slab_heap.h
            src/common/singleton.h
            src/common/spin_lock.cpp
            src/common/spin_lock.h
@@ -197,9 +199,23 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/kernel.h
          src/core/libraries/kernel/memory.cpp
          src/core/libraries/kernel/memory.h
+         src/core/libraries/kernel/posix_error.h
+         src/core/libraries/kernel/process.cpp
+         src/core/libraries/kernel/process.h
          src/core/libraries/kernel/prospero_error.h
+         src/core/libraries/kernel/time.h
+         src/core/libraries/kernel/sync/mutex.cpp
+         src/core/libraries/kernel/sync/mutex.h
+         src/core/libraries/kernel/threads/mutex.cpp
+         src/core/libraries/kernel/threads/pthread.cpp
+         src/core/libraries/kernel/threads/pthread.h
+         src/core/libraries/kernel/threads/pthread_attr.cpp
+         src/core/libraries/kernel/threads/stack.cpp
+         src/core/libraries/kernel/threads/stack_asm.cpp
          src/core/libraries/kernel/threads/tcb.cpp
          src/core/libraries/kernel/threads/tcb.h
+         src/core/libraries/kernel/threads/thread_state.cpp
+         src/core/libraries/kernel/threads/thread_state.h
          src/core/libraries/libs.cpp
          src/core/libraries/libs.h
          src/core/loader/elf.cpp
@@ -214,6 +230,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/module.h
          src/core/signals.cpp
          src/core/signals.h
+         src/core/thread.cpp
+         src/core/thread.h
          src/core/tls.cpp
          src/core/tls.h
 )

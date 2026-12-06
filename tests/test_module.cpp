@@ -316,7 +316,17 @@ TEST_F(ModuleTest, LoadsTheSegments) {
     ASSERT_EQ(info.num_segments, 2u);
     EXPECT_EQ(info.segments[1].address, base + 0x4000);
     EXPECT_EQ(info.segments[1].size, 0x8000u);
-    EXPECT_EQ(info.segments[1].prot, static_cast<s32>(R | W));
+    EXPECT_EQ(info.segments[1].prot, static_cast<s32>(MemoryProt::CpuReadWrite));
+}
+
+TEST_F(ModuleTest, ModuleInfoReportsReadOnlyProtection) {
+    auto segments = Segments();
+    segments[1].flags = R;
+    const auto module = Load(TestElf::MakeModule(segments));
+    ASSERT_TRUE(module->IsValid());
+    const auto info = module->GetModuleInfo();
+    ASSERT_EQ(info.num_segments, 2u);
+    EXPECT_EQ(info.segments[1].prot, static_cast<s32>(MemoryProt::CpuRead));
 }
 
 TEST_F(ModuleTest, ModuleInfoExcludesPs5LoaderSegments) {

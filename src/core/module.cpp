@@ -10,6 +10,7 @@
 //               Symbols must name a library and module the module has, and lie inside it.
 //   2026-12-05  The guest's fs accesses are patched where the host needs it, with shadPS4's
 //               trampoline area after each module.
+//   2026-12-06  The module info reports a segment's CPU protection, not its ELF flags.
 
 #include <algorithm>
 #include <bit>
@@ -244,18 +245,18 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
     const auto add_segment = [&](const elf_program_header& phdr, bool do_map = true) {
         const VAddr segment_vaddr = base_virtual_addr + phdr.p_vaddr;
         const u64 segment_size = GetAlignedSize(phdr);
+        auto prot = MemoryProt::NoAccess;
+        if ((phdr.p_flags & PF_READ) != 0) {
+            prot |= MemoryProt::CpuRead;
+        }
+        if ((phdr.p_flags & PF_WRITE) != 0) {
+            prot |= MemoryProt::CpuWrite;
+        }
+        if ((phdr.p_flags & PF_EXEC) != 0) {
+            prot |= MemoryProt::CpuExec;
+        }
         if (do_map) {
-            // Convert ELF flags to memory prot.
-            auto segment_prot = MemoryProt::NoAccess;
-            if ((phdr.p_flags & PF_READ) != 0) {
-                segment_prot |= MemoryProt::CpuRead;
-            }
-            if ((phdr.p_flags & PF_WRITE) != 0) {
-                segment_prot |= MemoryProt::CpuWrite;
-            }
-            if ((phdr.p_flags & PF_EXEC) != 0) {
-                segment_prot |= MemoryProt::CpuExec;
-            }
+            auto segment_prot = prot;
             // TODO: system modules' segments are VMAType::Code.
             auto memory_type = VMAType::Flexible;
             // A PS5 module's no-access segment holds what the loader reads: the dynamic info and
@@ -288,7 +289,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
         if (info.num_segments < info.segments.size()) {
             auto& segment = info.segments[info.num_segments++];
             segment.address = segment_vaddr;
-            segment.prot = phdr.p_flags;
+            segment.prot = static_cast<s32>(prot);
             segment.size = segment_size;
         } else {
             LOG_WARNING(Core_Linker, "The info of module {} has no room for its segment at {:#x}",
@@ -954,6 +955,22 @@ bool Module::IsMapped(u64 offset, u64 size) const {
         }
     }
     return false;
+}
+
+bool Module::IsExecutable(u64 offset) const {
+    if (!IsMapped(offset, 1)) {
+        return false;
+    }
+    u32 prot = 0;
+    return memory->QueryProtection(base_virtual_addr + offset, nullptr, nullptr, &prot) ==
+               PROSPERO_OK &&
+           (prot & static_cast<u32>(MemoryProt::CpuExec)) != 0;
+}
+
+s32 Module::Start(u64 args, const void* argp, void* param) {
+    using EntryFunc = s32(PS5_SYSV_ABI*)(u64, const void*, void*);
+    auto entry = reinterpret_cast<EntryFunc>(base_virtual_addr + dynamic_info.init_virtual_addr);
+    return entry(args, argp, param);
 }
 
 void* Module::FindByNid(std::string_view nid) {

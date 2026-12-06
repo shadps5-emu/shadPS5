@@ -19,6 +19,7 @@
 #include <vector>
 #include <fmt/ranges.h>
 #include "common/alignment.h"
+#include "common/arch.h"
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/singleton.h"
@@ -27,11 +28,40 @@
 #include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/kernel/prospero_error.h"
+#include "core/libraries/kernel/threads/pthread.h"
 #include "core/linker.h"
 #include "core/memory.h"
 #include "core/tls.h"
 
 namespace Core {
+
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
+static void PS5_SYSV_ABI ProgramExitFunc() {
+    LOG_INFO(Core_Linker, "The game's exit function was called");
+}
+
+[[noreturn]] static void RunMainEntry(EntryParams* params) {
+    asm volatile("andq $-16, %%rsp\n"
+                 "subq $8, %%rsp\n"
+                 "pushq 8(%1)\n"
+                 "pushq 0(%1)\n"
+                 "movq %1, %%rdi\n"
+                 "movq %2, %%rsi\n"
+                 "jmp *%0\n"
+                 :
+                 : "r"(params->entry_addr), "r"(params), "r"(ProgramExitFunc)
+                 : "rax", "rsi", "rdi");
+    __builtin_unreachable();
+}
+
+static void* PS5_SYSV_ABI RunGame(void* argument) {
+    auto* linker = static_cast<Linker*>(argument);
+    if (!linker->StartAllModules()) {
+        return nullptr;
+    }
+    RunMainEntry(const_cast<EntryParams*>(&linker->GetEntryParams()));
+}
+#endif
 
 Linker::Linker() : memory{Memory::Instance()} {}
 
@@ -42,6 +72,10 @@ void Linker::Reset() {
     FreePrimaryTls();
     // Modules give their memory back as they go.
     m_modules.clear();
+    started_modules.clear();
+    entry_args.clear();
+    entry_params = {};
+    startup_failed = false;
     m_hle_symbols = {};
     max_tls_index = 0;
     num_static_modules = 0;
@@ -161,6 +195,86 @@ bool Linker::RelocateAllImports() {
         }
     }
     return true;
+}
+
+bool Linker::StartAllModules() {
+    std::vector<Module*> pending;
+    for (size_t i = 1; i < m_modules.size(); ++i) {
+        Module* module = m_modules[i].get();
+        if (module->dynamic_info.init_virtual_addr == 0 || started_modules.contains(module)) {
+            continue;
+        }
+        if (!module->IsExecutable(module->dynamic_info.init_virtual_addr)) {
+            LOG_ERROR(Core_Linker, "{}: module start address is not executable", module->name);
+            startup_failed = true;
+            return false;
+        }
+        pending.push_back(module);
+    }
+
+    const auto is_pending = [&pending](std::string_view name) {
+        return std::ranges::any_of(pending,
+                                   [name](const Module* module) { return module->name == name; });
+    };
+    const auto start = [this, &pending](Module* module) {
+        const s32 result = module->Start(0, nullptr, nullptr);
+        LOG_INFO(Core_Linker, "{}: module_start returned {:#x}", module->name, result);
+        started_modules.insert(module);
+        std::erase(pending, module);
+    };
+    for (bool progressed = true; progressed && !pending.empty();) {
+        progressed = false;
+        for (Module* module : std::vector<Module*>{pending}) {
+            const bool ready =
+                std::ranges::none_of(module->dynamic_info.needed, [&](const char* name) {
+                    return name != module->name && is_pending(name);
+                });
+            if (ready) {
+                start(module);
+                progressed = true;
+            }
+        }
+    }
+    for (Module* module : std::vector<Module*>{pending}) {
+        LOG_WARNING(Core_Linker, "{} has a dependency cycle; starting in load order", module->name);
+        start(module);
+    }
+    return true;
+}
+
+Libraries::Kernel::Pthread* Linker::Execute(const std::vector<std::string>& args) {
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
+    if (this != Common::Singleton<Linker>::Instance()) {
+        LOG_ERROR(Core_Linker, "Guest execution requires the emulator's linker");
+        return nullptr;
+    }
+    Module* eboot = GetModule(0);
+    if (!eboot || !eboot->IsExecutable(eboot->GetEntryAddress() - eboot->GetBaseAddress())) {
+        LOG_ERROR(Core_Linker, "The executable's entry point is not executable");
+        return nullptr;
+    }
+    entry_args = args;
+    entry_params = {};
+    startup_failed = false;
+    entry_params.argc =
+        static_cast<int>(std::min(entry_args.size(), std::size(entry_params.argv) - 1));
+    for (int i = 0; i < entry_params.argc; ++i) {
+        entry_params.argv[i] = entry_args[i].c_str();
+    }
+    entry_params.entry_addr = eboot->GetEntryAddress();
+    Libraries::Kernel::Pthread* main_thread = nullptr;
+    const int result = Libraries::Kernel::posix_pthread_create_name_np(
+        &main_thread, nullptr, RunGame, this, "GAME_MainThread");
+    if (result != 0) {
+        LOG_ERROR(Core_Linker, "Can't create the game's first thread: {}", result);
+        return nullptr;
+    }
+    return main_thread;
+#else
+    (void)args;
+    LOG_ERROR(Core_Linker, "Guest execution is not supported on this architecture or compiler");
+    return nullptr;
+#endif
 }
 
 bool Linker::Relocate(Module* module) {
@@ -455,7 +569,10 @@ void* Linker::AllocateTlsForThread(bool is_primary) {
         const s32 ret =
             memory->MapMemory(&addr_out, KernelAllocBase, tls_aligned, MemoryProt::CpuReadWrite,
                               MemoryMapFlags::NoFlags, VMAType::Flexible, "SceKernelPrimaryTcbTls");
-        ASSERT_MSG(ret == 0, "Unable to allocate TLS+TCB for the primary thread");
+        if (ret != 0) {
+            LOG_ERROR(Core_Linker, "Unable to allocate TLS+TCB for the primary thread: {:#x}", ret);
+            return nullptr;
+        }
         primary_tls = addr_out;
         primary_tls_size = tls_aligned;
     } else {
