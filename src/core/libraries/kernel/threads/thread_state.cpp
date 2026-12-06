@@ -5,8 +5,9 @@
 //   2026-11-24  From shadPS4's thread_state.cpp, without sleep queues. The thread heap is mapped on
 //               first use instead of when the state is made, and Reset gives it back with the
 //               stacks.
-//   2026-12-06  A stack's guard page gets the stack's protection back before the two are unmapped,
-//               so that Windows unmaps them as the one mapping they are.
+//   2026-12-06  A stack and its guard page get back the protection and name they were mapped with
+//               before they are unmapped, so that Windows unmaps them as the one mapping they are.
+//               Reset asserts that they are one area.
 
 #include <cstring>
 #include <memory>
@@ -82,13 +83,19 @@ void ThreadState::Reset() {
     auto* memory = Core::Memory::Instance();
     const auto unmap = [memory](Stack* stack) {
         const VAddr addr = reinterpret_cast<VAddr>(stack->stackaddr) - stack->guardsize;
-        if (stack->guardsize != 0) {
-            // The guard and the stack were mapped together. Given the stack's protection back,
-            // the guard is one area with the stack again, and the two are unmapped as they were
-            // mapped: on Windows, a part of an anonymous mapping can't be unmapped on its own.
-            memory->Protect(addr, stack->guardsize, Core::MemoryProt::CpuReadWrite);
-        }
-        memory->UnmapMemory(addr, stack->stacksize + stack->guardsize);
+        const u64 size = stack->stacksize + stack->guardsize;
+        // The guard and the stack were mapped together, and must be unmapped together: on
+        // Windows, a part of an anonymous mapping can't be unmapped on its own. The guard's
+        // protection and a thread's name on its stack split them into areas of their own, so
+        // they get back the protection and name they were mapped with, which makes them one
+        // area again.
+        memory->Protect(addr, size, Core::MemoryProt::CpuReadWrite);
+        memory->NameVirtualRange(addr, size, "anon");
+        ::Libraries::Kernel::ProsperoVirtualQueryInfo info{};
+        ASSERT_MSG(memory->VirtualQuery(addr, 0, &info) == PROSPERO_OK && info.start <= addr &&
+                       info.end >= addr + size,
+                   "The stack at {:#x} is in more than one memory area", addr);
+        memory->UnmapMemory(addr, size);
     };
     while (!dstackq.empty()) {
         unmap(dstackq.top());
