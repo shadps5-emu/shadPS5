@@ -6,6 +6,7 @@
 //               its ceiling, which pthread_mutex_getprioceiling and setprioceiling use; and an
 //               adaptive mutex's owner gets EINVAL from trylock, not EBUSY. No deferred wakeups
 //               yet.
+//   2026-11-25  Unlocking wakes the waiters a condition variable deferred to it.
 //   2026-12-06  As PS5's libkernel: a normal mutex's owner locking it again sleeps forever, a
 //               timed lock takes a free mutex before it checks the timeout, the relative timeout
 //               is 32 bits, a mutex is named once, and libc's internal mutex is private.
@@ -333,11 +334,15 @@ s32 PthreadMutex::Unlock() {
     if (Type() == PthreadMutexType::Recursive && m_count > 0) [[unlikely]] {
         m_count--;
     } else {
-        // TODO: the deferred wakeups, with condition variables.
+        const bool deferred = True(m_flags & PthreadMutexFlags::Deferred);
         m_flags &= ~PthreadMutexFlags::Deferred;
 
         m_owner.store(nullptr, std::memory_order_release);
         m_lock.unlock();
+
+        if (curthread->will_sleep == 0 && deferred) {
+            curthread->WakeAll();
+        }
     }
     return 0;
 }

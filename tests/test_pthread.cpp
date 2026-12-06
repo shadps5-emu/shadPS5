@@ -20,10 +20,12 @@
 #include "common/path_util.h"
 #include "common/singleton.h"
 #include "core/file_sys/fs.h"
+#include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/kernel/threads/pthread.h"
+#include "core/libraries/kernel/threads/sleepq.h"
 #include "core/libraries/kernel/threads/thread_state.h"
 #include "core/libraries/libs.h"
 #include "core/linker.h"
@@ -1424,6 +1426,569 @@ void* PS5_SYSV_ABI MutexAttributes(void*) {
 
 TEST_F(PthreadTest, MutexAttributes) {
     RunMain(MutexAttributes);
+}
+
+// --- Condition variables ------------------------------------------------------------------
+
+namespace {
+
+using CondInitFn = s32(PS5_SYSV_ABI*)(PthreadCondT*, const PthreadCondAttrT*, const char*);
+using PosixCondInitFn = s32(PS5_SYSV_ABI*)(PthreadCondT*, const PthreadCondAttrT*);
+using CondFn = s32(PS5_SYSV_ABI*)(PthreadCondT*);
+using CondWaitFn = s32(PS5_SYSV_ABI*)(PthreadCondT*, PthreadMutexT*);
+using CondRelWaitFn = s32(PS5_SYSV_ABI*)(PthreadCondT*, PthreadMutexT*, u64);
+using CondAbsWaitFn = s32(PS5_SYSV_ABI*)(PthreadCondT*, PthreadMutexT*,
+                                         const ProsperoKernelTimespec*);
+using CondSignalToFn = s32(PS5_SYSV_ABI*)(PthreadCondT*, PthreadT);
+using CondSetNameFn = s32(PS5_SYSV_ABI*)(PthreadCondT*, const char*);
+using CondAttrFn = s32(PS5_SYSV_ABI*)(PthreadCondAttrT*);
+using CondAttrSetFn = s32(PS5_SYSV_ABI*)(PthreadCondAttrT*, s32);
+using CondAttrGetFn = s32(PS5_SYSV_ABI*)(const PthreadCondAttrT*, s32*);
+
+// scePthreadCond*: PROSPERO errors.
+s32 PS5_SYSV_ABI SceCondInit(PthreadCondT* c, const PthreadCondAttrT* attr, const char* name) {
+    return Libkernel<CondInitFn>("2Tb92quprl0")(c, attr, name);
+}
+s32 PS5_SYSV_ABI SceCondWait(PthreadCondT* c, PthreadMutexT* m) {
+    return Libkernel<CondWaitFn>("WKAXJ4XBPQ4")(c, m);
+}
+s32 PS5_SYSV_ABI SceCondTimedwait(PthreadCondT* c, PthreadMutexT* m, u64 usec) {
+    return Libkernel<CondRelWaitFn>("BmMjYxmew1w")(c, m, usec);
+}
+s32 PS5_SYSV_ABI SceCondSignal(PthreadCondT* c) {
+    return Libkernel<CondFn>("kDh-NfxgMtE")(c);
+}
+s32 PS5_SYSV_ABI SceCondBroadcast(PthreadCondT* c) {
+    return Libkernel<CondFn>("JGgj7Uvrl+A")(c);
+}
+s32 PS5_SYSV_ABI SceCondDestroy(PthreadCondT* c) {
+    return Libkernel<CondFn>("g+PZd2hiacg")(c);
+}
+// pthread_cond_*: POSIX errors.
+s32 PS5_SYSV_ABI CondTimedwait(PthreadCondT* c, PthreadMutexT* m,
+                               const ProsperoKernelTimespec* abstime) {
+    return Libkernel<CondAbsWaitFn>("27bAgiJmOh0")(c, m, abstime);
+}
+s32 PS5_SYSV_ABI CondRelTimedwait(PthreadCondT* c, PthreadMutexT* m, u64 usec) {
+    return Libkernel<CondRelWaitFn>("K953PF5u6Pc")(c, m, usec);
+}
+s32 PS5_SYSV_ABI CondSignal(PthreadCondT* c) {
+    return Libkernel<CondFn>("2MOy+rUfuhQ")(c);
+}
+s32 PS5_SYSV_ABI CondSignalTo(PthreadCondT* c, PthreadT thread) {
+    return Libkernel<CondSignalToFn>("CI6Qy73ae10")(c, thread);
+}
+s32 PS5_SYSV_ABI CondBroadcast(PthreadCondT* c) {
+    return Libkernel<CondFn>("mkx2fVhNMsg")(c);
+}
+s32 PS5_SYSV_ABI CondDestroy(PthreadCondT* c) {
+    return Libkernel<CondFn>("RXXqi4CtF8w")(c);
+}
+
+// Waiters that each take one token, recording the order they took them in.
+struct Waiting {
+    PthreadMutexT mutex = nullptr;
+    PthreadCondT cond = nullptr;
+    int tokens = 0;
+    std::atomic<int> waiting = 0;
+    std::vector<int> order;
+    std::atomic<int> taken = 0;
+    std::atomic<int> errors = 0;
+    bool recursive = false;
+};
+Waiting* g_waiting = nullptr;
+
+void* PS5_SYSV_ABI TakesAToken(void* arg) {
+    const int id = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+    auto& w = *g_waiting;
+    EXPECT_EQ(SceLock(&w.mutex), PROSPERO_OK);
+    if (w.recursive) {
+        EXPECT_EQ(SceLock(&w.mutex), PROSPERO_OK);
+    }
+    w.waiting++;
+    while (w.tokens == 0) {
+        // Long enough not to time out, short enough to end the test if a wakeup is lost.
+        if (const s32 ret = SceCondTimedwait(&w.cond, &w.mutex, 5'000'000); ret != PROSPERO_OK) {
+            w.errors++;
+            break;
+        }
+    }
+    w.tokens--;
+    w.order.push_back(id);
+    w.taken++;
+    if (w.recursive) {
+        EXPECT_EQ(SceUnlock(&w.mutex), PROSPERO_OK) << "still locked twice";
+    }
+    EXPECT_EQ(SceUnlock(&w.mutex), PROSPERO_OK);
+    EXPECT_EQ(SceUnlock(&w.mutex), PROSPERO_KERNEL_ERROR_EPERM);
+    return nullptr;
+}
+
+// Starts waiters 0 to count - 1, each waiting before the next starts.
+std::vector<PthreadT> PS5_SYSV_ABI StartWaiters(int count) {
+    auto& w = *g_waiting;
+    std::vector<PthreadT> threads(count);
+    for (int i = 0; i < count; i++) {
+        EXPECT_EQ(Create()(&threads[i], nullptr, TakesAToken,
+                           reinterpret_cast<void*>(static_cast<intptr_t>(i)), "waiter"),
+                  PROSPERO_OK);
+        while (w.waiting <= i) {
+            std::this_thread::yield();
+        }
+        // It let go of the mutex in its wait, so it's on the queue.
+        EXPECT_EQ(SceLock(&w.mutex), PROSPERO_OK);
+        EXPECT_EQ(SceUnlock(&w.mutex), PROSPERO_OK);
+    }
+    return threads;
+}
+
+void WaitForTaken(int count) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (g_waiting->taken < count && std::chrono::steady_clock::now() < until) {
+        std::this_thread::yield();
+    }
+    EXPECT_EQ(g_waiting->taken, count);
+}
+
+void* PS5_SYSV_ABI CondSignalAndBroadcast(void*) {
+    auto& w = *g_waiting;
+    EXPECT_EQ(SceInit(&w.mutex, nullptr, "tokens"), PROSPERO_OK);
+    if (w.recursive) {
+        w.mutex = MutexOf(PthreadMutexType::Recursive, "tokens");
+    }
+    EXPECT_EQ(SceCondInit(&w.cond, nullptr, "more tokens"), PROSPERO_OK);
+    EXPECT_EQ(w.cond->name, "more tokens");
+    auto threads = StartWaiters(4);
+
+    // Signal wakes the oldest waiter.
+    EXPECT_EQ(SceLock(&w.mutex), PROSPERO_OK);
+    w.tokens++;
+    EXPECT_EQ(SceCondSignal(&w.cond), PROSPERO_OK);
+    EXPECT_EQ(SceUnlock(&w.mutex), PROSPERO_OK);
+    WaitForTaken(1);
+
+    // signalto_np wakes the one asked for, if it waits.
+    EXPECT_EQ(SceLock(&w.mutex), PROSPERO_OK);
+    w.tokens++;
+    EXPECT_EQ(CondSignalTo(&w.cond, threads[2]), 0);
+    EXPECT_EQ(CondSignalTo(&w.cond, Self()()), 1) << "not waiting";
+    EXPECT_EQ(SceUnlock(&w.mutex), PROSPERO_OK);
+    WaitForTaken(2);
+
+    // Broadcast wakes the rest.
+    EXPECT_EQ(SceLock(&w.mutex), PROSPERO_OK);
+    w.tokens += 2;
+    EXPECT_EQ(SceCondBroadcast(&w.cond), PROSPERO_OK);
+    EXPECT_EQ(SceUnlock(&w.mutex), PROSPERO_OK);
+    WaitForTaken(4);
+    for (auto thread : threads) {
+        EXPECT_EQ(Join()(thread, nullptr), PROSPERO_OK);
+    }
+    EXPECT_EQ(w.errors, 0);
+    EXPECT_EQ(w.order.size(), 4u);
+    if (w.order.size() == 4) {
+        EXPECT_EQ(w.order[0], 0) << "the oldest first";
+        EXPECT_EQ(w.order[1], 2) << "the one asked for";
+    }
+    EXPECT_EQ(CondSignalTo(&w.cond, Self()()), 1) << "no one waits";
+    EXPECT_EQ(SceCondSignal(&w.cond), PROSPERO_OK) << "no one waits";
+    EXPECT_EQ(SceCondBroadcast(&w.cond), PROSPERO_OK);
+    EXPECT_EQ(SceCondDestroy(&w.cond), PROSPERO_OK);
+    EXPECT_EQ(SceDestroy(&w.mutex), PROSPERO_OK);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, CondSignalAndBroadcast) {
+    // With an error-checking mutex, then a recursive one locked twice.
+    for (const bool recursive : {false, true}) {
+        Waiting waiting;
+        waiting.recursive = recursive;
+        g_waiting = &waiting;
+        RunMain(CondSignalAndBroadcast);
+        g_waiting = nullptr;
+    }
+}
+
+namespace {
+
+// Signals, holding the mutex: the wakeup waits for the unlock.
+void* PS5_SYSV_ABI CondDeferredWakeup(void*) {
+    auto& w = *g_waiting;
+    EXPECT_EQ(SceInit(&w.mutex, nullptr, nullptr), PROSPERO_OK);
+    EXPECT_EQ(SceCondInit(&w.cond, nullptr, nullptr), PROSPERO_OK);
+    auto threads = StartWaiters(3);
+
+    EXPECT_EQ(SceLock(&w.mutex), PROSPERO_OK);
+    w.tokens += 3;
+    EXPECT_EQ(SceCondSignal(&w.cond), PROSPERO_OK);
+    EXPECT_EQ(SceCondBroadcast(&w.cond), PROSPERO_OK);
+    EXPECT_TRUE(True(w.mutex->m_flags & PthreadMutexFlags::Deferred));
+    EXPECT_EQ(g_curthread->nwaiter_defer, 3) << "left to the unlock";
+    EXPECT_EQ(SceUnlock(&w.mutex), PROSPERO_OK);
+    EXPECT_EQ(g_curthread->nwaiter_defer, 0);
+    EXPECT_FALSE(True(w.mutex->m_flags & PthreadMutexFlags::Deferred));
+    WaitForTaken(3);
+    for (auto thread : threads) {
+        EXPECT_EQ(Join()(thread, nullptr), PROSPERO_OK);
+    }
+    EXPECT_EQ(w.errors, 0) << "woken";
+
+    // A wait wakes the deferred waiters before it sleeps.
+    w.waiting = 0;
+    w.taken = 0;
+    threads = StartWaiters(1);
+    EXPECT_EQ(SceLock(&w.mutex), PROSPERO_OK);
+    w.tokens++;
+    EXPECT_EQ(SceCondSignal(&w.cond), PROSPERO_OK);
+    EXPECT_EQ(g_curthread->nwaiter_defer, 1);
+    PthreadCondT other = nullptr;
+    EXPECT_EQ(SceCondTimedwait(&other, &w.mutex, 1000), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    EXPECT_EQ(g_curthread->nwaiter_defer, 0);
+    EXPECT_EQ(SceUnlock(&w.mutex), PROSPERO_OK);
+    WaitForTaken(1);
+    EXPECT_EQ(Join()(threads[0], nullptr), PROSPERO_OK);
+    EXPECT_EQ(w.errors, 0);
+    EXPECT_EQ(SceCondDestroy(&other), PROSPERO_OK);
+
+    EXPECT_EQ(SceCondDestroy(&w.cond), PROSPERO_OK);
+    EXPECT_EQ(SceDestroy(&w.mutex), PROSPERO_OK);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, CondDeferredWakeup) {
+    Waiting waiting;
+    g_waiting = &waiting;
+    RunMain(CondDeferredWakeup);
+    g_waiting = nullptr;
+}
+
+namespace {
+
+std::chrono::milliseconds Since(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                                 start);
+}
+
+ProsperoKernelTimespec SteadyIn(std::chrono::milliseconds ms) {
+    const auto at = std::chrono::steady_clock::now().time_since_epoch() + ms;
+    const auto sec = std::chrono::duration_cast<std::chrono::seconds>(at);
+    return {sec.count(), std::chrono::duration_cast<std::chrono::nanoseconds>(at - sec).count()};
+}
+
+std::atomic<bool> g_signalled = false;
+std::atomic<bool> g_woken = false;
+
+// Signals, a while later, without the mutex: not deferred. It signals again until the waiter
+// wakes, as the first signal can come before the waiter waits.
+void* PS5_SYSV_ABI SignalsLater(void* cond) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    while (!g_woken) {
+        EXPECT_EQ(CondSignal(static_cast<PthreadCondT*>(cond)), 0);
+        g_signalled = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return nullptr;
+}
+
+void* PS5_SYSV_ABI CondTimedWaits(void*) {
+    PthreadMutexT m = nullptr;
+    PthreadCondT c = nullptr;
+    EXPECT_EQ(SceInit(&m, nullptr, nullptr), PROSPERO_OK);
+    EXPECT_EQ(Libkernel<PosixCondInitFn>("0TyVk4MSLt0")(&c, nullptr), 0);
+    EXPECT_EQ(c->name.rfind("Cond", 0), 0u) << c->name;
+
+    EXPECT_EQ(SceCondWait(&c, &m), PROSPERO_KERNEL_ERROR_EPERM) << "the mutex isn't held";
+    EXPECT_EQ(SceLock(&m), PROSPERO_OK);
+
+    // Relative, then absolute on the realtime clock: they time out, holding the mutex again.
+    auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(CondRelTimedwait(&c, &m, 20'000), POSIX_ETIMEDOUT);
+    EXPECT_GE(Since(start), std::chrono::milliseconds(19));
+    EXPECT_EQ(IsOwned(&m), 1);
+    start = std::chrono::steady_clock::now();
+    auto at = In(std::chrono::milliseconds(20));
+    EXPECT_EQ(CondTimedwait(&c, &m, &at), POSIX_ETIMEDOUT);
+    EXPECT_GE(Since(start), std::chrono::milliseconds(19));
+    EXPECT_EQ(IsOwned(&m), 1);
+    at = In(std::chrono::milliseconds(-10));
+    start = std::chrono::steady_clock::now();
+    EXPECT_EQ(CondTimedwait(&c, &m, &at), POSIX_ETIMEDOUT) << "already past";
+    EXPECT_LT(Since(start), std::chrono::milliseconds(500));
+    at.tv_nsec = 1'000'000'000;
+    EXPECT_EQ(CondTimedwait(&c, &m, &at), POSIX_EINVAL);
+    at.tv_nsec = 0;
+    at.tv_sec = -1;
+    EXPECT_EQ(CondTimedwait(&c, &m, &at), POSIX_EINVAL);
+    EXPECT_EQ(CondTimedwait(&c, &m, nullptr), POSIX_EINVAL);
+
+    // Woken in time, by another thread.
+    g_signalled = false;
+    g_woken = false;
+    PthreadT later = nullptr;
+    EXPECT_EQ(Create()(&later, nullptr, SignalsLater, &c, "signaller"), PROSPERO_OK);
+    start = std::chrono::steady_clock::now();
+    s32 ret = 0;
+    do {
+        ret = CondRelTimedwait(&c, &m, 10'000'000);
+    } while (ret == 0 && !g_signalled);
+    g_woken = true;
+    EXPECT_EQ(ret, 0);
+    EXPECT_LT(Since(start), std::chrono::seconds(5));
+    EXPECT_EQ(Join()(later, nullptr), PROSPERO_OK);
+    EXPECT_EQ(CondDestroy(&c), 0);
+
+    // On the monotonic clock.
+    PthreadCondAttrT attr = nullptr;
+    EXPECT_EQ(Libkernel<CondAttrFn>("mKoTx03HRWA")(&attr), 0);
+    EXPECT_EQ(Libkernel<CondAttrSetFn>("EjllaAqAPZo")(&attr, 4), 0);
+    EXPECT_EQ(SceCondInit(&c, &attr, nullptr), PROSPERO_OK);
+    EXPECT_EQ(c->clock_id, ClockId::Monotonic);
+    start = std::chrono::steady_clock::now();
+    at = SteadyIn(std::chrono::milliseconds(20));
+    EXPECT_EQ(CondTimedwait(&c, &m, &at), POSIX_ETIMEDOUT);
+    EXPECT_GE(Since(start), std::chrono::milliseconds(19)) << "not the realtime clock";
+    EXPECT_LT(Since(start), std::chrono::seconds(5));
+    EXPECT_EQ(SceCondDestroy(&c), PROSPERO_OK);
+    EXPECT_EQ(Libkernel<CondAttrFn>("dJcuQVn6-Iw")(&attr), 0);
+
+    EXPECT_EQ(SceUnlock(&m), PROSPERO_OK);
+    EXPECT_EQ(SceDestroy(&m), PROSPERO_OK);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, CondTimedWaits) {
+    RunMain(CondTimedWaits);
+}
+
+namespace {
+
+void* PS5_SYSV_ABI CondInitAndAttributes(void*) {
+    // Statically initialised: set up on first use.
+    PthreadMutexT m = nullptr;
+    PthreadCondT c = nullptr;
+    EXPECT_EQ(CondDestroy(&c), 0) << "nothing to destroy";
+    EXPECT_EQ(CondSignal(&c), 0);
+    EXPECT_NE(c, nullptr);
+    EXPECT_EQ(CondDestroy(&c), 0);
+    EXPECT_EQ(c, reinterpret_cast<PthreadCondT>(1)) << "destroyed";
+    EXPECT_EQ(CondSignal(&c), POSIX_EINVAL);
+    EXPECT_EQ(CondBroadcast(&c), POSIX_EINVAL);
+    EXPECT_EQ(SceCondWait(&c, &m), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(CondDestroy(&c), POSIX_EINVAL);
+    c = nullptr;
+    EXPECT_EQ(Lock(&m), 0);
+    EXPECT_EQ(CondRelTimedwait(&c, &m, 1000), POSIX_ETIMEDOUT);
+    EXPECT_NE(c, nullptr);
+    EXPECT_EQ(Unlock(&m), 0);
+    EXPECT_EQ(Libkernel<CondSetNameFn>("EZ8h70dtFLg")(&c, "named"), 0);
+    EXPECT_EQ(c->name, "named");
+    EXPECT_EQ(Libkernel<CondSetNameFn>("EZ8h70dtFLg")(&c, nullptr), POSIX_EINVAL);
+    EXPECT_EQ(CondDestroy(&c), 0);
+    EXPECT_EQ(Destroy(&m), 0);
+
+    // Attributes.
+    PthreadCondAttrT attr = nullptr;
+    EXPECT_EQ(Libkernel<CondAttrFn>("m5-2bsNfv7s")(&attr), PROSPERO_OK);
+    s32 value = -1;
+    EXPECT_EQ(Libkernel<CondAttrGetFn>("cTDYxTUNPhM")(&attr, &value), 0);
+    EXPECT_EQ(value, 0) << "realtime";
+    for (const s32 clock : {1, 2, 4, 0}) {
+        EXPECT_EQ(Libkernel<CondAttrSetFn>("EjllaAqAPZo")(&attr, clock), 0) << clock;
+        EXPECT_EQ(Libkernel<CondAttrGetFn>("cTDYxTUNPhM")(&attr, &value), 0);
+        EXPECT_EQ(value, clock);
+    }
+    EXPECT_EQ(Libkernel<CondAttrSetFn>("EjllaAqAPZo")(&attr, 3), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<CondAttrSetFn>("c-bxj027czs")(&attr, 5), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Libkernel<CondAttrSetFn>("3BpP850hBT4")(&attr, 0), 0);
+    EXPECT_EQ(Libkernel<CondAttrSetFn>("3BpP850hBT4")(&attr, 1), POSIX_EINVAL);
+    value = -1;
+    EXPECT_EQ(Libkernel<CondAttrGetFn>("h0qUqSuOmC8")(&attr, &value), 0);
+    EXPECT_EQ(value, 0);
+    EXPECT_EQ(Libkernel<CondAttrSetFn>("EjllaAqAPZo")(nullptr, 0), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<CondAttrGetFn>("cTDYxTUNPhM")(nullptr, &value), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<CondAttrGetFn>("h0qUqSuOmC8")(nullptr, &value), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<CondAttrSetFn>("3BpP850hBT4")(nullptr, 0), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<CondAttrFn>("waPcxYiR3WA")(&attr), PROSPERO_OK);
+    EXPECT_EQ(attr, nullptr);
+    EXPECT_EQ(Libkernel<CondAttrFn>("dJcuQVn6-Iw")(&attr), POSIX_EINVAL);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, CondInitAndAttributes) {
+    RunMain(CondInitAndAttributes);
+}
+
+namespace {
+
+std::vector<std::pair<PthreadT, SleepQueue*>>* g_sleepqueues = nullptr;
+
+void* PS5_SYSV_ABI RecordsItsSleepQueue(void*) {
+    g_sleepqueues->emplace_back(g_curthread, g_curthread->sleepqueue);
+    return nullptr;
+}
+
+void* PS5_SYSV_ABI ThreadsOneAfterAnother(void*) {
+    for (u32 i = 0; i < ThreadState::GcThreshold * 3; i++) {
+        PthreadT thread = nullptr;
+        EXPECT_EQ(Create()(&thread, nullptr, RecordsItsSleepQueue, nullptr, "short"), PROSPERO_OK);
+        EXPECT_EQ(Join()(thread, nullptr), PROSPERO_OK);
+    }
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, ReusedThreadsKeepTheirSleepQueues) {
+    std::vector<std::pair<PthreadT, SleepQueue*>> sleepqueues;
+    g_sleepqueues = &sleepqueues;
+    RunMain(ThreadsOneAfterAnother);
+    g_sleepqueues = nullptr;
+    int reused = 0;
+    for (size_t i = 0; i < sleepqueues.size(); i++) {
+        EXPECT_NE(sleepqueues[i].second, nullptr);
+        for (size_t j = 0; j < i; j++) {
+            if (sleepqueues[j].first == sleepqueues[i].first) {
+                EXPECT_EQ(sleepqueues[j].second, sleepqueues[i].second) << i;
+                reused++;
+                break;
+            }
+        }
+    }
+    EXPECT_GT(reused, 0) << "the threads were cached and reused";
+}
+
+// --- Time ------------------------------------------------------------------------
+
+namespace {
+
+using ClockFn = s32(PS5_SYSV_ABI*)(u32, Libraries::Kernel::ProsperoKernelTimespec*);
+using TimeofdayFn = s32(PS5_SYSV_ABI*)(Libraries::Kernel::ProsperoKernelTimeval*,
+                                       Libraries::Kernel::ProsperoKernelTimezone*);
+using SceTimeofdayFn = s32(PS5_SYSV_ABI*)(Libraries::Kernel::ProsperoKernelTimeval*);
+using TimezoneFn = s32(PS5_SYSV_ABI*)(Libraries::Kernel::ProsperoKernelTimezone*);
+using NanosleepFn = s32(PS5_SYSV_ABI*)(const Libraries::Kernel::ProsperoKernelTimespec*,
+                                       Libraries::Kernel::ProsperoKernelTimespec*);
+using UsleepFn = s32(PS5_SYSV_ABI*)(u32);
+using ProcessTimeFn = u64(PS5_SYSV_ABI*)();
+
+s64 Ns(const Libraries::Kernel::ProsperoKernelTimespec& ts) {
+    return ts.tv_sec * 1'000'000'000 + ts.tv_nsec;
+}
+
+s64 SystemNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+} // namespace
+
+namespace {
+
+// On a guest thread: MinGW's GCC can't build these calls in a test's own function.
+void* PS5_SYSV_ABI TimeFunctions(void*) {
+    using namespace Libraries::Kernel;
+    const auto clock_gettime = Libkernel<ClockFn>("lLMT9vJAck0");
+    const auto sce_clock_gettime = Libkernel<ClockFn>("QBi7HCK03hw");
+    const auto usleep = Libkernel<UsleepFn>("1jfXLRVzisc");
+    const auto process_time = Libkernel<ProcessTimeFn>("4J2sUJmuHZQ");
+
+    // The monotonic clocks move with a sleep; the realtime ones are the host's time.
+    ProsperoKernelTimespec before{}, after{};
+    const u64 process_before = process_time();
+    for (const u32 clock :
+         {PROSPERO_CLOCK_MONOTONIC, PROSPERO_CLOCK_UPTIME, PROSPERO_CLOCK_MONOTONIC_PRECISE,
+          PROSPERO_CLOCK_PROCTIME, PROSPERO_CLOCK_EXT_NETWORK}) {
+        EXPECT_EQ(clock_gettime(clock, &before), 0) << clock;
+        EXPECT_EQ(usleep(20'000), PROSPERO_OK);
+        EXPECT_EQ(sce_clock_gettime(clock, &after), PROSPERO_OK) << clock;
+        EXPECT_GE(Ns(after) - Ns(before), 20'000'000) << clock;
+        EXPECT_LT(Ns(after) - Ns(before), 2'000'000'000) << clock;
+        EXPECT_LT(after.tv_nsec, 1'000'000'000) << clock;
+    }
+    EXPECT_GE(process_time() - process_before, 80'000u) << "sleeps of 20 ms, in microseconds";
+    for (const u32 clock : {PROSPERO_CLOCK_REALTIME, PROSPERO_CLOCK_REALTIME_PRECISE,
+                            PROSPERO_CLOCK_SECOND, PROSPERO_CLOCK_EXT_NETWORK}) {
+        EXPECT_EQ(clock_gettime(clock, &before), 0) << clock;
+        EXPECT_LT(std::abs(Ns(before) - SystemNs()), 1'000'000'000) << clock;
+    }
+    for (const u32 clock :
+         {PROSPERO_CLOCK_VIRTUAL, PROSPERO_CLOCK_PROF, PROSPERO_CLOCK_THREAD_CPUTIME_ID}) {
+        EXPECT_EQ(clock_gettime(clock, &before), 0) << clock;
+        EXPECT_GE(Ns(before), 0) << clock;
+    }
+
+    // Errors: -1 and errno, or the PROSPERO error.
+    *__Error() = 0;
+    EXPECT_EQ(clock_gettime(3, &before), -1) << "no clock 3";
+    EXPECT_EQ(*__Error(), POSIX_EFAULT);
+    EXPECT_EQ(clock_gettime(PROSPERO_CLOCK_MONOTONIC, nullptr), -1);
+    EXPECT_EQ(sce_clock_gettime(3, &before), PROSPERO_KERNEL_ERROR_EFAULT);
+
+    // Resolutions.
+    const auto getres = Libkernel<ClockFn>("smIj7eqzZE8");
+    EXPECT_EQ(getres(PROSPERO_CLOCK_MONOTONIC, &before), 0);
+    EXPECT_GT(Ns(before), 0);
+    EXPECT_EQ(getres(PROSPERO_CLOCK_EXT_NETWORK, &before), 0);
+    EXPECT_EQ(Ns(before), 1);
+    EXPECT_EQ(getres(PROSPERO_CLOCK_VIRTUAL, &before), -1);
+    EXPECT_EQ(*__Error(), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<ClockFn>("wRYVA5Zolso")(PROSPERO_CLOCK_VIRTUAL, &before),
+              PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(getres(PROSPERO_CLOCK_MONOTONIC, nullptr), -1);
+
+    // The time of day, and the timezone.
+    ProsperoKernelTimeval tv{};
+    ProsperoKernelTimezone tz{12345, 12345};
+    EXPECT_EQ(Libkernel<TimeofdayFn>("n88vx3C5nW8")(&tv, &tz), 0);
+    EXPECT_LT(std::abs(tv.tv_sec * 1'000'000'000 + tv.tv_usec * 1000 - SystemNs()), 50'000'000)
+        << "to the microsecond";
+    EXPECT_LT(tv.tv_usec, 1'000'000);
+    EXPECT_NE(tz.tz_minuteswest, 12345);
+    EXPECT_TRUE(tz.tz_dsttime == 0 || tz.tz_dsttime == 60);
+    tv = {};
+    EXPECT_EQ(Libkernel<SceTimeofdayFn>("ejekcaNQNq0")(&tv), PROSPERO_OK);
+    EXPECT_GT(tv.tv_sec, 0);
+    EXPECT_EQ(Libkernel<SceTimeofdayFn>("ejekcaNQNq0")(nullptr), PROSPERO_KERNEL_ERROR_EFAULT);
+    ProsperoKernelTimezone tz2{12345, 12345};
+    EXPECT_EQ(Libkernel<TimezoneFn>("kOcnerypnQA")(&tz2), PROSPERO_OK);
+    EXPECT_EQ(tz2.tz_minuteswest, tz.tz_minuteswest);
+
+    // Sleeps: the bad ones are errors, and an uninterrupted one leaves nothing.
+    const auto nanosleep = Libkernel<NanosleepFn>("NhpspxdjEKU");
+    ProsperoKernelTimespec remain{7, 7};
+    const ProsperoKernelTimespec short_sleep{0, 1'000'000};
+    EXPECT_EQ(nanosleep(&short_sleep, &remain), 0);
+    EXPECT_EQ(Ns(remain), 0);
+    const ProsperoKernelTimespec bad{0, 1'000'000'000};
+    const ProsperoKernelTimespec negative{-1, 0};
+    EXPECT_EQ(nanosleep(&bad, nullptr), -1);
+    EXPECT_EQ(*__Error(), POSIX_EINVAL);
+    EXPECT_EQ(nanosleep(&negative, nullptr), -1);
+    EXPECT_EQ(nanosleep(nullptr, nullptr), -1);
+    EXPECT_EQ(Libkernel<NanosleepFn>("QvsZxomvUHs")(&bad, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Libkernel<UsleepFn>("QcteRwbsnV0")(1000), 0);
+    EXPECT_EQ(Libkernel<UsleepFn>("0wu33hunNdE")(0), 0) << "sleep(0)";
+    EXPECT_EQ(Libkernel<UsleepFn>("-ZR+hG7aDHw")(0), PROSPERO_OK);
+    EXPECT_EQ(clock_gettime(PROSPERO_CLOCK_MONOTONIC, &before), 0);
+    EXPECT_EQ(Libkernel<UsleepFn>("QcteRwbsnV0")(1'500'000), 0) << "seconds and microseconds";
+    EXPECT_EQ(clock_gettime(PROSPERO_CLOCK_MONOTONIC, &after), 0);
+    EXPECT_GE(Ns(after) - Ns(before), 1'500'000'000);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, TimeFunctions) {
+    RunMain(TimeFunctions);
 }
 
 // --- The game's memory functions -----------------------------------------------------

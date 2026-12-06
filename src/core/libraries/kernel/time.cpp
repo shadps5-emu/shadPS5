@@ -1,0 +1,609 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-11-25  From shadPS4's time.cpp: sleeping, clock_gettime, clock_getres, gettimeofday,
+//               the timezone and the process time. The process time counts on the steady clock
+//               from the libraries' start, not on the TSC; the sleeps are shadPS4's
+//               AccurateSleep, here. An unknown clock for clock_getres is EINVAL, where shadPS4
+//               asserts. No TSC, time setting or local time conversion yet.
+//   2026-12-06  As libkernel: the process time reads the process clock, which counts in
+//               nanoseconds; sceKernelSleep sleeps the seconds themselves, not their microseconds;
+//               sceKernelGettimeofday with no timeval is EFAULT; sleep sleeps at most INT_MAX
+//               seconds and returns the rest; and _nanosleep is libkernel's only.
+
+#include <algorithm>
+#include <cerrno>
+#include <ctime>
+
+#include "common/logging/log.h"
+#include "core/libraries/kernel/kernel.h"
+#include "core/libraries/kernel/posix_error.h"
+#include "core/libraries/kernel/prospero_error.h"
+#include "core/libraries/kernel/time.h"
+#include "core/libraries/libs.h"
+
+#ifdef _WIN64
+#include <windows.h>
+#else
+#include <sys/resource.h>
+#include <sys/time.h>
+#include <unistd.h>
+#endif
+
+namespace Libraries::Kernel {
+
+static std::chrono::system_clock::time_point network_boottime;
+static std::chrono::steady_clock::time_point initial_uptime;
+
+namespace {
+
+#ifdef _WIN64
+/// One waitable timer per thread, created on first use, closed on exit
+/// Uses High-Res Timer so sleeps aren't rounded up
+struct ThreadTimer {
+    HANDLE handle{};
+
+    HANDLE Get() {
+        if (!handle) {
+            handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                            TIMER_ALL_ACCESS);
+            if (!handle) {
+                handle = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+            }
+        }
+        return handle;
+    }
+
+    void Reset() {
+        if (handle) {
+            CloseHandle(handle);
+            handle = nullptr;
+        }
+    }
+
+    ~ThreadTimer() {
+        Reset();
+    }
+};
+thread_local ThreadTimer thread_timer;
+
+// shadPS4's Common::AccurateSleep.
+bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanoseconds* remaining,
+                   const bool interruptible) {
+    // Zero or negative sleeps is a yield, no timer.
+    if (duration.count() <= 0) {
+        const auto ret = SleepEx(0, interruptible);
+        if (remaining) {
+            *remaining = std::chrono::nanoseconds(0);
+        }
+        return ret != WAIT_IO_COMPLETION;
+    }
+
+    const auto begin_sleep = std::chrono::high_resolution_clock::now();
+
+    // Timer interval is in 100 ns units, sleep shorter than that becomes one unit instead of 0
+    LARGE_INTEGER interval{
+        .QuadPart = -1 * std::max<s64>(duration.count() / 100, 1),
+    };
+    HANDLE timer = thread_timer.Get();
+    SetWaitableTimer(timer, &interval, 0, NULL, NULL, 0);
+    const auto ret = WaitForSingleObjectEx(timer, INFINITE, interruptible);
+
+    // After interrupted wait, timer is still armed, if fired later ends next sleep early.
+    // Ends timer early so it can be recreated safely.
+    if (ret != WAIT_OBJECT_0) {
+        thread_timer.Reset();
+    }
+
+    if (remaining) {
+        const auto end_sleep = std::chrono::high_resolution_clock::now();
+        const auto sleep_time = end_sleep - begin_sleep;
+        *remaining = duration > sleep_time ? duration - sleep_time : std::chrono::nanoseconds(0);
+    }
+    return ret == WAIT_OBJECT_0;
+}
+#else
+// shadPS4's Common::AccurateSleep.
+bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanoseconds* remaining,
+                   const bool interruptible) {
+    timespec request = {
+        .tv_sec = duration.count() / 1'000'000'000,
+        .tv_nsec = duration.count() % 1'000'000'000,
+    };
+    timespec remain{};
+    int ret;
+    while ((ret = nanosleep(&request, &remain)) < 0 && errno == EINTR) {
+        if (interruptible) {
+            break;
+        }
+        request = remain;
+    }
+    if (remaining) {
+        *remaining = std::chrono::nanoseconds(remain.tv_sec * 1'000'000'000 + remain.tv_nsec);
+    }
+    return ret == 0 || errno != EINTR;
+}
+#endif
+
+} // namespace
+
+// The process clock's nanoseconds.
+// TODO: this timer should support suspends, so initial ptc needs to be updated on wake up
+// TODO: the TSC, as shadPS4 counts it.
+static u64 ProcessTimeNs() {
+    return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now() - initial_uptime)
+                                .count());
+}
+
+u64 PS5_SYSV_ABI sceKernelGetProcessTime() {
+    ProsperoKernelTimespec ts;
+    posix_clock_gettime(PROSPERO_CLOCK_PROCTIME, &ts);
+    return ts.tv_nsec / 1000 + ts.tv_sec * 1'000'000;
+}
+
+static s32 posix_nanosleep_impl(const ProsperoKernelTimespec* rqtp, ProsperoKernelTimespec* rmtp,
+                                const bool interruptible) {
+    if (!rqtp || rqtp->tv_sec < 0 || rqtp->tv_nsec < 0 || rqtp->tv_nsec >= 1'000'000'000) {
+        SetPosixErrno(EINVAL);
+        return -1;
+    }
+    const auto duration = std::chrono::nanoseconds(rqtp->tv_sec * 1'000'000'000 + rqtp->tv_nsec);
+    std::chrono::nanoseconds remain;
+    const auto uninterrupted = AccurateSleep(duration, &remain, interruptible);
+    if (rmtp) {
+        rmtp->tv_sec = remain.count() / 1'000'000'000;
+        rmtp->tv_nsec = remain.count() % 1'000'000'000;
+    }
+    if (!uninterrupted) {
+        SetPosixErrno(EINTR);
+        return -1;
+    }
+    return 0;
+}
+
+s32 PS5_SYSV_ABI posix_nanosleep(const ProsperoKernelTimespec* rqtp, ProsperoKernelTimespec* rmtp) {
+    return posix_nanosleep_impl(rqtp, rmtp, true);
+}
+
+s32 PS5_SYSV_ABI sceKernelNanosleep(const ProsperoKernelTimespec* rqtp,
+                                    ProsperoKernelTimespec* rmtp) {
+    if (const auto ret = posix_nanosleep_impl(rqtp, rmtp, false); ret < 0) {
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI posix_usleep(u32 microseconds) {
+    const ProsperoKernelTimespec ts = {
+        .tv_sec = microseconds / 1'000'000,
+        .tv_nsec = (microseconds % 1'000'000) * 1'000,
+    };
+    return posix_nanosleep(&ts, nullptr);
+}
+
+s32 PS5_SYSV_ABI sceKernelUsleep(u32 microseconds) {
+    const ProsperoKernelTimespec ts = {
+        .tv_sec = microseconds / 1'000'000,
+        .tv_nsec = (microseconds % 1'000'000) * 1'000,
+    };
+    return sceKernelNanosleep(&ts, nullptr);
+}
+
+u32 PS5_SYSV_ABI posix_sleep(u32 seconds) {
+    // As libc: at most INT_MAX seconds are slept, and the rest is returned as unslept.
+    const u32 sleep_seconds = std::min<u32>(seconds, 0x7fffffff);
+    const ProsperoKernelTimespec ts = {
+        .tv_sec = sleep_seconds,
+        .tv_nsec = 0,
+    };
+    ProsperoKernelTimespec rm;
+    u32 unslept = 0;
+    if (const auto ret = posix_nanosleep(&ts, &rm); ret < 0) {
+        unslept = *__Error() == POSIX_EINTR
+                      ? static_cast<u32>(rm.tv_sec) + (rm.tv_nsec == 0 ? 0 : 1)
+                      : sleep_seconds;
+    }
+    return seconds - sleep_seconds + unslept;
+}
+
+s32 PS5_SYSV_ABI sceKernelSleep(u32 seconds) {
+    const ProsperoKernelTimespec ts = {
+        .tv_sec = seconds,
+        .tv_nsec = 0,
+    };
+    return sceKernelNanosleep(&ts, nullptr);
+}
+
+s32 PS5_SYSV_ABI posix_clock_gettime(u32 clock_id, ProsperoKernelTimespec* ts) {
+    if (ts == nullptr) {
+        SetPosixErrno(EFAULT);
+        return -1;
+    }
+
+    if (clock_id == PROSPERO_CLOCK_PROCTIME) {
+        const auto ns = ProcessTimeNs();
+        ts->tv_sec = static_cast<s64>(ns / 1'000'000'000);
+        ts->tv_nsec = static_cast<s64>(ns % 1'000'000'000);
+        return 0;
+    }
+    if (clock_id == PROSPERO_CLOCK_EXT_NETWORK || clock_id == PROSPERO_CLOCK_EXT_DEBUG_NETWORK ||
+        clock_id == PROSPERO_CLOCK_EXT_AD_NETWORK || clock_id == PROSPERO_CLOCK_EXT_RAW_NETWORK) {
+        const auto current_time =
+            network_boottime + (std::chrono::steady_clock::now() - initial_uptime);
+        const auto epoch_ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(current_time.time_since_epoch())
+                .count();
+
+        ts->tv_sec = epoch_ns / 1'000'000'000;
+        ts->tv_nsec = epoch_ns % 1'000'000'000;
+        return 0;
+    }
+
+#ifdef _WIN32
+    static const auto FileTimeTo100Ns = [](FILETIME& ft) { return *reinterpret_cast<u64*>(&ft); };
+    switch (clock_id) {
+    case PROSPERO_CLOCK_REALTIME:
+    case PROSPERO_CLOCK_REALTIME_PRECISE: {
+        FILETIME ft;
+        GetSystemTimePreciseAsFileTime(&ft);
+        static constexpr u64 DeltaEpochIn100ns = 116444736000000000ULL;
+        const u64 ns = FileTimeTo100Ns(ft) - DeltaEpochIn100ns;
+        ts->tv_sec = ns / 10'000'000;
+        ts->tv_nsec = (ns % 10'000'000) * 100;
+        return 0;
+    }
+    case PROSPERO_CLOCK_SECOND:
+    case PROSPERO_CLOCK_REALTIME_FAST: {
+        FILETIME ft;
+        GetSystemTimeAsFileTime(&ft);
+        static constexpr u64 DeltaEpochIn100ns = 116444736000000000ULL;
+        const u64 ns = FileTimeTo100Ns(ft) - DeltaEpochIn100ns;
+        ts->tv_sec = ns / 10'000'000;
+        ts->tv_nsec = (ns % 10'000'000) * 100;
+        return 0;
+    }
+    case PROSPERO_CLOCK_UPTIME:
+    case PROSPERO_CLOCK_UPTIME_PRECISE:
+    case PROSPERO_CLOCK_MONOTONIC:
+    case PROSPERO_CLOCK_MONOTONIC_PRECISE:
+    case PROSPERO_CLOCK_UPTIME_FAST:
+    case PROSPERO_CLOCK_MONOTONIC_FAST: {
+        static LARGE_INTEGER pf = [] {
+            LARGE_INTEGER res{};
+            QueryPerformanceFrequency(&res);
+            return res;
+        }();
+
+        LARGE_INTEGER pc{};
+        if (!QueryPerformanceCounter(&pc)) {
+            SetPosixErrno(EFAULT);
+            return -1;
+        }
+        ts->tv_sec = pc.QuadPart / pf.QuadPart;
+        ts->tv_nsec = ((pc.QuadPart % pf.QuadPart) * 1000'000'000) / pf.QuadPart;
+        return 0;
+    }
+    case PROSPERO_CLOCK_THREAD_CPUTIME_ID: {
+        FILETIME ct, et, kt, ut;
+        if (!GetThreadTimes(GetCurrentThread(), &ct, &et, &kt, &ut)) {
+            SetPosixErrno(EFAULT);
+            return -1;
+        }
+        const u64 ns = FileTimeTo100Ns(ut) + FileTimeTo100Ns(kt);
+        ts->tv_sec = ns / 10'000'000;
+        ts->tv_nsec = (ns % 10'000'000) * 100;
+        return 0;
+    }
+    case PROSPERO_CLOCK_VIRTUAL: {
+        FILETIME ct, et, kt, ut;
+        if (!GetProcessTimes(GetCurrentProcess(), &ct, &et, &kt, &ut)) {
+            SetPosixErrno(EFAULT);
+            return -1;
+        }
+        const u64 ns = FileTimeTo100Ns(ut);
+        ts->tv_sec = ns / 10'000'000;
+        ts->tv_nsec = (ns % 10'000'000) * 100;
+        return 0;
+    }
+    case PROSPERO_CLOCK_PROF: {
+        FILETIME ct, et, kt, ut;
+        if (!GetProcessTimes(GetCurrentProcess(), &ct, &et, &kt, &ut)) {
+            SetPosixErrno(EFAULT);
+            return -1;
+        }
+        const u64 ns = FileTimeTo100Ns(kt);
+        ts->tv_sec = ns / 10'000'000;
+        ts->tv_nsec = (ns % 10'000'000) * 100;
+        return 0;
+    }
+    default:
+        SetPosixErrno(EFAULT);
+        return -1;
+    }
+#else
+    clockid_t pclock_id;
+    switch (clock_id) {
+    case PROSPERO_CLOCK_REALTIME:
+    case PROSPERO_CLOCK_REALTIME_PRECISE:
+        pclock_id = CLOCK_REALTIME;
+        break;
+    case PROSPERO_CLOCK_SECOND:
+    case PROSPERO_CLOCK_REALTIME_FAST:
+#ifdef CLOCK_REALTIME_COARSE
+        pclock_id = CLOCK_REALTIME_COARSE;
+#else
+        pclock_id = CLOCK_REALTIME;
+#endif
+        break;
+    case PROSPERO_CLOCK_UPTIME:
+    case PROSPERO_CLOCK_UPTIME_PRECISE:
+    case PROSPERO_CLOCK_MONOTONIC:
+    case PROSPERO_CLOCK_MONOTONIC_PRECISE:
+        pclock_id = CLOCK_MONOTONIC;
+        break;
+    case PROSPERO_CLOCK_UPTIME_FAST:
+    case PROSPERO_CLOCK_MONOTONIC_FAST:
+#ifdef CLOCK_MONOTONIC_COARSE
+        pclock_id = CLOCK_MONOTONIC_COARSE;
+#else
+        pclock_id = CLOCK_MONOTONIC;
+#endif
+        break;
+    case PROSPERO_CLOCK_THREAD_CPUTIME_ID:
+        pclock_id = CLOCK_THREAD_CPUTIME_ID;
+        break;
+    case PROSPERO_CLOCK_VIRTUAL: {
+        rusage ru;
+        const auto res = getrusage(RUSAGE_SELF, &ru);
+        if (res < 0) {
+            SetPosixErrno(EFAULT);
+            return -1;
+        }
+        ts->tv_sec = ru.ru_utime.tv_sec;
+        ts->tv_nsec = ru.ru_utime.tv_usec * 1000;
+        return 0;
+    }
+    case PROSPERO_CLOCK_PROF: {
+        rusage ru;
+        const auto res = getrusage(RUSAGE_SELF, &ru);
+        if (res < 0) {
+            SetPosixErrno(EFAULT);
+            return -1;
+        }
+        ts->tv_sec = ru.ru_stime.tv_sec;
+        ts->tv_nsec = ru.ru_stime.tv_usec * 1000;
+        return 0;
+    }
+    default:
+        SetPosixErrno(EFAULT);
+        return -1;
+    }
+
+    timespec t{};
+    const auto result = clock_gettime(pclock_id, &t);
+    ts->tv_sec = t.tv_sec;
+    ts->tv_nsec = t.tv_nsec;
+    if (result < 0) {
+        SetPosixErrno(errno);
+        return -1;
+    }
+    return 0;
+#endif
+}
+
+s32 PS5_SYSV_ABI sceKernelClockGettime(const u32 clock_id, ProsperoKernelTimespec* ts) {
+    if (const auto ret = posix_clock_gettime(clock_id, ts); ret < 0) {
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI posix_clock_getres(u32 clock_id, ProsperoKernelTimespec* res) {
+    if (res == nullptr) {
+        SetPosixErrno(EFAULT);
+        return -1;
+    }
+
+    if (clock_id == PROSPERO_CLOCK_EXT_NETWORK || clock_id == PROSPERO_CLOCK_EXT_DEBUG_NETWORK ||
+        clock_id == PROSPERO_CLOCK_EXT_AD_NETWORK || clock_id == PROSPERO_CLOCK_EXT_RAW_NETWORK) {
+        res->tv_sec = 0;
+        res->tv_nsec = 1;
+        return 0;
+    }
+
+#ifdef _WIN32
+    switch (clock_id) {
+    case PROSPERO_CLOCK_SECOND:
+    case PROSPERO_CLOCK_REALTIME_FAST: {
+        DWORD timeAdjustment;
+        DWORD timeIncrement;
+        BOOL isTimeAdjustmentDisabled;
+        if (!GetSystemTimeAdjustment(&timeAdjustment, &timeIncrement, &isTimeAdjustmentDisabled)) {
+            SetPosixErrno(EFAULT);
+            return -1;
+        }
+        res->tv_sec = 0;
+        res->tv_nsec = timeIncrement * 100;
+        return 0;
+    }
+    case PROSPERO_CLOCK_REALTIME:
+    case PROSPERO_CLOCK_REALTIME_PRECISE:
+    case PROSPERO_CLOCK_UPTIME:
+    case PROSPERO_CLOCK_UPTIME_PRECISE:
+    case PROSPERO_CLOCK_MONOTONIC:
+    case PROSPERO_CLOCK_MONOTONIC_PRECISE:
+    case PROSPERO_CLOCK_UPTIME_FAST:
+    case PROSPERO_CLOCK_MONOTONIC_FAST: {
+        LARGE_INTEGER pf;
+        if (!QueryPerformanceFrequency(&pf)) {
+            SetPosixErrno(EFAULT);
+            return -1;
+        }
+        res->tv_sec = 0;
+        res->tv_nsec =
+            std::max(static_cast<s32>((1000000000 + (pf.QuadPart >> 1)) / pf.QuadPart), 1);
+        return 0;
+    }
+    default:
+        LOG_ERROR(Lib_Kernel, "No resolution for clock {}", clock_id);
+        SetPosixErrno(EINVAL);
+        return -1;
+    }
+#else
+    clockid_t pclock_id;
+    switch (clock_id) {
+    case PROSPERO_CLOCK_REALTIME:
+    case PROSPERO_CLOCK_REALTIME_PRECISE:
+        pclock_id = CLOCK_REALTIME;
+        break;
+    case PROSPERO_CLOCK_SECOND:
+    case PROSPERO_CLOCK_REALTIME_FAST:
+#ifdef CLOCK_REALTIME_COARSE
+        pclock_id = CLOCK_REALTIME_COARSE;
+#else
+        pclock_id = CLOCK_REALTIME;
+#endif
+        break;
+    case PROSPERO_CLOCK_UPTIME:
+    case PROSPERO_CLOCK_UPTIME_PRECISE:
+    case PROSPERO_CLOCK_MONOTONIC:
+    case PROSPERO_CLOCK_MONOTONIC_PRECISE:
+        pclock_id = CLOCK_MONOTONIC;
+        break;
+    case PROSPERO_CLOCK_UPTIME_FAST:
+    case PROSPERO_CLOCK_MONOTONIC_FAST:
+#ifdef CLOCK_MONOTONIC_COARSE
+        pclock_id = CLOCK_MONOTONIC_COARSE;
+#else
+        pclock_id = CLOCK_MONOTONIC;
+#endif
+        break;
+    default:
+        LOG_ERROR(Lib_Kernel, "No resolution for clock {}", clock_id);
+        SetPosixErrno(EINVAL);
+        return -1;
+    }
+
+    timespec t{};
+    const auto result = clock_getres(pclock_id, &t);
+    res->tv_sec = t.tv_sec;
+    res->tv_nsec = t.tv_nsec;
+    if (result < 0) {
+        SetPosixErrno(errno);
+        return -1;
+    }
+    return 0;
+#endif
+}
+
+s32 PS5_SYSV_ABI sceKernelClockGetres(const u32 clock_id, ProsperoKernelTimespec* res) {
+    if (const auto ret = posix_clock_getres(clock_id, res); ret < 0) {
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI posix_gettimeofday(ProsperoKernelTimeval* tp, ProsperoKernelTimezone* tz) {
+#ifdef _WIN64
+    if (tp) {
+        FILETIME filetime;
+        GetSystemTimePreciseAsFileTime(&filetime);
+
+        constexpr u64 UNIX_TIME_START = 0x295E9648864000;
+        constexpr u64 TICKS_PER_SECOND = 1000000;
+
+        u64 ticks = filetime.dwHighDateTime;
+        ticks <<= 32;
+        ticks |= filetime.dwLowDateTime;
+        ticks /= 10;
+        ticks -= UNIX_TIME_START;
+
+        tp->tv_sec = ticks / TICKS_PER_SECOND;
+        tp->tv_usec = ticks % TICKS_PER_SECOND;
+    }
+    if (tz) {
+        static int tzflag = 0;
+        if (!tzflag) {
+            _tzset();
+            tzflag++;
+        }
+        time_t t = 0;
+        time(&t);
+        struct tm tm_val;
+        localtime_s(&tm_val, &t);
+        tz->tz_minuteswest = -static_cast<s32>(_timezone / 60);
+        tz->tz_dsttime = (tm_val.tm_isdst > 0) ? 60 : 0;
+    }
+    return 0;
+#else
+    timeval tv;
+    const auto ret = gettimeofday(&tv, nullptr);
+    if (tp) {
+        tp->tv_sec = tv.tv_sec;
+        tp->tv_usec = tv.tv_usec;
+    }
+    if (tz) {
+        time_t t = tv.tv_sec;
+        struct tm tm_val;
+        localtime_r(&t, &tm_val);
+        s32 is_dst = (tm_val.tm_isdst > 0) ? 1 : 0;
+        s32 dst_sec_val = is_dst ? 3600 : 0;
+        s32 standard_offset_sec = static_cast<s32>(tm_val.tm_gmtoff) - dst_sec_val;
+        tz->tz_minuteswest = standard_offset_sec / 60;
+        tz->tz_dsttime = dst_sec_val / 60;
+    }
+    if (ret < 0) {
+        SetPosixErrno(errno);
+        return -1;
+    }
+    return 0;
+#endif
+}
+
+s32 PS5_SYSV_ABI sceKernelGettimeofday(ProsperoKernelTimeval* tp) {
+    if (tp == nullptr) {
+        return PROSPERO_KERNEL_ERROR_EFAULT;
+    }
+    if (const auto ret = posix_gettimeofday(tp, nullptr); ret < 0) {
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceKernelGettimezone(ProsperoKernelTimezone* tz) {
+    if (const auto ret = posix_gettimeofday(nullptr, tz); ret < 0) {
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return PROSPERO_OK;
+}
+
+void RegisterTime(Core::Loader::SymbolsResolver* sym) {
+    network_boottime = std::chrono::system_clock::now();
+    initial_uptime = std::chrono::steady_clock::now();
+
+    LIB_FUNCTION("NhpspxdjEKU", "libkernel", 1, "libkernel", posix_nanosleep);
+    LIB_FUNCTION("yS8U2TGCe1A", "libkernel", 1, "libkernel", posix_nanosleep);
+    LIB_FUNCTION("yS8U2TGCe1A", "libScePosix", 1, "libkernel", posix_nanosleep);
+    LIB_FUNCTION("QcteRwbsnV0", "libkernel", 1, "libkernel", posix_usleep);
+    LIB_FUNCTION("QcteRwbsnV0", "libScePosix", 1, "libkernel", posix_usleep);
+    LIB_FUNCTION("0wu33hunNdE", "libkernel", 1, "libkernel", posix_sleep);
+    LIB_FUNCTION("0wu33hunNdE", "libScePosix", 1, "libkernel", posix_sleep);
+    LIB_FUNCTION("lLMT9vJAck0", "libkernel", 1, "libkernel", posix_clock_gettime);
+    LIB_FUNCTION("lLMT9vJAck0", "libScePosix", 1, "libkernel", posix_clock_gettime);
+    LIB_FUNCTION("smIj7eqzZE8", "libkernel", 1, "libkernel", posix_clock_getres);
+    LIB_FUNCTION("smIj7eqzZE8", "libScePosix", 1, "libkernel", posix_clock_getres);
+    LIB_FUNCTION("n88vx3C5nW8", "libkernel", 1, "libkernel", posix_gettimeofday);
+    LIB_FUNCTION("n88vx3C5nW8", "libScePosix", 1, "libkernel", posix_gettimeofday);
+    LIB_FUNCTION("4J2sUJmuHZQ", "libkernel", 1, "libkernel", sceKernelGetProcessTime);
+    LIB_FUNCTION("QvsZxomvUHs", "libkernel", 1, "libkernel", sceKernelNanosleep);
+    LIB_FUNCTION("1jfXLRVzisc", "libkernel", 1, "libkernel", sceKernelUsleep);
+    LIB_FUNCTION("-ZR+hG7aDHw", "libkernel", 1, "libkernel", sceKernelSleep);
+    LIB_FUNCTION("QBi7HCK03hw", "libkernel", 1, "libkernel", sceKernelClockGettime);
+    LIB_FUNCTION("wRYVA5Zolso", "libkernel", 1, "libkernel", sceKernelClockGetres);
+    LIB_FUNCTION("ejekcaNQNq0", "libkernel", 1, "libkernel", sceKernelGettimeofday);
+    LIB_FUNCTION("kOcnerypnQA", "libkernel", 1, "libkernel", sceKernelGettimezone);
+}
+
+} // namespace Libraries::Kernel

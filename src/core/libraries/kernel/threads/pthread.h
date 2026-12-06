@@ -8,13 +8,19 @@
 //               queues or suspension yet.
 //   2026-11-25  shadPS4's mutexes, with a priority ceiling in the padding. No deferred
 //               wakeups yet: they come with condition variables.
+//   2026-11-25  shadPS4's condition variables and sleep queues. Without clock_gettime yet, a
+//               timed sleep reads the system clock, or the steady clock for the monotonic
+//               clocks. Without cancellation yet, a thread is never to be cancelled.
 //   2026-12-06  A thread's cleanup handlers are linked through the guest's own records, as
 //               libkernel links them.
 //   2026-12-06  A mutex remembers whether it has been named.
+//   2026-12-06  A timed sleep reads its clock through clock_gettime.
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <memory>
@@ -24,6 +30,7 @@
 #include "common/enum.h"
 #include "common/types.h"
 #include "core/libraries/kernel/sync/mutex.h"
+#include "core/libraries/kernel/sync/semaphore.h"
 #include "core/libraries/kernel/time.h"
 #include "core/thread.h"
 #include "core/tls.h"
@@ -49,6 +56,7 @@ constexpr int PROSPERO_KERNEL_PRIO_RR_LOWEST = 256;
 constexpr int PROSPERO_KERNEL_PRIO_RR_HIGHEST = 767;
 
 struct Pthread;
+struct SleepQueue;
 
 enum class PthreadMutexFlags : u32 {
     TypeMask = 0xff,
@@ -127,6 +135,55 @@ using PthreadMutexAttrT = PthreadMutexAttr*;
 
 // A timed lock's timeout, relative, in microseconds.
 #define THR_RELTIME (const ProsperoKernelTimespec*)-1
+
+enum class PthreadCondFlags : u32 {
+    Private = 1,
+    Inited = 2,
+    Busy = 4,
+};
+
+enum class ClockId : u32 {
+    Realtime = 0,
+    Virtual = 1,
+    Prof = 2,
+    Monotonic = 4,
+    Uptime = 5,
+    UptimePrecise = 7,
+    UptimeFast = 8,
+    RealtimePrecise = 9,
+    RealtimeFast = 10,
+    MonotonicPrecise = 11,
+    MonotonicFast = 12,
+    Second = 13,
+    ThreadCputimeID = 14,
+};
+
+// The time on a clock, from clock_gettime.
+inline ProsperoKernelTimespec ClockNow(ClockId clock_id) {
+    ProsperoKernelTimespec now{};
+    posix_clock_gettime(static_cast<u32>(clock_id), &now);
+    return now;
+}
+
+struct PthreadCond {
+    bool has_user_waiters;
+    bool has_kern_waiters;
+    u32 flags;
+    ClockId clock_id;
+    std::string name;
+
+    int Wait(PthreadMutexT* mutex, const ProsperoKernelTimespec* abstime, u64 usec = 0);
+
+    int Signal(Pthread* thread);
+    int Broadcast();
+};
+using PthreadCondT = PthreadCond*;
+
+struct PthreadCondAttr {
+    int c_pshared;
+    ClockId c_clockid;
+};
+using PthreadCondAttrT = PthreadCondAttr*;
 
 using PthreadCleanupFunc = void PS5_SYSV_ABI (*)(void*);
 
@@ -220,15 +277,18 @@ struct SchedParam {
 
 struct Pthread {
     static constexpr u32 ThrMagic = 0xd09ba115U;
+    static constexpr s32 MaxDeferWaiters = 50;
 
     std::atomic<s32> tid;
     std::unique_ptr<std::mutex> lock = std::make_unique<std::mutex>();
+    std::atomic_int locklevel;
     int refcount;
     PthreadEntryFunc start_routine;
     void* arg;
     std::unique_ptr<Core::NativeThread> native_thr;
     std::atomic_bool native_ready{};
     PthreadAttr attr;
+    std::atomic_bool cancel_point;
     std::atomic_bool cancelling;
     PthreadState state;
     Pthread* joiner;
@@ -238,6 +298,13 @@ struct Pthread {
     PthreadCleanup* cleanup = nullptr;
     u32 magic;
     std::string name;
+    WakeSemaphore wake_sema{0};
+    SleepQueue* sleepqueue;
+    void* wchan;
+    PthreadMutex* mutex_obj;
+    bool will_sleep;
+    int nwaiter_defer;
+    WakeSemaphore* defer_waiters[MaxDeferWaiters]{};
     Pthread* join_target{};
     std::mutex join_wait_mutex;
     std::condition_variable join_wait_cv;
@@ -245,11 +312,79 @@ struct Pthread {
     bool ShouldCollect() const noexcept {
         return refcount == 0 && state == PthreadState::Dead && True(flags & ThreadFlags::Detached);
     }
+
+    // TODO: cancellation.
+    bool ShouldCancel() const noexcept {
+        return false;
+    }
+
+    void WakeAll() {
+        for (int i = 0; i < nwaiter_defer; i++) {
+            WakeSemaphore* waiter = defer_waiters[i];
+            defer_waiters[i] = nullptr;
+            if (waiter != nullptr) {
+                waiter->release();
+            }
+        }
+        nwaiter_defer = 0;
+    }
+
+    void ClearWake() {
+        while (wake_sema.try_acquire_pending()) {
+        }
+    }
+
+    bool Sleep(const ProsperoKernelTimespec* abstime, u64 usec,
+               ClockId clock_id = ClockId::Realtime) {
+        will_sleep = false;
+        if (nwaiter_defer > 0) {
+            WakeAll();
+        }
+        if (abstime == THR_RELTIME) {
+            constexpr u64 MaxUsec =
+                static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                     std::chrono::nanoseconds::max())
+                                     .count());
+            const auto timeout = std::chrono::microseconds(std::min(usec, MaxUsec));
+            return wake_sema.try_acquire_for(timeout);
+        } else if (abstime != nullptr) {
+            const ProsperoKernelTimespec now = ClockNow(clock_id);
+            if (abstime->tv_sec < now.tv_sec ||
+                (abstime->tv_sec == now.tv_sec && abstime->tv_nsec <= now.tv_nsec)) {
+                return wake_sema.try_acquire_pending();
+            }
+
+            s64 seconds = abstime->tv_sec - now.tv_sec;
+            s64 nanoseconds = abstime->tv_nsec - now.tv_nsec;
+            if (nanoseconds < 0) {
+                --seconds;
+                nanoseconds += 1'000'000'000;
+            }
+
+            constexpr auto MaxTimeout = std::chrono::nanoseconds::max();
+            constexpr s64 MaxSeconds =
+                std::chrono::duration_cast<std::chrono::seconds>(MaxTimeout).count();
+            const auto seconds_part = std::chrono::seconds(std::min(seconds, MaxSeconds));
+            const auto max_nanoseconds = MaxTimeout - seconds_part;
+            const auto timeout =
+                seconds > MaxSeconds || std::chrono::nanoseconds(nanoseconds) > max_nanoseconds
+                    ? MaxTimeout
+                    : seconds_part + std::chrono::nanoseconds(nanoseconds);
+            return wake_sema.try_acquire_for(timeout);
+        } else {
+            wake_sema.acquire();
+            return true;
+        }
+    }
 };
 
 using PthreadT = Pthread*;
 
 extern thread_local Pthread* g_curthread;
+
+// TODO: cancellation. Until then there is nothing to act on.
+inline void PthreadTestCancel() {}
+inline void PthreadCancelInterrupt() noexcept {}
 
 void PS5_SYSV_ABI posix_pthread_exit(void* status);
 
@@ -267,5 +402,6 @@ int PS5_SYSV_ABI posix_pthread_mutex_destroy(PthreadMutexT* mutex);
 void RegisterThreadAttr(Core::Loader::SymbolsResolver* sym);
 void RegisterThread(Core::Loader::SymbolsResolver* sym);
 void RegisterMutex(Core::Loader::SymbolsResolver* sym);
+void RegisterCond(Core::Loader::SymbolsResolver* sym);
 
 } // namespace Libraries::Kernel
