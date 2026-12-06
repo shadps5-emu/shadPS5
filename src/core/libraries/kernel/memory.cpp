@@ -13,11 +13,18 @@
 //               guest's address space (also for flexible memory); executable direct memory is
 //               EACCES for MapDirectMemory2 too; DirectMemoryQuery checks its arguments and, past
 //               the last allocation with flags 1, reports the end of direct memory.
+//   2026-12-06  Checked against PS5's libkernel: flexible mapping refuses the flags and prot bits
+//               libkernel refuses and drops execute; a direct mapping's alignment is 0 or a power
+//               of two of 16 KB to 1 GB; MapDirectMemory with SDK 2.50 or before, or DmemCompat,
+//               has libkernel's own prot, flags and address checks (execute is EINVAL there),
+//               newer SDKs and MapDirectMemory2 refuse flags past 24 bits;
+//               AvailableDirectMemorySize writes only the outputs given, and only on success.
 
 #include <bit>
 #include <cstring>
 #include <fmt/format.h>
 #include "common/alignment.h"
+#include "common/elf_info.h"
 #include "common/logging/log.h"
 #include "common/singleton.h"
 #include "core/libraries/kernel/kernel.h"
@@ -61,6 +68,12 @@ s32 CheckFixedAddress(VAddr in_addr, u64 len, u64 alignment) {
     return PROSPERO_OK;
 }
 
+// The PS5 SDK the game was built with, 0 without a game.
+u32 CompiledSdkVersion() {
+    const auto& info = Common::ElfInfo::Instance();
+    return info.IsInitialized() ? info.CompiledSdkVer() : 0;
+}
+
 } // namespace
 
 s32 PS5_SYSV_ABI sceKernelMapNamedFlexibleMemory(void** addr_in_out, u64 len, s32 prot, s32 flags,
@@ -71,6 +84,14 @@ s32 PS5_SYSV_ABI sceKernelMapNamedFlexibleMemory(void** addr_in_out, u64 len, s3
         LOG_ERROR(Kernel_Vmm, "len is 0 or not 16kb multiple");
         return PROSPERO_KERNEL_ERROR_EINVAL;
     }
+
+    // libkernel's checks: only the Fixed, NoOverwrite and NoCoalesce flags, and no prot bit
+    // past 0x3FF but execute, which flexible memory drops.
+    if ((flags & 0x88000) != 0 || (flags & 0xFFB77F6F) != 0 || (prot & 0xFFFFFC08) != 0) {
+        LOG_ERROR(Kernel_Vmm, "prot {:#x} or flags {:#x} is invalid!", prot, flags);
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    prot &= ~static_cast<s32>(Core::MemoryProt::CpuExec);
 
     if (name == nullptr) {
         LOG_ERROR(Kernel_Vmm, "name is invalid!");
@@ -225,11 +246,6 @@ s32 PS5_SYSV_ABI sceKernelAvailableDirectMemorySize(s64 search_start, s64 search
                                                     s64* phys_addr_out, u64* size_out) {
     LOG_INFO(Kernel_Vmm, "called search_start = {:#x}, search_end = {:#x}, alignment = {:#x}",
              search_start, search_end, alignment);
-    if (phys_addr_out == nullptr || size_out == nullptr) {
-        return PROSPERO_KERNEL_ERROR_EINVAL;
-    }
-    *phys_addr_out = 0;
-    *size_out = 0;
     if (search_start < 0 || search_end < 0) {
         return PROSPERO_KERNEL_ERROR_EINVAL;
     }
@@ -242,8 +258,13 @@ s32 PS5_SYSV_ABI sceKernelAvailableDirectMemorySize(s64 search_start, s64 search
     if (size == 0) {
         return PROSPERO_KERNEL_ERROR_ENOMEM;
     }
-    *phys_addr_out = static_cast<s64>(phys_addr);
-    *size_out = size;
+    // libkernel writes only the outputs it's given.
+    if (phys_addr_out != nullptr) {
+        *phys_addr_out = static_cast<s64>(phys_addr);
+    }
+    if (size_out != nullptr) {
+        *size_out = size;
+    }
     return PROSPERO_OK;
 }
 
@@ -280,9 +301,16 @@ s32 PS5_SYSV_ABI sceKernelReleaseDirectMemory(s64 start, u64 len) {
 
 namespace {
 
+// libkernel checks MapDirectMemory's arguments itself for games built with SDK 2.50 or before, or
+// asking for DmemCompat. It leaves them to the kernel for newer games, and for MapDirectMemory2.
+bool HasLibkernelMapChecks(s32 flags) {
+    return CompiledSdkVersion() < 0x2500000 ||
+           True(static_cast<Core::MemoryMapFlags>(flags) & Core::MemoryMapFlags::DmemCompat);
+}
+
 // MapDirectMemory: type -1 keeps the memory type of the allocation.
 s32 MapDirect(void** addr, u64 len, s32 prot, s32 flags, s64 phys_addr, u64 alignment,
-              const char* name, s32 type = -1) {
+              const char* name, bool libkernel_checks, s32 type = -1) {
     if (addr == nullptr) {
         return PROSPERO_KERNEL_ERROR_EFAULT;
     }
@@ -299,8 +327,25 @@ s32 MapDirect(void** addr, u64 len, s32 prot, s32 flags, s64 phys_addr, u64 alig
         LOG_ERROR(Kernel_Vmm, "Physical address {:#x} is invalid!", phys_addr);
         return PROSPERO_KERNEL_ERROR_EINVAL;
     }
-    if (alignment != 0 && !std::has_single_bit(alignment) && !Common::Is16KBAligned(alignment)) {
+    // 0, or a power of two of 16 KB to 1 GB.
+    if ((alignment & ((alignment - 1) | 0x3FFF)) != 0 || alignment >= (1ULL << 31)) {
         LOG_ERROR(Kernel_Vmm, "Alignment {:#x} is invalid!", alignment);
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    const VAddr in_addr = reinterpret_cast<VAddr>(*addr);
+    auto map_flags = static_cast<Core::MemoryMapFlags>(flags);
+    if (libkernel_checks) {
+        // No prot bit past 0x3FF, nor execute; only the Fixed, 0x40, NoOverwrite, DmemCompat,
+        // System, 0x200000 and NoCoalesce flags; and a 16 KB aligned address, fixed or not.
+        if ((prot & 0xFFFFFC0C) != 0 || (flags & 0xFF9FDB2F) != 0 ||
+            !Common::Is16KBAligned(in_addr)) {
+            LOG_ERROR(Kernel_Vmm, "prot {:#x}, flags {:#x} or address {:#x} is invalid!", prot,
+                      flags, in_addr);
+            return PROSPERO_KERNEL_ERROR_EINVAL;
+        }
+        map_flags &= ~Core::MemoryMapFlags::DmemCompat;
+    } else if (static_cast<u32>(flags) > 0xFFFFFF) {
+        LOG_ERROR(Kernel_Vmm, "Flags {:#x} are invalid!", flags);
         return PROSPERO_KERNEL_ERROR_EINVAL;
     }
     const auto mem_prot = static_cast<Core::MemoryProt>(prot);
@@ -316,8 +361,6 @@ s32 MapDirect(void** addr, u64 len, s32 prot, s32 flags, s64 phys_addr, u64 alig
         return PROSPERO_KERNEL_ERROR_ENOMEM;
     }
 
-    const auto map_flags = static_cast<Core::MemoryMapFlags>(flags);
-    const VAddr in_addr = reinterpret_cast<VAddr>(*addr);
     if (True(map_flags & Core::MemoryMapFlags::Fixed)) {
         if (const s32 result = CheckFixedAddress(in_addr, len, alignment); result != PROSPERO_OK) {
             return result;
@@ -347,17 +390,19 @@ s32 PS5_SYSV_ABI sceKernelMapNamedDirectMemory(void** addr, u64 len, s32 prot, s
         LOG_ERROR(Kernel_Vmm, "name exceeds 32 bytes!");
         return PROSPERO_KERNEL_ERROR_ENAMETOOLONG;
     }
-    return MapDirect(addr, len, prot, flags, phys_addr, alignment, name);
+    return MapDirect(addr, len, prot, flags, phys_addr, alignment, name,
+                     HasLibkernelMapChecks(flags));
 }
 
 s32 PS5_SYSV_ABI sceKernelMapDirectMemory(void** addr, u64 len, s32 prot, s32 flags, s64 phys_addr,
                                           u64 alignment) {
-    return MapDirect(addr, len, prot, flags, phys_addr, alignment, "anon");
+    return MapDirect(addr, len, prot, flags, phys_addr, alignment, "anon",
+                     HasLibkernelMapChecks(flags));
 }
 
 s32 PS5_SYSV_ABI sceKernelMapDirectMemory2(void** addr, u64 len, s32 type, s32 prot, s32 flags,
                                            s64 phys_addr, u64 alignment) {
-    return MapDirect(addr, len, prot, flags, phys_addr, alignment, "anon", type);
+    return MapDirect(addr, len, prot, flags, phys_addr, alignment, "anon", false, type);
 }
 
 s32 PS5_SYSV_ABI sceKernelDirectMemoryQuery(s64 offset, s32 flags, ProsperoQueryInfo* query_info,

@@ -2,6 +2,12 @@
 
 ## 2026-12-06
 
+* Checked the memory functions against PS5's libkernel: flexible mapping refuses the flags and
+  prot bits libkernel refuses and drops execute; a direct mapping's alignment must be 0 or a power
+  of two of 16 KB to 1 GB; `sceKernelMapDirectMemory` for SDK 2.50 and before, or with DmemCompat,
+  has libkernel's own prot, flags and address checks, where execute is EINVAL, and newer SDKs and
+  `sceKernelMapDirectMemory2` refuse flags past 24 bits; `sceKernelAvailableDirectMemorySize`
+  writes only the outputs it's given, and only on success.
 * Added the game's libkernel memory functions, from shadPS4 with PS5 checks: flexible memory
   mapping, unmapping, protection, mlock and virtual query, and direct memory allocation, release,
   available-size and type queries and mapping (`sceKernelMapDirectMemory2` included), with their

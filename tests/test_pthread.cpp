@@ -1438,7 +1438,7 @@ using LockFn = s32(PS5_SYSV_ABI*)(const void*, u64);
 using QueryFn = s32(PS5_SYSV_ABI*)(const void*, s32, ProsperoVirtualQueryInfo*, u64);
 using ErrorFn = s32*(PS5_SYSV_ABI*)();
 
-constexpr s32 READ = 1, READ_WRITE = 3;
+constexpr s32 READ = 1, READ_WRITE = 3, EXECUTE = 4;
 constexpr s32 FIXED_ADDRESS = 0x10;
 
 // Not fixed. SysV, as what it calls: MinGW's GCC fails on a Windows function passing on five
@@ -1509,6 +1509,18 @@ TEST_F(PthreadTest, FlexibleMemoryFunctionErrors) {
     addr = nullptr;
     EXPECT_EQ(Map(&addr, 16_KB, READ_WRITE, FIXED_ADDRESS), PROSPERO_KERNEL_ERROR_EINVAL)
         << "fixed at 0, which PS5 SDKs refuse";
+    EXPECT_EQ(Map(&addr, 16_KB, READ_WRITE, 0x8000), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Map(&addr, 16_KB, READ_WRITE, 0x80000), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Map(&addr, 16_KB, READ_WRITE, 0x100), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Map(&addr, 16_KB, READ_WRITE | 8, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Map(&addr, 16_KB, READ_WRITE, 0x1000000), PROSPERO_KERNEL_ERROR_EINVAL)
+        << "alignment bits";
+    EXPECT_EQ(memory->GetAvailableFlexibleSize(), free_before);
+
+    // Execute is dropped.
+    ASSERT_EQ(Map(&addr, 16_KB, READ | EXECUTE, 0), PROSPERO_OK);
+    EXPECT_EQ(Query(addr).protection, READ);
+    EXPECT_EQ(Libkernel<UnmapFn>("cQke9UuBQOk")(addr, 16_KB), PROSPERO_OK);
     EXPECT_EQ(memory->GetAvailableFlexibleSize(), free_before);
 
     EXPECT_EQ(Libkernel<UnmapFn>("cQke9UuBQOk")(addr, 0), PROSPERO_KERNEL_ERROR_EINVAL);
@@ -1535,7 +1547,6 @@ using MapDirect2Fn = s32(PS5_SYSV_ABI*)(void**, u64, s32, s32, s32, s64, u64);
 using MapNamedDirectFn = s32(PS5_SYSV_ABI*)(void**, u64, s32, s32, s64, u64, const char*);
 using DirectQueryFn = s32(PS5_SYSV_ABI*)(s64, s32, ProsperoQueryInfo*, u64);
 
-constexpr s32 EXECUTE = 4;
 constexpr s32 GAME_TYPE = 12; // What Dreaming Sarah asks for.
 
 u64 DirectSize() {
@@ -1559,6 +1570,9 @@ s32 PS5_SYSV_ABI MapDirect(void** addr, u64 len, s32 prot, s32 flags, s64 phys, 
 }
 s32 PS5_SYSV_ABI MapDirect2(void** addr, u64 len, s32 type, s32 prot, s64 phys) {
     return Libkernel<MapDirect2Fn>("BQQniolj9tQ")(addr, len, type, prot, 0, phys, 0);
+}
+s32 PS5_SYSV_ABI MapDirect2Flags(void** addr, s32 flags, s64 phys, u64 align) {
+    return Libkernel<MapDirect2Fn>("BQQniolj9tQ")(addr, 16_KB, 0, READ_WRITE, flags, phys, align);
 }
 s32 PS5_SYSV_ABI MapNamedDirect(void** addr, u64 len, s32 flags, s64 phys, const char* name) {
     return Libkernel<MapNamedDirectFn>("NcaWUxfMNIQ")(addr, len, READ_WRITE, flags, phys, 0, name);
@@ -1685,10 +1699,13 @@ TEST_F(PthreadTest, DirectMemoryFunctionErrors) {
     EXPECT_EQ(phys, -1);
 
     u64 size = 1;
-    EXPECT_EQ(Available(0, total, 0, nullptr, &size), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Available(0, total, 0, nullptr, &size), PROSPERO_OK) << "only the outputs given";
+    EXPECT_EQ(size, static_cast<u64>(total));
+    EXPECT_EQ(Available(0, total, 0, nullptr, nullptr), PROSPERO_OK);
+    size = 1;
     EXPECT_EQ(Available(-1, total, 0, &phys, &size), PROSPERO_KERNEL_ERROR_EINVAL);
-    EXPECT_EQ(phys, 0) << "cleared";
-    EXPECT_EQ(size, 0u);
+    EXPECT_EQ(phys, -1) << "not written";
+    EXPECT_EQ(size, 1u);
     EXPECT_EQ(Available(0, -1, 0, &phys, &size), PROSPERO_KERNEL_ERROR_EINVAL);
     EXPECT_EQ(Available(64_KB, 64_KB, 0, &phys, &size), PROSPERO_KERNEL_ERROR_ENOMEM) << "empty";
     EXPECT_EQ(Available(128_KB, 64_KB, 0, &phys, &size), PROSPERO_KERNEL_ERROR_ENOMEM);
@@ -1706,8 +1723,23 @@ TEST_F(PthreadTest, DirectMemoryFunctionErrors) {
     EXPECT_EQ(MapDirect(&addr, 16_KB, READ_WRITE, 0, -static_cast<s64>(16_KB), 0),
               PROSPERO_KERNEL_ERROR_EINVAL);
     EXPECT_EQ(MapDirect(&addr, 16_KB, READ_WRITE, 0, phys, 12_KB), PROSPERO_KERNEL_ERROR_EINVAL);
-    EXPECT_EQ(MapDirect(&addr, 16_KB, READ | EXECUTE, 0, phys, 0), PROSPERO_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(MapDirect(&addr, 16_KB, READ_WRITE, 0, phys, 48_KB), PROSPERO_KERNEL_ERROR_EINVAL)
+        << "not a power of two";
+    EXPECT_EQ(MapDirect(&addr, 16_KB, READ_WRITE, 0, phys, 2_GB), PROSPERO_KERNEL_ERROR_EINVAL);
+    // Without a game, SDK 0: libkernel's own checks, where execute is EINVAL.
+    EXPECT_EQ(MapDirect(&addr, 16_KB, READ | EXECUTE, 0, phys, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(MapDirect(&addr, 16_KB, READ_WRITE | 8, 0, phys, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(MapDirect(&addr, 16_KB, READ_WRITE, 0x100, phys, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(MapDirect(&addr, 16_KB, READ_WRITE, 0x1000000, phys, 0), PROSPERO_KERNEL_ERROR_EINVAL)
+        << "alignment bits";
+    void* hint = reinterpret_cast<void*>(4_KB);
+    EXPECT_EQ(MapDirect(&hint, 16_KB, READ_WRITE, 0, phys, 0), PROSPERO_KERNEL_ERROR_EINVAL)
+        << "an unaligned address, not fixed";
+    // The kernel's checks for MapDirectMemory2.
     EXPECT_EQ(MapDirect2(&addr, 16_KB, 0, READ | EXECUTE, phys), PROSPERO_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(MapDirect2Flags(&addr, 0x1000000, phys, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(MapDirect2Flags(&addr, 0, phys, 48_KB), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(MapDirect2Flags(&addr, 0, phys, 2_GB), PROSPERO_KERNEL_ERROR_EINVAL);
     EXPECT_EQ(MapDirect(&addr, 16_KB, READ_WRITE, 0, phys + static_cast<s64>(64_KB), 0),
               PROSPERO_KERNEL_ERROR_ENOMEM)
         << "not allocated";
@@ -1732,6 +1764,9 @@ TEST_F(PthreadTest, DirectMemoryFunctionErrors) {
     void* free_addr = nullptr;
     ASSERT_EQ(MapDirect(&free_addr, 64_KB, READ_WRITE, 0, phys, 0), PROSPERO_OK);
     ASSERT_EQ(Unmap(free_addr, 64_KB), PROSPERO_OK);
+    void* compat = nullptr;
+    ASSERT_EQ(MapDirect(&compat, 16_KB, READ_WRITE, 0x400, phys, 0), PROSPERO_OK) << "DmemCompat";
+    ASSERT_EQ(Unmap(compat, 16_KB), PROSPERO_OK);
     void* fixed = static_cast<u8*>(free_addr) + 4_KB;
     EXPECT_EQ(MapDirect(&fixed, 16_KB, READ_WRITE, FIXED_ADDRESS, phys, 0),
               PROSPERO_KERNEL_ERROR_EINVAL);
