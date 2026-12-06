@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -1991,6 +1992,187 @@ void* PS5_SYSV_ABI TimeFunctions(void*) {
 
 TEST_F(PthreadTest, TimeFunctions) {
     RunMain(TimeFunctions);
+}
+
+// --- Kernel semaphores ------------------------------------------------------------
+
+namespace {
+
+using CreateSemaFn = s32(PS5_SYSV_ABI*)(u32*, const char*, u32, s32, s32, const void*);
+using WaitSemaFn = s32(PS5_SYSV_ABI*)(u32, s32, u32*);
+using SemaCountFn = s32(PS5_SYSV_ABI*)(u32, s32);
+using CancelSemaFn = s32(PS5_SYSV_ABI*)(u32, s32, s32*);
+using DeleteSemaFn = s32(PS5_SYSV_ABI*)(u32);
+
+CreateSemaFn CreateSema() {
+    return Libkernel<CreateSemaFn>("188x57JYp0g");
+}
+WaitSemaFn WaitSema() {
+    return Libkernel<WaitSemaFn>("Zxa0VhQVTsk");
+}
+SemaCountFn SignalSema() {
+    return Libkernel<SemaCountFn>("4czppHBiriw");
+}
+SemaCountFn PollSema() {
+    return Libkernel<SemaCountFn>("12wOHk8ywb0");
+}
+CancelSemaFn CancelSema() {
+    return Libkernel<CancelSemaFn>("4DM06U2BNEY");
+}
+DeleteSemaFn DeleteSema() {
+    return Libkernel<DeleteSemaFn>("R1Jvn8bSCW8");
+}
+
+// What the waiting threads share.
+struct SemaWaiters {
+    u32 sema = 0;
+    std::atomic<int> started = 0;
+    std::vector<s32> results = std::vector<s32>(4, 1);
+    std::vector<int> order;
+    std::mutex order_mutex;
+};
+SemaWaiters* g_sema = nullptr;
+
+// Waits for as many tokens as its number plus 1, then records the result and its order.
+void* PS5_SYSV_ABI SemaWaiter(void* arg) {
+    const auto index = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+    g_sema->started++;
+    const s32 result = WaitSema()(g_sema->sema, index == 3 ? 1 : index + 1, nullptr);
+    g_sema->results[index] = result;
+    std::scoped_lock lock{g_sema->order_mutex};
+    g_sema->order.push_back(index);
+    return nullptr;
+}
+
+std::vector<PthreadT> StartSemaWaiters(std::initializer_list<int> indexes) {
+    std::vector<PthreadT> threads;
+    for (const int index : indexes) {
+        const int before = g_sema->started;
+        PthreadT thread = nullptr;
+        EXPECT_EQ(Create()(&thread, nullptr, SemaWaiter, reinterpret_cast<void*>(intptr_t{index}),
+                           nullptr),
+                  PROSPERO_OK);
+        threads.push_back(thread);
+        while (g_sema->started == before) {
+            std::this_thread::yield();
+        }
+        // Into its wait.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return threads;
+}
+
+// Signals the semaphore after 50 ms.
+void* PS5_SYSV_ABI SignalsTheSemaLater(void* sema) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    SignalSema()(static_cast<u32>(reinterpret_cast<uintptr_t>(sema)), 1);
+    return nullptr;
+}
+
+void* PS5_SYSV_ABI KernelSemaphores(void*) {
+    auto& w = *g_sema;
+    u32 sema = 0;
+    // Creation errors.
+    EXPECT_EQ(CreateSema()(&sema, nullptr, 1, 0, 1, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(CreateSema()(&sema, "s", 3, 0, 1, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(CreateSema()(&sema, "s", 1, -1, 1, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(CreateSema()(&sema, "s", 1, 2, 1, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(CreateSema()(&sema, "s", 1, 0, 0, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(CreateSema()(nullptr, "s", 1, 0, 1, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    const u64 option = 0;
+    EXPECT_EQ(CreateSema()(&sema, "s", 1, 0, 1, &option), PROSPERO_KERNEL_ERROR_EINVAL)
+        << "an option parameter";
+
+    // Tokens: polled, waited for, and signalled up to the maximum.
+    EXPECT_EQ(CreateSema()(&sema, "tokens", 1, 2, 3, nullptr), PROSPERO_OK);
+    EXPECT_NE(sema, 0u);
+    EXPECT_EQ(PollSema()(sema, 2), PROSPERO_OK);
+    EXPECT_EQ(PollSema()(sema, 1), PROSPERO_KERNEL_ERROR_EBUSY);
+    EXPECT_EQ(SignalSema()(sema, 3), PROSPERO_OK);
+    EXPECT_EQ(SignalSema()(sema, 1), PROSPERO_KERNEL_ERROR_EINVAL) << "past the maximum";
+    EXPECT_EQ(WaitSema()(sema, 3, nullptr), PROSPERO_OK);
+    EXPECT_EQ(PollSema()(sema, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(PollSema()(sema, 4), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(WaitSema()(sema, 4, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+
+    // Timeouts: none left after one runs out.
+    u32 timeout = 10'000;
+    EXPECT_EQ(WaitSema()(sema, 1, &timeout), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    EXPECT_EQ(timeout, 0u);
+    EXPECT_EQ(WaitSema()(sema, 1, &timeout), PROSPERO_KERNEL_ERROR_ETIMEDOUT) << "no time at all";
+
+    // A waiter that needs more lets a smaller one past (FIFO otherwise).
+    w.sema = sema;
+    auto threads = StartSemaWaiters({1, 0});
+    EXPECT_EQ(SignalSema()(sema, 1), PROSPERO_OK);
+    while (true) {
+        std::scoped_lock lock{w.order_mutex};
+        if (!w.order.empty()) {
+            break;
+        }
+    }
+    EXPECT_EQ(SignalSema()(sema, 2), PROSPERO_OK);
+    for (auto thread : threads) {
+        EXPECT_EQ(Join()(thread, nullptr), PROSPERO_OK);
+    }
+    EXPECT_EQ(w.order, (std::vector<int>{0, 1}));
+    EXPECT_EQ(w.results[0], PROSPERO_OK);
+    EXPECT_EQ(w.results[1], PROSPERO_OK);
+
+    // A wait with time left gets the rest back.
+    threads.clear();
+    PthreadT signaller = nullptr;
+    EXPECT_EQ(Create()(&signaller, nullptr, SignalsTheSemaLater,
+                       reinterpret_cast<void*>(uintptr_t{sema}), nullptr),
+              PROSPERO_OK);
+    timeout = 5'000'000;
+    EXPECT_EQ(WaitSema()(sema, 1, &timeout), PROSPERO_OK);
+    EXPECT_GT(timeout, 0u);
+    EXPECT_LT(timeout, 5'000'000u - 40'000);
+    EXPECT_EQ(Join()(signaller, nullptr), PROSPERO_OK);
+
+    // Cancelling wakes the waiters and sets the count.
+    threads = StartSemaWaiters({2});
+    s32 waiting = -1;
+    EXPECT_EQ(CancelSema()(sema, 4, &waiting), PROSPERO_KERNEL_ERROR_EINVAL) << "past the maximum";
+    EXPECT_EQ(CancelSema()(sema, 1, &waiting), PROSPERO_OK);
+    EXPECT_EQ(waiting, 1);
+    EXPECT_EQ(Join()(threads[0], nullptr), PROSPERO_OK);
+    EXPECT_EQ(w.results[2], PROSPERO_KERNEL_ERROR_ECANCELED);
+    EXPECT_EQ(PollSema()(sema, 1), PROSPERO_OK) << "the count set";
+    EXPECT_EQ(CancelSema()(sema, -1, nullptr), PROSPERO_OK);
+    EXPECT_EQ(PollSema()(sema, 2), PROSPERO_OK) << "back to the initial count";
+
+    // Deleting wakes them too, and the handle goes.
+    threads = StartSemaWaiters({3});
+    EXPECT_EQ(DeleteSema()(sema), PROSPERO_OK);
+    EXPECT_EQ(Join()(threads[0], nullptr), PROSPERO_OK);
+    EXPECT_EQ(w.results[3], PROSPERO_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(PollSema()(sema, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(DeleteSema()(sema), PROSPERO_KERNEL_ERROR_ESRCH);
+    u32 again = 0;
+    EXPECT_EQ(CreateSema()(&again, "again", 2, 0, 1, nullptr), PROSPERO_OK);
+    EXPECT_EQ(again, sema) << "the handle is used again";
+
+    // Handles that never were.
+    for (const u32 bad : {0u, 999u}) {
+        EXPECT_EQ(WaitSema()(bad, 1, nullptr), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(SignalSema()(bad, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(PollSema()(bad, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(CancelSema()(bad, 0, nullptr), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(DeleteSema()(bad), PROSPERO_KERNEL_ERROR_ESRCH);
+    }
+    EXPECT_EQ(DeleteSema()(again), PROSPERO_OK);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, KernelSemaphores) {
+    SemaWaiters waiters;
+    g_sema = &waiters;
+    RunMain(KernelSemaphores);
+    g_sema = nullptr;
 }
 
 // --- The game's memory functions -----------------------------------------------------

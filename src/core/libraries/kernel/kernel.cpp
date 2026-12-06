@@ -9,6 +9,7 @@
 //   2026-11-25  The condition variables.
 //   2026-11-25  NativeToPosixErrno and SetPosixErrno.
 //   2026-11-25  The time functions.
+//   2026-12-07  The kernel semaphores.
 
 #include <cerrno>
 #include "common/assert.h"
@@ -117,6 +118,7 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     Libraries::Kernel::RegisterMutex(sym);
     Libraries::Kernel::RegisterCond(sym);
     Libraries::Kernel::RegisterTime(sym);
+    Libraries::Kernel::RegisterSemaphore(sym);
 
     LIB_OBJ("f7uOxY9mM1U", "libkernel", 1, "libkernel", &g_stack_chk_guard);
     LIB_FUNCTION("Ou3iL1abvng", "libkernel", 1, "libkernel", stack_chk_fail);
