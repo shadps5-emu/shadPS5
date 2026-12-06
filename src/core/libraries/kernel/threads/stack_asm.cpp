@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-24  Copied from shadPS4 Emulator Project
+//   2026-12-06  The new stack starts with shadPS4's zeroed frame, which ends a backtrace.
 
 #if defined(__x86_64__)
 asm(".att_syntax prefix");
@@ -40,7 +41,13 @@ asm(R"(
   movq %rsp, %r12
   movq %rbp, %r13
   movq %rdx, %rsp
-  movq %rdx, %rbp
+
+  # setup initial stack frame
+  pushq $0
+  pushq $0
+  movq %rsp, %rbp
+  subq $32, %rsp
+
   callq *%rsi
   movq %r13, %rbp
   movq %r12, %rsp

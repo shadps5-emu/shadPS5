@@ -10,6 +10,7 @@
 //   2026-11-24  A thread doesn't keep its creator's CPU set, and a thread asked to start
 //               suspended starts running, with a warning.
 //   2026-11-24  A thread's end wakes whoever waits for the game's last thread.
+//   2026-12-06  Thread IDs start after 100001, as in shadPS4.
 
 #include <algorithm>
 #include <bit>
@@ -20,8 +21,8 @@
 #include "common/logging/log.h"
 #include "common/thread.h"
 #include "core/libraries/kernel/kernel.h"
-#include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/kernel/posix_error.h"
+#include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/thread_state.h"
 #include "core/libraries/libs.h"
@@ -253,7 +254,7 @@ int PS5_SYSV_ABI posix_pthread_create_name_np(PthreadT* thread, const PthreadAtt
         new_thread->attr.sched_policy = curthread->attr.sched_policy;
     }
 
-    static std::atomic<int> TidCounter = 1;
+    static std::atomic<int> TidCounter = 100001;
     new_thread->tid = ++TidCounter;
 
     if (new_thread->attr.stackaddr_attr == nullptr) {

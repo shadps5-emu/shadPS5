@@ -50,8 +50,8 @@ public:
         return m_param;
     }
 
-    // The linker with the game's modules, until the next Load or Run or the emulator goes; null if the
-    // game wasn't loaded.
+    // The linker with the game's modules, until the next Load or Run or the emulator goes; null if
+    // the game wasn't loaded.
     [[nodiscard]] Linker* GetLinker() const;
 
     // The loaded eboot, module 0; null if it wasn't loaded.

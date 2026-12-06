@@ -213,9 +213,8 @@ bool Linker::StartAllModules() {
     }
 
     const auto is_pending = [&pending](std::string_view name) {
-        return std::ranges::any_of(pending, [name](const Module* module) {
-            return module->name == name;
-        });
+        return std::ranges::any_of(pending,
+                                   [name](const Module* module) { return module->name == name; });
     };
     const auto start = [this, &pending](Module* module) {
         const s32 result = module->Start(0, nullptr, nullptr);
@@ -226,9 +225,10 @@ bool Linker::StartAllModules() {
     for (bool progressed = true; progressed && !pending.empty();) {
         progressed = false;
         for (Module* module : std::vector<Module*>{pending}) {
-            const bool ready = std::ranges::none_of(
-                module->dynamic_info.needed,
-                [&](const char* name) { return name != module->name && is_pending(name); });
+            const bool ready =
+                std::ranges::none_of(module->dynamic_info.needed, [&](const char* name) {
+                    return name != module->name && is_pending(name);
+                });
             if (ready) {
                 start(module);
                 progressed = true;

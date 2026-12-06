@@ -7,6 +7,7 @@
 //   2026-11-24  shadPS4's pthread_attr_* functions. destroy frees the CPU set, get_np leaves the
 //               game's own CPU set in place, setscope accepts both scopes, and
 //               getinheritsched checks its pointer.
+//   2026-12-06  The default attributes have a guard page, as in shadPS4.
 
 #include <algorithm>
 #include <array>
@@ -42,7 +43,7 @@ PthreadAttr PthreadAttrDefault = {
     .flags = PthreadAttrFlags::ScopeSystem,
     .stackaddr_attr = nullptr,
     .stacksize_attr = ThrStackDefault,
-    .guardsize_attr = 0,
+    .guardsize_attr = ThrGuardDefault,
     .cpusetsize = 0,
     .cpuset = nullptr,
 };

@@ -366,6 +366,8 @@ void* PS5_SYSV_ABI Identity(void* arg) {
     EXPECT_EQ(Equal()(self, self), 1);
     EXPECT_EQ(Equal()(self, nullptr), 0);
     EXPECT_EQ(GetThreadId()(), self->tid.load());
+    // As in shadPS4, guest thread IDs start after 100001.
+    EXPECT_GT(self->tid.load(), 100001);
     char name[33]{};
     EXPECT_EQ(GetName()(self, name), PROSPERO_OK);
     EXPECT_STREQ(name, "GAME_MainThread");
@@ -651,7 +653,7 @@ TEST_F(PthreadAttrTest, Defaults) {
     EXPECT_EQ(GetDetachState(&attr, &detach), PROSPERO_OK);
     EXPECT_EQ(detach, 0);
     EXPECT_EQ(GetGuardSize(&attr, &guard), PROSPERO_OK);
-    EXPECT_EQ(guard, 0u);
+    EXPECT_EQ(guard, ThrGuardDefault);
     EXPECT_EQ(GetInheritSched(&attr, &inherit), PROSPERO_OK);
     EXPECT_EQ(inherit, PthreadInheritSched);
     EXPECT_EQ(GetSchedParam(&attr, &param), PROSPERO_OK);

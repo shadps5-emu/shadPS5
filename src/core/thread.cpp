@@ -4,6 +4,7 @@
 // History:
 //   2026-11-24  From shadPS4's thread.cpp. A host thread is joined when its guest thread is
 //               collected, so nothing uses its stack or its NativeThread after.
+//   2026-12-06  Join reads the pthread_t as Create wrote it, which builds on macOS too.
 
 #include <algorithm>
 #include "common/alignment.h"
@@ -81,7 +82,8 @@ void NativeThread::Join() {
     CloseHandle(native_handle);
     native_handle = nullptr;
 #else
-    pthread_join(static_cast<pthread_t>(native_handle), nullptr);
+    // Read as Create wrote it: pthread_t is an integer on Linux, a pointer on macOS.
+    pthread_join(*reinterpret_cast<pthread_t*>(&native_handle), nullptr);
     native_handle = 0;
 #endif
 }
