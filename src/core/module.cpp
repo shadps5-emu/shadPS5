@@ -280,13 +280,20 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
                 return false;
             }
         }
-        if (info.num_segments < 4) {
+        const bool ps5_loader_segment =
+            elf.IsNextGen() && phdr.p_type == PT_LOAD &&
+            (phdr.p_flags & (PF_READ | PF_WRITE | PF_EXEC)) == 0;
+        if (elf.IsNextGen() && (phdr.p_type == PT_DYNAMIC || ps5_loader_segment)) {
+            return true;
+        }
+        if (info.num_segments < info.segments.size()) {
             auto& segment = info.segments[info.num_segments++];
             segment.address = segment_vaddr;
             segment.prot = phdr.p_flags;
             segment.size = segment_size;
         } else {
-            LOG_ERROR(Core_Linker, "Attempting to add too many segments!");
+            LOG_WARNING(Core_Linker, "The info of module {} has no room for its segment at {:#x}",
+                        name, segment_vaddr);
         }
         return true;
     };
@@ -432,6 +439,11 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
             break;
         }
         case PT_SCE_LIBVERSION: {
+            if (elf_pheader[i].p_filesz != 0 && elf.IsSelfFile() &&
+                !elf.HoldsFileRange(elf_pheader[i].p_offset, elf_pheader[i].p_filesz)) {
+                LOG_DEBUG(Core_Linker, "The SELF of module {} has no {} data", name, header_type);
+                break;
+            }
             if (elf_pheader[i].p_filesz != 0) {
                 std::vector<u8> libver_data(elf_pheader[i].p_filesz);
                 if (!elf.TryLoadSegment(std::bit_cast<VAddr>(libver_data.data()),

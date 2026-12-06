@@ -838,6 +838,31 @@ TEST_F(LinkerTest, PrimaryThreadTls) {
     EXPECT_EQ(FlexibleUsed(), before);
 }
 
+TEST_F(LinkerTest, MultipleInitialThreadsKeepPrimaryTls) {
+    Write("eboot.bin", TlsModuleFile({1, 2, 3}, 0x30, 16));
+    auto* tls_linker = Common::Singleton<Linker>::Instance();
+    ASSERT_EQ(tls_linker->LoadModule("/app0/eboot.bin"), 0);
+    FakeHeap::Use(tls_linker);
+    const u64 before = FlexibleUsed();
+
+    Tcb* first = Libraries::Kernel::TcbCtor(nullptr, 1);
+    ASSERT_NE(first, nullptr);
+    auto* first_image = reinterpret_cast<u8*>(first) - 0x30;
+    Tcb* second = Libraries::Kernel::TcbCtor(nullptr, 1);
+    ASSERT_NE(second, nullptr);
+    auto* second_image = reinterpret_cast<u8*>(second) - 0x30;
+    EXPECT_TRUE(tls_linker->IsPrimaryTls(first_image));
+    EXPECT_FALSE(tls_linker->IsPrimaryTls(second_image));
+    EXPECT_EQ(FlexibleUsed() - before, 0x4000u);
+    EXPECT_EQ(FakeHeap::mallocs, 1);
+
+    Libraries::Kernel::TcbDtor(second);
+    EXPECT_EQ(FakeHeap::frees, 1);
+    EXPECT_TRUE(tls_linker->IsPrimaryTls(first_image));
+    Libraries::Kernel::TcbDtor(first);
+    EXPECT_EQ(FlexibleUsed(), before);
+}
+
 TEST_F(LinkerTest, OtherThreadsTls) {
     Write("eboot.bin", TlsModuleFile({1, 2, 3}, 0x30, 16));
     auto* tls_linker = Common::Singleton<Linker>::Instance();
