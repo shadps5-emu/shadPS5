@@ -140,6 +140,8 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/process.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/sync/mutex.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/mutex.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/pthread.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/pthread_attr.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/stack.cpp

@@ -952,3 +952,459 @@ TEST_F(PthreadTest, AttrsMakeTheThread) {
     EXPECT_EQ(children[2].stacksize, 64_KB) << "the game's stack, as it is";
     EXPECT_TRUE(in(children[2]));
 }
+
+// --- Mutexes ----------------------------------------------------------------------------
+
+namespace {
+
+// The libScePosix function with this NID.
+template <typename F>
+F Posix(const char* nid) {
+    Loader::SymbolResolver wanted{};
+    wanted.name = nid;
+    wanted.library = "libScePosix";
+    wanted.module = "libkernel";
+    wanted.library_version = 1;
+    const auto* symbol = g_hle->FindSymbol(wanted);
+    EXPECT_NE(symbol, nullptr) << nid;
+    return symbol ? reinterpret_cast<F>(symbol->virtual_address) : nullptr;
+}
+
+using MutexInitFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const PthreadMutexAttrT*, const char*);
+using PosixMutexInitFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const PthreadMutexAttrT*);
+using MutexFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*);
+using RelTimedFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, u64);
+using AbsTimedFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const OrbisKernelTimespec*);
+using SetNameFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const char*);
+using GetLoopsFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, int*);
+using SetLoopsFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, s32);
+using GetCeilingFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, int*);
+using SetCeilingFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, int, int*);
+using MutexAttrFn = s32(PS5_SYSV_ABI*)(PthreadMutexAttrT*);
+using MutexAttrSetFn = s32(PS5_SYSV_ABI*)(PthreadMutexAttrT*, s32);
+using MutexAttrGetFn = s32(PS5_SYSV_ABI*)(PthreadMutexAttrT*, s32*);
+using MutexAttrGetKindFn = s32(PS5_SYSV_ABI*)(PthreadMutexAttrT);
+using ErrnoFn = s32*(PS5_SYSV_ABI*)();
+
+// scePthreadMutex*: ORBIS errors.
+s32 SceInit(PthreadMutexT* m, const PthreadMutexAttrT* attr, const char* name) {
+    return Libkernel<MutexInitFn>("cmo1RIYva9o")(m, attr, name);
+}
+s32 SceLock(PthreadMutexT* m) {
+    return Libkernel<MutexFn>("9UK1vLZQft4")(m);
+}
+s32 SceUnlock(PthreadMutexT* m) {
+    return Libkernel<MutexFn>("tn3VlD0hG60")(m);
+}
+s32 SceTrylock(PthreadMutexT* m) {
+    return Libkernel<MutexFn>("upoVrzMHFeE")(m);
+}
+s32 SceTimedlock(PthreadMutexT* m, u64 usec) {
+    return Libkernel<RelTimedFn>("IafI2PxcPnQ")(m, usec);
+}
+s32 SceDestroy(PthreadMutexT* m) {
+    return Libkernel<MutexFn>("2Of0f+3mhhE")(m);
+}
+// pthread_mutex_*: POSIX errors.
+s32 Lock(PthreadMutexT* m) {
+    return Libkernel<MutexFn>("7H0iTOciTLo")(m);
+}
+s32 Unlock(PthreadMutexT* m) {
+    return Libkernel<MutexFn>("2Z+PpY6CaJg")(m);
+}
+s32 Trylock(PthreadMutexT* m) {
+    return Libkernel<MutexFn>("K-jXhbt2gn4")(m);
+}
+s32 Timedlock(PthreadMutexT* m, const OrbisKernelTimespec* abstime) {
+    return Libkernel<AbsTimedFn>("Io9+nTKXZtA")(m, abstime);
+}
+s32 Destroy(PthreadMutexT* m) {
+    return Libkernel<MutexFn>("ltCfaGr2JGE")(m);
+}
+s32 IsOwned(PthreadMutexT* m) {
+    return Libkernel<MutexFn>("gKqzW-zWhvY")(m);
+}
+
+// An attribute of this type.
+PthreadMutexAttrT AttrOf(PthreadMutexType type) {
+    PthreadMutexAttrT attr = nullptr;
+    EXPECT_EQ(Libkernel<MutexAttrFn>("F8bUHwAG284")(&attr), PROSPERO_OK);
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("iMp8QpE+XO4")(&attr, static_cast<s32>(type)), PROSPERO_OK);
+    return attr;
+}
+void DestroyAttr(PthreadMutexAttrT* attr) {
+    EXPECT_EQ(Libkernel<MutexAttrFn>("smWEktiyyG0")(attr), PROSPERO_OK);
+}
+PthreadMutexT MutexOf(PthreadMutexType type, const char* name = nullptr) {
+    auto attr = AttrOf(type);
+    PthreadMutexT m = nullptr;
+    EXPECT_EQ(SceInit(&m, &attr, name), PROSPERO_OK);
+    DestroyAttr(&attr);
+    return m;
+}
+OrbisKernelTimespec In(std::chrono::milliseconds ms) {
+    const auto at = std::chrono::system_clock::now().time_since_epoch() + ms;
+    const auto sec = std::chrono::duration_cast<std::chrono::seconds>(at);
+    return {sec.count(), std::chrono::duration_cast<std::chrono::nanoseconds>(at - sec).count()};
+}
+
+void* PS5_SYSV_ABI MutexTypes(void*) {
+    // Error-checking, the default.
+    PthreadMutexT m = nullptr;
+    EXPECT_EQ(SceInit(&m, nullptr, "game mutex"), PROSPERO_OK);
+    if (m == nullptr) {
+        ADD_FAILURE() << "no mutex";
+        return nullptr;
+    }
+    EXPECT_EQ(m->name, "game mutex");
+    EXPECT_EQ(m->Type(), PthreadMutexType::ErrorCheck);
+    EXPECT_EQ(IsOwned(&m), 0);
+    EXPECT_EQ(SceLock(&m), PROSPERO_OK);
+    EXPECT_EQ(IsOwned(&m), 1);
+    EXPECT_EQ(SceLock(&m), PROSPERO_KERNEL_ERROR_EDEADLK);
+    EXPECT_EQ(Lock(&m), POSIX_EDEADLK) << "POSIX's errors";
+    EXPECT_EQ(SceTrylock(&m), PROSPERO_KERNEL_ERROR_EBUSY);
+    EXPECT_EQ(SceTimedlock(&m, 1000), PROSPERO_KERNEL_ERROR_ETIMEDOUT) << "it sleeps first";
+    auto soon = In(std::chrono::milliseconds(1));
+    EXPECT_EQ(Timedlock(&m, &soon), POSIX_ETIMEDOUT);
+    soon.tv_nsec = 1'000'000'000;
+    EXPECT_EQ(Timedlock(&m, &soon), POSIX_EINVAL);
+    EXPECT_EQ(SceDestroy(&m), PROSPERO_KERNEL_ERROR_EBUSY) << "locked";
+    m->m_flags |= PthreadMutexFlags::Deferred;
+    EXPECT_EQ(SceUnlock(&m), PROSPERO_OK);
+    EXPECT_FALSE(True(m->m_flags & PthreadMutexFlags::Deferred)) << "cleared by unlocking";
+    EXPECT_EQ(SceUnlock(&m), PROSPERO_KERNEL_ERROR_EPERM) << "not the owner";
+    int spins = -1;
+    EXPECT_EQ(Libkernel<GetLoopsFn>("pOmNmyRKlIE")(&m, &spins), PROSPERO_OK);
+    EXPECT_EQ(spins, 0) << "no spinning";
+    EXPECT_EQ(SceDestroy(&m), PROSPERO_OK);
+    EXPECT_EQ(m, reinterpret_cast<PthreadMutexT>(2)) << "destroyed";
+    EXPECT_EQ(SceLock(&m), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(SceUnlock(&m), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(SceDestroy(&m), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(IsOwned(&m), 0);
+
+    // Recursive: counted.
+    m = MutexOf(PthreadMutexType::Recursive);
+    EXPECT_EQ(SceLock(&m), PROSPERO_OK);
+    EXPECT_EQ(SceLock(&m), PROSPERO_OK);
+    EXPECT_EQ(SceTrylock(&m), PROSPERO_OK);
+    EXPECT_EQ(SceTimedlock(&m, 1000), PROSPERO_OK);
+    for (int i = 0; i < 4; i++) {
+        EXPECT_EQ(SceUnlock(&m), PROSPERO_OK) << i;
+    }
+    EXPECT_EQ(SceUnlock(&m), PROSPERO_KERNEL_ERROR_EPERM);
+    EXPECT_EQ(SceDestroy(&m), PROSPERO_OK);
+
+    // Normal: a timed lock of its own waits it out; trylock is busy.
+    m = MutexOf(PthreadMutexType::Normal);
+    EXPECT_EQ(SceLock(&m), PROSPERO_OK);
+    EXPECT_EQ(SceTrylock(&m), PROSPERO_KERNEL_ERROR_EBUSY);
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(SceTimedlock(&m, 20000), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(20));
+    EXPECT_EQ(SceUnlock(&m), PROSPERO_OK);
+    EXPECT_EQ(SceDestroy(&m), PROSPERO_OK);
+
+    // Adaptive: spins, and its owner's trylock is EINVAL on PS5 (Kyty5).
+    m = MutexOf(PthreadMutexType::AdaptiveNp);
+    int loops = 0;
+    EXPECT_EQ(Libkernel<GetLoopsFn>("pOmNmyRKlIE")(&m, &loops), PROSPERO_OK);
+    EXPECT_EQ(loops, 2000);
+    EXPECT_EQ(SceLock(&m), PROSPERO_OK);
+    EXPECT_EQ(SceTrylock(&m), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(SceLock(&m), PROSPERO_KERNEL_ERROR_EDEADLK);
+    EXPECT_EQ(SceUnlock(&m), PROSPERO_OK);
+    EXPECT_EQ(Libkernel<SetLoopsFn>("42YkUouoMI0")(&m, 7), PROSPERO_OK);
+    EXPECT_EQ(Libkernel<SetLoopsFn>("bP+cqFmBW+A")(&m, 9), PROSPERO_OK);
+    EXPECT_EQ(Libkernel<GetLoopsFn>("pOmNmyRKlIE")(&m, &loops), PROSPERO_OK);
+    EXPECT_EQ(loops, 7);
+    EXPECT_EQ(Libkernel<GetLoopsFn>("AWS3NyViL9o")(&m, &loops), PROSPERO_OK);
+    EXPECT_EQ(loops, 9);
+    EXPECT_EQ(SceLock(&m), PROSPERO_OK) << "after yielding";
+    EXPECT_EQ(SceUnlock(&m), PROSPERO_OK);
+    EXPECT_EQ(SceDestroy(&m), PROSPERO_OK);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, MutexTypes) {
+    RunMain(MutexTypes);
+}
+
+namespace {
+
+void* PS5_SYSV_ABI MutexInitAndNames(void*) {
+    // Statically initialised: set up on first use, as libc's own locks.
+    PthreadMutexT m = nullptr;
+    EXPECT_EQ(Unlock(&m), POSIX_EPERM) << "not set up yet";
+    EXPECT_EQ(IsOwned(&m), 0);
+    EXPECT_EQ(Destroy(&m), 0) << "nothing to destroy";
+    EXPECT_EQ(Lock(&m), 0);
+    if (m == nullptr) {
+        ADD_FAILURE() << "no mutex";
+        return nullptr;
+    }
+    EXPECT_EQ(m->Type(), PthreadMutexType::ErrorCheck);
+    EXPECT_EQ(m->name.rfind("Mutex", 0), 0u) << m->name;
+    EXPECT_EQ(Unlock(&m), 0);
+    EXPECT_EQ(Destroy(&m), 0);
+    PthreadMutexT adaptive = reinterpret_cast<PthreadMutexT>(1);
+    EXPECT_EQ(Trylock(&adaptive), 0);
+    if (adaptive <= reinterpret_cast<PthreadMutexT>(2)) {
+        ADD_FAILURE() << "no mutex";
+        return nullptr;
+    }
+    EXPECT_EQ(adaptive->Type(), PthreadMutexType::AdaptiveNp);
+    EXPECT_EQ(adaptive->m_spinloops, 2000);
+    EXPECT_EQ(Unlock(&adaptive), 0);
+    EXPECT_EQ(Destroy(&adaptive), 0);
+
+    // Names.
+    m = nullptr;
+    EXPECT_EQ(Libkernel<PosixMutexInitFn>("ttHNfU+qDBU")(&m, nullptr), 0);
+    EXPECT_EQ(Libkernel<SetNameFn>("nTxZBp8YNGc")(&m, "renamed"), 0);
+    EXPECT_EQ(m->name, "renamed");
+    EXPECT_EQ(Libkernel<SetNameFn>("nTxZBp8YNGc")(&m, nullptr), 0);
+    EXPECT_EQ(m->name, "SceNoNameMutex");
+    EXPECT_EQ(Destroy(&m), 0);
+
+    // Attributes of no type.
+    PthreadMutexAttr bad{PthreadMutexType::Max, PthreadMutexProt::None, 0};
+    PthreadMutexAttrT bad_attr = &bad;
+    m = nullptr;
+    EXPECT_EQ(Libkernel<PosixMutexInitFn>("ttHNfU+qDBU")(&m, &bad_attr), POSIX_EINVAL);
+    bad.m_type = static_cast<PthreadMutexType>(0);
+    EXPECT_EQ(SceInit(&m, &bad_attr, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    bad.m_type = PthreadMutexType::Normal;
+    bad.m_protocol = static_cast<PthreadMutexProt>(3);
+    EXPECT_EQ(SceInit(&m, &bad_attr, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(m, nullptr);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, MutexInitAndNames) {
+    RunMain(MutexInitAndNames);
+}
+
+namespace {
+
+// What the threads share: each adds to a plain counter, under the mutex.
+struct Counting {
+    PthreadMutexType type = PthreadMutexType::ErrorCheck;
+    bool yields = false; // yields instead of spinning
+    PthreadMutexT mutex = nullptr;
+    u64 counter = 0;
+    std::atomic<int> inside = 0;
+    std::atomic<bool> overlapped = false;
+    std::atomic<int> locked = 0;
+    std::atomic<bool> release = false;
+    static constexpr int ROUNDS = 20000;
+};
+Counting* g_counting = nullptr;
+
+void* PS5_SYSV_ABI Counts(void*) {
+    for (int i = 0; i < Counting::ROUNDS; i++) {
+        EXPECT_EQ(SceLock(&g_counting->mutex), PROSPERO_OK);
+        if (g_counting->inside.fetch_add(1) != 0) {
+            g_counting->overlapped = true;
+        }
+        const u64 value = g_counting->counter;
+        if (i % 64 == 0) {
+            std::this_thread::yield();
+        }
+        g_counting->counter = value + 1;
+        g_counting->inside.fetch_sub(1);
+        EXPECT_EQ(SceUnlock(&g_counting->mutex), PROSPERO_OK);
+    }
+    return nullptr;
+}
+
+// Holds the mutex until told to let go.
+void* PS5_SYSV_ABI Holds(void*) {
+    EXPECT_EQ(SceLock(&g_counting->mutex), PROSPERO_OK);
+    g_counting->locked = 1;
+    while (!g_counting->release) {
+        std::this_thread::yield();
+    }
+    EXPECT_EQ(SceUnlock(&g_counting->mutex), PROSPERO_OK);
+    return nullptr;
+}
+
+void* PS5_SYSV_ABI MutexBetweenThreads(void*) {
+    g_counting->mutex = MutexOf(g_counting->type, "counter");
+    if (g_counting->yields) {
+        EXPECT_EQ(Libkernel<SetLoopsFn>("42YkUouoMI0")(&g_counting->mutex, 0), PROSPERO_OK);
+        EXPECT_EQ(Libkernel<SetLoopsFn>("bP+cqFmBW+A")(&g_counting->mutex, 1000), PROSPERO_OK);
+    }
+    std::vector<PthreadT> threads(4);
+    for (auto& thread : threads) {
+        EXPECT_EQ(Create()(&thread, nullptr, Counts, nullptr, "counter"), PROSPERO_OK);
+    }
+    for (auto& thread : threads) {
+        EXPECT_EQ(Join()(thread, nullptr), PROSPERO_OK);
+    }
+    EXPECT_EQ(g_counting->counter, 4u * Counting::ROUNDS) << "no update lost";
+    EXPECT_FALSE(g_counting->overlapped) << "one thread at a time";
+
+    // Held by another thread.
+    PthreadT holder = nullptr;
+    EXPECT_EQ(Create()(&holder, nullptr, Holds, nullptr, "holder"), PROSPERO_OK);
+    while (g_counting->locked == 0) {
+        std::this_thread::yield();
+    }
+    EXPECT_EQ(SceTrylock(&g_counting->mutex), PROSPERO_KERNEL_ERROR_EBUSY);
+    EXPECT_EQ(SceUnlock(&g_counting->mutex), PROSPERO_KERNEL_ERROR_EPERM) << "not its owner";
+    EXPECT_EQ(SceDestroy(&g_counting->mutex), PROSPERO_KERNEL_ERROR_EBUSY);
+    EXPECT_EQ(IsOwned(&g_counting->mutex), 0);
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(SceTimedlock(&g_counting->mutex, 20000), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(19));
+    const auto past = In(std::chrono::milliseconds(-10));
+    EXPECT_EQ(Timedlock(&g_counting->mutex, &past), POSIX_ETIMEDOUT);
+    // Released while it waits.
+    std::thread later([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        g_counting->release = true;
+    });
+    const auto soon = In(std::chrono::seconds(10));
+    EXPECT_EQ(Timedlock(&g_counting->mutex, &soon), 0);
+    later.join();
+    EXPECT_EQ(IsOwned(&g_counting->mutex), 1);
+    EXPECT_EQ(Unlock(&g_counting->mutex), 0);
+    EXPECT_EQ(Join()(holder, nullptr), PROSPERO_OK);
+    EXPECT_EQ(SceDestroy(&g_counting->mutex), PROSPERO_OK);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, MutexBetweenThreads) {
+    // Error-checking; adaptive, which spins first; and adaptive yielding instead.
+    for (int round = 0; round < 3; round++) {
+        Counting counting;
+        counting.type = round == 0 ? PthreadMutexType::ErrorCheck : PthreadMutexType::AdaptiveNp;
+        counting.yields = round == 2;
+        g_counting = &counting;
+        RunMain(MutexBetweenThreads);
+        g_counting = nullptr;
+    }
+}
+
+namespace {
+
+void* PS5_SYSV_ABI MutexAttributes(void*) {
+    PthreadMutexAttrT attr = nullptr;
+    EXPECT_EQ(Libkernel<MutexAttrFn>("dQHWEsJtoE4")(&attr), 0);
+    s32 value = -1;
+    EXPECT_EQ(Libkernel<MutexAttrGetFn>("GZFlI7RhuQo")(&attr, &value), 0);
+    EXPECT_EQ(value, static_cast<s32>(PthreadMutexType::ErrorCheck)) << "the default";
+    for (s32 type = 1; type <= 4; type++) {
+        EXPECT_EQ(Libkernel<MutexAttrSetFn>("mDmgMOGVUqg")(&attr, type), 0);
+        EXPECT_EQ(Libkernel<MutexAttrGetFn>("GZFlI7RhuQo")(&attr, &value), 0);
+        EXPECT_EQ(value, type);
+    }
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("mDmgMOGVUqg")(&attr, 0), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("mDmgMOGVUqg")(&attr, 5), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("iMp8QpE+XO4")(&attr, 5), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("mDmgMOGVUqg")(nullptr, 1), POSIX_EINVAL);
+
+    // The "kind": the type, unchecked.
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("J9rlRuQ8H5s")(&attr, 3), 0);
+    EXPECT_EQ(Libkernel<MutexAttrGetKindFn>("U6SNV+RnyLQ")(attr), 3);
+    *Libkernel<ErrnoFn>("9BcDykPmo1I")() = 0;
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("J9rlRuQ8H5s")(nullptr, 3), -1);
+    EXPECT_EQ(*Libkernel<ErrnoFn>("9BcDykPmo1I")(), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<MutexAttrGetKindFn>("U6SNV+RnyLQ")(nullptr), -1);
+
+    // Process-private only.
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("EXv3ztGqtDM")(&attr, 0), 0);
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("EXv3ztGqtDM")(&attr, 1), POSIX_EINVAL);
+    value = -1;
+    EXPECT_EQ(Libkernel<MutexAttrGetFn>("PmL-TwKUzXI")(&attr, &value), 0);
+    EXPECT_EQ(value, 0);
+
+    // Protocols, and a Protect mutex's ceiling.
+    EXPECT_EQ(Libkernel<MutexAttrGetFn>("yDaWxUE50s0")(&attr, &value), 0);
+    EXPECT_EQ(value, static_cast<s32>(PthreadMutexProt::None));
+    EXPECT_EQ(Libkernel<MutexAttrGetFn>("+m8+quqOwhM")(&attr, &value), POSIX_EINVAL)
+        << "no ceiling";
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("ZLvf6lVAc4M")(&attr, 300), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("5txKfcMUAok")(&attr, 3), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("5txKfcMUAok")(&attr, 2), 0);
+    EXPECT_EQ(Libkernel<MutexAttrGetFn>("yDaWxUE50s0")(&attr, &value), 0);
+    EXPECT_EQ(value, static_cast<s32>(PthreadMutexProt::Protect));
+    EXPECT_EQ(Libkernel<MutexAttrGetFn>("+m8+quqOwhM")(&attr, &value), 0);
+    EXPECT_EQ(value, ORBIS_KERNEL_PRIO_RR_HIGHEST);
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("ZLvf6lVAc4M")(&attr, 255), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("ZLvf6lVAc4M")(&attr, 768), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("ZLvf6lVAc4M")(&attr, 256), 0);
+    EXPECT_EQ(Libkernel<MutexAttrGetFn>("+m8+quqOwhM")(&attr, &value), 0);
+    EXPECT_EQ(value, 256);
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("ZLvf6lVAc4M")(&attr, 767), 0);
+
+    PthreadMutexT m = nullptr;
+    EXPECT_EQ(SceInit(&m, &attr, "protected"), PROSPERO_OK);
+    int ceiling = 0, old = 0;
+    EXPECT_EQ(Posix<GetCeilingFn>("itv-U5mFPso")(&m, &ceiling), 0);
+    EXPECT_EQ(ceiling, 767) << "kept (Kyty5)";
+    EXPECT_EQ(Posix<SetCeilingFn>("XS3kGVt4q+4")(&m, 300, &old), 0);
+    EXPECT_EQ(old, 767);
+    EXPECT_EQ(Libkernel<GetCeilingFn>("5mO+cXIAaRI")(&m, &ceiling), PROSPERO_OK);
+    EXPECT_EQ(ceiling, 300);
+    EXPECT_EQ(Posix<SetCeilingFn>("XS3kGVt4q+4")(&m, 255, &old), POSIX_EINVAL);
+    EXPECT_EQ(Posix<SetCeilingFn>("XS3kGVt4q+4")(&m, 768, nullptr), POSIX_EINVAL);
+    EXPECT_EQ(SceLock(&m), PROSPERO_OK);
+    EXPECT_EQ(Libkernel<SetCeilingFn>("XAzZo12sbN8")(&m, 400, nullptr), PROSPERO_OK) << "its owner";
+    EXPECT_EQ(IsOwned(&m), 1) << "still";
+    EXPECT_EQ(SceUnlock(&m), PROSPERO_OK);
+    EXPECT_EQ(Posix<GetCeilingFn>("itv-U5mFPso")(&m, &ceiling), 0);
+    EXPECT_EQ(ceiling, 400);
+    EXPECT_EQ(IsOwned(&m), 0) << "taken and let go";
+
+    // Another thread's: it waits for it.
+    Counting counting;
+    counting.mutex = m;
+    g_counting = &counting;
+    PthreadT holder = nullptr;
+    EXPECT_EQ(Create()(&holder, nullptr, Holds, nullptr, "holder"), PROSPERO_OK);
+    while (counting.locked == 0) {
+        std::this_thread::yield();
+    }
+    std::thread later([&counting] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        counting.release = true;
+    });
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(Posix<SetCeilingFn>("XS3kGVt4q+4")(&m, 500, nullptr), 0);
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(19));
+    later.join();
+    EXPECT_EQ(Join()(holder, nullptr), PROSPERO_OK);
+    g_counting = nullptr;
+    EXPECT_EQ(m->m_ceiling, 500);
+    EXPECT_EQ(SceDestroy(&m), PROSPERO_OK);
+
+    // A mutex of another protocol has no ceiling, even if its attribute had one.
+    EXPECT_EQ(Libkernel<MutexAttrSetFn>("5txKfcMUAok")(&attr, 1), 0);
+    EXPECT_EQ(SceInit(&m, &attr, nullptr), PROSPERO_OK);
+    EXPECT_EQ(m->m_ceiling, 0);
+    EXPECT_EQ(Posix<GetCeilingFn>("itv-U5mFPso")(&m, &ceiling), POSIX_EINVAL);
+    EXPECT_EQ(Posix<SetCeilingFn>("XS3kGVt4q+4")(&m, 300, nullptr), POSIX_EINVAL);
+    EXPECT_EQ(SceDestroy(&m), PROSPERO_OK);
+    EXPECT_EQ(Posix<GetCeilingFn>("itv-U5mFPso")(&m, &ceiling), POSIX_EINVAL) << "destroyed";
+    EXPECT_EQ(Posix<GetCeilingFn>("itv-U5mFPso")(nullptr, &ceiling), POSIX_EINVAL);
+
+    EXPECT_EQ(Libkernel<MutexAttrFn>("HF7lK46xzjY")(&attr), 0);
+    EXPECT_EQ(attr, nullptr);
+    EXPECT_EQ(Libkernel<MutexAttrFn>("HF7lK46xzjY")(&attr), POSIX_EINVAL);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, MutexAttributes) {
+    RunMain(MutexAttributes);
+}

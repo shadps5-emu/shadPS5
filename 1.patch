@@ -1,0 +1,1472 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a8af3fe..c330670 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -203,6 +203,10 @@ set(CORE src/core/aerolib/aerolib.cpp
+          src/core/libraries/kernel/process.cpp
+          src/core/libraries/kernel/process.h
+          src/core/libraries/kernel/prospero_error.h
++         src/core/libraries/kernel/time.h
++         src/core/libraries/kernel/sync/mutex.cpp
++         src/core/libraries/kernel/sync/mutex.h
++         src/core/libraries/kernel/threads/mutex.cpp
+          src/core/libraries/kernel/threads/pthread.cpp
+          src/core/libraries/kernel/threads/pthread.h
+          src/core/libraries/kernel/threads/pthread_attr.cpp
+diff --git a/docs/changelog.md b/docs/changelog.md
+index 139165c..3294130 100644
+--- a/docs/changelog.md
++++ b/docs/changelog.md
+@@ -2,6 +2,7 @@
+ 
+ ## 2026-12-06
+ 
++* Added Playground's guest pthread mutexes and mutex attributes, with their tests.
+ * Excluded PS5 dynamic and no-access loader segments from reported module segments and changed
+ segment overflow to a warning.
+ * Skipped missing SELF library-version data without reporting a read error.
+diff --git a/src/core/libraries/kernel/kernel.cpp b/src/core/libraries/kernel/kernel.cpp
+index 2549ba9..a5c42fe 100644
+--- a/src/core/libraries/kernel/kernel.cpp
++++ b/src/core/libraries/kernel/kernel.cpp
+@@ -5,6 +5,7 @@
+ //   2026-11-24  From shadPS4's kernel.cpp: the stack guard, stack_chk_fail, errno and RegisterLib,
+ //               with the runtime linker's and the memory functions only. No service thread,
+ //               environment or program name yet.
++//   2026-11-25  The mutexes.
+ 
+ #include "common/assert.h"
+ #include "common/logging/log.h"
+@@ -56,6 +57,7 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
+     Libraries::Kernel::RegisterProcess(sym);
+     Libraries::Kernel::RegisterThreadAttr(sym);
+     Libraries::Kernel::RegisterThread(sym);
++    Libraries::Kernel::RegisterMutex(sym);
+ 
+     LIB_OBJ("f7uOxY9mM1U", "libkernel", 1, "libkernel", &g_stack_chk_guard);
+     LIB_FUNCTION("Ou3iL1abvng", "libkernel", 1, "libkernel", stack_chk_fail);
+diff --git a/src/core/libraries/kernel/sync/mutex.cpp b/src/core/libraries/kernel/sync/mutex.cpp
+new file mode 100644
+index 0000000..15c2c4d
+--- /dev/null
++++ b/src/core/libraries/kernel/sync/mutex.cpp
+@@ -0,0 +1,55 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
++// SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++// History:
++//   2026-11-25  From shadPS4's sync/mutex.cpp.
++
++#include "core/libraries/kernel/sync/mutex.h"
++
++#include "common/assert.h"
++
++namespace Libraries::Kernel {
++
++TimedMutex::TimedMutex() {
++#ifdef _WIN64
++    mtx = CreateMutex(nullptr, false, nullptr);
++    ASSERT(mtx);
++#endif
++}
++
++TimedMutex::~TimedMutex() {
++#ifdef _WIN64
++    CloseHandle(mtx);
++#endif
++}
++
++void TimedMutex::lock() {
++#ifdef _WIN64
++    for (;;) {
++        u64 res = WaitForSingleObjectEx(mtx, INFINITE, true);
++        if (res == WAIT_OBJECT_0) {
++            return;
++        }
++    }
++#else
++    mtx.lock();
++#endif
++}
++
++bool TimedMutex::try_lock() {
++#ifdef _WIN64
++    return WaitForSingleObjectEx(mtx, 0, true) == WAIT_OBJECT_0;
++#else
++    return mtx.try_lock();
++#endif
++}
++
++void TimedMutex::unlock() {
++#ifdef _WIN64
++    ReleaseMutex(mtx);
++#else
++    mtx.unlock();
++#endif
++}
++
++} // namespace Libraries::Kernel
+\ No newline at end of file
+diff --git a/src/core/libraries/kernel/sync/mutex.h b/src/core/libraries/kernel/sync/mutex.h
+new file mode 100644
+index 0000000..7f37df8
+--- /dev/null
++++ b/src/core/libraries/kernel/sync/mutex.h
+@@ -0,0 +1,83 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
++// SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++// History:
++//   2026-11-25  From shadPS4's sync/mutex.h.
++
++#pragma once
++
++#include <chrono>
++
++#include "common/types.h"
++
++#ifdef _WIN64
++#include <windows.h>
++#else
++#include <mutex>
++#endif
++
++namespace Libraries::Kernel {
++
++class TimedMutex {
++public:
++    TimedMutex();
++    ~TimedMutex();
++
++    void lock();
++    bool try_lock();
++
++    void unlock();
++
++    template <class Rep, class Period>
++    bool try_lock_for(const std::chrono::duration<Rep, Period>& rel_time) {
++#ifdef _WIN64
++        constexpr auto zero = std::chrono::duration<Rep, Period>::zero();
++        const auto now = std::chrono::steady_clock::now();
++
++        std::chrono::steady_clock::time_point abs_time = now;
++        if (rel_time > zero) {
++            constexpr auto max = (std::chrono::steady_clock::time_point::max)();
++            if (abs_time < max - rel_time) {
++                abs_time += rel_time;
++            } else {
++                abs_time = max;
++            }
++        }
++
++        return try_lock_until(abs_time);
++#else
++        return mtx.try_lock_for(rel_time);
++#endif
++    }
++
++    template <class Clock, class Duration>
++    bool try_lock_until(const std::chrono::time_point<Clock, Duration>& abs_time) {
++#ifdef _WIN64
++        for (;;) {
++            const auto now = Clock::now();
++            if (abs_time <= now) {
++                return try_lock();
++            }
++
++            const auto rel_ms = std::chrono::ceil<std::chrono::milliseconds>(abs_time - now);
++            u64 res = WaitForSingleObjectEx(mtx, static_cast<u64>(rel_ms.count()), true);
++            if (res == WAIT_OBJECT_0) {
++                return true;
++            } else if (res == WAIT_TIMEOUT) {
++                return false;
++            }
++        }
++#else
++        return mtx.try_lock_until(abs_time);
++#endif
++    }
++
++private:
++#ifdef _WIN64
++    HANDLE mtx;
++#else
++    std::timed_mutex mtx;
++#endif
++};
++
++} // namespace Libraries::Kernel
+\ No newline at end of file
+diff --git a/src/core/libraries/kernel/threads/mutex.cpp b/src/core/libraries/kernel/threads/mutex.cpp
+new file mode 100644
+index 0000000..0337a2a
+--- /dev/null
++++ b/src/core/libraries/kernel/threads/mutex.cpp
+@@ -0,0 +1,636 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
++// SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++// History:
++//   2026-11-25  From shadPS4's mutex.cpp, with Kyty5's PS5 changes: a priority-protect mutex keeps
++//               its ceiling, which pthread_mutex_getprioceiling and setprioceiling use; and an
++//               adaptive mutex's owner gets EINVAL from trylock, not EBUSY. No deferred wakeups
++//               yet.
++
++#include <cstring>
++#include <string>
++#include <thread>
++#include <fmt/format.h>
++
++#include "common/arch.h"
++#include "common/assert.h"
++#include "common/types.h"
++#include "core/libraries/kernel/kernel.h"
++#include "core/libraries/kernel/posix_error.h"
++#include "core/libraries/kernel/prospero_error.h"
++#include "core/libraries/kernel/threads/pthread.h"
++#include "core/libraries/libs.h"
++
++namespace Libraries::Kernel {
++
++static constexpr u32 MUTEX_ADAPTIVE_SPINS = 2000;
++static std::mutex MutxStaticLock;
++
++#define THR_MUTEX_INITIALIZER ((PthreadMutex*)NULL)
++#define THR_ADAPTIVE_MUTEX_INITIALIZER ((PthreadMutex*)1)
++#define THR_MUTEX_DESTROYED ((PthreadMutex*)2)
++
++#if defined(ARCH_X86_64)
++#define CPU_SPINWAIT __asm__ volatile("pause")
++#elif defined(ARCH_ARM64)
++#define CPU_SPINWAIT __asm__ volatile("yield")
++#endif
++
++#define CHECK_AND_INIT_MUTEX                                                                       \
++    if (PthreadMutex* m = *mutex; m <= THR_MUTEX_DESTROYED) [[unlikely]] {                         \
++        if (m == THR_MUTEX_DESTROYED) {                                                            \
++            return POSIX_EINVAL;                                                                   \
++        }                                                                                          \
++        if (s32 ret = InitStatic(g_curthread, mutex); ret) {                                       \
++            return ret;                                                                            \
++        }                                                                                          \
++        m = *mutex;                                                                                \
++    }
++
++static constexpr PthreadMutexAttr PthreadMutexattrDefault = {
++    .m_type = PthreadMutexType::ErrorCheck, .m_protocol = PthreadMutexProt::None, .m_ceiling = 0};
++
++static constexpr PthreadMutexAttr PthreadMutexattrAdaptiveDefault = {
++    .m_type = PthreadMutexType::AdaptiveNp, .m_protocol = PthreadMutexProt::None, .m_ceiling = 0};
++
++using CallocFun = void* (*)(size_t, size_t);
++
++static s32 MutexInit(PthreadMutexT* mutex, const PthreadMutexAttr* mutex_attr, const char* name) {
++    const PthreadMutexAttr* attr;
++    if (mutex_attr == nullptr) {
++        attr = &PthreadMutexattrDefault;
++    } else {
++        attr = mutex_attr;
++        if (attr->m_type < PthreadMutexType::ErrorCheck || attr->m_type >= PthreadMutexType::Max) {
++            return POSIX_EINVAL;
++        }
++        if (attr->m_protocol > PthreadMutexProt::Protect) {
++            return POSIX_EINVAL;
++        }
++    }
++    auto* pmutex = new (std::nothrow) PthreadMutex{};
++    if (pmutex == nullptr) {
++        return POSIX_ENOMEM;
++    }
++
++    if (name) {
++        pmutex->name = name;
++    } else {
++        static std::atomic<s32> MutexId{0};
++        pmutex->name = fmt::format("Mutex{}", MutexId.fetch_add(1));
++    }
++
++    pmutex->m_flags = PthreadMutexFlags(attr->m_type);
++    pmutex->m_owner.store(nullptr, std::memory_order_relaxed);
++    pmutex->m_count = 0;
++    pmutex->m_spinloops = 0;
++    pmutex->m_yieldloops = 0;
++    pmutex->m_protocol = attr->m_protocol;
++    pmutex->m_ceiling = attr->m_protocol == PthreadMutexProt::Protect ? attr->m_ceiling : 0;
++    if (attr->m_type == PthreadMutexType::AdaptiveNp) {
++        pmutex->m_spinloops = MUTEX_ADAPTIVE_SPINS;
++        // pmutex->m_yieldloops = _thr_yieldloops;
++    }
++
++    *mutex = pmutex;
++    return 0;
++}
++
++static s32 InitStatic([[maybe_unused]] Pthread* thread, PthreadMutexT* mutex) {
++    std::scoped_lock lk{MutxStaticLock};
++
++    if (*mutex == THR_MUTEX_INITIALIZER) {
++        return MutexInit(mutex, &PthreadMutexattrDefault, nullptr);
++    } else if (*mutex == THR_ADAPTIVE_MUTEX_INITIALIZER) {
++        return MutexInit(mutex, &PthreadMutexattrAdaptiveDefault, nullptr);
++    }
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutex_init(PthreadMutexT* mutex,
++                                          const PthreadMutexAttrT* mutex_attr) {
++    return MutexInit(mutex, mutex_attr ? *mutex_attr : nullptr, nullptr);
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutex_setname_np(PthreadMutexT* mutex, const char* name) {
++    if (!name) {
++        name = "SceNoNameMutex";
++    }
++    if (*mutex) {
++        (*mutex)->name = name;
++    }
++    return 0;
++}
++
++s32 PS5_SYSV_ABI scePthreadMutexInit(PthreadMutexT* mutex, const PthreadMutexAttrT* mutex_attr,
++                                     const char* name) {
++    return MutexInit(mutex, mutex_attr ? *mutex_attr : nullptr, name);
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutex_destroy(PthreadMutexT* mutex) {
++    PthreadMutexT m = *mutex;
++    if (m < THR_MUTEX_DESTROYED) {
++        return 0;
++    }
++    if (m == THR_MUTEX_DESTROYED) {
++        return POSIX_EINVAL;
++    }
++    if (m->m_owner.load(std::memory_order_acquire) != nullptr) {
++        return POSIX_EBUSY;
++    }
++    *mutex = THR_MUTEX_DESTROYED;
++    delete m;
++    return 0;
++}
++
++s32 PthreadMutex::SelfTryLock() {
++    switch (Type()) {
++    case PthreadMutexType::ErrorCheck:
++    case PthreadMutexType::Normal:
++        return POSIX_EBUSY;
++    // PS5's libkernel (FreeBSD 9's libthr) has no case for it: EINVAL (Kyty5).
++    case PthreadMutexType::Recursive: {
++        /* Increment the lock count: */
++        if (m_count + 1 > 0) {
++            m_count++;
++            return 0;
++        }
++        return POSIX_EAGAIN;
++    }
++    default:
++        return POSIX_EINVAL;
++    }
++}
++
++s32 PthreadMutex::SelfLock(const OrbisKernelTimespec* abstime, u64 usec) {
++    const auto DoSleep = [&] {
++        if (abstime == THR_RELTIME) {
++            std::this_thread::sleep_for(std::chrono::microseconds(usec));
++            return POSIX_ETIMEDOUT;
++        } else {
++            if (abstime->tv_sec < 0 || abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000) {
++                return POSIX_EINVAL;
++            } else {
++                std::this_thread::sleep_until(abstime->TimePoint());
++                return POSIX_ETIMEDOUT;
++            }
++        }
++    };
++    switch (Type()) {
++    case PthreadMutexType::ErrorCheck:
++    case PthreadMutexType::AdaptiveNp: {
++        if (abstime) {
++            return DoSleep();
++        }
++        /*
++         * POSIX specifies that mutexes should return
++         * EDEADLK if a recursive lock is detected.
++         */
++        return POSIX_EDEADLK;
++    }
++    case PthreadMutexType::Normal: {
++        /*
++         * What SS2 define as a 'normal' mutex.  Intentionally
++         * deadlock on attempts to get a lock you already own.
++         */
++        if (abstime) {
++            return DoSleep();
++        }
++        UNREACHABLE_MSG("Mutex deadlock occured");
++        return 0;
++    }
++    case PthreadMutexType::Recursive: {
++        /* Increment the lock count: */
++        if (m_count + 1 > 0) {
++            m_count++;
++            return 0;
++        }
++        return POSIX_EAGAIN;
++    }
++    default:
++        return POSIX_EINVAL;
++    }
++}
++
++s32 PthreadMutex::Lock(const OrbisKernelTimespec* abstime, u64 usec) {
++    Pthread* curthread = g_curthread;
++    if (m_owner.load(std::memory_order_acquire) == curthread) {
++        return SelfLock(abstime, usec);
++    }
++
++    /*
++     * For adaptive mutexes, spin for a bit in the expectation
++     * that if the application requests this mutex type then
++     * the lock is likely to be released quickly and it is
++     * faster than entering the kernel
++     */
++    if (m_protocol == PthreadMutexProt::None) [[likely]] {
++        s32 count = m_spinloops;
++        while (count--) {
++            if (m_lock.try_lock()) {
++                m_owner.store(curthread, std::memory_order_release);
++                return 0;
++            }
++            CPU_SPINWAIT;
++        }
++
++        count = m_yieldloops;
++        while (count--) {
++            std::this_thread::yield();
++            if (m_lock.try_lock()) {
++                m_owner.store(curthread, std::memory_order_release);
++                return 0;
++            }
++        }
++    }
++
++    s32 ret = 0;
++    if (abstime == nullptr) {
++        m_lock.lock();
++    } else if (abstime != THR_RELTIME && (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000))
++        [[unlikely]] {
++        ret = POSIX_EINVAL;
++    } else {
++        if (abstime == THR_RELTIME) {
++            ret = m_lock.try_lock_for(std::chrono::microseconds(usec)) ? 0 : POSIX_ETIMEDOUT;
++        } else {
++            ret = m_lock.try_lock_until(abstime->TimePoint()) ? 0 : POSIX_ETIMEDOUT;
++        }
++    }
++    if (ret == 0) {
++        m_owner.store(curthread, std::memory_order_release);
++    }
++    return ret;
++}
++
++s32 PthreadMutex::TryLock() {
++    Pthread* curthread = g_curthread;
++    if (m_owner.load(std::memory_order_acquire) == curthread) {
++        return SelfTryLock();
++    }
++    const s32 ret = m_lock.try_lock() ? 0 : POSIX_EBUSY;
++    if (ret == 0) {
++        m_owner.store(curthread, std::memory_order_release);
++    }
++    return ret;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutex_trylock(PthreadMutexT* mutex) {
++    CHECK_AND_INIT_MUTEX
++    return (*mutex)->TryLock();
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutex_lock(PthreadMutexT* mutex) {
++    CHECK_AND_INIT_MUTEX
++    return (*mutex)->Lock(nullptr);
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutex_timedlock(PthreadMutexT* mutex,
++                                               const OrbisKernelTimespec* abstime) {
++    CHECK_AND_INIT_MUTEX
++    return (*mutex)->Lock(abstime);
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutex_reltimedlock_np(PthreadMutexT* mutex, u64 usec) {
++    CHECK_AND_INIT_MUTEX
++    return (*mutex)->Lock(THR_RELTIME, usec);
++}
++
++s32 PthreadMutex::Unlock() {
++    Pthread* curthread = g_curthread;
++    /*
++     * Check if the running thread is not the owner of the mutex.
++     */
++    if (m_owner.load(std::memory_order_acquire) != curthread) [[unlikely]] {
++        return POSIX_EPERM;
++    }
++
++    if (Type() == PthreadMutexType::Recursive && m_count > 0) [[unlikely]] {
++        m_count--;
++    } else {
++        // TODO: the deferred wakeups, with condition variables.
++        m_flags &= ~PthreadMutexFlags::Deferred;
++
++        m_owner.store(nullptr, std::memory_order_release);
++        m_lock.unlock();
++    }
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutex_unlock(PthreadMutexT* mutex) {
++    PthreadMutex* mp = *mutex;
++    if (mp <= THR_MUTEX_DESTROYED) [[unlikely]] {
++        if (mp == THR_MUTEX_DESTROYED) {
++            return POSIX_EINVAL;
++        }
++        return POSIX_EPERM;
++    }
++    return mp->Unlock();
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutex_getspinloops_np(PthreadMutexT* mutex, int* count) {
++    CHECK_AND_INIT_MUTEX
++    *count = (*mutex)->m_spinloops;
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutex_setspinloops_np(PthreadMutexT* mutex, s32 count) {
++    CHECK_AND_INIT_MUTEX(*mutex)->m_spinloops = count;
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutex_getyieldloops_np(PthreadMutexT* mutex, int* count) {
++    CHECK_AND_INIT_MUTEX
++    *count = (*mutex)->m_yieldloops;
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutex_setyieldloops_np(PthreadMutexT* mutex, s32 count) {
++    CHECK_AND_INIT_MUTEX(*mutex)->m_yieldloops = count;
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutex_isowned_np(PthreadMutexT* mutex) {
++    PthreadMutex* m = *mutex;
++    if (m <= THR_MUTEX_DESTROYED) {
++        return 0;
++    }
++    return m->m_owner.load(std::memory_order_acquire) == g_curthread;
++}
++
++s32 PthreadMutex::IsOwned(Pthread* curthread) const {
++    if (this <= THR_MUTEX_DESTROYED) [[unlikely]] {
++        if (this == THR_MUTEX_DESTROYED) {
++            return POSIX_EINVAL;
++        }
++        return POSIX_EPERM;
++    }
++    if (m_owner.load(std::memory_order_acquire) != curthread) {
++        return POSIX_EPERM;
++    }
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutexattr_init(PthreadMutexAttrT* attr) {
++    auto pattr = new (std::nothrow) PthreadMutexAttr{};
++    if (pattr == nullptr) {
++        return POSIX_ENOMEM;
++    }
++    memcpy(pattr, &PthreadMutexattrDefault, sizeof(PthreadMutexAttr));
++    *attr = pattr;
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutexattr_setkind_np(PthreadMutexAttrT* attr,
++                                                    PthreadMutexType kind) {
++    if (attr == nullptr || *attr == nullptr) {
++        *__Error() = POSIX_EINVAL;
++        return -1;
++    }
++    (*attr)->m_type = kind;
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutexattr_getkind_np(PthreadMutexAttrT attr) {
++    if (attr == nullptr) {
++        *__Error() = POSIX_EINVAL;
++        return -1;
++    }
++    return static_cast<int>(attr->m_type);
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutexattr_setprioceiling(PthreadMutexAttrT* attr, int prioceiling) {
++    if (attr == nullptr || *attr == nullptr || (*attr)->m_protocol != PthreadMutexProt::Protect ||
++        prioceiling > ORBIS_KERNEL_PRIO_FIFO_HIGHEST ||
++        prioceiling < ORBIS_KERNEL_PRIO_FIFO_LOWEST) {
++        return POSIX_EINVAL;
++    }
++    (*attr)->m_ceiling = prioceiling;
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutexattr_getprioceiling(PthreadMutexAttrT* attr, int* prioceiling) {
++    if (attr == nullptr || *attr == nullptr || (*attr)->m_protocol != PthreadMutexProt::Protect) {
++        return POSIX_EINVAL;
++    }
++    *prioceiling = (*attr)->m_ceiling;
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutexattr_setprotocol(PthreadMutexAttrT* mattr,
++                                                     PthreadMutexProt protocol) {
++    if (mattr == nullptr || *mattr == nullptr || (protocol < PthreadMutexProt::None) ||
++        (protocol > PthreadMutexProt::Protect)) {
++        return POSIX_EINVAL;
++    }
++    (*mattr)->m_protocol = protocol;
++    (*mattr)->m_ceiling = ORBIS_KERNEL_PRIO_RR_HIGHEST;
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutexattr_getprotocol(PthreadMutexAttrT* mattr,
++                                                     PthreadMutexProt* protocol) {
++    if (mattr == nullptr || *mattr == nullptr) {
++        return POSIX_EINVAL;
++    }
++    *protocol = (*mattr)->m_protocol;
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutexattr_setpshared(PthreadMutexAttrT* attr, s32 pshared) {
++    constexpr s32 POSIX_PTHREAD_PROCESS_PRIVATE = 0;
++    if (!attr || !*attr || pshared != POSIX_PTHREAD_PROCESS_PRIVATE) {
++        return POSIX_EINVAL;
++    }
++    return PROSPERO_OK;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutexattr_getpshared(PthreadMutexAttrT* attr, s32* pshared) {
++    if (!attr || !*attr) {
++        return POSIX_EINVAL;
++    }
++    *pshared = 0;
++    return PROSPERO_OK;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutexattr_settype(PthreadMutexAttrT* attr, PthreadMutexType type) {
++    if (attr == nullptr || *attr == nullptr || type < PthreadMutexType::ErrorCheck ||
++        type >= PthreadMutexType::Max) {
++        return POSIX_EINVAL;
++    }
++    (*attr)->m_type = type;
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutexattr_gettype(PthreadMutexAttrT* attr, PthreadMutexType* type) {
++    if (attr == nullptr || *attr == nullptr || (*attr)->m_type >= PthreadMutexType::Max) {
++        return POSIX_EINVAL;
++    }
++    *type = (*attr)->m_type;
++    return 0;
++}
++
++s32 PS5_SYSV_ABI posix_pthread_mutexattr_destroy(PthreadMutexAttrT* attr) {
++    if (attr == nullptr || *attr == nullptr) {
++        return POSIX_EINVAL;
++    }
++    delete *attr;
++    *attr = nullptr;
++    return 0;
++}
++
++static bool IsProtectMutex(PthreadMutexT* mutex) {
++    return mutex != nullptr && *mutex > THR_MUTEX_DESTROYED &&
++           (*mutex)->m_protocol == PthreadMutexProt::Protect;
++}
++
++// Kyty5's.
++s32 PS5_SYSV_ABI posix_pthread_mutex_getprioceiling(PthreadMutexT* mutex, int* prioceiling) {
++    if (!IsProtectMutex(mutex)) {
++        return POSIX_EINVAL;
++    }
++    *prioceiling = (*mutex)->m_ceiling;
++    return 0;
++}
++
++// Kyty5's: the PS5 kernel's range isn't in libkernel, so this checks
++// pthread_mutexattr_setprioceiling's. The mutex is taken to change it, unless the caller owns it.
++s32 PS5_SYSV_ABI posix_pthread_mutex_setprioceiling(PthreadMutexT* mutex, int ceiling,
++                                                    int* old_ceiling) {
++    if (!IsProtectMutex(mutex)) {
++        return POSIX_EINVAL;
++    }
++    if (ceiling < ORBIS_KERNEL_PRIO_FIFO_LOWEST || ceiling > ORBIS_KERNEL_PRIO_FIFO_HIGHEST) {
++        return POSIX_EINVAL;
++    }
++    PthreadMutex* m = *mutex;
++    const bool owned = m->m_owner.load(std::memory_order_acquire) == g_curthread;
++    if (!owned) {
++        if (const s32 ret = posix_pthread_mutex_lock(mutex); ret != 0) {
++            return ret;
++        }
++    }
++    const int save_ceiling = m->m_ceiling;
++    m->m_ceiling = ceiling;
++    if (!owned) {
++        posix_pthread_mutex_unlock(mutex);
++    }
++    if (old_ceiling != nullptr) {
++        *old_ceiling = save_ceiling;
++    }
++    return 0;
++}
++
++void RegisterMutex(Core::Loader::SymbolsResolver* sym) {
++    // Posix
++    LIB_FUNCTION("ttHNfU+qDBU", "libScePosix", 1, "libkernel", posix_pthread_mutex_init);
++    LIB_FUNCTION("gKqzW-zWhvY", "libScePosix", 1, "libkernel", posix_pthread_mutex_isowned_np);
++    LIB_FUNCTION("7H0iTOciTLo", "libScePosix", 1, "libkernel", posix_pthread_mutex_lock);
++    LIB_FUNCTION("Io9+nTKXZtA", "libScePosix", 1, "libkernel", posix_pthread_mutex_timedlock);
++    LIB_FUNCTION("K-jXhbt2gn4", "libScePosix", 1, "libkernel", posix_pthread_mutex_trylock);
++    LIB_FUNCTION("2Z+PpY6CaJg", "libScePosix", 1, "libkernel", posix_pthread_mutex_unlock);
++    LIB_FUNCTION("x4vQj3JKKmc", "libScePosix", 1, "libkernel", posix_pthread_mutex_getspinloops_np);
++    LIB_FUNCTION("OxEIUqkByy4", "libScePosix", 1, "libkernel",
++                 posix_pthread_mutex_getyieldloops_np);
++    LIB_FUNCTION("5-ncLMtL5+g", "libScePosix", 1, "libkernel", posix_pthread_mutex_setspinloops_np);
++    LIB_FUNCTION("frFuGprJmPc", "libScePosix", 1, "libkernel",
++                 posix_pthread_mutex_setyieldloops_np);
++    LIB_FUNCTION("ltCfaGr2JGE", "libScePosix", 1, "libkernel", posix_pthread_mutex_destroy);
++    LIB_FUNCTION("dQHWEsJtoE4", "libScePosix", 1, "libkernel", posix_pthread_mutexattr_init);
++    LIB_FUNCTION("U6SNV+RnyLQ", "libScePosix", 1, "libkernel", posix_pthread_mutexattr_getkind_np);
++    LIB_FUNCTION("+m8+quqOwhM", "libScePosix", 1, "libkernel",
++                 posix_pthread_mutexattr_getprioceiling);
++    LIB_FUNCTION("yDaWxUE50s0", "libScePosix", 1, "libkernel", posix_pthread_mutexattr_getprotocol);
++    LIB_FUNCTION("PmL-TwKUzXI", "libScePosix", 1, "libkernel", posix_pthread_mutexattr_getpshared);
++    LIB_FUNCTION("GZFlI7RhuQo", "libScePosix", 1, "libkernel", posix_pthread_mutexattr_gettype);
++    LIB_FUNCTION("J9rlRuQ8H5s", "libScePosix", 1, "libkernel", posix_pthread_mutexattr_setkind_np);
++    LIB_FUNCTION("ZLvf6lVAc4M", "libScePosix", 1, "libkernel",
++                 posix_pthread_mutexattr_setprioceiling);
++    LIB_FUNCTION("5txKfcMUAok", "libScePosix", 1, "libkernel", posix_pthread_mutexattr_setprotocol);
++    LIB_FUNCTION("EXv3ztGqtDM", "libScePosix", 1, "libkernel", posix_pthread_mutexattr_setpshared);
++    LIB_FUNCTION("mDmgMOGVUqg", "libScePosix", 1, "libkernel", posix_pthread_mutexattr_settype);
++    LIB_FUNCTION("HF7lK46xzjY", "libScePosix", 1, "libkernel", posix_pthread_mutexattr_destroy);
++    LIB_FUNCTION("itv-U5mFPso", "libScePosix", 1, "libkernel", posix_pthread_mutex_getprioceiling);
++    LIB_FUNCTION("XS3kGVt4q+4", "libScePosix", 1, "libkernel", posix_pthread_mutex_setprioceiling);
++
++    // Posix-Kernel
++    LIB_FUNCTION("ttHNfU+qDBU", "libkernel", 1, "libkernel", posix_pthread_mutex_init);
++    LIB_FUNCTION("gKqzW-zWhvY", "libkernel", 1, "libkernel", posix_pthread_mutex_isowned_np);
++    LIB_FUNCTION("7H0iTOciTLo", "libkernel", 1, "libkernel", posix_pthread_mutex_lock);
++    LIB_FUNCTION("Io9+nTKXZtA", "libkernel", 1, "libkernel", posix_pthread_mutex_timedlock);
++    LIB_FUNCTION("K-jXhbt2gn4", "libkernel", 1, "libkernel", posix_pthread_mutex_trylock);
++    LIB_FUNCTION("2Z+PpY6CaJg", "libkernel", 1, "libkernel", posix_pthread_mutex_unlock);
++    LIB_FUNCTION("x4vQj3JKKmc", "libkernel", 1, "libkernel", posix_pthread_mutex_getspinloops_np);
++    LIB_FUNCTION("OxEIUqkByy4", "libkernel", 1, "libkernel", posix_pthread_mutex_getyieldloops_np);
++    LIB_FUNCTION("5-ncLMtL5+g", "libkernel", 1, "libkernel", posix_pthread_mutex_setspinloops_np);
++    LIB_FUNCTION("frFuGprJmPc", "libkernel", 1, "libkernel", posix_pthread_mutex_setyieldloops_np);
++    LIB_FUNCTION("ltCfaGr2JGE", "libkernel", 1, "libkernel", posix_pthread_mutex_destroy);
++    LIB_FUNCTION("dQHWEsJtoE4", "libkernel", 1, "libkernel", posix_pthread_mutexattr_init);
++    LIB_FUNCTION("U6SNV+RnyLQ", "libkernel", 1, "libkernel", posix_pthread_mutexattr_getkind_np);
++    LIB_FUNCTION("+m8+quqOwhM", "libkernel", 1, "libkernel",
++                 posix_pthread_mutexattr_getprioceiling);
++    LIB_FUNCTION("yDaWxUE50s0", "libkernel", 1, "libkernel", posix_pthread_mutexattr_getprotocol);
++    LIB_FUNCTION("PmL-TwKUzXI", "libkernel", 1, "libkernel", posix_pthread_mutexattr_getpshared);
++    LIB_FUNCTION("GZFlI7RhuQo", "libkernel", 1, "libkernel", posix_pthread_mutexattr_gettype);
++    LIB_FUNCTION("J9rlRuQ8H5s", "libkernel", 1, "libkernel", posix_pthread_mutexattr_setkind_np);
++    LIB_FUNCTION("ZLvf6lVAc4M", "libkernel", 1, "libkernel",
++                 posix_pthread_mutexattr_setprioceiling);
++    LIB_FUNCTION("5txKfcMUAok", "libkernel", 1, "libkernel", posix_pthread_mutexattr_setprotocol);
++    LIB_FUNCTION("EXv3ztGqtDM", "libkernel", 1, "libkernel", posix_pthread_mutexattr_setpshared);
++    LIB_FUNCTION("mDmgMOGVUqg", "libkernel", 1, "libkernel", posix_pthread_mutexattr_settype);
++    LIB_FUNCTION("HF7lK46xzjY", "libkernel", 1, "libkernel", posix_pthread_mutexattr_destroy);
++    LIB_FUNCTION("nTxZBp8YNGc", "libkernel", 1, "libkernel", posix_pthread_mutex_setname_np);
++    LIB_FUNCTION("nTxZBp8YNGc", "libkernel_psmkit", 1, "libkernel", posix_pthread_mutex_setname_np);
++    LIB_FUNCTION("nbQ0bXMRlhk", "libkernel", 1, "libkernel", posix_pthread_mutex_reltimedlock_np);
++    LIB_FUNCTION("nbQ0bXMRlhk", "libkernel_psmkit", 1, "libkernel",
++                 posix_pthread_mutex_reltimedlock_np);
++
++    // Orbis
++    LIB_FUNCTION("cmo1RIYva9o", "libkernel", 1, "libkernel", ORBIS(scePthreadMutexInit));
++    LIB_FUNCTION("qH1gXoq71RY", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutex_init));
++    LIB_FUNCTION("W6OrTBO95UY", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutex_isowned_np));
++    LIB_FUNCTION("9UK1vLZQft4", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutex_lock));
++    LIB_FUNCTION("IafI2PxcPnQ", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutex_reltimedlock_np));
++    LIB_FUNCTION("upoVrzMHFeE", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutex_trylock));
++    LIB_FUNCTION("tn3VlD0hG60", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutex_unlock));
++    LIB_FUNCTION("pOmNmyRKlIE", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutex_getspinloops_np));
++    LIB_FUNCTION("AWS3NyViL9o", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutex_getyieldloops_np));
++    LIB_FUNCTION("42YkUouoMI0", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutex_setspinloops_np));
++    LIB_FUNCTION("bP+cqFmBW+A", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutex_setyieldloops_np));
++    LIB_FUNCTION("2Of0f+3mhhE", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutex_destroy));
++    LIB_FUNCTION("n2MMpvU8igI", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutexattr_init));
++    LIB_FUNCTION("F8bUHwAG284", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutexattr_init));
++    LIB_FUNCTION("rH2mWEndluc", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutexattr_getkind_np));
++    LIB_FUNCTION("SgjMpyH9Z9I", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutexattr_getprioceiling));
++    LIB_FUNCTION("GoTmFeui+hQ", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutexattr_getprotocol));
++    LIB_FUNCTION("losEubHc64c", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutexattr_getpshared));
++    LIB_FUNCTION("gquEhBrS2iw", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutexattr_gettype));
++    LIB_FUNCTION("UWZbVSFze24", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutexattr_setkind_np));
++    LIB_FUNCTION("532IaQguwMg", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutexattr_setprioceiling));
++    LIB_FUNCTION("1FGvU0i9saQ", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutexattr_setprotocol));
++    LIB_FUNCTION("mxKx9bxXF2I", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutexattr_setpshared));
++    LIB_FUNCTION("iMp8QpE+XO4", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutexattr_settype));
++    LIB_FUNCTION("smWEktiyyG0", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutexattr_destroy));
++    LIB_FUNCTION("5mO+cXIAaRI", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutex_getprioceiling));
++    LIB_FUNCTION("XAzZo12sbN8", "libkernel", 1, "libkernel",
++                 ORBIS(posix_pthread_mutex_setprioceiling));
++}
++
++} // namespace Libraries::Kernel
+diff --git a/src/core/libraries/kernel/threads/pthread.h b/src/core/libraries/kernel/threads/pthread.h
+index f872542..9946cff 100644
+--- a/src/core/libraries/kernel/threads/pthread.h
++++ b/src/core/libraries/kernel/threads/pthread.h
+@@ -6,6 +6,8 @@
+ //               only what creating, running, joining and exiting threads use. No mutexes,
+ //               condition variables, rwlocks, barriers, keys, cancellation, signals, sleep
+ //               queues or suspension yet.
++//   2026-11-25  shadPS4's mutexes, with Kyty5's priority ceiling in the padding. No deferred
++//               wakeups yet: they come with condition variables.
+ //   2026-12-06  A thread's cleanup handlers are linked through the guest's own records, as
+ //               libkernel links them.
+ 
+@@ -20,6 +22,8 @@
+ 
+ #include "common/enum.h"
+ #include "common/types.h"
++#include "core/libraries/kernel/sync/mutex.h"
++#include "core/libraries/kernel/time.h"
+ #include "core/thread.h"
+ #include "core/tls.h"
+ 
+@@ -45,6 +49,83 @@ constexpr int ORBIS_KERNEL_PRIO_RR_HIGHEST = 767;
+ 
+ struct Pthread;
+ 
++enum class PthreadMutexFlags : u32 {
++    TypeMask = 0xff,
++    Private = 0x100,
++    Deferred = 0x200,
++};
++DECLARE_ENUM_FLAG_OPERATORS(PthreadMutexFlags)
++
++enum class PthreadMutexType : u32 {
++    ErrorCheck = 1,
++    Recursive = 2,
++    Normal = 3,
++    AdaptiveNp = 4,
++    Max
++};
++
++enum class PthreadMutexProt : u32 {
++    None = 0,
++    Inherit = 1,
++    Protect = 2,
++};
++
++struct PthreadMutex {
++    std::atomic<Pthread*> m_owner;
++    int m_count;
++    int m_spinloops;
++    int m_yieldloops;
++    PthreadMutexProt m_protocol;
++    // The priority ceiling of a Protect mutex (Kyty5), in the first half of shadPS4's padding.
++    int m_ceiling;
++    u32 : 32;
++    PthreadMutexFlags m_flags;
++    TimedMutex m_lock;
++    std::string name;
++
++    [[nodiscard]] PthreadMutexType Type() const noexcept {
++        return static_cast<PthreadMutexType>(m_flags & PthreadMutexFlags::TypeMask);
++    }
++
++    int SelfTryLock();
++    int SelfLock(const OrbisKernelTimespec* abstime, u64 usec);
++
++    int TryLock();
++    int Lock(const OrbisKernelTimespec* abstime, u64 usec = 0);
++
++    int CvLock(int recurse) {
++        const int error = Lock(nullptr);
++        if (error == 0) {
++            m_count = recurse;
++        }
++        return error;
++    }
++
++    int Unlock();
++
++    int CvUnlock(int* recurse) {
++        *recurse = m_count;
++        m_count = 0;
++        return Unlock();
++    }
++
++    int IsOwned(Pthread* curthread) const;
++};
++using PthreadMutexT = PthreadMutex*;
++
++// libc and libSceLibcInternal modify the m_flags of a mutex, make sure it's in the right spot.
++static_assert(offsetof(PthreadMutex, m_flags) == 0x20, "Incorrect offset for mutex flags");
++
++struct PthreadMutexAttr {
++    PthreadMutexType m_type;
++    PthreadMutexProt m_protocol;
++    int m_ceiling;
++};
++using PthreadMutexAttrT = PthreadMutexAttr*;
++
++// A timed lock's timeout, relative, in microseconds.
++#define THR_RELTIME (const OrbisKernelTimespec*)-1
++
+ using PthreadCleanupFunc = void PS5_SYSV_ABI (*)(void*);
+ 
+ struct PthreadCleanup {
+@@ -175,7 +256,14 @@ int PS5_SYSV_ABI posix_pthread_create_name_np(PthreadT* thread, const PthreadAtt
+                                               const char* name);
+ int PS5_SYSV_ABI posix_pthread_join(PthreadT pthread, void** thread_return);
+ 
++int PS5_SYSV_ABI posix_pthread_mutex_init(PthreadMutexT* mutex,
++                                          const PthreadMutexAttrT* mutex_attr);
++int PS5_SYSV_ABI posix_pthread_mutex_lock(PthreadMutexT* mutex);
++int PS5_SYSV_ABI posix_pthread_mutex_unlock(PthreadMutexT* mutex);
++int PS5_SYSV_ABI posix_pthread_mutex_destroy(PthreadMutexT* mutex);
++
+ void RegisterThreadAttr(Core::Loader::SymbolsResolver* sym);
+ void RegisterThread(Core::Loader::SymbolsResolver* sym);
++void RegisterMutex(Core::Loader::SymbolsResolver* sym);
+ 
+ } // namespace Libraries::Kernel
+diff --git a/src/core/libraries/kernel/time.h b/src/core/libraries/kernel/time.h
+new file mode 100644
+index 0000000..3ca7139
+--- /dev/null
++++ b/src/core/libraries/kernel/time.h
+@@ -0,0 +1,27 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
++// SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++// History:
++//   2026-11-25  From shadPS4's time.h: OrbisKernelTimespec only. No clocks or time functions
++//               yet.
++
++#pragma once
++
++#include <chrono>
++#include "common/types.h"
++
++namespace Libraries::Kernel {
++
++struct OrbisKernelTimespec {
++    s64 tv_sec;
++    s64 tv_nsec;
++
++    std::chrono::system_clock::time_point TimePoint() const noexcept {
++        using namespace std::chrono;
++        const auto duration =
++            duration_cast<system_clock::duration>(seconds{tv_sec} + nanoseconds{tv_nsec});
++        return system_clock::time_point{duration};
++    }
++};
++
++} // namespace Libraries::Kernel
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 21a0a30..b0ba8e0 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -140,6 +140,8 @@ set(GAME_CODE_SOURCES
+     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
+     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
+     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/process.cpp
++    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/sync/mutex.cpp
++    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/mutex.cpp
+     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/pthread.cpp
+     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/pthread_attr.cpp
+     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/stack.cpp
+diff --git a/tests/test_pthread.cpp b/tests/test_pthread.cpp
+index 2ed3f93..5152c18 100644
+--- a/tests/test_pthread.cpp
++++ b/tests/test_pthread.cpp
+@@ -952,3 +952,459 @@ TEST_F(PthreadTest, AttrsMakeTheThread) {
+     EXPECT_EQ(children[2].stacksize, 64_KB) << "the game's stack, as it is";
+     EXPECT_TRUE(in(children[2]));
+ }
++
++// --- Mutexes ----------------------------------------------------------------------------
++
++namespace {
++
++// The libScePosix function with this NID.
++template <typename F>
++F Posix(const char* nid) {
++    Loader::SymbolResolver wanted{};
++    wanted.name = nid;
++    wanted.library = "libScePosix";
++    wanted.module = "libkernel";
++    wanted.library_version = 1;
++    const auto* symbol = g_hle->FindSymbol(wanted);
++    EXPECT_NE(symbol, nullptr) << nid;
++    return symbol ? reinterpret_cast<F>(symbol->virtual_address) : nullptr;
++}
++
++using MutexInitFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const PthreadMutexAttrT*, const char*);
++using PosixMutexInitFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const PthreadMutexAttrT*);
++using MutexFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*);
++using RelTimedFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, u64);
++using AbsTimedFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const OrbisKernelTimespec*);
++using SetNameFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const char*);
++using GetLoopsFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, int*);
++using SetLoopsFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, s32);
++using GetCeilingFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, int*);
++using SetCeilingFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, int, int*);
++using MutexAttrFn = s32(PS5_SYSV_ABI*)(PthreadMutexAttrT*);
++using MutexAttrSetFn = s32(PS5_SYSV_ABI*)(PthreadMutexAttrT*, s32);
++using MutexAttrGetFn = s32(PS5_SYSV_ABI*)(PthreadMutexAttrT*, s32*);
++using MutexAttrGetKindFn = s32(PS5_SYSV_ABI*)(PthreadMutexAttrT);
++using ErrnoFn = s32*(PS5_SYSV_ABI*)();
++
++// scePthreadMutex*: ORBIS errors.
++s32 SceInit(PthreadMutexT* m, const PthreadMutexAttrT* attr, const char* name) {
++    return Libkernel<MutexInitFn>("cmo1RIYva9o")(m, attr, name);
++}
++s32 SceLock(PthreadMutexT* m) {
++    return Libkernel<MutexFn>("9UK1vLZQft4")(m);
++}
++s32 SceUnlock(PthreadMutexT* m) {
++    return Libkernel<MutexFn>("tn3VlD0hG60")(m);
++}
++s32 SceTrylock(PthreadMutexT* m) {
++    return Libkernel<MutexFn>("upoVrzMHFeE")(m);
++}
++s32 SceTimedlock(PthreadMutexT* m, u64 usec) {
++    return Libkernel<RelTimedFn>("IafI2PxcPnQ")(m, usec);
++}
++s32 SceDestroy(PthreadMutexT* m) {
++    return Libkernel<MutexFn>("2Of0f+3mhhE")(m);
++}
++// pthread_mutex_*: POSIX errors.
++s32 Lock(PthreadMutexT* m) {
++    return Libkernel<MutexFn>("7H0iTOciTLo")(m);
++}
++s32 Unlock(PthreadMutexT* m) {
++    return Libkernel<MutexFn>("2Z+PpY6CaJg")(m);
++}
++s32 Trylock(PthreadMutexT* m) {
++    return Libkernel<MutexFn>("K-jXhbt2gn4")(m);
++}
++s32 Timedlock(PthreadMutexT* m, const OrbisKernelTimespec* abstime) {
++    return Libkernel<AbsTimedFn>("Io9+nTKXZtA")(m, abstime);
++}
++s32 Destroy(PthreadMutexT* m) {
++    return Libkernel<MutexFn>("ltCfaGr2JGE")(m);
++}
++s32 IsOwned(PthreadMutexT* m) {
++    return Libkernel<MutexFn>("gKqzW-zWhvY")(m);
++}
++
++// An attribute of this type.
++PthreadMutexAttrT AttrOf(PthreadMutexType type) {
++    PthreadMutexAttrT attr = nullptr;
++    EXPECT_EQ(Libkernel<MutexAttrFn>("F8bUHwAG284")(&attr), PROSPERO_OK);
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("iMp8QpE+XO4")(&attr, static_cast<s32>(type)), PROSPERO_OK);
++    return attr;
++}
++void DestroyAttr(PthreadMutexAttrT* attr) {
++    EXPECT_EQ(Libkernel<MutexAttrFn>("smWEktiyyG0")(attr), PROSPERO_OK);
++}
++PthreadMutexT MutexOf(PthreadMutexType type, const char* name = nullptr) {
++    auto attr = AttrOf(type);
++    PthreadMutexT m = nullptr;
++    EXPECT_EQ(SceInit(&m, &attr, name), PROSPERO_OK);
++    DestroyAttr(&attr);
++    return m;
++}
++OrbisKernelTimespec In(std::chrono::milliseconds ms) {
++    const auto at = std::chrono::system_clock::now().time_since_epoch() + ms;
++    const auto sec = std::chrono::duration_cast<std::chrono::seconds>(at);
++    return {sec.count(), std::chrono::duration_cast<std::chrono::nanoseconds>(at - sec).count()};
++}
++
++void* PS5_SYSV_ABI MutexTypes(void*) {
++    // Error-checking, the default.
++    PthreadMutexT m = nullptr;
++    EXPECT_EQ(SceInit(&m, nullptr, "game mutex"), PROSPERO_OK);
++    if (m == nullptr) {
++        ADD_FAILURE() << "no mutex";
++        return nullptr;
++    }
++    EXPECT_EQ(m->name, "game mutex");
++    EXPECT_EQ(m->Type(), PthreadMutexType::ErrorCheck);
++    EXPECT_EQ(IsOwned(&m), 0);
++    EXPECT_EQ(SceLock(&m), PROSPERO_OK);
++    EXPECT_EQ(IsOwned(&m), 1);
++    EXPECT_EQ(SceLock(&m), PROSPERO_KERNEL_ERROR_EDEADLK);
++    EXPECT_EQ(Lock(&m), POSIX_EDEADLK) << "POSIX's errors";
++    EXPECT_EQ(SceTrylock(&m), PROSPERO_KERNEL_ERROR_EBUSY);
++    EXPECT_EQ(SceTimedlock(&m, 1000), PROSPERO_KERNEL_ERROR_ETIMEDOUT) << "it sleeps first";
++    auto soon = In(std::chrono::milliseconds(1));
++    EXPECT_EQ(Timedlock(&m, &soon), POSIX_ETIMEDOUT);
++    soon.tv_nsec = 1'000'000'000;
++    EXPECT_EQ(Timedlock(&m, &soon), POSIX_EINVAL);
++    EXPECT_EQ(SceDestroy(&m), PROSPERO_KERNEL_ERROR_EBUSY) << "locked";
++    m->m_flags |= PthreadMutexFlags::Deferred;
++    EXPECT_EQ(SceUnlock(&m), PROSPERO_OK);
++    EXPECT_FALSE(True(m->m_flags & PthreadMutexFlags::Deferred)) << "cleared by unlocking";
++    EXPECT_EQ(SceUnlock(&m), PROSPERO_KERNEL_ERROR_EPERM) << "not the owner";
++    int spins = -1;
++    EXPECT_EQ(Libkernel<GetLoopsFn>("pOmNmyRKlIE")(&m, &spins), PROSPERO_OK);
++    EXPECT_EQ(spins, 0) << "no spinning";
++    EXPECT_EQ(SceDestroy(&m), PROSPERO_OK);
++    EXPECT_EQ(m, reinterpret_cast<PthreadMutexT>(2)) << "destroyed";
++    EXPECT_EQ(SceLock(&m), PROSPERO_KERNEL_ERROR_EINVAL);
++    EXPECT_EQ(SceUnlock(&m), PROSPERO_KERNEL_ERROR_EINVAL);
++    EXPECT_EQ(SceDestroy(&m), PROSPERO_KERNEL_ERROR_EINVAL);
++    EXPECT_EQ(IsOwned(&m), 0);
++
++    // Recursive: counted.
++    m = MutexOf(PthreadMutexType::Recursive);
++    EXPECT_EQ(SceLock(&m), PROSPERO_OK);
++    EXPECT_EQ(SceLock(&m), PROSPERO_OK);
++    EXPECT_EQ(SceTrylock(&m), PROSPERO_OK);
++    EXPECT_EQ(SceTimedlock(&m, 1000), PROSPERO_OK);
++    for (int i = 0; i < 4; i++) {
++        EXPECT_EQ(SceUnlock(&m), PROSPERO_OK) << i;
++    }
++    EXPECT_EQ(SceUnlock(&m), PROSPERO_KERNEL_ERROR_EPERM);
++    EXPECT_EQ(SceDestroy(&m), PROSPERO_OK);
++
++    // Normal: a timed lock of its own waits it out; trylock is busy.
++    m = MutexOf(PthreadMutexType::Normal);
++    EXPECT_EQ(SceLock(&m), PROSPERO_OK);
++    EXPECT_EQ(SceTrylock(&m), PROSPERO_KERNEL_ERROR_EBUSY);
++    const auto start = std::chrono::steady_clock::now();
++    EXPECT_EQ(SceTimedlock(&m, 20000), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
++    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(20));
++    EXPECT_EQ(SceUnlock(&m), PROSPERO_OK);
++    EXPECT_EQ(SceDestroy(&m), PROSPERO_OK);
++
++    // Adaptive: spins, and its owner's trylock is EINVAL on PS5 (Kyty5).
++    m = MutexOf(PthreadMutexType::AdaptiveNp);
++    int loops = 0;
++    EXPECT_EQ(Libkernel<GetLoopsFn>("pOmNmyRKlIE")(&m, &loops), PROSPERO_OK);
++    EXPECT_EQ(loops, 2000);
++    EXPECT_EQ(SceLock(&m), PROSPERO_OK);
++    EXPECT_EQ(SceTrylock(&m), PROSPERO_KERNEL_ERROR_EINVAL);
++    EXPECT_EQ(SceLock(&m), PROSPERO_KERNEL_ERROR_EDEADLK);
++    EXPECT_EQ(SceUnlock(&m), PROSPERO_OK);
++    EXPECT_EQ(Libkernel<SetLoopsFn>("42YkUouoMI0")(&m, 7), PROSPERO_OK);
++    EXPECT_EQ(Libkernel<SetLoopsFn>("bP+cqFmBW+A")(&m, 9), PROSPERO_OK);
++    EXPECT_EQ(Libkernel<GetLoopsFn>("pOmNmyRKlIE")(&m, &loops), PROSPERO_OK);
++    EXPECT_EQ(loops, 7);
++    EXPECT_EQ(Libkernel<GetLoopsFn>("AWS3NyViL9o")(&m, &loops), PROSPERO_OK);
++    EXPECT_EQ(loops, 9);
++    EXPECT_EQ(SceLock(&m), PROSPERO_OK) << "after yielding";
++    EXPECT_EQ(SceUnlock(&m), PROSPERO_OK);
++    EXPECT_EQ(SceDestroy(&m), PROSPERO_OK);
++    return nullptr;
++}
++
++} // namespace
++
++TEST_F(PthreadTest, MutexTypes) {
++    RunMain(MutexTypes);
++}
++
++namespace {
++
++void* PS5_SYSV_ABI MutexInitAndNames(void*) {
++    // Statically initialised: set up on first use, as libc's own locks.
++    PthreadMutexT m = nullptr;
++    EXPECT_EQ(Unlock(&m), POSIX_EPERM) << "not set up yet";
++    EXPECT_EQ(IsOwned(&m), 0);
++    EXPECT_EQ(Destroy(&m), 0) << "nothing to destroy";
++    EXPECT_EQ(Lock(&m), 0);
++    if (m == nullptr) {
++        ADD_FAILURE() << "no mutex";
++        return nullptr;
++    }
++    EXPECT_EQ(m->Type(), PthreadMutexType::ErrorCheck);
++    EXPECT_EQ(m->name.rfind("Mutex", 0), 0u) << m->name;
++    EXPECT_EQ(Unlock(&m), 0);
++    EXPECT_EQ(Destroy(&m), 0);
++    PthreadMutexT adaptive = reinterpret_cast<PthreadMutexT>(1);
++    EXPECT_EQ(Trylock(&adaptive), 0);
++    if (adaptive <= reinterpret_cast<PthreadMutexT>(2)) {
++        ADD_FAILURE() << "no mutex";
++        return nullptr;
++    }
++    EXPECT_EQ(adaptive->Type(), PthreadMutexType::AdaptiveNp);
++    EXPECT_EQ(adaptive->m_spinloops, 2000);
++    EXPECT_EQ(Unlock(&adaptive), 0);
++    EXPECT_EQ(Destroy(&adaptive), 0);
++
++    // Names.
++    m = nullptr;
++    EXPECT_EQ(Libkernel<PosixMutexInitFn>("ttHNfU+qDBU")(&m, nullptr), 0);
++    EXPECT_EQ(Libkernel<SetNameFn>("nTxZBp8YNGc")(&m, "renamed"), 0);
++    EXPECT_EQ(m->name, "renamed");
++    EXPECT_EQ(Libkernel<SetNameFn>("nTxZBp8YNGc")(&m, nullptr), 0);
++    EXPECT_EQ(m->name, "SceNoNameMutex");
++    EXPECT_EQ(Destroy(&m), 0);
++
++    // Attributes of no type.
++    PthreadMutexAttr bad{PthreadMutexType::Max, PthreadMutexProt::None, 0};
++    PthreadMutexAttrT bad_attr = &bad;
++    m = nullptr;
++    EXPECT_EQ(Libkernel<PosixMutexInitFn>("ttHNfU+qDBU")(&m, &bad_attr), POSIX_EINVAL);
++    bad.m_type = static_cast<PthreadMutexType>(0);
++    EXPECT_EQ(SceInit(&m, &bad_attr, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
++    bad.m_type = PthreadMutexType::Normal;
++    bad.m_protocol = static_cast<PthreadMutexProt>(3);
++    EXPECT_EQ(SceInit(&m, &bad_attr, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
++    EXPECT_EQ(m, nullptr);
++    return nullptr;
++}
++
++} // namespace
++
++TEST_F(PthreadTest, MutexInitAndNames) {
++    RunMain(MutexInitAndNames);
++}
++
++namespace {
++
++// What the threads share: each adds to a plain counter, under the mutex.
++struct Counting {
++    PthreadMutexType type = PthreadMutexType::ErrorCheck;
++    bool yields = false; // yields instead of spinning
++    PthreadMutexT mutex = nullptr;
++    u64 counter = 0;
++    std::atomic<int> inside = 0;
++    std::atomic<bool> overlapped = false;
++    std::atomic<int> locked = 0;
++    std::atomic<bool> release = false;
++    static constexpr int ROUNDS = 20000;
++};
++Counting* g_counting = nullptr;
++
++void* PS5_SYSV_ABI Counts(void*) {
++    for (int i = 0; i < Counting::ROUNDS; i++) {
++        EXPECT_EQ(SceLock(&g_counting->mutex), PROSPERO_OK);
++        if (g_counting->inside.fetch_add(1) != 0) {
++            g_counting->overlapped = true;
++        }
++        const u64 value = g_counting->counter;
++        if (i % 64 == 0) {
++            std::this_thread::yield();
++        }
++        g_counting->counter = value + 1;
++        g_counting->inside.fetch_sub(1);
++        EXPECT_EQ(SceUnlock(&g_counting->mutex), PROSPERO_OK);
++    }
++    return nullptr;
++}
++
++// Holds the mutex until told to let go.
++void* PS5_SYSV_ABI Holds(void*) {
++    EXPECT_EQ(SceLock(&g_counting->mutex), PROSPERO_OK);
++    g_counting->locked = 1;
++    while (!g_counting->release) {
++        std::this_thread::yield();
++    }
++    EXPECT_EQ(SceUnlock(&g_counting->mutex), PROSPERO_OK);
++    return nullptr;
++}
++
++void* PS5_SYSV_ABI MutexBetweenThreads(void*) {
++    g_counting->mutex = MutexOf(g_counting->type, "counter");
++    if (g_counting->yields) {
++        EXPECT_EQ(Libkernel<SetLoopsFn>("42YkUouoMI0")(&g_counting->mutex, 0), PROSPERO_OK);
++        EXPECT_EQ(Libkernel<SetLoopsFn>("bP+cqFmBW+A")(&g_counting->mutex, 1000), PROSPERO_OK);
++    }
++    std::vector<PthreadT> threads(4);
++    for (auto& thread : threads) {
++        EXPECT_EQ(Create()(&thread, nullptr, Counts, nullptr, "counter"), PROSPERO_OK);
++    }
++    for (auto& thread : threads) {
++        EXPECT_EQ(Join()(thread, nullptr), PROSPERO_OK);
++    }
++    EXPECT_EQ(g_counting->counter, 4u * Counting::ROUNDS) << "no update lost";
++    EXPECT_FALSE(g_counting->overlapped) << "one thread at a time";
++
++    // Held by another thread.
++    PthreadT holder = nullptr;
++    EXPECT_EQ(Create()(&holder, nullptr, Holds, nullptr, "holder"), PROSPERO_OK);
++    while (g_counting->locked == 0) {
++        std::this_thread::yield();
++    }
++    EXPECT_EQ(SceTrylock(&g_counting->mutex), PROSPERO_KERNEL_ERROR_EBUSY);
++    EXPECT_EQ(SceUnlock(&g_counting->mutex), PROSPERO_KERNEL_ERROR_EPERM) << "not its owner";
++    EXPECT_EQ(SceDestroy(&g_counting->mutex), PROSPERO_KERNEL_ERROR_EBUSY);
++    EXPECT_EQ(IsOwned(&g_counting->mutex), 0);
++    const auto start = std::chrono::steady_clock::now();
++    EXPECT_EQ(SceTimedlock(&g_counting->mutex, 20000), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
++    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(19));
++    const auto past = In(std::chrono::milliseconds(-10));
++    EXPECT_EQ(Timedlock(&g_counting->mutex, &past), POSIX_ETIMEDOUT);
++    // Released while it waits.
++    std::thread later([] {
++        std::this_thread::sleep_for(std::chrono::milliseconds(20));
++        g_counting->release = true;
++    });
++    const auto soon = In(std::chrono::seconds(10));
++    EXPECT_EQ(Timedlock(&g_counting->mutex, &soon), 0);
++    later.join();
++    EXPECT_EQ(IsOwned(&g_counting->mutex), 1);
++    EXPECT_EQ(Unlock(&g_counting->mutex), 0);
++    EXPECT_EQ(Join()(holder, nullptr), PROSPERO_OK);
++    EXPECT_EQ(SceDestroy(&g_counting->mutex), PROSPERO_OK);
++    return nullptr;
++}
++
++} // namespace
++
++TEST_F(PthreadTest, MutexBetweenThreads) {
++    // Error-checking; adaptive, which spins first; and adaptive yielding instead.
++    for (int round = 0; round < 3; round++) {
++        Counting counting;
++        counting.type = round == 0 ? PthreadMutexType::ErrorCheck : PthreadMutexType::AdaptiveNp;
++        counting.yields = round == 2;
++        g_counting = &counting;
++        RunMain(MutexBetweenThreads);
++        g_counting = nullptr;
++    }
++}
++
++namespace {
++
++void* PS5_SYSV_ABI MutexAttributes(void*) {
++    PthreadMutexAttrT attr = nullptr;
++    EXPECT_EQ(Libkernel<MutexAttrFn>("dQHWEsJtoE4")(&attr), 0);
++    s32 value = -1;
++    EXPECT_EQ(Libkernel<MutexAttrGetFn>("GZFlI7RhuQo")(&attr, &value), 0);
++    EXPECT_EQ(value, static_cast<s32>(PthreadMutexType::ErrorCheck)) << "the default";
++    for (s32 type = 1; type <= 4; type++) {
++        EXPECT_EQ(Libkernel<MutexAttrSetFn>("mDmgMOGVUqg")(&attr, type), 0);
++        EXPECT_EQ(Libkernel<MutexAttrGetFn>("GZFlI7RhuQo")(&attr, &value), 0);
++        EXPECT_EQ(value, type);
++    }
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("mDmgMOGVUqg")(&attr, 0), POSIX_EINVAL);
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("mDmgMOGVUqg")(&attr, 5), POSIX_EINVAL);
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("iMp8QpE+XO4")(&attr, 5), PROSPERO_KERNEL_ERROR_EINVAL);
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("mDmgMOGVUqg")(nullptr, 1), POSIX_EINVAL);
++
++    // The "kind": the type, unchecked.
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("J9rlRuQ8H5s")(&attr, 3), 0);
++    EXPECT_EQ(Libkernel<MutexAttrGetKindFn>("U6SNV+RnyLQ")(attr), 3);
++    *Libkernel<ErrnoFn>("9BcDykPmo1I")() = 0;
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("J9rlRuQ8H5s")(nullptr, 3), -1);
++    EXPECT_EQ(*Libkernel<ErrnoFn>("9BcDykPmo1I")(), POSIX_EINVAL);
++    EXPECT_EQ(Libkernel<MutexAttrGetKindFn>("U6SNV+RnyLQ")(nullptr), -1);
++
++    // Process-private only.
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("EXv3ztGqtDM")(&attr, 0), 0);
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("EXv3ztGqtDM")(&attr, 1), POSIX_EINVAL);
++    value = -1;
++    EXPECT_EQ(Libkernel<MutexAttrGetFn>("PmL-TwKUzXI")(&attr, &value), 0);
++    EXPECT_EQ(value, 0);
++
++    // Protocols, and a Protect mutex's ceiling.
++    EXPECT_EQ(Libkernel<MutexAttrGetFn>("yDaWxUE50s0")(&attr, &value), 0);
++    EXPECT_EQ(value, static_cast<s32>(PthreadMutexProt::None));
++    EXPECT_EQ(Libkernel<MutexAttrGetFn>("+m8+quqOwhM")(&attr, &value), POSIX_EINVAL)
++        << "no ceiling";
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("ZLvf6lVAc4M")(&attr, 300), POSIX_EINVAL);
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("5txKfcMUAok")(&attr, 3), POSIX_EINVAL);
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("5txKfcMUAok")(&attr, 2), 0);
++    EXPECT_EQ(Libkernel<MutexAttrGetFn>("yDaWxUE50s0")(&attr, &value), 0);
++    EXPECT_EQ(value, static_cast<s32>(PthreadMutexProt::Protect));
++    EXPECT_EQ(Libkernel<MutexAttrGetFn>("+m8+quqOwhM")(&attr, &value), 0);
++    EXPECT_EQ(value, ORBIS_KERNEL_PRIO_RR_HIGHEST);
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("ZLvf6lVAc4M")(&attr, 255), POSIX_EINVAL);
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("ZLvf6lVAc4M")(&attr, 768), POSIX_EINVAL);
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("ZLvf6lVAc4M")(&attr, 256), 0);
++    EXPECT_EQ(Libkernel<MutexAttrGetFn>("+m8+quqOwhM")(&attr, &value), 0);
++    EXPECT_EQ(value, 256);
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("ZLvf6lVAc4M")(&attr, 767), 0);
++
++    PthreadMutexT m = nullptr;
++    EXPECT_EQ(SceInit(&m, &attr, "protected"), PROSPERO_OK);
++    int ceiling = 0, old = 0;
++    EXPECT_EQ(Posix<GetCeilingFn>("itv-U5mFPso")(&m, &ceiling), 0);
++    EXPECT_EQ(ceiling, 767) << "kept (Kyty5)";
++    EXPECT_EQ(Posix<SetCeilingFn>("XS3kGVt4q+4")(&m, 300, &old), 0);
++    EXPECT_EQ(old, 767);
++    EXPECT_EQ(Libkernel<GetCeilingFn>("5mO+cXIAaRI")(&m, &ceiling), PROSPERO_OK);
++    EXPECT_EQ(ceiling, 300);
++    EXPECT_EQ(Posix<SetCeilingFn>("XS3kGVt4q+4")(&m, 255, &old), POSIX_EINVAL);
++    EXPECT_EQ(Posix<SetCeilingFn>("XS3kGVt4q+4")(&m, 768, nullptr), POSIX_EINVAL);
++    EXPECT_EQ(SceLock(&m), PROSPERO_OK);
++    EXPECT_EQ(Libkernel<SetCeilingFn>("XAzZo12sbN8")(&m, 400, nullptr), PROSPERO_OK) << "its owner";
++    EXPECT_EQ(IsOwned(&m), 1) << "still";
++    EXPECT_EQ(SceUnlock(&m), PROSPERO_OK);
++    EXPECT_EQ(Posix<GetCeilingFn>("itv-U5mFPso")(&m, &ceiling), 0);
++    EXPECT_EQ(ceiling, 400);
++    EXPECT_EQ(IsOwned(&m), 0) << "taken and let go";
++
++    // Another thread's: it waits for it.
++    Counting counting;
++    counting.mutex = m;
++    g_counting = &counting;
++    PthreadT holder = nullptr;
++    EXPECT_EQ(Create()(&holder, nullptr, Holds, nullptr, "holder"), PROSPERO_OK);
++    while (counting.locked == 0) {
++        std::this_thread::yield();
++    }
++    std::thread later([&counting] {
++        std::this_thread::sleep_for(std::chrono::milliseconds(20));
++        counting.release = true;
++    });
++    const auto start = std::chrono::steady_clock::now();
++    EXPECT_EQ(Posix<SetCeilingFn>("XS3kGVt4q+4")(&m, 500, nullptr), 0);
++    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(19));
++    later.join();
++    EXPECT_EQ(Join()(holder, nullptr), PROSPERO_OK);
++    g_counting = nullptr;
++    EXPECT_EQ(m->m_ceiling, 500);
++    EXPECT_EQ(SceDestroy(&m), PROSPERO_OK);
++
++    // A mutex of another protocol has no ceiling, even if its attribute had one.
++    EXPECT_EQ(Libkernel<MutexAttrSetFn>("5txKfcMUAok")(&attr, 1), 0);
++    EXPECT_EQ(SceInit(&m, &attr, nullptr), PROSPERO_OK);
++    EXPECT_EQ(m->m_ceiling, 0);
++    EXPECT_EQ(Posix<GetCeilingFn>("itv-U5mFPso")(&m, &ceiling), POSIX_EINVAL);
++    EXPECT_EQ(Posix<SetCeilingFn>("XS3kGVt4q+4")(&m, 300, nullptr), POSIX_EINVAL);
++    EXPECT_EQ(SceDestroy(&m), PROSPERO_OK);
++    EXPECT_EQ(Posix<GetCeilingFn>("itv-U5mFPso")(&m, &ceiling), POSIX_EINVAL) << "destroyed";
++    EXPECT_EQ(Posix<GetCeilingFn>("itv-U5mFPso")(nullptr, &ceiling), POSIX_EINVAL);
++
++    EXPECT_EQ(Libkernel<MutexAttrFn>("HF7lK46xzjY")(&attr), 0);
++    EXPECT_EQ(attr, nullptr);
++    EXPECT_EQ(Libkernel<MutexAttrFn>("HF7lK46xzjY")(&attr), POSIX_EINVAL);
++    return nullptr;
++}
++
++} // namespace
++
++TEST_F(PthreadTest, MutexAttributes) {
++    RunMain(MutexAttributes);
++}

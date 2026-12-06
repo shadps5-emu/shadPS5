@@ -6,6 +6,8 @@
 //               only what creating, running, joining and exiting threads use. No mutexes,
 //               condition variables, rwlocks, barriers, keys, cancellation, signals, sleep
 //               queues or suspension yet.
+//   2026-11-25  shadPS4's mutexes, with Kyty5's priority ceiling in the padding. No deferred
+//               wakeups yet: they come with condition variables.
 //   2026-12-06  A thread's cleanup handlers are linked through the guest's own records, as
 //               libkernel links them.
 
@@ -20,6 +22,8 @@
 
 #include "common/enum.h"
 #include "common/types.h"
+#include "core/libraries/kernel/sync/mutex.h"
+#include "core/libraries/kernel/time.h"
 #include "core/thread.h"
 #include "core/tls.h"
 
@@ -44,6 +48,83 @@ constexpr int ORBIS_KERNEL_PRIO_RR_LOWEST = 256;
 constexpr int ORBIS_KERNEL_PRIO_RR_HIGHEST = 767;
 
 struct Pthread;
+
+enum class PthreadMutexFlags : u32 {
+    TypeMask = 0xff,
+    Private = 0x100,
+    Deferred = 0x200,
+};
+DECLARE_ENUM_FLAG_OPERATORS(PthreadMutexFlags)
+
+enum class PthreadMutexType : u32 {
+    ErrorCheck = 1,
+    Recursive = 2,
+    Normal = 3,
+    AdaptiveNp = 4,
+    Max
+};
+
+enum class PthreadMutexProt : u32 {
+    None = 0,
+    Inherit = 1,
+    Protect = 2,
+};
+
+struct PthreadMutex {
+    std::atomic<Pthread*> m_owner;
+    int m_count;
+    int m_spinloops;
+    int m_yieldloops;
+    PthreadMutexProt m_protocol;
+    // The priority ceiling of a Protect mutex (Kyty5), in the first half of shadPS4's padding.
+    int m_ceiling;
+    u32 : 32;
+    PthreadMutexFlags m_flags;
+    TimedMutex m_lock;
+    std::string name;
+
+    [[nodiscard]] PthreadMutexType Type() const noexcept {
+        return static_cast<PthreadMutexType>(m_flags & PthreadMutexFlags::TypeMask);
+    }
+
+    int SelfTryLock();
+    int SelfLock(const OrbisKernelTimespec* abstime, u64 usec);
+
+    int TryLock();
+    int Lock(const OrbisKernelTimespec* abstime, u64 usec = 0);
+
+    int CvLock(int recurse) {
+        const int error = Lock(nullptr);
+        if (error == 0) {
+            m_count = recurse;
+        }
+        return error;
+    }
+
+    int Unlock();
+
+    int CvUnlock(int* recurse) {
+        *recurse = m_count;
+        m_count = 0;
+        return Unlock();
+    }
+
+    int IsOwned(Pthread* curthread) const;
+};
+using PthreadMutexT = PthreadMutex*;
+
+// libc and libSceLibcInternal modify the m_flags of a mutex, make sure it's in the right spot.
+static_assert(offsetof(PthreadMutex, m_flags) == 0x20, "Incorrect offset for mutex flags");
+
+struct PthreadMutexAttr {
+    PthreadMutexType m_type;
+    PthreadMutexProt m_protocol;
+    int m_ceiling;
+};
+using PthreadMutexAttrT = PthreadMutexAttr*;
+
+// A timed lock's timeout, relative, in microseconds.
+#define THR_RELTIME (const OrbisKernelTimespec*)-1
 
 using PthreadCleanupFunc = void PS5_SYSV_ABI (*)(void*);
 
@@ -175,7 +256,14 @@ int PS5_SYSV_ABI posix_pthread_create_name_np(PthreadT* thread, const PthreadAtt
                                               const char* name);
 int PS5_SYSV_ABI posix_pthread_join(PthreadT pthread, void** thread_return);
 
+int PS5_SYSV_ABI posix_pthread_mutex_init(PthreadMutexT* mutex,
+                                          const PthreadMutexAttrT* mutex_attr);
+int PS5_SYSV_ABI posix_pthread_mutex_lock(PthreadMutexT* mutex);
+int PS5_SYSV_ABI posix_pthread_mutex_unlock(PthreadMutexT* mutex);
+int PS5_SYSV_ABI posix_pthread_mutex_destroy(PthreadMutexT* mutex);
+
 void RegisterThreadAttr(Core::Loader::SymbolsResolver* sym);
 void RegisterThread(Core::Loader::SymbolsResolver* sym);
+void RegisterMutex(Core::Loader::SymbolsResolver* sym);
 
 } // namespace Libraries::Kernel
