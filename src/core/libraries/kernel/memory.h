@@ -22,12 +22,12 @@ namespace Libraries::Kernel {
 
 constexpr u32 PROSPERO_KERNEL_MAXIMUM_NAME_LENGTH = 32;
 
-// OrbisKernelMemoryType
+// ProsperoKernelMemoryType
 constexpr s32 PROSPERO_KERNEL_MTYPE_C = 11;
 constexpr s32 PROSPERO_KERNEL_MTYPE_C_SHARED = 12;
 constexpr s32 PROSPERO_KERNEL_MEMORY_TYPE_END = 21;
 
-// Flags of OrbisKernelVirtualQuery and OrbisKernelDirectMemoryQuery.
+// Flags of ProsperoKernelVirtualQuery and ProsperoKernelDirectMemoryQuery.
 constexpr s32 PROSPERO_KERNEL_VQ_FIND_NEXT = 1;
 constexpr s32 PROSPERO_KERNEL_DMQ_FIND_NEXT = 1;
 

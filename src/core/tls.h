@@ -16,7 +16,7 @@
 #endif
 
 namespace Libraries::Fiber {
-struct OrbisFiberContext;
+struct ProsperoFiberContext;
 }
 
 namespace Core {
@@ -32,7 +32,7 @@ struct Tcb {
     void* tcb_thread;
     void* tcb_spare[2];
     u64 tcb_canary;
-    ::Libraries::Fiber::OrbisFiberContext* tcb_fiber;
+    ::Libraries::Fiber::ProsperoFiberContext* tcb_fiber;
 };
 // Guest code reads these at fixed offsets from fs.
 static_assert(offsetof(Tcb, tcb_self) == 0x0);

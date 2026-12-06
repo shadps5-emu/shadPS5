@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
-//   2026-11-25  From shadPS4's time.h: OrbisKernelTimespec only. No clocks or time functions
+//   2026-11-25  From shadPS4's time.h: ProsperoKernelTimespec only. No clocks or time functions
 //               yet.
 
 #pragma once
@@ -12,7 +12,7 @@
 
 namespace Libraries::Kernel {
 
-struct OrbisKernelTimespec {
+struct ProsperoKernelTimespec {
     s64 tv_sec;
     s64 tv_nsec;
 

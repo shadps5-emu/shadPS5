@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
-//   2026-11-24  From shadPS4's kernel.h: RegisterLib, errno and the ORBIS error wrapper.
+//   2026-11-24  From shadPS4's kernel.h: RegisterLib, errno and the PROSPERO error wrapper.
 
 #pragma once
 
@@ -20,10 +20,10 @@ s32 ErrnoToSceKernelError(s32 e);
 s32* PS5_SYSV_ABI __Error();
 
 template <auto f>
-struct OrbisWrapperImpl;
+struct ProsperoWrapperImpl;
 
 template <class R, class... Args, PS5_SYSV_ABI R (*f)(Args...)>
-struct OrbisWrapperImpl<f> {
+struct ProsperoWrapperImpl<f> {
     static R PS5_SYSV_ABI wrap(Args... args) {
         u32 ret = f(args...);
         if (ret != 0) {
@@ -33,7 +33,7 @@ struct OrbisWrapperImpl<f> {
     }
 };
 
-#define ORBIS(func) (Libraries::Kernel::OrbisWrapperImpl<func>::wrap)
+#define PROSPERO(func) (Libraries::Kernel::ProsperoWrapperImpl<func>::wrap)
 
 void RegisterLib(Core::Loader::SymbolsResolver* sym);
 

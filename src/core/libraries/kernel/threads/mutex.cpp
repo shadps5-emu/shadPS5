@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
-//   2026-11-25  From shadPS4's mutex.cpp, with Kyty5's PS5 changes: a priority-protect mutex keeps
+//   2026-11-25  From shadPS4's mutex.cpp, with PS5 changes: a priority-protect mutex keeps
 //               its ceiling, which pthread_mutex_getprioceiling and setprioceiling use; and an
 //               adaptive mutex's owner gets EINVAL from trylock, not EBUSY. No deferred wakeups
 //               yet.
@@ -148,7 +148,7 @@ s32 PthreadMutex::SelfTryLock() {
     case PthreadMutexType::ErrorCheck:
     case PthreadMutexType::Normal:
         return POSIX_EBUSY;
-    // PS5's libkernel (FreeBSD 9's libthr) has no case for it: EINVAL (Kyty5).
+    // PS5's libkernel (FreeBSD 9's libthr) has no case for it: EINVAL.
     case PthreadMutexType::Recursive: {
         /* Increment the lock count: */
         if (m_count + 1 > 0) {
@@ -162,7 +162,7 @@ s32 PthreadMutex::SelfTryLock() {
     }
 }
 
-s32 PthreadMutex::SelfLock(const OrbisKernelTimespec* abstime, u64 usec) {
+s32 PthreadMutex::SelfLock(const ProsperoKernelTimespec* abstime, u64 usec) {
     const auto DoSleep = [&] {
         if (abstime == THR_RELTIME) {
             std::this_thread::sleep_for(std::chrono::microseconds(usec));
@@ -212,7 +212,7 @@ s32 PthreadMutex::SelfLock(const OrbisKernelTimespec* abstime, u64 usec) {
     }
 }
 
-s32 PthreadMutex::Lock(const OrbisKernelTimespec* abstime, u64 usec) {
+s32 PthreadMutex::Lock(const ProsperoKernelTimespec* abstime, u64 usec) {
     Pthread* curthread = g_curthread;
     if (m_owner.load(std::memory_order_acquire) == curthread) {
         return SelfLock(abstime, usec);
@@ -286,7 +286,7 @@ s32 PS5_SYSV_ABI posix_pthread_mutex_lock(PthreadMutexT* mutex) {
 }
 
 s32 PS5_SYSV_ABI posix_pthread_mutex_timedlock(PthreadMutexT* mutex,
-                                               const OrbisKernelTimespec* abstime) {
+                                               const ProsperoKernelTimespec* abstime) {
     CHECK_AND_INIT_MUTEX
     return (*mutex)->Lock(abstime);
 }
@@ -401,8 +401,8 @@ s32 PS5_SYSV_ABI posix_pthread_mutexattr_getkind_np(PthreadMutexAttrT attr) {
 
 s32 PS5_SYSV_ABI posix_pthread_mutexattr_setprioceiling(PthreadMutexAttrT* attr, int prioceiling) {
     if (attr == nullptr || *attr == nullptr || (*attr)->m_protocol != PthreadMutexProt::Protect ||
-        prioceiling > ORBIS_KERNEL_PRIO_FIFO_HIGHEST ||
-        prioceiling < ORBIS_KERNEL_PRIO_FIFO_LOWEST) {
+        prioceiling > PROSPERO_KERNEL_PRIO_FIFO_HIGHEST ||
+        prioceiling < PROSPERO_KERNEL_PRIO_FIFO_LOWEST) {
         return POSIX_EINVAL;
     }
     (*attr)->m_ceiling = prioceiling;
@@ -424,7 +424,7 @@ s32 PS5_SYSV_ABI posix_pthread_mutexattr_setprotocol(PthreadMutexAttrT* mattr,
         return POSIX_EINVAL;
     }
     (*mattr)->m_protocol = protocol;
-    (*mattr)->m_ceiling = ORBIS_KERNEL_PRIO_RR_HIGHEST;
+    (*mattr)->m_ceiling = PROSPERO_KERNEL_PRIO_RR_HIGHEST;
     return 0;
 }
 
@@ -484,7 +484,6 @@ static bool IsProtectMutex(PthreadMutexT* mutex) {
            (*mutex)->m_protocol == PthreadMutexProt::Protect;
 }
 
-// Kyty5's.
 s32 PS5_SYSV_ABI posix_pthread_mutex_getprioceiling(PthreadMutexT* mutex, int* prioceiling) {
     if (!IsProtectMutex(mutex)) {
         return POSIX_EINVAL;
@@ -493,14 +492,14 @@ s32 PS5_SYSV_ABI posix_pthread_mutex_getprioceiling(PthreadMutexT* mutex, int* p
     return 0;
 }
 
-// Kyty5's: the PS5 kernel's range isn't in libkernel, so this checks
+// The PS5 kernel's range isn't in libkernel, so this checks
 // pthread_mutexattr_setprioceiling's. The mutex is taken to change it, unless the caller owns it.
 s32 PS5_SYSV_ABI posix_pthread_mutex_setprioceiling(PthreadMutexT* mutex, int ceiling,
                                                     int* old_ceiling) {
     if (!IsProtectMutex(mutex)) {
         return POSIX_EINVAL;
     }
-    if (ceiling < ORBIS_KERNEL_PRIO_FIFO_LOWEST || ceiling > ORBIS_KERNEL_PRIO_FIFO_HIGHEST) {
+    if (ceiling < PROSPERO_KERNEL_PRIO_FIFO_LOWEST || ceiling > PROSPERO_KERNEL_PRIO_FIFO_HIGHEST) {
         return POSIX_EINVAL;
     }
     PthreadMutex* m = *mutex;
@@ -585,52 +584,55 @@ void RegisterMutex(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("nbQ0bXMRlhk", "libkernel_psmkit", 1, "libkernel",
                  posix_pthread_mutex_reltimedlock_np);
 
-    // Orbis
-    LIB_FUNCTION("cmo1RIYva9o", "libkernel", 1, "libkernel", ORBIS(scePthreadMutexInit));
-    LIB_FUNCTION("qH1gXoq71RY", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutex_init));
-    LIB_FUNCTION("W6OrTBO95UY", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutex_isowned_np));
-    LIB_FUNCTION("9UK1vLZQft4", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutex_lock));
+    // Prospero
+    LIB_FUNCTION("cmo1RIYva9o", "libkernel", 1, "libkernel", PROSPERO(scePthreadMutexInit));
+    LIB_FUNCTION("qH1gXoq71RY", "libkernel", 1, "libkernel", PROSPERO(posix_pthread_mutex_init));
+    LIB_FUNCTION("W6OrTBO95UY", "libkernel", 1, "libkernel",
+                 PROSPERO(posix_pthread_mutex_isowned_np));
+    LIB_FUNCTION("9UK1vLZQft4", "libkernel", 1, "libkernel", PROSPERO(posix_pthread_mutex_lock));
     LIB_FUNCTION("IafI2PxcPnQ", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutex_reltimedlock_np));
-    LIB_FUNCTION("upoVrzMHFeE", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutex_trylock));
-    LIB_FUNCTION("tn3VlD0hG60", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutex_unlock));
+                 PROSPERO(posix_pthread_mutex_reltimedlock_np));
+    LIB_FUNCTION("upoVrzMHFeE", "libkernel", 1, "libkernel", PROSPERO(posix_pthread_mutex_trylock));
+    LIB_FUNCTION("tn3VlD0hG60", "libkernel", 1, "libkernel", PROSPERO(posix_pthread_mutex_unlock));
     LIB_FUNCTION("pOmNmyRKlIE", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutex_getspinloops_np));
+                 PROSPERO(posix_pthread_mutex_getspinloops_np));
     LIB_FUNCTION("AWS3NyViL9o", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutex_getyieldloops_np));
+                 PROSPERO(posix_pthread_mutex_getyieldloops_np));
     LIB_FUNCTION("42YkUouoMI0", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutex_setspinloops_np));
+                 PROSPERO(posix_pthread_mutex_setspinloops_np));
     LIB_FUNCTION("bP+cqFmBW+A", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutex_setyieldloops_np));
-    LIB_FUNCTION("2Of0f+3mhhE", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutex_destroy));
-    LIB_FUNCTION("n2MMpvU8igI", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutexattr_init));
-    LIB_FUNCTION("F8bUHwAG284", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutexattr_init));
+                 PROSPERO(posix_pthread_mutex_setyieldloops_np));
+    LIB_FUNCTION("2Of0f+3mhhE", "libkernel", 1, "libkernel", PROSPERO(posix_pthread_mutex_destroy));
+    LIB_FUNCTION("n2MMpvU8igI", "libkernel", 1, "libkernel",
+                 PROSPERO(posix_pthread_mutexattr_init));
+    LIB_FUNCTION("F8bUHwAG284", "libkernel", 1, "libkernel",
+                 PROSPERO(posix_pthread_mutexattr_init));
     LIB_FUNCTION("rH2mWEndluc", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutexattr_getkind_np));
+                 PROSPERO(posix_pthread_mutexattr_getkind_np));
     LIB_FUNCTION("SgjMpyH9Z9I", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutexattr_getprioceiling));
+                 PROSPERO(posix_pthread_mutexattr_getprioceiling));
     LIB_FUNCTION("GoTmFeui+hQ", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutexattr_getprotocol));
+                 PROSPERO(posix_pthread_mutexattr_getprotocol));
     LIB_FUNCTION("losEubHc64c", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutexattr_getpshared));
+                 PROSPERO(posix_pthread_mutexattr_getpshared));
     LIB_FUNCTION("gquEhBrS2iw", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutexattr_gettype));
+                 PROSPERO(posix_pthread_mutexattr_gettype));
     LIB_FUNCTION("UWZbVSFze24", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutexattr_setkind_np));
+                 PROSPERO(posix_pthread_mutexattr_setkind_np));
     LIB_FUNCTION("532IaQguwMg", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutexattr_setprioceiling));
+                 PROSPERO(posix_pthread_mutexattr_setprioceiling));
     LIB_FUNCTION("1FGvU0i9saQ", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutexattr_setprotocol));
+                 PROSPERO(posix_pthread_mutexattr_setprotocol));
     LIB_FUNCTION("mxKx9bxXF2I", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutexattr_setpshared));
+                 PROSPERO(posix_pthread_mutexattr_setpshared));
     LIB_FUNCTION("iMp8QpE+XO4", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutexattr_settype));
+                 PROSPERO(posix_pthread_mutexattr_settype));
     LIB_FUNCTION("smWEktiyyG0", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutexattr_destroy));
+                 PROSPERO(posix_pthread_mutexattr_destroy));
     LIB_FUNCTION("5mO+cXIAaRI", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutex_getprioceiling));
+                 PROSPERO(posix_pthread_mutex_getprioceiling));
     LIB_FUNCTION("XAzZo12sbN8", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_mutex_setprioceiling));
+                 PROSPERO(posix_pthread_mutex_setprioceiling));
 }
 
 } // namespace Libraries::Kernel

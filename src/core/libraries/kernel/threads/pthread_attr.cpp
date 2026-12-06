@@ -38,7 +38,7 @@ static constexpr std::array<PthreadPrio, 3> ThrPriorities = {{
 PthreadAttr PthreadAttrDefault = {
     .sched_policy = SchedPolicy::Fifo,
     .sched_inherit = PthreadInheritSched,
-    .prio = ORBIS_KERNEL_PRIO_FIFO_DEFAULT,
+    .prio = PROSPERO_KERNEL_PRIO_FIFO_DEFAULT,
     .suspend = false,
     .flags = PthreadAttrFlags::ScopeSystem,
     .stackaddr_attr = nullptr,
@@ -394,46 +394,46 @@ void RegisterThreadAttr(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("2Q0z6rnBrTE", "libkernel", 1, "libkernel", posix_pthread_attr_setstacksize);
     LIB_FUNCTION("zHchY8ft5pk", "libkernel", 1, "libkernel", posix_pthread_attr_destroy);
 
-    // Orbis
-    LIB_FUNCTION("nsYoNRywwNg", "libkernel", 1, "libkernel", ORBIS(posix_pthread_attr_init));
-    LIB_FUNCTION("x1X76arYMxU", "libkernel", 1, "libkernel", ORBIS(posix_pthread_attr_get_np));
-    LIB_FUNCTION("8+s5BzZjxSg", "libkernel", 1, "libkernel", ORBIS(scePthreadAttrGetaffinity));
+    // Prospero
+    LIB_FUNCTION("nsYoNRywwNg", "libkernel", 1, "libkernel", PROSPERO(posix_pthread_attr_init));
+    LIB_FUNCTION("x1X76arYMxU", "libkernel", 1, "libkernel", PROSPERO(posix_pthread_attr_get_np));
+    LIB_FUNCTION("8+s5BzZjxSg", "libkernel", 1, "libkernel", PROSPERO(scePthreadAttrGetaffinity));
     LIB_FUNCTION("JaRMy+QcpeU", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_getdetachstate));
+                 PROSPERO(posix_pthread_attr_getdetachstate));
     LIB_FUNCTION("txHtngJ+eyc", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_getguardsize));
+                 PROSPERO(posix_pthread_attr_getguardsize));
     LIB_FUNCTION("lpMP8HhkBbg", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_getinheritsched));
+                 PROSPERO(posix_pthread_attr_getinheritsched));
     LIB_FUNCTION("FXPWHNk8Of0", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_getschedparam));
+                 PROSPERO(posix_pthread_attr_getschedparam));
     LIB_FUNCTION("NMyIQ9WgWbU", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_getschedpolicy));
-    LIB_FUNCTION("+7B2AEKKns8", "libkernel", 1, "libkernel", ORBIS(posix_pthread_attr_getscope));
-    LIB_FUNCTION("-quPa4SEJUw", "libkernel", 1, "libkernel", ORBIS(posix_pthread_attr_getstack));
+                 PROSPERO(posix_pthread_attr_getschedpolicy));
+    LIB_FUNCTION("+7B2AEKKns8", "libkernel", 1, "libkernel", PROSPERO(posix_pthread_attr_getscope));
+    LIB_FUNCTION("-quPa4SEJUw", "libkernel", 1, "libkernel", PROSPERO(posix_pthread_attr_getstack));
     LIB_FUNCTION("Ru36fiTtJzA", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_getstackaddr));
+                 PROSPERO(posix_pthread_attr_getstackaddr));
     LIB_FUNCTION("-fA+7ZlGDQs", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_getstacksize));
-    LIB_FUNCTION("3qxgM4ezETA", "libkernel", 1, "libkernel", ORBIS(scePthreadAttrSetaffinity));
+                 PROSPERO(posix_pthread_attr_getstacksize));
+    LIB_FUNCTION("3qxgM4ezETA", "libkernel", 1, "libkernel", PROSPERO(scePthreadAttrSetaffinity));
     LIB_FUNCTION("GZSR0Ooae9Q", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_setcreatesuspend_np));
+                 PROSPERO(posix_pthread_attr_setcreatesuspend_np));
     LIB_FUNCTION("-Wreprtu0Qs", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_setdetachstate));
+                 PROSPERO(posix_pthread_attr_setdetachstate));
     LIB_FUNCTION("El+cQ20DynU", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_setguardsize));
+                 PROSPERO(posix_pthread_attr_setguardsize));
     LIB_FUNCTION("eXbUSpEaTsA", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_setinheritsched));
+                 PROSPERO(posix_pthread_attr_setinheritsched));
     LIB_FUNCTION("DzES9hQF4f4", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_setschedparam));
+                 PROSPERO(posix_pthread_attr_setschedparam));
     LIB_FUNCTION("4+h9EzwKF4I", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_setschedpolicy));
-    LIB_FUNCTION("YdZfEZfRnPk", "libkernel", 1, "libkernel", ORBIS(posix_pthread_attr_setscope));
-    LIB_FUNCTION("Bvn74vj6oLo", "libkernel", 1, "libkernel", ORBIS(posix_pthread_attr_setstack));
+                 PROSPERO(posix_pthread_attr_setschedpolicy));
+    LIB_FUNCTION("YdZfEZfRnPk", "libkernel", 1, "libkernel", PROSPERO(posix_pthread_attr_setscope));
+    LIB_FUNCTION("Bvn74vj6oLo", "libkernel", 1, "libkernel", PROSPERO(posix_pthread_attr_setstack));
     LIB_FUNCTION("F+yfmduIBB8", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_setstackaddr));
+                 PROSPERO(posix_pthread_attr_setstackaddr));
     LIB_FUNCTION("UTXzJbWhhTE", "libkernel", 1, "libkernel",
-                 ORBIS(posix_pthread_attr_setstacksize));
-    LIB_FUNCTION("62KCwEMmzcM", "libkernel", 1, "libkernel", ORBIS(posix_pthread_attr_destroy));
+                 PROSPERO(posix_pthread_attr_setstacksize));
+    LIB_FUNCTION("62KCwEMmzcM", "libkernel", 1, "libkernel", PROSPERO(posix_pthread_attr_destroy));
 }
 
 } // namespace Libraries::Kernel

@@ -1254,7 +1254,7 @@ TEST_F(LinkerTest, ErrnoIsPerThread) {
     s32* mine = get();
     ASSERT_NE(mine, nullptr);
     EXPECT_EQ(mine, get()) << "the same each time";
-    Libraries::Kernel::ErrSceToPosix(0x80020016); // ORBIS_KERNEL_ERROR_EINVAL
+    Libraries::Kernel::ErrSceToPosix(0x80020016); // PROSPERO_KERNEL_ERROR_EINVAL
     EXPECT_EQ(*mine, 22) << "EINVAL";
     EXPECT_EQ(Libraries::Kernel::ErrnoToSceKernelError(*mine), 0x80020016);
 

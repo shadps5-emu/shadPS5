@@ -6,7 +6,7 @@
 //               only what creating, running, joining and exiting threads use. No mutexes,
 //               condition variables, rwlocks, barriers, keys, cancellation, signals, sleep
 //               queues or suspension yet.
-//   2026-11-25  shadPS4's mutexes, with Kyty5's priority ceiling in the padding. No deferred
+//   2026-11-25  shadPS4's mutexes, with a priority ceiling in the padding. No deferred
 //               wakeups yet: they come with condition variables.
 //   2026-12-06  A thread's cleanup handlers are linked through the guest's own records, as
 //               libkernel links them.
@@ -37,15 +37,15 @@ namespace Libraries::Kernel {
 
 constexpr int PthreadInheritSched = 4;
 
-constexpr int ORBIS_KERNEL_PRIO_FIFO_DEFAULT = 700;
-constexpr int ORBIS_KERNEL_PRIO_FIFO_LOWEST = 256;
-constexpr int ORBIS_KERNEL_PRIO_FIFO_HIGHEST = 767;
-constexpr int ORBIS_KERNEL_PRIO_OTHER_DEFAULT = 900;
-constexpr int ORBIS_KERNEL_PRIO_OTHER_LOWEST = 768;
-constexpr int ORBIS_KERNEL_PRIO_OTHER_HIGHEST = 959;
-constexpr int ORBIS_KERNEL_PRIO_RR_DEFAULT = 700;
-constexpr int ORBIS_KERNEL_PRIO_RR_LOWEST = 256;
-constexpr int ORBIS_KERNEL_PRIO_RR_HIGHEST = 767;
+constexpr int PROSPERO_KERNEL_PRIO_FIFO_DEFAULT = 700;
+constexpr int PROSPERO_KERNEL_PRIO_FIFO_LOWEST = 256;
+constexpr int PROSPERO_KERNEL_PRIO_FIFO_HIGHEST = 767;
+constexpr int PROSPERO_KERNEL_PRIO_OTHER_DEFAULT = 900;
+constexpr int PROSPERO_KERNEL_PRIO_OTHER_LOWEST = 768;
+constexpr int PROSPERO_KERNEL_PRIO_OTHER_HIGHEST = 959;
+constexpr int PROSPERO_KERNEL_PRIO_RR_DEFAULT = 700;
+constexpr int PROSPERO_KERNEL_PRIO_RR_LOWEST = 256;
+constexpr int PROSPERO_KERNEL_PRIO_RR_HIGHEST = 767;
 
 struct Pthread;
 
@@ -76,7 +76,7 @@ struct PthreadMutex {
     int m_spinloops;
     int m_yieldloops;
     PthreadMutexProt m_protocol;
-    // The priority ceiling of a Protect mutex (Kyty5), in the first half of shadPS4's padding.
+    // The priority ceiling of a Protect mutex, in the first half of shadPS4's padding.
     int m_ceiling;
     u32 : 32;
     PthreadMutexFlags m_flags;
@@ -88,10 +88,10 @@ struct PthreadMutex {
     }
 
     int SelfTryLock();
-    int SelfLock(const OrbisKernelTimespec* abstime, u64 usec);
+    int SelfLock(const ProsperoKernelTimespec* abstime, u64 usec);
 
     int TryLock();
-    int Lock(const OrbisKernelTimespec* abstime, u64 usec = 0);
+    int Lock(const ProsperoKernelTimespec* abstime, u64 usec = 0);
 
     int CvLock(int recurse) {
         const int error = Lock(nullptr);
@@ -124,7 +124,7 @@ struct PthreadMutexAttr {
 using PthreadMutexAttrT = PthreadMutexAttr*;
 
 // A timed lock's timeout, relative, in microseconds.
-#define THR_RELTIME (const OrbisKernelTimespec*)-1
+#define THR_RELTIME (const ProsperoKernelTimespec*)-1
 
 using PthreadCleanupFunc = void PS5_SYSV_ABI (*)(void*);
 

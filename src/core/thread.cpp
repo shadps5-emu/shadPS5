@@ -29,8 +29,8 @@
 
 namespace Core {
 
-static constexpr u32 ORBIS_MXCSR = 0x9fc0;
-static constexpr u32 ORBIS_FPUCW = 0x037f;
+static constexpr u32 PROSPERO_MXCSR = 0x9fc0;
+static constexpr u32 PROSPERO_FPUCW = 0x037f;
 
 NativeThread::NativeThread() : native_handle{0} {}
 
@@ -90,9 +90,9 @@ void NativeThread::Join() {
 
 void NativeThread::Initialize() {
 #ifdef ARCH_X86_64
-    // Set MXCSR and FPUCW registers to the values used by Orbis.
-    _mm_setcsr(ORBIS_MXCSR);
-    asm volatile("fldcw %0" : : "m"(ORBIS_FPUCW));
+    // Set MXCSR and FPUCW registers to the values used by Prospero.
+    _mm_setcsr(PROSPERO_MXCSR);
+    asm volatile("fldcw %0" : : "m"(PROSPERO_FPUCW));
 #endif
 #if _WIN64
     tid = GetCurrentThreadId();

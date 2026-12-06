@@ -974,7 +974,7 @@ using MutexInitFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const PthreadMutexAttrT*,
 using PosixMutexInitFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const PthreadMutexAttrT*);
 using MutexFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*);
 using RelTimedFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, u64);
-using AbsTimedFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const OrbisKernelTimespec*);
+using AbsTimedFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const ProsperoKernelTimespec*);
 using SetNameFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const char*);
 using GetLoopsFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, int*);
 using SetLoopsFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, s32);
@@ -986,7 +986,7 @@ using MutexAttrGetFn = s32(PS5_SYSV_ABI*)(PthreadMutexAttrT*, s32*);
 using MutexAttrGetKindFn = s32(PS5_SYSV_ABI*)(PthreadMutexAttrT);
 using ErrnoFn = s32*(PS5_SYSV_ABI*)();
 
-// scePthreadMutex*: ORBIS errors.
+// scePthreadMutex*: PROSPERO errors.
 s32 SceInit(PthreadMutexT* m, const PthreadMutexAttrT* attr, const char* name) {
     return Libkernel<MutexInitFn>("cmo1RIYva9o")(m, attr, name);
 }
@@ -1015,7 +1015,7 @@ s32 Unlock(PthreadMutexT* m) {
 s32 Trylock(PthreadMutexT* m) {
     return Libkernel<MutexFn>("K-jXhbt2gn4")(m);
 }
-s32 Timedlock(PthreadMutexT* m, const OrbisKernelTimespec* abstime) {
+s32 Timedlock(PthreadMutexT* m, const ProsperoKernelTimespec* abstime) {
     return Libkernel<AbsTimedFn>("Io9+nTKXZtA")(m, abstime);
 }
 s32 Destroy(PthreadMutexT* m) {
@@ -1042,7 +1042,7 @@ PthreadMutexT MutexOf(PthreadMutexType type, const char* name = nullptr) {
     DestroyAttr(&attr);
     return m;
 }
-OrbisKernelTimespec In(std::chrono::milliseconds ms) {
+ProsperoKernelTimespec In(std::chrono::milliseconds ms) {
     const auto at = std::chrono::system_clock::now().time_since_epoch() + ms;
     const auto sec = std::chrono::duration_cast<std::chrono::seconds>(at);
     return {sec.count(), std::chrono::duration_cast<std::chrono::nanoseconds>(at - sec).count()};
@@ -1106,7 +1106,7 @@ void* PS5_SYSV_ABI MutexTypes(void*) {
     EXPECT_EQ(SceUnlock(&m), PROSPERO_OK);
     EXPECT_EQ(SceDestroy(&m), PROSPERO_OK);
 
-    // Adaptive: spins, and its owner's trylock is EINVAL on PS5 (Kyty5).
+    // Adaptive: spins, and its owner's trylock is EINVAL on PS5.
     m = MutexOf(PthreadMutexType::AdaptiveNp);
     int loops = 0;
     EXPECT_EQ(Libkernel<GetLoopsFn>("pOmNmyRKlIE")(&m, &loops), PROSPERO_OK);
@@ -1338,7 +1338,7 @@ void* PS5_SYSV_ABI MutexAttributes(void*) {
     EXPECT_EQ(Libkernel<MutexAttrGetFn>("yDaWxUE50s0")(&attr, &value), 0);
     EXPECT_EQ(value, static_cast<s32>(PthreadMutexProt::Protect));
     EXPECT_EQ(Libkernel<MutexAttrGetFn>("+m8+quqOwhM")(&attr, &value), 0);
-    EXPECT_EQ(value, ORBIS_KERNEL_PRIO_RR_HIGHEST);
+    EXPECT_EQ(value, PROSPERO_KERNEL_PRIO_RR_HIGHEST);
     EXPECT_EQ(Libkernel<MutexAttrSetFn>("ZLvf6lVAc4M")(&attr, 255), POSIX_EINVAL);
     EXPECT_EQ(Libkernel<MutexAttrSetFn>("ZLvf6lVAc4M")(&attr, 768), POSIX_EINVAL);
     EXPECT_EQ(Libkernel<MutexAttrSetFn>("ZLvf6lVAc4M")(&attr, 256), 0);
@@ -1350,7 +1350,7 @@ void* PS5_SYSV_ABI MutexAttributes(void*) {
     EXPECT_EQ(SceInit(&m, &attr, "protected"), PROSPERO_OK);
     int ceiling = 0, old = 0;
     EXPECT_EQ(Posix<GetCeilingFn>("itv-U5mFPso")(&m, &ceiling), 0);
-    EXPECT_EQ(ceiling, 767) << "kept (Kyty5)";
+    EXPECT_EQ(ceiling, 767) << "kept";
     EXPECT_EQ(Posix<SetCeilingFn>("XS3kGVt4q+4")(&m, 300, &old), 0);
     EXPECT_EQ(old, 767);
     EXPECT_EQ(Libkernel<GetCeilingFn>("5mO+cXIAaRI")(&m, &ceiling), PROSPERO_OK);
