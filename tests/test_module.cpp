@@ -5,11 +5,16 @@
 
 #include <atomic>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "common/logging/log.h"
+#include "common/path_util.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/memory.h"
 #include "core/module.h"
@@ -312,6 +317,51 @@ TEST_F(ModuleTest, LoadsTheSegments) {
     EXPECT_EQ(info.segments[1].address, base + 0x4000);
     EXPECT_EQ(info.segments[1].size, 0x8000u);
     EXPECT_EQ(info.segments[1].prot, static_cast<s32>(R | W));
+}
+
+TEST_F(ModuleTest, ModuleInfoExcludesPs5LoaderSegments) {
+    const Ps4Data data;
+    const auto ps5 = Load(WithDynamic(Ps5Tags(data), {Ps5Tables(data)}));
+    ASSERT_TRUE(ps5->IsValid());
+    const auto info = ps5->GetModuleInfo();
+    ASSERT_EQ(info.num_segments, 2u);
+    EXPECT_EQ(info.segments[0].address, ps5->GetBaseAddress());
+    EXPECT_EQ(info.segments[1].address, ps5->GetBaseAddress() + 0x4000);
+
+    TestElf::Options ps4_options;
+    ps4_options.abi_version = 0;
+    const auto ps4 = Load(WithDynamic(data.Tags(), {data.DataSegment()}, ps4_options));
+    ASSERT_TRUE(ps4->IsValid());
+    EXPECT_EQ(ps4->GetModuleInfo().num_segments, 3u);
+}
+
+TEST_F(ModuleTest, MissingSelfLibraryVersionIsNotAnError) {
+    TestElf::Options options;
+    options.type = 0xFE18;
+    auto self = TestElf::MakeSelf(options);
+    constexpr u64 phdr = 0x20 + 0x20 * 3 + 0x40 + 56;
+    TestElf::Put(self, phdr, 0x6FFFFF01, 4);
+    TestElf::Put(self, phdr + 8, TestElf::PROCPARAM_OFFSET + TestElf::PROCPARAM_SIZE, 8);
+    TestElf::Put(self, 0x20 + 0x20, 0, 8);
+
+    const auto saved_log_dir = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
+    const auto log_dir = std::filesystem::temp_directory_path() / "shadps5_missing_self_libversion";
+    std::filesystem::create_directories(log_dir);
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, log_dir);
+    Common::Log::Setup("module.txt");
+    const auto module = Load(std::move(self), "libGame.prx");
+    Common::Log::Shutdown();
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, saved_log_dir);
+
+    std::ifstream log_file(log_dir / "module.txt");
+    EXPECT_TRUE(log_file.is_open());
+    const std::string log{std::istreambuf_iterator<char>{log_file}, {}};
+    log_file.close();
+    std::filesystem::remove(log_dir / "module.txt");
+    std::filesystem::remove(log_dir);
+    ASSERT_TRUE(module->IsValid());
+    EXPECT_EQ(log.find("Unable to read SCE Library Version segment"), std::string::npos);
+    EXPECT_EQ(log.find("No SELF segment holds"), std::string::npos);
 }
 
 TEST_F(ModuleTest, GivesItsMemoryBack) {

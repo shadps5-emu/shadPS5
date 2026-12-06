@@ -449,7 +449,7 @@ void* Linker::AllocateTlsForThread(bool is_primary) {
     // In games compiled with newer SDK, the main thread gets mapped from flexible memory,
     // with addr = 0, so system managed area. Here we will only implement the latter.
     void* addr_out{reinterpret_cast<void*>(KernelAllocBase)};
-    if (is_primary) {
+    if (is_primary && primary_tls == nullptr) {
         const size_t tls_aligned = Common::AlignUp(total_tls_size, 16_KB);
         // TODO: shadPS4 calls sceKernelMapNamedFlexibleMemory, with libkernel's memory functions.
         const s32 ret =
