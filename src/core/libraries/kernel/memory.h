@@ -142,8 +142,6 @@ struct ProsperoKernelMemoryPoolBatchEntry {
 static_assert(sizeof(ProsperoKernelMemoryPoolBatchEntry) == 32,
               "ProsperoKernelMemoryPoolBatchEntry struct size is incorrect");
 
-// TODO: the sceKernel* functions.
-
 void PS5_SYSV_ABI _sceKernelRtldSetApplicationHeapAPI(void* func[]);
 
 void RegisterMemory(Core::Loader::SymbolsResolver* sym);

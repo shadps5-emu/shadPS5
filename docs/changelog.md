@@ -2,6 +2,10 @@
 
 ## 2026-12-06
 
+* Added the game's libkernel memory functions, from shadPS4 with PS5 checks: flexible memory
+  mapping, unmapping, protection, mlock and virtual query, and direct memory allocation, release,
+  available-size and type queries and mapping (`sceKernelMapDirectMemory2` included), with their
+  tests.
 * Matched guest mutexes to PS5's libkernel: a normal mutex's owner locking it again sleeps forever
   instead of stopping the emulator, a timed lock takes a free mutex before it checks the timeout,
   `pthread_mutex_reltimedlock_np` takes a 32-bit timeout, a mutex can be named only once, and

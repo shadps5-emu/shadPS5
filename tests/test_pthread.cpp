@@ -1425,3 +1425,344 @@ void* PS5_SYSV_ABI MutexAttributes(void*) {
 TEST_F(PthreadTest, MutexAttributes) {
     RunMain(MutexAttributes);
 }
+
+// --- The game's memory functions -----------------------------------------------------
+
+namespace {
+
+using MapNamedFn = s32(PS5_SYSV_ABI*)(void**, u64, s32, s32, const char*);
+using MapFn = s32(PS5_SYSV_ABI*)(void**, u64, s32, s32);
+using ProtectFn = s32(PS5_SYSV_ABI*)(const void*, u64, s32);
+using UnmapFn = s32(PS5_SYSV_ABI*)(void*, u64);
+using LockFn = s32(PS5_SYSV_ABI*)(const void*, u64);
+using QueryFn = s32(PS5_SYSV_ABI*)(const void*, s32, ProsperoVirtualQueryInfo*, u64);
+using ErrorFn = s32*(PS5_SYSV_ABI*)();
+
+constexpr s32 READ = 1, READ_WRITE = 3;
+constexpr s32 FIXED_ADDRESS = 0x10;
+
+// Not fixed. SysV, as what it calls: MinGW's GCC fails on a Windows function passing on five
+// parameters.
+s32 PS5_SYSV_ABI MapNamed(void** addr, u64 len, s32 prot, const char* name) {
+    return Libkernel<MapNamedFn>("mL8NDH86iQI")(addr, len, prot, 0, name);
+}
+s32 Map(void** addr, u64 len, s32 prot, s32 flags) {
+    return Libkernel<MapFn>("IWIBBdTHit4")(addr, len, prot, flags);
+}
+ProsperoVirtualQueryInfo Query(const void* addr) {
+    ProsperoVirtualQueryInfo info{};
+    EXPECT_EQ(Libkernel<QueryFn>("rVjRvHJ0X6c")(addr, 0, &info, sizeof(info)), PROSPERO_OK);
+    return info;
+}
+s32 Errno() {
+    return *Libkernel<ErrorFn>("9BcDykPmo1I")();
+}
+
+} // namespace
+
+TEST_F(PthreadTest, FlexibleMemoryFunctions) {
+    const u64 free_before = memory->GetAvailableFlexibleSize();
+    void* addr = nullptr;
+    ASSERT_EQ(MapNamed(&addr, 64_KB, READ_WRITE, "game heap"), PROSPERO_OK);
+    ASSERT_NE(addr, nullptr);
+    EXPECT_EQ(memory->GetAvailableFlexibleSize(), free_before - 64_KB);
+    static_cast<u8*>(addr)[64_KB - 1] = 1;
+    auto info = Query(addr);
+    EXPECT_EQ(info.start, reinterpret_cast<uintptr_t>(addr));
+    EXPECT_EQ(info.end - info.start, 64_KB);
+    EXPECT_TRUE(info.is_flexible);
+    EXPECT_EQ(info.protection, READ_WRITE);
+    EXPECT_STREQ(info.name, "game heap");
+
+    // The page-aligned range round the bytes asked for.
+    EXPECT_EQ(Libkernel<ProtectFn>("vSMAm3cxYTY")(static_cast<u8*>(addr) + 1, 1, READ),
+              PROSPERO_OK);
+    EXPECT_EQ(Query(addr).protection, READ);
+    EXPECT_EQ(Query(static_cast<u8*>(addr) + 16_KB).protection, READ_WRITE);
+    EXPECT_EQ(Libkernel<ProtectFn>("YQOfxL4QfeU")(addr, 16_KB, READ_WRITE), 0) << "posix";
+    EXPECT_EQ(Query(addr).protection, READ_WRITE);
+
+    EXPECT_EQ(Libkernel<LockFn>("3k6kx-zOOSQ")(addr, 64_KB), PROSPERO_OK);
+    EXPECT_EQ(Libkernel<UnmapFn>("cQke9UuBQOk")(addr, 64_KB), PROSPERO_OK);
+    EXPECT_EQ(memory->GetAvailableFlexibleSize(), free_before);
+
+    // Without a name, and fixed where asked.
+    void* fixed = addr;
+    ASSERT_EQ(Map(&fixed, 32_KB, READ_WRITE, FIXED_ADDRESS), PROSPERO_OK);
+    EXPECT_EQ(fixed, addr);
+    EXPECT_STREQ(Query(fixed).name, "anon");
+    EXPECT_EQ(Libkernel<UnmapFn>("UqDGjXA5yUM")(fixed, 32_KB), 0) << "posix";
+    EXPECT_EQ(memory->GetAvailableFlexibleSize(), free_before);
+}
+
+TEST_F(PthreadTest, FlexibleMemoryFunctionErrors) {
+    const u64 free_before = memory->GetAvailableFlexibleSize();
+    void* addr = nullptr;
+    EXPECT_EQ(Map(&addr, 0, READ_WRITE, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Map(&addr, 16_KB + 1, READ_WRITE, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(MapNamed(&addr, 16_KB, READ_WRITE, nullptr), PROSPERO_KERNEL_ERROR_EFAULT);
+    EXPECT_EQ(MapNamed(&addr, 16_KB, READ_WRITE, std::string(32, 'n').c_str()),
+              PROSPERO_KERNEL_ERROR_ENAMETOOLONG);
+    EXPECT_EQ(MapNamed(&addr, 16_KB, READ_WRITE, std::string(31, 'n').c_str()), PROSPERO_OK)
+        << "31 characters and the null";
+    EXPECT_EQ(Libkernel<UnmapFn>("cQke9UuBQOk")(addr, 16_KB), PROSPERO_OK);
+    addr = nullptr;
+    EXPECT_EQ(Map(&addr, 16_KB, READ_WRITE, FIXED_ADDRESS), PROSPERO_KERNEL_ERROR_EINVAL)
+        << "fixed at 0, which PS5 SDKs refuse";
+    EXPECT_EQ(memory->GetAvailableFlexibleSize(), free_before);
+
+    EXPECT_EQ(Libkernel<UnmapFn>("cQke9UuBQOk")(addr, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+    *Libkernel<ErrorFn>("9BcDykPmo1I")() = 0;
+    EXPECT_EQ(Libkernel<UnmapFn>("UqDGjXA5yUM")(addr, 0), -1) << "posix";
+    EXPECT_EQ(Errno(), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<LockFn>("3k6kx-zOOSQ")(nullptr, 16_KB), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Libkernel<LockFn>("3k6kx-zOOSQ")(reinterpret_cast<void*>(~u64{0}), 2),
+              PROSPERO_KERNEL_ERROR_EINVAL)
+        << "wraps round";
+}
+
+// --- Direct memory -----------------------------------------------------------------------
+
+namespace {
+
+using SizeFn = u64(PS5_SYSV_ABI*)();
+using AllocateFn = s32(PS5_SYSV_ABI*)(s64, s64, u64, u64, s32, s64*);
+using AllocateMainFn = s32(PS5_SYSV_ABI*)(u64, u64, s32, s64*);
+using AvailableFn = s32(PS5_SYSV_ABI*)(s64, s64, u64, s64*, u64*);
+using ReleaseFn = s32(PS5_SYSV_ABI*)(s64, u64);
+using MapDirectFn = s32(PS5_SYSV_ABI*)(void**, u64, s32, s32, s64, u64);
+using MapDirect2Fn = s32(PS5_SYSV_ABI*)(void**, u64, s32, s32, s32, s64, u64);
+using MapNamedDirectFn = s32(PS5_SYSV_ABI*)(void**, u64, s32, s32, s64, u64, const char*);
+using DirectQueryFn = s32(PS5_SYSV_ABI*)(s64, s32, ProsperoQueryInfo*, u64);
+
+constexpr s32 EXECUTE = 4;
+constexpr s32 GAME_TYPE = 12; // What Dreaming Sarah asks for.
+
+u64 DirectSize() {
+    return Libkernel<SizeFn>("pO96TwzOm5E")();
+}
+s32 Allocate(s64 start, s64 end, u64 len, u64 alignment, s32 type, s64* out) {
+    return Libkernel<AllocateFn>("rTXw65xmLIA")(start, end, len, alignment, type, out);
+}
+s32 Available(s64 start, s64 end, u64 alignment, s64* out, u64* size) {
+    return Libkernel<AvailableFn>("C0f7TJcbfac")(start, end, alignment, out, size);
+}
+s32 Release(s64 start, u64 len) {
+    return Libkernel<ReleaseFn>("MBuItvba6z8")(start, len);
+}
+s32 CheckedRelease(s64 start, u64 len) {
+    return Libkernel<ReleaseFn>("hwVSPCmp5tM")(start, len);
+}
+// SysV, as what it calls: MinGW's GCC fails on a Windows function passing on six parameters.
+s32 PS5_SYSV_ABI MapDirect(void** addr, u64 len, s32 prot, s32 flags, s64 phys, u64 align) {
+    return Libkernel<MapDirectFn>("L-Q3LEjIbgA")(addr, len, prot, flags, phys, align);
+}
+s32 PS5_SYSV_ABI MapDirect2(void** addr, u64 len, s32 type, s32 prot, s64 phys) {
+    return Libkernel<MapDirect2Fn>("BQQniolj9tQ")(addr, len, type, prot, 0, phys, 0);
+}
+s32 PS5_SYSV_ABI MapNamedDirect(void** addr, u64 len, s32 flags, s64 phys, const char* name) {
+    return Libkernel<MapNamedDirectFn>("NcaWUxfMNIQ")(addr, len, READ_WRITE, flags, phys, 0, name);
+}
+s32 DirectQuery(s64 offset, s32 flags, ProsperoQueryInfo* info,
+                u64 size = sizeof(ProsperoQueryInfo)) {
+    return Libkernel<DirectQueryFn>("BHouLQzh0X0")(offset, flags, info, size);
+}
+s32 Unmap(void* addr, u64 len) {
+    return Libkernel<UnmapFn>("cQke9UuBQOk")(addr, len);
+}
+u64 LargestFree() {
+    s64 phys = -1;
+    u64 size = 0;
+    EXPECT_EQ(Available(0, static_cast<s64>(DirectSize()), 0, &phys, &size), PROSPERO_OK);
+    return size;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, DirectMemoryFunctions) {
+    const u64 total = DirectSize();
+    ASSERT_EQ(total, memory->GetTotalDirectSize());
+    ASSERT_GE(total, 1_MB);
+    s64 phys = -1;
+    u64 size = 0;
+    ASSERT_EQ(Available(0, static_cast<s64>(total), 0, &phys, &size), PROSPERO_OK);
+    EXPECT_EQ(phys, 0);
+    EXPECT_EQ(size, total);
+
+    // Two allocations, the second on 256 KB.
+    s64 first = -1, second = -1;
+    ASSERT_EQ(Allocate(0, static_cast<s64>(total), 64_KB, 0, GAME_TYPE, &first), PROSPERO_OK);
+    EXPECT_EQ(first, 0);
+    ASSERT_EQ(Allocate(0, static_cast<s64>(total), 32_KB, 256_KB, 0, &second), PROSPERO_OK);
+    EXPECT_EQ(second, static_cast<s64>(256_KB));
+    EXPECT_EQ(LargestFree(), total - 256_KB - 32_KB);
+    ASSERT_EQ(Available(0, static_cast<s64>(128_KB), 0, &phys, &size), PROSPERO_OK)
+        << "in a part of direct memory";
+    EXPECT_EQ(phys, static_cast<s64>(64_KB));
+    EXPECT_EQ(size, 64_KB);
+
+    ProsperoQueryInfo info{};
+    ASSERT_EQ(DirectQuery(16_KB, 0, &info), PROSPERO_OK);
+    EXPECT_EQ(info.start, 0u);
+    EXPECT_EQ(info.end, 64_KB);
+    EXPECT_EQ(info.memoryType, GAME_TYPE);
+    EXPECT_EQ(DirectQuery(64_KB, 0, &info), PROSPERO_KERNEL_ERROR_EACCES) << "free";
+    ASSERT_EQ(DirectQuery(64_KB, 1, &info), PROSPERO_OK) << "the next allocation";
+    EXPECT_EQ(info.start, 256_KB);
+    EXPECT_EQ(info.end, 256_KB + 32_KB);
+    EXPECT_EQ(info.memoryType, 0);
+    ASSERT_EQ(DirectQuery(256_KB + 32_KB, 1, &info), PROSPERO_OK) << "past the last allocation";
+    EXPECT_EQ(info.start, total);
+    EXPECT_EQ(info.end, total);
+    EXPECT_EQ(DirectQuery(static_cast<s64>(total), 1, &info), PROSPERO_KERNEL_ERROR_EACCES);
+
+    // Mapped twice: the two views share the memory.
+    void* view = nullptr;
+    ASSERT_EQ(MapDirect(&view, 64_KB, READ_WRITE, 0, first, 0), PROSPERO_OK);
+    ASSERT_NE(view, nullptr);
+    void* alias = nullptr;
+    ASSERT_EQ(MapDirect(&alias, 32_KB, READ_WRITE, 0, first + static_cast<s64>(32_KB), 0),
+              PROSPERO_OK);
+    ASSERT_NE(alias, nullptr);
+    static_cast<u8*>(view)[32_KB + 5] = 0x5A;
+    EXPECT_EQ(static_cast<u8*>(alias)[5], 0x5A);
+    auto vinfo = Query(view);
+    EXPECT_TRUE(vinfo.is_direct);
+    EXPECT_EQ(vinfo.offset, 0u);
+    EXPECT_EQ(vinfo.memory_type, GAME_TYPE);
+    EXPECT_EQ(vinfo.end - vinfo.start, 64_KB);
+    EXPECT_STREQ(vinfo.name, "anon");
+    EXPECT_EQ(Query(alias).offset, 32_KB);
+
+    // Named, fixed where the alias was, on the second allocation.
+    ASSERT_EQ(Unmap(alias, 32_KB), PROSPERO_OK);
+    void* fixed = alias;
+    ASSERT_EQ(MapNamedDirect(&fixed, 32_KB, FIXED_ADDRESS, second, "dmem"), PROSPERO_OK);
+    EXPECT_EQ(fixed, alias);
+    EXPECT_STREQ(Query(fixed).name, "dmem");
+    EXPECT_EQ(Query(fixed).offset, 256_KB);
+    ASSERT_EQ(Unmap(fixed, 32_KB), PROSPERO_OK);
+
+    // With a memory type of its own.
+    void* typed = nullptr;
+    ASSERT_EQ(MapDirect2(&typed, 32_KB, 3, READ_WRITE, second), PROSPERO_OK);
+    EXPECT_EQ(Query(typed).memory_type, 3);
+    ASSERT_EQ(DirectQuery(second, 0, &info), PROSPERO_OK);
+    EXPECT_EQ(info.memoryType, 3);
+
+    // Releasing unmaps.
+    EXPECT_EQ(Release(first, 64_KB), PROSPERO_OK);
+    ProsperoVirtualQueryInfo gone{};
+    EXPECT_EQ(Libkernel<QueryFn>("rVjRvHJ0X6c")(view, 0, &gone, sizeof(gone)),
+              PROSPERO_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(CheckedRelease(second, 32_KB), PROSPERO_OK);
+    EXPECT_EQ(Libkernel<QueryFn>("rVjRvHJ0X6c")(typed, 0, &gone, sizeof(gone)),
+              PROSPERO_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(CheckedRelease(second, 32_KB), PROSPERO_KERNEL_ERROR_ENOENT) << "not allocated";
+    EXPECT_EQ(Release(second, 32_KB), PROSPERO_OK) << "skips what isn't allocated";
+    EXPECT_EQ(LargestFree(), total);
+
+    // From all of direct memory.
+    s64 main = -1;
+    ASSERT_EQ(Libkernel<AllocateMainFn>("B+vc2AO2Zrc")(16_KB, 0, 0, &main), PROSPERO_OK);
+    EXPECT_EQ(main, 0);
+    EXPECT_EQ(CheckedRelease(main, 16_KB), PROSPERO_OK);
+    EXPECT_EQ(LargestFree(), total);
+}
+
+TEST_F(PthreadTest, DirectMemoryFunctionErrors) {
+    const s64 total = static_cast<s64>(DirectSize());
+    s64 phys = -1;
+    EXPECT_EQ(Allocate(-1, total, 16_KB, 0, 0, &phys), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Allocate(64_KB, 64_KB, 16_KB, 0, 0, &phys), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Allocate(0, total, 0, 0, 0, &phys), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Allocate(0, total, 16_KB + 1, 0, 0, &phys), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Allocate(0, total, 16_KB, 4_KB, 0, &phys), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Allocate(0, total, 16_KB, 0, 0, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Allocate(0, 16_KB, 32_KB, 0, 0, &phys), PROSPERO_KERNEL_ERROR_EAGAIN) << "too small";
+    EXPECT_EQ(Allocate(0, total, static_cast<u64>(total) + 16_KB, 0, 0, &phys),
+              PROSPERO_KERNEL_ERROR_EAGAIN);
+    EXPECT_EQ(phys, -1);
+
+    u64 size = 1;
+    EXPECT_EQ(Available(0, total, 0, nullptr, &size), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Available(-1, total, 0, &phys, &size), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(phys, 0) << "cleared";
+    EXPECT_EQ(size, 0u);
+    EXPECT_EQ(Available(0, -1, 0, &phys, &size), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Available(64_KB, 64_KB, 0, &phys, &size), PROSPERO_KERNEL_ERROR_ENOMEM) << "empty";
+    EXPECT_EQ(Available(128_KB, 64_KB, 0, &phys, &size), PROSPERO_KERNEL_ERROR_ENOMEM);
+
+    EXPECT_EQ(Release(-static_cast<s64>(16_KB), 16_KB), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Release(4_KB, 16_KB), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(CheckedRelease(0, 4_KB), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(CheckedRelease(0, 0), PROSPERO_OK) << "nothing to release";
+
+    ASSERT_EQ(Allocate(0, total, 64_KB, 0, 0, &phys), PROSPERO_OK);
+    void* addr = nullptr;
+    EXPECT_EQ(MapDirect(nullptr, 16_KB, READ_WRITE, 0, phys, 0), PROSPERO_KERNEL_ERROR_EFAULT);
+    EXPECT_EQ(MapDirect(&addr, 0, READ_WRITE, 0, phys, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(MapDirect(&addr, 16_KB, READ_WRITE, 0, phys + 4_KB, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(MapDirect(&addr, 16_KB, READ_WRITE, 0, -static_cast<s64>(16_KB), 0),
+              PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(MapDirect(&addr, 16_KB, READ_WRITE, 0, phys, 12_KB), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(MapDirect(&addr, 16_KB, READ | EXECUTE, 0, phys, 0), PROSPERO_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(MapDirect2(&addr, 16_KB, 0, READ | EXECUTE, phys), PROSPERO_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(MapDirect(&addr, 16_KB, READ_WRITE, 0, phys + static_cast<s64>(64_KB), 0),
+              PROSPERO_KERNEL_ERROR_ENOMEM)
+        << "not allocated";
+    EXPECT_EQ(MapDirect(&addr, 128_KB, READ_WRITE, 0, phys, 0), PROSPERO_KERNEL_ERROR_ENOMEM)
+        << "partly allocated";
+    EXPECT_EQ(MapDirect(&addr, 32_KB, READ_WRITE, 0, total - static_cast<s64>(16_KB), 0),
+              PROSPERO_KERNEL_ERROR_ENOMEM)
+        << "past direct memory";
+    EXPECT_EQ(
+        MapDirect(&addr, ~u64{0} - 16_KB + 1, READ_WRITE, 0, phys + static_cast<s64>(32_KB), 0),
+        PROSPERO_KERNEL_ERROR_ENOMEM)
+        << "wraps round";
+    EXPECT_EQ(MapDirect(&addr, 16_KB, READ_WRITE, FIXED_ADDRESS, phys, 0),
+              PROSPERO_KERNEL_ERROR_EINVAL)
+        << "fixed at 0";
+    EXPECT_EQ(MapNamedDirect(&addr, 16_KB, 0, phys, nullptr), PROSPERO_KERNEL_ERROR_EFAULT);
+    EXPECT_EQ(MapNamedDirect(&addr, 16_KB, 0, phys, std::string(32, 'n').c_str()),
+              PROSPERO_KERNEL_ERROR_ENAMETOOLONG);
+    EXPECT_EQ(addr, nullptr);
+
+    // A fixed address must be aligned, and in the guest's address space.
+    void* free_addr = nullptr;
+    ASSERT_EQ(MapDirect(&free_addr, 64_KB, READ_WRITE, 0, phys, 0), PROSPERO_OK);
+    ASSERT_EQ(Unmap(free_addr, 64_KB), PROSPERO_OK);
+    void* fixed = static_cast<u8*>(free_addr) + 4_KB;
+    EXPECT_EQ(MapDirect(&fixed, 16_KB, READ_WRITE, FIXED_ADDRESS, phys, 0),
+              PROSPERO_KERNEL_ERROR_EINVAL);
+    fixed = static_cast<u8*>(free_addr) + 16_KB;
+    EXPECT_EQ(MapDirect(&fixed, 16_KB, READ_WRITE, FIXED_ADDRESS, phys, 32_KB),
+              PROSPERO_KERNEL_ERROR_EINVAL)
+        << "not on the alignment";
+    fixed = reinterpret_cast<void*>(~u64{0} - 64_KB + 1);
+    EXPECT_EQ(MapDirect(&fixed, 32_KB, READ_WRITE, FIXED_ADDRESS, phys, 0),
+              PROSPERO_KERNEL_ERROR_EINVAL);
+    fixed = reinterpret_cast<void*>(~u64{0} - 16_KB + 1);
+    EXPECT_EQ(MapDirect(&fixed, 32_KB, READ_WRITE, FIXED_ADDRESS, phys, 0),
+              PROSPERO_KERNEL_ERROR_EINVAL)
+        << "wraps round";
+    fixed = reinterpret_cast<void*>(~u64{0} - 64_KB + 1);
+    EXPECT_EQ(Map(&fixed, 32_KB, READ_WRITE, FIXED_ADDRESS), PROSPERO_KERNEL_ERROR_EINVAL)
+        << "flexible memory too";
+    fixed = free_addr;
+    EXPECT_EQ(Map(&fixed, ~u64{0} - 16_KB + 1, READ_WRITE, FIXED_ADDRESS),
+              PROSPERO_KERNEL_ERROR_EINVAL)
+        << "wraps round";
+    ProsperoVirtualQueryInfo vinfo{};
+    EXPECT_EQ(Libkernel<QueryFn>("rVjRvHJ0X6c")(free_addr, 0, &vinfo, sizeof(vinfo)),
+              PROSPERO_KERNEL_ERROR_EACCES)
+        << "nothing mapped";
+
+    ProsperoQueryInfo info{};
+    EXPECT_EQ(DirectQuery(-1, 0, &info), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(DirectQuery(phys, 2, &info), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(DirectQuery(phys, 0, &info, sizeof(info) - 1), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(DirectQuery(phys, 0, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+
+    EXPECT_EQ(CheckedRelease(phys, 64_KB), PROSPERO_OK);
+}
