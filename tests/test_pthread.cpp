@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -460,8 +461,15 @@ void* PS5_SYSV_ABI MainDetaches(void*) {
         while (g_shared->ended == before) {
             std::this_thread::yield();
         }
-        EXPECT_EQ(Detach()(thread), static_cast<s32>(PROSPERO_KERNEL_ERROR_ESRCH))
-            << "detached, ended and gone";
+        // Ends has run, but the thread may still be on its way out: until then it is found,
+        // already detached. Once it has exited it is gone.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        s32 ret = 0;
+        while ((ret = Detach()(thread)) == static_cast<s32>(PROSPERO_KERNEL_ERROR_EINVAL) &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        EXPECT_EQ(ret, static_cast<s32>(PROSPERO_KERNEL_ERROR_ESRCH)) << "detached, ended and gone";
     }
     return nullptr;
 }
