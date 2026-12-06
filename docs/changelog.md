@@ -2,9 +2,27 @@
 
 ## 2026-12-06
 
+* Matched guest mutexes to PS5's libkernel: a normal mutex's owner locking it again sleeps forever
+  instead of stopping the emulator, a timed lock takes a free mutex before it checks the timeout,
+  `pthread_mutex_reltimedlock_np` takes a 32-bit timeout, a mutex can be named only once, and
+  `scePthreadMutexInitForInternalLibc` makes a private mutex.
+* 
+* Added guest pthread mutexes and mutex attributes, from shadPS4, with their tests.
+* Reported a module segment's CPU protection, not its ELF flags, in the module info.
+* Added the guest's pthread cleanup push and pop, which `pthread_once` and `pthread_exit` use, and
+  returned success from POSIX `sched_yield`.
+* Restored a thread stack's and its guard page's protection and name before unmapping them, so
+  Windows unmaps them as one mapping.
+* Fixed a race in the pthread tests.
+* Synced with shadPS4: thread IDs start after 100001, the default thread attributes have a guard
+  page, a new stack starts with a zeroed frame that ends a backtrace, and `Join` builds on macOS.
+* Added emulated guest pthreads from shadPS4: creating, running, joining, detaching and exiting
+  threads, `pthread_once`, thread IDs and names, the `pthread_attr_*` functions, thread stacks and
+  per-thread TLS, with `sceKernelGetProcParam` and `exit`.
+* Executed games: the linker starts dependent modules after their dependencies and runs the
+  executable on the first guest pthread.
 * Excluded PS5 dynamic and no-access loader segments from reported module segments and changed
-segment overflow to a warning.
+  segment overflow to a warning.
 * Skipped missing SELF library-version data without reporting a read error.
 * Kept the original primary TLS allocation when another initial thread allocates TLS.
 * Clarified power-of-two alignment expressions without changing their behavior.
-

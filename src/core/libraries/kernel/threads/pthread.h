@@ -10,6 +10,7 @@
 //               wakeups yet: they come with condition variables.
 //   2026-12-06  A thread's cleanup handlers are linked through the guest's own records, as
 //               libkernel links them.
+//   2026-12-06  A mutex remembers whether it has been named.
 
 #pragma once
 
@@ -82,6 +83,7 @@ struct PthreadMutex {
     PthreadMutexFlags m_flags;
     TimedMutex m_lock;
     std::string name;
+    bool m_named = false;
 
     [[nodiscard]] PthreadMutexType Type() const noexcept {
         return static_cast<PthreadMutexType>(m_flags & PthreadMutexFlags::TypeMask);

@@ -6,6 +6,9 @@
 //               its ceiling, which pthread_mutex_getprioceiling and setprioceiling use; and an
 //               adaptive mutex's owner gets EINVAL from trylock, not EBUSY. No deferred wakeups
 //               yet.
+//   2026-12-06  As PS5's libkernel: a normal mutex's owner locking it again sleeps forever, a
+//               timed lock takes a free mutex before it checks the timeout, the relative timeout
+//               is 32 bits, a mutex is named once, and libc's internal mutex is private.
 
 #include <cstring>
 #include <string>
@@ -14,6 +17,7 @@
 
 #include "common/arch.h"
 #include "common/assert.h"
+#include "common/logging/log.h"
 #include "common/types.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/posix_error.h"
@@ -75,6 +79,7 @@ static s32 MutexInit(PthreadMutexT* mutex, const PthreadMutexAttr* mutex_attr, c
 
     if (name) {
         pmutex->name = name;
+        pmutex->m_named = true;
     } else {
         static std::atomic<s32> MutexId{0};
         pmutex->name = fmt::format("Mutex{}", MutexId.fetch_add(1));
@@ -117,7 +122,12 @@ s32 PS5_SYSV_ABI posix_pthread_mutex_setname_np(PthreadMutexT* mutex, const char
         name = "SceNoNameMutex";
     }
     if (*mutex) {
+        // A mutex is named once.
+        if ((*mutex)->m_named) {
+            return POSIX_EAGAIN;
+        }
         (*mutex)->name = name;
+        (*mutex)->m_named = true;
     }
     return 0;
 }
@@ -125,6 +135,16 @@ s32 PS5_SYSV_ABI posix_pthread_mutex_setname_np(PthreadMutexT* mutex, const char
 s32 PS5_SYSV_ABI scePthreadMutexInit(PthreadMutexT* mutex, const PthreadMutexAttrT* mutex_attr,
                                      const char* name) {
     return MutexInit(mutex, mutex_attr ? *mutex_attr : nullptr, name);
+}
+
+s32 PS5_SYSV_ABI scePthreadMutexInitForInternalLibc(PthreadMutexT* mutex,
+                                                    const PthreadMutexAttrT* mutex_attr,
+                                                    const char* name) {
+    const s32 ret = MutexInit(mutex, mutex_attr ? *mutex_attr : nullptr, name);
+    if (ret == 0) {
+        (*mutex)->m_flags |= PthreadMutexFlags::Private;
+    }
+    return ret;
 }
 
 s32 PS5_SYSV_ABI posix_pthread_mutex_destroy(PthreadMutexT* mutex) {
@@ -196,8 +216,11 @@ s32 PthreadMutex::SelfLock(const ProsperoKernelTimespec* abstime, u64 usec) {
         if (abstime) {
             return DoSleep();
         }
-        UNREACHABLE_MSG("Mutex deadlock occured");
-        return 0;
+        // PS5's libkernel sleeps forever, 30 seconds at a time.
+        LOG_ERROR(Lib_Kernel, "Mutex deadlock occured");
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(30));
+        }
     }
     case PthreadMutexType::Recursive: {
         /* Increment the lock count: */
@@ -247,6 +270,8 @@ s32 PthreadMutex::Lock(const ProsperoKernelTimespec* abstime, u64 usec) {
     s32 ret = 0;
     if (abstime == nullptr) {
         m_lock.lock();
+    } else if (m_lock.try_lock()) {
+        // PS5's libkernel takes a free mutex before it checks the timeout.
     } else if (abstime != THR_RELTIME && (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000))
         [[unlikely]] {
         ret = POSIX_EINVAL;
@@ -291,7 +316,7 @@ s32 PS5_SYSV_ABI posix_pthread_mutex_timedlock(PthreadMutexT* mutex,
     return (*mutex)->Lock(abstime);
 }
 
-s32 PS5_SYSV_ABI posix_pthread_mutex_reltimedlock_np(PthreadMutexT* mutex, u64 usec) {
+s32 PS5_SYSV_ABI posix_pthread_mutex_reltimedlock_np(PthreadMutexT* mutex, u32 usec) {
     CHECK_AND_INIT_MUTEX
     return (*mutex)->Lock(THR_RELTIME, usec);
 }
@@ -586,7 +611,8 @@ void RegisterMutex(Core::Loader::SymbolsResolver* sym) {
 
     // Prospero
     LIB_FUNCTION("cmo1RIYva9o", "libkernel", 1, "libkernel", PROSPERO(scePthreadMutexInit));
-    LIB_FUNCTION("qH1gXoq71RY", "libkernel", 1, "libkernel", PROSPERO(posix_pthread_mutex_init));
+    LIB_FUNCTION("qH1gXoq71RY", "libkernel", 1, "libkernel",
+                 PROSPERO(scePthreadMutexInitForInternalLibc));
     LIB_FUNCTION("W6OrTBO95UY", "libkernel", 1, "libkernel",
                  PROSPERO(posix_pthread_mutex_isowned_np));
     LIB_FUNCTION("9UK1vLZQft4", "libkernel", 1, "libkernel", PROSPERO(posix_pthread_mutex_lock));

@@ -973,7 +973,7 @@ F Posix(const char* nid) {
 using MutexInitFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const PthreadMutexAttrT*, const char*);
 using PosixMutexInitFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const PthreadMutexAttrT*);
 using MutexFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*);
-using RelTimedFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, u64);
+using RelTimedFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, u32);
 using AbsTimedFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const ProsperoKernelTimespec*);
 using SetNameFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, const char*);
 using GetLoopsFn = s32(PS5_SYSV_ABI*)(PthreadMutexT*, int*);
@@ -999,7 +999,7 @@ s32 SceUnlock(PthreadMutexT* m) {
 s32 SceTrylock(PthreadMutexT* m) {
     return Libkernel<MutexFn>("upoVrzMHFeE")(m);
 }
-s32 SceTimedlock(PthreadMutexT* m, u64 usec) {
+s32 SceTimedlock(PthreadMutexT* m, u32 usec) {
     return Libkernel<RelTimedFn>("IafI2PxcPnQ")(m, usec);
 }
 s32 SceDestroy(PthreadMutexT* m) {
@@ -1098,6 +1098,9 @@ void* PS5_SYSV_ABI MutexTypes(void*) {
 
     // Normal: a timed lock of its own waits it out; trylock is busy.
     m = MutexOf(PthreadMutexType::Normal);
+    ProsperoKernelTimespec bad_time{0, 1'000'000'000};
+    EXPECT_EQ(Timedlock(&m, &bad_time), 0) << "free: taken before the timeout is checked";
+    EXPECT_EQ(SceUnlock(&m), PROSPERO_OK);
     EXPECT_EQ(SceLock(&m), PROSPERO_OK);
     EXPECT_EQ(SceTrylock(&m), PROSPERO_KERNEL_ERROR_EBUSY);
     const auto start = std::chrono::steady_clock::now();
@@ -1161,13 +1164,27 @@ void* PS5_SYSV_ABI MutexInitAndNames(void*) {
     EXPECT_EQ(Unlock(&adaptive), 0);
     EXPECT_EQ(Destroy(&adaptive), 0);
 
-    // Names.
+    // Names: a mutex is named once.
     m = nullptr;
     EXPECT_EQ(Libkernel<PosixMutexInitFn>("ttHNfU+qDBU")(&m, nullptr), 0);
     EXPECT_EQ(Libkernel<SetNameFn>("nTxZBp8YNGc")(&m, "renamed"), 0);
     EXPECT_EQ(m->name, "renamed");
+    EXPECT_EQ(Libkernel<SetNameFn>("nTxZBp8YNGc")(&m, "again"), POSIX_EAGAIN);
+    EXPECT_EQ(m->name, "renamed");
+    EXPECT_EQ(Destroy(&m), 0);
+    EXPECT_EQ(SceInit(&m, nullptr, "named"), PROSPERO_OK);
+    EXPECT_EQ(Libkernel<SetNameFn>("nTxZBp8YNGc")(&m, "renamed"), POSIX_EAGAIN);
+    EXPECT_EQ(Destroy(&m), 0);
+    EXPECT_EQ(SceInit(&m, nullptr, nullptr), PROSPERO_OK);
     EXPECT_EQ(Libkernel<SetNameFn>("nTxZBp8YNGc")(&m, nullptr), 0);
     EXPECT_EQ(m->name, "SceNoNameMutex");
+    EXPECT_EQ(Destroy(&m), 0);
+
+    // libc's internal mutex is private.
+    EXPECT_EQ(Libkernel<MutexInitFn>("qH1gXoq71RY")(&m, nullptr, "libc"), PROSPERO_OK);
+    EXPECT_EQ(m->name, "libc");
+    EXPECT_EQ(m->Type(), PthreadMutexType::ErrorCheck);
+    EXPECT_TRUE(True(m->m_flags & PthreadMutexFlags::Private));
     EXPECT_EQ(Destroy(&m), 0);
 
     // Attributes of no type.
