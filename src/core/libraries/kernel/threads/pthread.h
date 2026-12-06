@@ -6,12 +6,14 @@
 //               only what creating, running, joining and exiting threads use. No mutexes,
 //               condition variables, rwlocks, barriers, keys, cancellation, signals, sleep
 //               queues or suspension yet.
+//   2026-12-06  A thread's cleanup handlers are linked through the guest's own records, as
+//               libkernel links them.
 
 #pragma once
 
 #include <atomic>
 #include <condition_variable>
-#include <forward_list>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -46,10 +48,16 @@ struct Pthread;
 using PthreadCleanupFunc = void PS5_SYSV_ABI (*)(void*);
 
 struct PthreadCleanup {
+    PthreadCleanup* next;
     PthreadCleanupFunc routine;
     void* routine_arg;
     int onheap;
 };
+
+static_assert(offsetof(PthreadCleanup, routine) == 8);
+static_assert(offsetof(PthreadCleanup, routine_arg) == 16);
+static_assert(offsetof(PthreadCleanup, onheap) == 24);
+static_assert(sizeof(PthreadCleanup) <= 64 && alignof(PthreadCleanup) <= 8);
 
 enum class PthreadAttrFlags : u32 {
     ScopeProcess = 0,
@@ -144,7 +152,7 @@ struct Pthread {
     ThreadFlags flags;
     void* ret;
     Core::Tcb* tcb;
-    std::forward_list<PthreadCleanup*> cleanup;
+    PthreadCleanup* cleanup = nullptr;
     u32 magic;
     std::string name;
     Pthread* join_target{};

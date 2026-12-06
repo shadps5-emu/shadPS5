@@ -11,6 +11,8 @@
 //               suspended starts running, with a warning.
 //   2026-11-24  A thread's end wakes whoever waits for the game's last thread.
 //   2026-12-06  Thread IDs start after 100001, as in shadPS4.
+//   2026-12-06  The guest's cleanup push and pop; pthread_once and pthread_exit use them. POSIX
+//               sched_yield returns 0. No stack unwinding on exit.
 
 #include <algorithm>
 #include <bit>
@@ -46,6 +48,26 @@ static ThreadDtor ThreadDtors{};
 
 void PS5_SYSV_ABI _sceKernelSetThreadDtors(ThreadDtor dtor) {
     ThreadDtors = dtor;
+}
+
+void PS5_SYSV_ABI posix_pthread_cleanup_push_imp(PthreadCleanupFunc routine, void* arg,
+                                                 PthreadCleanup* record) {
+    std::construct_at(record, PthreadCleanup{g_curthread->cleanup, routine, arg, 0});
+    g_curthread->cleanup = record;
+}
+
+void PS5_SYSV_ABI posix_pthread_cleanup_pop_imp(int execute) {
+    PthreadCleanup* record = g_curthread->cleanup;
+    if (record == nullptr) {
+        return;
+    }
+    g_curthread->cleanup = record->next;
+    if (execute != 0) {
+        record->routine(record->routine_arg);
+    }
+    if (record->onheap) {
+        delete record;
+    }
 }
 
 static void ExitThread() {
@@ -96,13 +118,8 @@ void PS5_SYSV_ABI posix_pthread_exit(void* status) {
 
     /* Save the return value: */
     curthread->ret = status;
-    while (!curthread->cleanup.empty()) {
-        PthreadCleanup* old = curthread->cleanup.front();
-        curthread->cleanup.pop_front();
-        old->routine(old->routine_arg);
-        if (old->onheap) {
-            delete old;
-        }
+    while (curthread->cleanup != nullptr) {
+        posix_pthread_cleanup_pop_imp(1);
     }
     if (ThreadDtors) {
         (ThreadDtors)();
@@ -372,8 +389,9 @@ void PS5_SYSV_ABI posix_pthread_yield() {
     std::this_thread::yield();
 }
 
-void PS5_SYSV_ABI sched_yield() {
+int PS5_SYSV_ABI sched_yield() {
     std::this_thread::yield();
+    return 0;
 }
 
 int PS5_SYSV_ABI posix_getpid() {
@@ -416,10 +434,10 @@ int PS5_SYSV_ABI posix_pthread_once(PthreadOnce* once_control,
         once_control2->state.notify_all();
     };
 
-    PthreadCleanup cup{once_cancel_handler, once_control, 0};
-    g_curthread->cleanup.push_front(&cup);
+    PthreadCleanup cup;
+    posix_pthread_cleanup_push_imp(once_cancel_handler, once_control, &cup);
     init_routine();
-    g_curthread->cleanup.pop_front();
+    posix_pthread_cleanup_pop_imp(0);
 
     auto state = PthreadOnceState::InProgress;
     if (once_control->state.compare_exchange_strong(state, PthreadOnceState::Done,
@@ -500,6 +518,8 @@ void RegisterThread(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("h9CcP3J0oVM", "libkernel", 1, "libkernel", posix_pthread_join);
     LIB_FUNCTION("FJrT5LuUBAU", "libkernel", 1, "libkernel", posix_pthread_exit);
     LIB_FUNCTION("3eqs37G74-s", "libkernel", 1, "libkernel", posix_pthread_getthreadid_np);
+    LIB_FUNCTION("1xvtUVx1-Sg", "libkernel", 1, "libkernel", posix_pthread_cleanup_push_imp);
+    LIB_FUNCTION("iWsFlYMf3Kw", "libkernel", 1, "libkernel", posix_pthread_cleanup_pop_imp);
 
     // Orbis
     LIB_FUNCTION("14bOACANTBo", "libkernel", 1, "libkernel", ORBIS(posix_pthread_once));

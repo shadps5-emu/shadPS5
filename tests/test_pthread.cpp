@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -72,10 +73,10 @@ Loader::SymbolsResolver* g_hle = nullptr;
 
 // The libkernel function with this NID, as the game gets it.
 template <typename F>
-F Libkernel(const char* nid) {
+F Libkernel(const char* nid, const char* library = "libkernel") {
     Loader::SymbolResolver wanted{};
     wanted.name = nid;
-    wanted.library = "libkernel";
+    wanted.library = library;
     wanted.module = "libkernel";
     wanted.library_version = 1;
     const auto* symbol = g_hle->FindSymbol(wanted);
@@ -94,6 +95,9 @@ using GetNameFn = s32(PS5_SYSV_ABI*)(PthreadT, char*);
 using RenameFn = s32(PS5_SYSV_ABI*)(PthreadT, const char*);
 using TidFn = s32(PS5_SYSV_ABI*)();
 using DetachFn = s32(PS5_SYSV_ABI*)(PthreadT);
+using YieldFn = int(PS5_SYSV_ABI*)();
+using CleanupPushFn = void(PS5_SYSV_ABI*)(PthreadCleanupFunc, void*, void*);
+using CleanupPopFn = void(PS5_SYSV_ABI*)(int);
 
 // scePthread*, from the HLE table.
 CreateFn Create() {
@@ -125,6 +129,12 @@ TidFn GetThreadId() {
 }
 DetachFn Detach() {
     return Libkernel<DetachFn>("4qGrR6eoP9Y");
+}
+CleanupPushFn CleanupPush() {
+    return Libkernel<CleanupPushFn>("1xvtUVx1-Sg");
+}
+CleanupPopFn CleanupPop() {
+    return Libkernel<CleanupPopFn>("iWsFlYMf3Kw");
 }
 
 PthreadEntryFunc Guest(u64 at) {
@@ -361,6 +371,88 @@ TEST_F(PthreadTest, ExitEndsTheThread) {
 
 namespace {
 
+struct CleanupEvent {
+    std::vector<int>* events;
+    int value;
+};
+
+void PS5_SYSV_ABI RecordCleanup(void* arg) {
+    auto& event = *static_cast<CleanupEvent*>(arg);
+    event.events->push_back(event.value);
+}
+
+void PS5_SYSV_ABI RecordAndPopCleanup(void* arg) {
+    RecordCleanup(arg);
+    CleanupPop()(1);
+}
+
+void* PS5_SYSV_ABI PopsCleanups(void* arg) {
+    auto* events = static_cast<std::vector<int>*>(arg);
+    CleanupEvent first{events, 1}, second{events, 2}, skipped{events, 3};
+    alignas(8) std::byte first_record[64], second_record[64], skipped_record[64];
+    CleanupPush()(RecordCleanup, &first, first_record);
+    CleanupPush()(RecordCleanup, &second, second_record);
+    CleanupPush()(RecordCleanup, &skipped, skipped_record);
+    CleanupPop()(0);
+    CleanupPop()(1);
+    CleanupPop()(1);
+    CleanupPop()(1);
+    return nullptr;
+}
+
+void* PS5_SYSV_ABI ExitsWithCleanups(void* arg) {
+    auto* events = static_cast<std::vector<int>*>(arg);
+    CleanupEvent first{events, 1}, second{events, 2};
+    alignas(8) std::byte first_record[64], second_record[64];
+    CleanupPush()(RecordCleanup, &first, first_record);
+    CleanupPush()(RecordCleanup, &second, second_record);
+    Exit()(reinterpret_cast<void*>(0x77));
+    ADD_FAILURE() << "pthread_exit returned";
+    return nullptr;
+}
+
+void* PS5_SYSV_ABI PopsCleanupFromCallback(void* arg) {
+    auto* events = static_cast<std::vector<int>*>(arg);
+    CleanupEvent first{events, 1}, second{events, 2};
+    alignas(8) std::byte first_record[64], second_record[64];
+    CleanupPush()(RecordCleanup, &first, first_record);
+    CleanupPush()(RecordAndPopCleanup, &second, second_record);
+    CleanupPop()(1);
+    return nullptr;
+}
+
+void* PS5_SYSV_ABI Yields(void*) {
+    EXPECT_EQ(Libkernel<YieldFn>("6XG4B33N09g")(), 0);
+    EXPECT_EQ(Libkernel<YieldFn>("6XG4B33N09g", "libScePosix")(), 0);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, CleanupPopsInReverseOrder) {
+    std::vector<int> events;
+    RunMain(PopsCleanups, &events);
+    EXPECT_EQ(events, (std::vector<int>{2, 1}));
+}
+
+TEST_F(PthreadTest, ExitRunsPendingCleanups) {
+    std::vector<int> events;
+    EXPECT_EQ(RunMain(ExitsWithCleanups, &events), reinterpret_cast<void*>(0x77));
+    EXPECT_EQ(events, (std::vector<int>{2, 1}));
+}
+
+TEST_F(PthreadTest, CleanupIsRemovedBeforeCallbackRuns) {
+    std::vector<int> events;
+    RunMain(PopsCleanupFromCallback, &events);
+    EXPECT_EQ(events, (std::vector<int>{2, 1}));
+}
+
+TEST_F(PthreadTest, PosixYieldReturnsSuccess) {
+    RunMain(Yields);
+}
+
+namespace {
+
 void* PS5_SYSV_ABI Identity(void* arg) {
     const auto self = Self()();
     EXPECT_EQ(self, g_curthread);
@@ -407,6 +499,21 @@ void PS5_SYSV_ABI OnceInit() {
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
 }
 
+void PS5_SYSV_ABI OnceInitExits() {
+    Exit()(nullptr);
+}
+
+void* PS5_SYSV_ABI CallsOnceAndExits(void*) {
+    Once()(&g_once, OnceInitExits);
+    ADD_FAILURE() << "pthread_exit returned";
+    return nullptr;
+}
+
+void* PS5_SYSV_ABI CallsOnceAfterExit(void*) {
+    EXPECT_EQ(Once()(&g_once, OnceInit), PROSPERO_OK);
+    return nullptr;
+}
+
 void* PS5_SYSV_ABI CallsOnce(void*) {
     // All at once.
     g_once_ready++;
@@ -437,6 +544,16 @@ TEST_F(PthreadTest, OnceRunsOnce) {
     g_once_ready = 0;
     RunMain(MainRunsOnce);
     EXPECT_EQ(g_once_calls, 1);
+}
+
+TEST_F(PthreadTest, OnceCanRetryAfterInitializerExits) {
+    g_once.state = PthreadOnceState::NeverDone;
+    g_once_calls = 0;
+    RunMain(CallsOnceAndExits);
+    EXPECT_EQ(g_once.state, PthreadOnceState::NeverDone);
+    RunMain(CallsOnceAfterExit);
+    EXPECT_EQ(g_once_calls, 1);
+    EXPECT_EQ(g_once.state, PthreadOnceState::Done);
 }
 
 namespace {
