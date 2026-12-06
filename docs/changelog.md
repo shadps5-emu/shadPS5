@@ -2,6 +2,9 @@
 
 ## 2026-12-06
 
+* Stopped with UNIMPLEMENTED when flexible or direct mapping, or `sceKernelMprotect`, gets the
+  PS5's AMPR or ACP prot bits, or when mapping gets flags other than Fixed, NoOverwrite and
+  NoCoalesce, which the memory manager doesn't emulate yet.
 * Checked the memory functions against PS5's libkernel: flexible mapping refuses the flags and
   prot bits libkernel refuses and drops execute; a direct mapping's alignment must be 0 or a power
   of two of 16 KB to 1 GB; `sceKernelMapDirectMemory` for SDK 2.50 and before, or with DmemCompat,

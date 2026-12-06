@@ -19,11 +19,14 @@
 //               has libkernel's own prot, flags and address checks (execute is EINVAL there),
 //               newer SDKs and MapDirectMemory2 refuse flags past 24 bits;
 //               AvailableDirectMemorySize writes only the outputs given, and only on success.
+//   2026-12-06  Mapping and mprotect stop with UNIMPLEMENTED on the AMPR and ACP prot bits, and
+//               mapping on flags but Fixed, NoOverwrite and NoCoalesce, which aren't emulated.
 
 #include <bit>
 #include <cstring>
 #include <fmt/format.h>
 #include "common/alignment.h"
+#include "common/assert.h"
 #include "common/elf_info.h"
 #include "common/logging/log.h"
 #include "common/singleton.h"
@@ -74,6 +77,22 @@ u32 CompiledSdkVersion() {
     return info.IsInitialized() ? info.CompiledSdkVer() : 0;
 }
 
+// The memory manager doesn't emulate the PS5's AMPR and ACP access, nor map flags but Fixed,
+// NoOverwrite and NoCoalesce: stop rather than map the memory without them.
+constexpr auto UnhandledProt = Core::MemoryProt::AmprReadWrite | Core::MemoryProt::AcpReadWrite;
+constexpr auto HandledMapFlags = Core::MemoryMapFlags::Fixed | Core::MemoryMapFlags::NoOverwrite |
+                                 Core::MemoryMapFlags::NoCoalesce;
+
+void CheckUnhandledProt(Core::MemoryProt prot) {
+    UNIMPLEMENTED_IF_MSG(True(prot & UnhandledProt), "Unhandled prot bits {:#x}",
+                         static_cast<u32>(prot & UnhandledProt));
+}
+
+void CheckUnhandledMapFlags(Core::MemoryMapFlags flags) {
+    UNIMPLEMENTED_IF_MSG(True(flags & ~HandledMapFlags), "Unhandled map flags {:#x}",
+                         static_cast<u32>(flags & ~HandledMapFlags));
+}
+
 } // namespace
 
 s32 PS5_SYSV_ABI sceKernelMapNamedFlexibleMemory(void** addr_in_out, u64 len, s32 prot, s32 flags,
@@ -115,6 +134,8 @@ s32 PS5_SYSV_ABI sceKernelMapNamedFlexibleMemory(void** addr_in_out, u64 len, s3
         }
     }
 
+    CheckUnhandledProt(mem_prot);
+    CheckUnhandledMapFlags(map_flags);
     const auto ret = memory->MapMemory(addr_in_out, in_addr, len, mem_prot, map_flags,
                                        Core::VMAType::Flexible, name);
     LOG_INFO(Kernel_Vmm, "out_addr = {}", fmt::ptr(*addr_in_out));
@@ -140,6 +161,7 @@ s32 PS5_SYSV_ABI sceKernelMprotect(const void* addr, u64 size, s32 prot) {
 
     Core::MemoryManager* memory_manager = Core::Memory::Instance();
     Core::MemoryProt protection_flags = static_cast<Core::MemoryProt>(prot);
+    CheckUnhandledProt(protection_flags);
 
     // TODO: invalidate the GPU's caches of the range, with the GPU.
     return memory_manager->Protect(aligned_addr, aligned_size, protection_flags);
@@ -367,6 +389,8 @@ s32 MapDirect(void** addr, u64 len, s32 prot, s32 flags, s64 phys_addr, u64 alig
         }
     }
 
+    CheckUnhandledProt(mem_prot);
+    CheckUnhandledMapFlags(map_flags);
     // ENOMEM when any page of the physical range isn't allocated. Mapped pages may be mapped
     // again.
     const s32 result = memory->MapMemory(addr, in_addr, len, mem_prot, map_flags,
