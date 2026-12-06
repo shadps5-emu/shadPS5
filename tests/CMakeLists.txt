@@ -137,6 +137,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/process.cpp

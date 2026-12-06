@@ -4,8 +4,10 @@
 // History:
 //   2026-11-24  From shadPS4's libs.cpp, with no libraries yet.
 //   2026-11-24  libkernel, the first library.
+//   2026-12-06  libSceAgc's initialisation and register defaults.
 
 #include "common/logging/log.h"
+#include "core/libraries/agc/agc.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libs.h"
 
@@ -26,6 +28,7 @@ namespace Libraries {
 void InitHLELibs(Core::Loader::SymbolsResolver* sym) {
     LOG_INFO(Kernel, "Initializing HLE libraries");
     Libraries::Kernel::RegisterLib(sym);
+    Libraries::Agc::RegisterLib(sym);
 
     // TODO: the other libraries' RegisterLib, as they're ported.
 }

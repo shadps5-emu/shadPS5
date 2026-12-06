@@ -2,6 +2,9 @@
 
 ## 2026-12-06
 
+* Added libSceAgc's `sceAgcInit`, `sceAgcGetRegisterDefaults2` and
+  `sceAgcGetRegisterDefaults2Internal`, with the register defaults for versions 0 to 13 and a
+  Lib.Agc log class. The rest of libSceAgc is still stubbed.
 * Stopped with UNIMPLEMENTED when flexible or direct mapping, or `sceKernelMprotect`, gets the
   PS5's AMPR or ACP prot bits, or when mapping gets flags other than Fixed, NoOverwrite and
   NoCoalesce, which the memory manager doesn't emulate yet.

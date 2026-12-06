@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
+//   2026-12-06  Lib_Agc, for libSceAgc's functions.
 
 #include "common/logging/classes.h"
 
@@ -30,6 +31,8 @@ std::string_view NameOf(Class log_class) {
         return "Kernel.Fs";
     case Class::Kernel_Vmm:
         return "Kernel.Vmm";
+    case Class::Lib_Agc:
+        return "Lib.Agc";
     case Class::Lib_Kernel:
         return "Lib.Kernel";
     case Class::Loader:

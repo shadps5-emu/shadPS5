@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
+//   2026-12-06  Lib_Agc, for libSceAgc's functions.
 
 #pragma once
 
@@ -25,6 +26,7 @@ enum class Class {
     Kernel,            ///< The HLE implementation of the PS5 kernel.
     Kernel_Fs,         ///< The filesystem implementation of the kernel.
     Kernel_Vmm,        ///< The virtual memory implementation of the kernel.
+    Lib_Agc,           ///< The LibSceAgc implementation.
     Lib_Kernel,        ///< The LibKernel implementation.
     Loader,            ///< ROM loader
     Tty,               ///< Debug output from emu

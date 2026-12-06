@@ -19,6 +19,8 @@
 #include "core/aerolib/aerolib.h"
 #include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
+#include "core/libraries/agc/agc.h"
+#include "core/libraries/error_codes.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/tcb.h"
@@ -1292,4 +1294,99 @@ TEST_F(LinkerTest, GameImportsFromLibkernel) {
     const VAddr data = tls_linker->GetModule(0)->GetBaseAddress() + 0x4000;
     EXPECT_EQ(Read64(data), Libkernel(tls_linker, "f7uOxY9mM1U")->virtual_address);
     EXPECT_EQ(Read64(data + 8), Libkernel(tls_linker, "vNe1w4diLCs")->virtual_address);
+}
+
+// --- libSceAgc ------------------------------------------------------------------------------
+
+namespace {
+
+using Libraries::Agc::RegisterDefaults;
+using Libraries::Agc::ShaderRegister;
+using AgcInitFn = s32(PS5_SYSV_ABI*)(void*, u32);
+using DefaultsFn = RegisterDefaults*(PS5_SYSV_ABI*)(u32);
+
+// A table is there when it has registers, and each entry is three words, the last zero.
+void ExpectConsistent(const RegisterDefaults* d, const char* which, u32 version) {
+    SCOPED_TRACE(fmt::format("{} version {}", which, version));
+    ASSERT_NE(d, nullptr);
+    ASSERT_GT(d->count, 0u);
+    ASSERT_NE(d->types, nullptr);
+    ShaderRegister** const tables[] = {d->tbl0, d->tbl1, d->tbl2, d->tbl3};
+    const u32 counts[] = {d->tbl0_register_count, d->tbl1_register_count, d->tbl2_register_count,
+                          d->tbl3_register_count};
+    for (int t = 0; t < 4; t++) {
+        EXPECT_EQ(tables[t] == nullptr, counts[t] == 0) << "table " << t;
+    }
+    for (u32 i = 0; i < d->count; i++) {
+        EXPECT_EQ(d->types[i * 3 + 2], 0u) << "entry " << i;
+    }
+}
+
+} // namespace
+
+TEST_F(LinkerTest, AgcRegisterDefaults) {
+    linker = std::make_unique<Linker>();
+    auto& hle = linker->GetHLESymbols();
+    Libraries::InitHLELibs(&hle);
+    const auto* init = hle.FindSymbol(Wanted("23LRUSvYu1M", "libSceAgc", "libSceAgc"));
+    const auto* pub = hle.FindSymbol(Wanted("2JtWUUiYBXs", "libSceAgc", "libSceAgc"));
+    const auto* internal = hle.FindSymbol(Wanted("wRbq6ZjNop4", "libSceAgc", "libSceAgc"));
+    ASSERT_NE(init, nullptr);
+    ASSERT_NE(pub, nullptr);
+    ASSERT_NE(internal, nullptr);
+    u32 state[4]{};
+    EXPECT_EQ(reinterpret_cast<AgcInitFn>(init->virtual_address)(state, 8), PROSPERO_OK);
+    const auto get_public = reinterpret_cast<DefaultsFn>(pub->virtual_address);
+    const auto get_internal = reinterpret_cast<DefaultsFn>(internal->virtual_address);
+
+    // Dreaming Sarah's version: tables with 127 and 22 entries.
+    const RegisterDefaults* p8 = get_public(8);
+    ASSERT_NE(p8, nullptr);
+    EXPECT_EQ(p8->count, 127u);
+    EXPECT_EQ(p8->tbl0_register_count, 489u);
+    EXPECT_EQ(p8->tbl1_register_count, 159u);
+    EXPECT_EQ(p8->tbl2_register_count, 55u);
+    EXPECT_EQ(p8->tbl3, nullptr);
+    // A pointer table's entries index the registers.
+    EXPECT_EQ(p8->tbl0[0]->offset, 0x0202u);
+    EXPECT_EQ(p8->tbl0[0]->value, 0x00cc0010u);
+    EXPECT_EQ(p8->tbl0[77]->offset, 0x0081u) << "register 0x1e7";
+    EXPECT_EQ(p8->tbl0[77]->value, 0x80000000u);
+    EXPECT_EQ(p8->tbl1[0]->offset, 0x0212u);
+    EXPECT_EQ(p8->tbl1[28]->offset, 0x000cu) << "register 0x7f";
+    EXPECT_EQ(p8->tbl2[0]->offset, 0x041fu);
+    EXPECT_EQ(p8->tbl2[19]->offset, 0x025cu) << "register 0x34";
+    EXPECT_EQ(get_public(8), p8) << "the same each time";
+    const RegisterDefaults* i8 = get_internal(8);
+    ASSERT_NE(i8, nullptr);
+    EXPECT_NE(i8, p8);
+    EXPECT_EQ(i8->count, 22u);
+
+    // Version 0's internal defaults, register by register.
+    const RegisterDefaults* i0 = get_internal(0);
+    ASSERT_NE(i0, nullptr);
+    EXPECT_EQ(i0->count, 15u);
+    ASSERT_NE(i0->tbl0, nullptr);
+    EXPECT_EQ(i0->tbl0[0]->offset, 0x01b5u);
+    EXPECT_EQ(i0->tbl0[0]->value, 1u);
+    ASSERT_NE(i0->tbl1, nullptr);
+    EXPECT_EQ(i0->tbl1[0]->offset, 0x0216u);
+    EXPECT_EQ(i0->tbl1[0]->value, 0xffffffffu);
+    EXPECT_EQ(i0->tbl1[11]->offset, 0x0006u);
+    EXPECT_EQ(i0->tbl2, nullptr);
+    ASSERT_NE(i0->tbl3, nullptr);
+    EXPECT_EQ(i0->tbl3[1]->offset, 0x026eu) << "the pointers, not the registers, are indexed";
+    EXPECT_EQ(i0->tbl3_register_count, 4u);
+    EXPECT_EQ(i0->types[0], 0xf58fea31u);
+    EXPECT_EQ(i0->types[1], 0x00040400u);
+
+    // Every version, and past the last: the last.
+    for (u32 version = 0; version <= 13; version++) {
+        ExpectConsistent(get_public(version), "public", version);
+        ExpectConsistent(get_internal(version), "internal", version);
+    }
+    EXPECT_EQ(get_public(14)->count, get_public(13)->count);
+    EXPECT_EQ(get_public(1000)->types, get_public(13)->types);
+    EXPECT_EQ(get_internal(14)->types, get_internal(13)->types);
+    EXPECT_NE(get_internal(13)->types, get_internal(12)->types) << "13 has its own";
 }
