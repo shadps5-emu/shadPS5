@@ -6,6 +6,7 @@
 //               yet.
 //   2026-11-25  The timeval and timezone, the clocks, and the sleep and clock functions. No TSC,
 //               time setting or local time conversion yet.
+//   2026-12-07  The boot time and process CPU time clocks.
 
 #pragma once
 
@@ -58,6 +59,8 @@ constexpr int PROSPERO_CLOCK_EXT_NETWORK = 16;
 constexpr int PROSPERO_CLOCK_EXT_DEBUG_NETWORK = 17;
 constexpr int PROSPERO_CLOCK_EXT_AD_NETWORK = 18;
 constexpr int PROSPERO_CLOCK_EXT_RAW_NETWORK = 19;
+constexpr int PROSPERO_CLOCK_BOOTTIME = 20;
+constexpr int PROSPERO_CLOCK_PROCESS_CPUTIME_ID = 21;
 
 u64 PS5_SYSV_ABI sceKernelGetProcessTime();
 s32 PS5_SYSV_ABI sceKernelClockGettime(u32 clock_id, ProsperoKernelTimespec* tp);

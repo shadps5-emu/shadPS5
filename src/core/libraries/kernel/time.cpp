@@ -11,6 +11,8 @@
 //               nanoseconds; sceKernelSleep sleeps the seconds themselves, not their microseconds;
 //               sceKernelGettimeofday with no timeval is EFAULT; sleep sleeps at most INT_MAX
 //               seconds and returns the rest; and _nanosleep is libkernel's only.
+//   2026-12-07  The boot time clock, counted as the monotonic clock, and the process CPU time
+//               clock; sceKernelSleep returns unsigned.
 
 #include <algorithm>
 #include <cerrno>
@@ -208,12 +210,12 @@ u32 PS5_SYSV_ABI posix_sleep(u32 seconds) {
     return seconds - sleep_seconds + unslept;
 }
 
-s32 PS5_SYSV_ABI sceKernelSleep(u32 seconds) {
+u32 PS5_SYSV_ABI sceKernelSleep(u32 seconds) {
     const ProsperoKernelTimespec ts = {
         .tv_sec = seconds,
         .tv_nsec = 0,
     };
-    return sceKernelNanosleep(&ts, nullptr);
+    return static_cast<u32>(sceKernelNanosleep(&ts, nullptr));
 }
 
 s32 PS5_SYSV_ABI posix_clock_gettime(u32 clock_id, ProsperoKernelTimespec* ts) {
@@ -269,7 +271,8 @@ s32 PS5_SYSV_ABI posix_clock_gettime(u32 clock_id, ProsperoKernelTimespec* ts) {
     case PROSPERO_CLOCK_MONOTONIC:
     case PROSPERO_CLOCK_MONOTONIC_PRECISE:
     case PROSPERO_CLOCK_UPTIME_FAST:
-    case PROSPERO_CLOCK_MONOTONIC_FAST: {
+    case PROSPERO_CLOCK_MONOTONIC_FAST:
+    case PROSPERO_CLOCK_BOOTTIME: {
         static LARGE_INTEGER pf = [] {
             LARGE_INTEGER res{};
             QueryPerformanceFrequency(&res);
@@ -318,6 +321,17 @@ s32 PS5_SYSV_ABI posix_clock_gettime(u32 clock_id, ProsperoKernelTimespec* ts) {
         ts->tv_nsec = (ns % 10'000'000) * 100;
         return 0;
     }
+    case PROSPERO_CLOCK_PROCESS_CPUTIME_ID: {
+        FILETIME ct, et, kt, ut;
+        if (!GetProcessTimes(GetCurrentProcess(), &ct, &et, &kt, &ut)) {
+            SetPosixErrno(EFAULT);
+            return -1;
+        }
+        const u64 ns = FileTimeTo100Ns(ut) + FileTimeTo100Ns(kt);
+        ts->tv_sec = ns / 10'000'000;
+        ts->tv_nsec = (ns % 10'000'000) * 100;
+        return 0;
+    }
     default:
         SetPosixErrno(EFAULT);
         return -1;
@@ -353,6 +367,16 @@ s32 PS5_SYSV_ABI posix_clock_gettime(u32 clock_id, ProsperoKernelTimespec* ts) {
         break;
     case PROSPERO_CLOCK_THREAD_CPUTIME_ID:
         pclock_id = CLOCK_THREAD_CPUTIME_ID;
+        break;
+    case PROSPERO_CLOCK_PROCESS_CPUTIME_ID:
+        pclock_id = CLOCK_PROCESS_CPUTIME_ID;
+        break;
+    case PROSPERO_CLOCK_BOOTTIME:
+#ifdef CLOCK_BOOTTIME
+        pclock_id = CLOCK_BOOTTIME;
+#else
+        pclock_id = CLOCK_MONOTONIC;
+#endif
         break;
     case PROSPERO_CLOCK_VIRTUAL: {
         rusage ru;
@@ -435,7 +459,8 @@ s32 PS5_SYSV_ABI posix_clock_getres(u32 clock_id, ProsperoKernelTimespec* res) {
     case PROSPERO_CLOCK_MONOTONIC:
     case PROSPERO_CLOCK_MONOTONIC_PRECISE:
     case PROSPERO_CLOCK_UPTIME_FAST:
-    case PROSPERO_CLOCK_MONOTONIC_FAST: {
+    case PROSPERO_CLOCK_MONOTONIC_FAST:
+    case PROSPERO_CLOCK_BOOTTIME: {
         LARGE_INTEGER pf;
         if (!QueryPerformanceFrequency(&pf)) {
             SetPosixErrno(EFAULT);
@@ -476,6 +501,13 @@ s32 PS5_SYSV_ABI posix_clock_getres(u32 clock_id, ProsperoKernelTimespec* res) {
     case PROSPERO_CLOCK_MONOTONIC_FAST:
 #ifdef CLOCK_MONOTONIC_COARSE
         pclock_id = CLOCK_MONOTONIC_COARSE;
+#else
+        pclock_id = CLOCK_MONOTONIC;
+#endif
+        break;
+    case PROSPERO_CLOCK_BOOTTIME:
+#ifdef CLOCK_BOOTTIME
+        pclock_id = CLOCK_BOOTTIME;
 #else
         pclock_id = CLOCK_MONOTONIC;
 #endif

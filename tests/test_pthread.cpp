@@ -1906,7 +1906,7 @@ void* PS5_SYSV_ABI TimeFunctions(void*) {
     const u64 process_before = process_time();
     for (const u32 clock :
          {PROSPERO_CLOCK_MONOTONIC, PROSPERO_CLOCK_UPTIME, PROSPERO_CLOCK_MONOTONIC_PRECISE,
-          PROSPERO_CLOCK_PROCTIME, PROSPERO_CLOCK_EXT_NETWORK}) {
+          PROSPERO_CLOCK_PROCTIME, PROSPERO_CLOCK_EXT_NETWORK, PROSPERO_CLOCK_BOOTTIME}) {
         EXPECT_EQ(clock_gettime(clock, &before), 0) << clock;
         EXPECT_EQ(usleep(20'000), PROSPERO_OK);
         EXPECT_EQ(sce_clock_gettime(clock, &after), PROSPERO_OK) << clock;
@@ -1920,8 +1920,8 @@ void* PS5_SYSV_ABI TimeFunctions(void*) {
         EXPECT_EQ(clock_gettime(clock, &before), 0) << clock;
         EXPECT_LT(std::abs(Ns(before) - SystemNs()), 1'000'000'000) << clock;
     }
-    for (const u32 clock :
-         {PROSPERO_CLOCK_VIRTUAL, PROSPERO_CLOCK_PROF, PROSPERO_CLOCK_THREAD_CPUTIME_ID}) {
+    for (const u32 clock : {PROSPERO_CLOCK_VIRTUAL, PROSPERO_CLOCK_PROF,
+                            PROSPERO_CLOCK_THREAD_CPUTIME_ID, PROSPERO_CLOCK_PROCESS_CPUTIME_ID}) {
         EXPECT_EQ(clock_gettime(clock, &before), 0) << clock;
         EXPECT_GE(Ns(before), 0) << clock;
     }
@@ -1936,6 +1936,8 @@ void* PS5_SYSV_ABI TimeFunctions(void*) {
     // Resolutions.
     const auto getres = Libkernel<ClockFn>("smIj7eqzZE8");
     EXPECT_EQ(getres(PROSPERO_CLOCK_MONOTONIC, &before), 0);
+    EXPECT_GT(Ns(before), 0);
+    EXPECT_EQ(getres(PROSPERO_CLOCK_BOOTTIME, &before), 0);
     EXPECT_GT(Ns(before), 0);
     EXPECT_EQ(getres(PROSPERO_CLOCK_EXT_NETWORK, &before), 0);
     EXPECT_EQ(Ns(before), 1);

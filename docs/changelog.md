@@ -2,6 +2,9 @@
 
 ## 2026-12-07
 
+* Added `CLOCK_BOOTTIME`, counted as the monotonic clock, and
+  `CLOCK_PROCESS_CPUTIME_ID` to `clock_gettime`, and `CLOCK_BOOTTIME` to `clock_getres`.
+  `sceKernelSleep` returns unsigned.
 * Fixed a race in the condition variable test: the signalling thread signals until the waiter
   wakes, as its first signal could come before the wait and be lost.
 
