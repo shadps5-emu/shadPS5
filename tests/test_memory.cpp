@@ -469,3 +469,29 @@ TEST_F(MemoryTest, ValidMappings) {
     EXPECT_FALSE(memory->IsValidMapping(0x10000));
     EXPECT_FALSE(memory->IsValidMapping(EXTENDED_MAX + 1));
 }
+
+// A thread's stack is mapped with its guard page below it, then the guard is protected. Before
+// the stack is unmapped the guard gets the stack's protection back: then guard and stack are one
+// area again, and are unmapped in one piece. On Windows a part of an anonymous mapping can't be
+// unmapped on its own.
+TEST_F(MemoryTest, GuardGivenBackItsProtectionJoinsItsStack) {
+    constexpr u64 GUARD = 16_KB;
+    constexpr u64 STACK = 1_MB;
+    void* out = nullptr;
+    ASSERT_EQ(memory->MapMemory(&out, 0, STACK + GUARD, MemoryProt::CpuReadWrite,
+                                MemoryMapFlags::NoFlags, VMAType::Stack),
+              PROSPERO_OK);
+    const VAddr addr = reinterpret_cast<VAddr>(out);
+
+    ASSERT_EQ(memory->Protect(addr, GUARD, MemoryProt::NoAccess), PROSPERO_OK);
+    EXPECT_EQ(Query(addr).end, addr + GUARD) << "the guard is an area of its own";
+
+    ASSERT_EQ(memory->Protect(addr, GUARD, MemoryProt::CpuReadWrite), PROSPERO_OK);
+    const auto joined = Query(addr);
+    EXPECT_LE(joined.start, addr);
+    EXPECT_GE(joined.end, addr + STACK + GUARD) << "guard and stack are one area again";
+
+    EXPECT_EQ(memory->UnmapMemory(addr, STACK + GUARD), PROSPERO_OK);
+    ProsperoVirtualQueryInfo info{};
+    EXPECT_NE(memory->VirtualQuery(addr, 0, &info), PROSPERO_OK) << "nothing is left mapped";
+}

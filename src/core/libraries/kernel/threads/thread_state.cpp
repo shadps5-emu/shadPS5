@@ -5,6 +5,8 @@
 //   2026-11-24  From shadPS4's thread_state.cpp, without sleep queues. The thread heap is mapped on
 //               first use instead of when the state is made, and Reset gives it back with the
 //               stacks.
+//   2026-12-06  A stack's guard page gets the stack's protection back before the two are unmapped,
+//               so that Windows unmaps them as the one mapping they are.
 
 #include <cstring>
 #include <memory>
@@ -80,6 +82,12 @@ void ThreadState::Reset() {
     auto* memory = Core::Memory::Instance();
     const auto unmap = [memory](Stack* stack) {
         const VAddr addr = reinterpret_cast<VAddr>(stack->stackaddr) - stack->guardsize;
+        if (stack->guardsize != 0) {
+            // The guard and the stack were mapped together. Given the stack's protection back,
+            // the guard is one area with the stack again, and the two are unmapped as they were
+            // mapped: on Windows, a part of an anonymous mapping can't be unmapped on its own.
+            memory->Protect(addr, stack->guardsize, Core::MemoryProt::CpuReadWrite);
+        }
         memory->UnmapMemory(addr, stack->stacksize + stack->guardsize);
     };
     while (!dstackq.empty()) {
