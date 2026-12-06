@@ -1,7 +1,23 @@
 # Changelog
 
+## 2026-12-07
+
+* Added `CLOCK_BOOTTIME`, counted as the monotonic clock, and
+  `CLOCK_PROCESS_CPUTIME_ID` to `clock_gettime`, and `CLOCK_BOOTTIME` to `clock_getres`.
+  `sceKernelSleep` returns unsigned.
+* Fixed a race in the condition variable test: the signalling thread signals until the waiter
+  wakes, as its first signal could come before the wait and be lost.
+
 ## 2026-12-06
 
+* Added shadPS4's time functions: `nanosleep`, `usleep`, `sleep`, `clock_gettime`,
+  `clock_getres`, `gettimeofday`, the timezone and the process time, with `SetPosixErrno`. As in
+  libkernel, `sceKernelSleep` sleeps whole seconds without overflowing, `sceKernelGetProcessTime`
+  reads `CLOCK_PROCTIME`, `sceKernelGettimeofday(NULL)` returns EFAULT, `sleep` sleeps at most
+  `INT_MAX` seconds and returns the rest, and `_nanosleep` is exported only from libkernel. Timed
+  condition variable waits now read their clock through `clock_gettime`.
+* Added shadPS4's condition variables and sleep queues: `pthread_cond_*`, `pthread_condattr_*`
+  and `scePthreadCond*`, with deferred wakeups through the mutex. There is no cancellation yet.
 * Added libSceAgc's `sceAgcInit`, `sceAgcGetRegisterDefaults2` and
   `sceAgcGetRegisterDefaults2Internal`, with the register defaults for versions 0 to 13 and a
   Lib.Agc log class. The rest of libSceAgc is still stubbed.

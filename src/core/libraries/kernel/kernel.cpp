@@ -6,15 +6,21 @@
 //               with the runtime linker's and the memory functions only. No service thread,
 //               environment or program name yet.
 //   2026-11-25  The mutexes.
+//   2026-11-25  The condition variables.
+//   2026-11-25  NativeToPosixErrno and SetPosixErrno.
+//   2026-11-25  The time functions.
 
+#include <cerrno>
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/singleton.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
+#include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/tcb.h"
+#include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
 #include "core/linker.h"
 
@@ -49,6 +55,57 @@ s32 ErrnoToSceKernelError(s32 error) {
     return error + PROSPERO_KERNEL_ERROR_UNKNOWN;
 }
 
+s32 NativeToPosixErrno(s32 const e) {
+    // Some error numbers are different between supported OSes
+    switch (e) {
+    case 0:
+        return 0;
+    case EPERM:
+        return POSIX_EPERM;
+        break;
+    case ENOENT:
+        return POSIX_ENOENT;
+        break;
+    case EINTR:
+        return POSIX_EINTR;
+        break;
+    case EDEADLK:
+        return POSIX_EDEADLK;
+        break;
+    case ENOMEM:
+        return POSIX_ENOMEM;
+        break;
+    case EACCES:
+        return POSIX_EACCES;
+        break;
+    case EFAULT:
+        return POSIX_EFAULT;
+        break;
+    case EINVAL:
+        return POSIX_EINVAL;
+        break;
+    case ENOSPC:
+        return POSIX_ENOSPC;
+        break;
+    case ERANGE:
+        return POSIX_ERANGE;
+        break;
+    case EAGAIN:
+        return POSIX_EAGAIN;
+        break;
+    case ETIMEDOUT:
+        return POSIX_ETIMEDOUT;
+        break;
+    default:
+        LOG_WARNING(Kernel, "Unhandled errno {}", e);
+        return e;
+    }
+}
+
+void SetPosixErrno(s32 e) {
+    g_posix_errno = NativeToPosixErrno(e);
+}
+
 void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     // TODO: the service thread, and the other parts of libkernel as they're ported. shadPS4
     // registers the runtime linker's functions in RegisterThreads.
@@ -58,6 +115,8 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     Libraries::Kernel::RegisterThreadAttr(sym);
     Libraries::Kernel::RegisterThread(sym);
     Libraries::Kernel::RegisterMutex(sym);
+    Libraries::Kernel::RegisterCond(sym);
+    Libraries::Kernel::RegisterTime(sym);
 
     LIB_OBJ("f7uOxY9mM1U", "libkernel", 1, "libkernel", &g_stack_chk_guard);
     LIB_FUNCTION("Ou3iL1abvng", "libkernel", 1, "libkernel", stack_chk_fail);

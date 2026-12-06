@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-24  From shadPS4's kernel.h: RegisterLib, errno and the PROSPERO error wrapper.
+//   2026-11-25  NativeToPosixErrno and SetPosixErrno.
 
 #pragma once
 
@@ -18,6 +19,8 @@ namespace Libraries::Kernel {
 void ErrSceToPosix(s32 result);
 s32 ErrnoToSceKernelError(s32 e);
 s32* PS5_SYSV_ABI __Error();
+void SetPosixErrno(s32 e);
+s32 NativeToPosixErrno(s32 const e);
 
 template <auto f>
 struct ProsperoWrapperImpl;

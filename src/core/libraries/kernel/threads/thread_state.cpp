@@ -5,6 +5,7 @@
 //   2026-11-24  From shadPS4's thread_state.cpp, without sleep queues. The thread heap is mapped on
 //               first use instead of when the state is made, and Reset gives it back with the
 //               stacks.
+//   2026-11-25  Each thread has a sleep queue, kept when the thread is reused and freed with it.
 //   2026-12-06  A stack and its guard page get back the protection and name they were mapped with
 //               before they are unmapped, so that Windows unmaps them as the one mapping they are.
 //               Reset asserts that they are one area.
@@ -18,6 +19,7 @@
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/kernel/threads/pthread.h"
+#include "core/libraries/kernel/threads/sleepq.h"
 #include "core/libraries/kernel/threads/tcb.h"
 #include "core/libraries/kernel/threads/thread_state.h"
 #include "core/memory.h"
@@ -73,6 +75,7 @@ void ThreadState::Reset() {
     {
         std::scoped_lock lk{free_thread_lock};
         for (Pthread* thread : free_threads) {
+            delete thread->sleepqueue;
             thread_heap.Free(thread);
         }
         free_threads.clear();
@@ -163,6 +166,8 @@ void ThreadState::TryCollect(Pthread* thread) {
 
 Pthread* ThreadState::Alloc(Pthread* curthread) {
     Pthread* thread = nullptr;
+    // A reused thread's sleep queue, which it keeps.
+    SleepQueue* sleepqueue = nullptr;
     if (curthread != nullptr) {
         if (GcNeeded()) {
             Collect(curthread);
@@ -171,6 +176,7 @@ Pthread* ThreadState::Alloc(Pthread* curthread) {
         if (!free_threads.empty()) {
             thread = free_threads.back();
             free_threads.pop_back();
+            sleepqueue = thread->sleepqueue;
         }
     }
     if (thread == nullptr) {
@@ -198,7 +204,9 @@ Pthread* ThreadState::Alloc(Pthread* curthread) {
         std::memset(static_cast<void*>(thread), 0, sizeof(Pthread));
         std::construct_at(thread);
         thread->tcb = tcb;
+        thread->sleepqueue = sleepqueue != nullptr ? sleepqueue : new SleepQueue{};
     } else {
+        delete sleepqueue;
         thread_heap.Free(thread);
         total_threads.fetch_sub(1);
         thread = nullptr;
@@ -225,6 +233,7 @@ void ThreadState::Free(Pthread* curthread, Pthread* thread) {
         }
     }
     if (should_free) {
+        delete thread->sleepqueue;
         thread_heap.Free(thread);
         total_threads.fetch_sub(1);
     }

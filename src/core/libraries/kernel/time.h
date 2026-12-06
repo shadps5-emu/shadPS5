@@ -4,13 +4,30 @@
 // History:
 //   2026-11-25  From shadPS4's time.h: ProsperoKernelTimespec only. No clocks or time functions
 //               yet.
+//   2026-11-25  The timeval and timezone, the clocks, and the sleep and clock functions. No TSC,
+//               time setting or local time conversion yet.
+//   2026-12-07  The boot time and process CPU time clocks.
 
 #pragma once
 
 #include <chrono>
 #include "common/types.h"
 
+namespace Core::Loader {
+class SymbolsResolver;
+}
+
 namespace Libraries::Kernel {
+
+struct ProsperoKernelTimeval {
+    s64 tv_sec;
+    s64 tv_usec;
+};
+
+struct ProsperoKernelTimezone {
+    s32 tz_minuteswest;
+    s32 tz_dsttime;
+};
 
 struct ProsperoKernelTimespec {
     s64 tv_sec;
@@ -23,5 +40,34 @@ struct ProsperoKernelTimespec {
         return system_clock::time_point{duration};
     }
 };
+
+constexpr int PROSPERO_CLOCK_REALTIME = 0;
+constexpr int PROSPERO_CLOCK_VIRTUAL = 1;
+constexpr int PROSPERO_CLOCK_PROF = 2;
+constexpr int PROSPERO_CLOCK_MONOTONIC = 4;
+constexpr int PROSPERO_CLOCK_UPTIME = 5;
+constexpr int PROSPERO_CLOCK_UPTIME_PRECISE = 7;
+constexpr int PROSPERO_CLOCK_UPTIME_FAST = 8;
+constexpr int PROSPERO_CLOCK_REALTIME_PRECISE = 9;
+constexpr int PROSPERO_CLOCK_REALTIME_FAST = 10;
+constexpr int PROSPERO_CLOCK_MONOTONIC_PRECISE = 11;
+constexpr int PROSPERO_CLOCK_MONOTONIC_FAST = 12;
+constexpr int PROSPERO_CLOCK_SECOND = 13;
+constexpr int PROSPERO_CLOCK_THREAD_CPUTIME_ID = 14;
+constexpr int PROSPERO_CLOCK_PROCTIME = 15;
+constexpr int PROSPERO_CLOCK_EXT_NETWORK = 16;
+constexpr int PROSPERO_CLOCK_EXT_DEBUG_NETWORK = 17;
+constexpr int PROSPERO_CLOCK_EXT_AD_NETWORK = 18;
+constexpr int PROSPERO_CLOCK_EXT_RAW_NETWORK = 19;
+constexpr int PROSPERO_CLOCK_BOOTTIME = 20;
+constexpr int PROSPERO_CLOCK_PROCESS_CPUTIME_ID = 21;
+
+u64 PS5_SYSV_ABI sceKernelGetProcessTime();
+s32 PS5_SYSV_ABI sceKernelClockGettime(u32 clock_id, ProsperoKernelTimespec* tp);
+s32 PS5_SYSV_ABI sceKernelGettimezone(ProsperoKernelTimezone* tz);
+s32 PS5_SYSV_ABI sceKernelUsleep(u32 microseconds);
+s32 PS5_SYSV_ABI posix_clock_gettime(u32 clock_id, ProsperoKernelTimespec* ts);
+
+void RegisterTime(Core::Loader::SymbolsResolver* sym);
 
 } // namespace Libraries::Kernel

@@ -206,13 +206,18 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/process.cpp
          src/core/libraries/kernel/process.h
          src/core/libraries/kernel/prospero_error.h
+         src/core/libraries/kernel/time.cpp
          src/core/libraries/kernel/time.h
          src/core/libraries/kernel/sync/mutex.cpp
          src/core/libraries/kernel/sync/mutex.h
+         src/core/libraries/kernel/sync/semaphore.h
+         src/core/libraries/kernel/threads/condvar.cpp
          src/core/libraries/kernel/threads/mutex.cpp
          src/core/libraries/kernel/threads/pthread.cpp
          src/core/libraries/kernel/threads/pthread.h
          src/core/libraries/kernel/threads/pthread_attr.cpp
+         src/core/libraries/kernel/threads/sleepq.cpp
+         src/core/libraries/kernel/threads/sleepq.h
          src/core/libraries/kernel/threads/stack.cpp
          src/core/libraries/kernel/threads/stack_asm.cpp
          src/core/libraries/kernel/threads/tcb.cpp
