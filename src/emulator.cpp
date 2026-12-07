@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-07  The game's file descriptors: the standard ones at load, all closed on release.
+//   2026-12-07  The video out ports and event queues, closed on release.
 
 #include <algorithm>
 #include <array>
@@ -21,9 +22,11 @@
 #include "core/emulator_settings.h"
 #include "core/file_format/param.h"
 #include "core/file_sys/fs.h"
+#include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/thread_state.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/videoout/video_out.h"
 #include "core/linker.h"
 #include "core/loader/elf.h"
 #include "core/memory.h"
@@ -59,6 +62,9 @@ const Module* Emulator::GetEboot() const {
 
 void Emulator::ReleaseGame() {
     if (m_loaded) {
+        // The vblanks stop, and what waits on a port or a queue wakes.
+        Libraries::VideoOut::Reset();
+        Libraries::Kernel::ResetEqueues();
         Libraries::Kernel::ThrState::Instance()->Reset();
         Common::Singleton<Linker>::Instance()->Reset();
         m_loaded = false;

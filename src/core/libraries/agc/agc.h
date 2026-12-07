@@ -5,6 +5,7 @@
 //   2026-12-07  The shader header and sceAgcCreateShader.
 //   2026-12-07  The command buffer, special registers and semantics, and the functions that
 //               write and patch register packets.
+//   2026-12-07  The flip packet and the submitted command buffer's packet.
 
 #pragma once
 
@@ -153,10 +154,13 @@ constexpr u32 Pm4Header(u32 length_dw, u32 opcode, u32 r) {
 }
 
 namespace Pm4 {
+constexpr u32 IT_NOP = 0x10;
 constexpr u32 IT_SET_BASE = 0x11;
 constexpr u32 IT_INDEX_BUFFER_SIZE = 0x13;
 constexpr u32 IT_INDEX_BASE = 0x26;
 constexpr u32 IT_NUM_INSTANCES = 0x2F;
+constexpr u32 IT_WRITE_DATA = 0x37;
+constexpr u32 IT_RELEASE_MEM = 0x49;
 constexpr u32 IT_ACQUIRE_MEM = 0x58;
 constexpr u32 IT_SET_SH_REG_INDIRECT = 0x63;
 constexpr u32 IT_SET_UCONFIG_REG_INDIRECT = 0x64;
@@ -173,7 +177,11 @@ constexpr u32 GE_USER_VGPR_EN = 0x262;
 constexpr u32 VGT_GS_OUT_PRIM_TYPE = 0x29B;
 constexpr u32 VGT_SHADER_STAGES_EN = 0x2D5;
 constexpr u32 SQ_THREAD_TRACE_USERDATA_2 = 0x342;
+// A tag written to SQ_THREAD_TRACE_USERDATA_2 names an operation in bits 24 to 31. A flip opens
+// a block of fixed size; a reset carries its operations in bits 0 to 15.
+constexpr u32 USERDATA_TAG_FLIP = 0xC7000000;
 constexpr u32 USERDATA_TAG_RESET_QUEUE = 0xCE000000;
+constexpr u32 FLIP_PACKET_DW = 64;
 
 // What sceAgcDcbResetQueue resets.
 namespace ResetQueueOp {
@@ -187,6 +195,15 @@ constexpr u32 FlushCaches = 1u << 6;
 // The dwords of a register indirect packet.
 constexpr u32 RegIndirectPacketSizeDw = 5;
 
+// A command buffer as the game submits it.
+struct Packet {
+    u32* addr;
+    u32 dw_num;
+    u8 flags;
+    u8 reserved[3];
+};
+static_assert(sizeof(Packet) == 0x10);
+
 // A guessed name: the NID's isn't known.
 s32 PS5_SYSV_ABI sceAgcInit(void* state, u32 version);
 RegisterDefaults* PS5_SYSV_ABI sceAgcGetRegisterDefaults2(u32 version);
@@ -197,6 +214,10 @@ s32 PS5_SYSV_ABI sceAgcCreatePrimState(ShaderRegister* cx_regs, ShaderRegister* 
 s32 PS5_SYSV_ABI sceAgcCreateInterpolantMapping(ShaderRegister* regs, const Shader* gs,
                                                 const Shader* ps);
 s32 PS5_SYSV_ABI sceAgcGetDataPacketPayloadAddress(u32** addr, u32* cmd, s32 type);
+u32* PS5_SYSV_ABI sceAgcDcbSetFlip(CommandBuffer* buf, u32 video_out_handle,
+                                   s32 display_buffer_index, u32 flip_mode, s64 flip_arg);
+s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet);
+s32 PS5_SYSV_ABI sceAgcDriverSubmitMultiDcbs(u32* const* dcbs, const u32* sizes_dw, u32 count);
 
 void RegisterLib(Core::Loader::SymbolsResolver* sym);
 

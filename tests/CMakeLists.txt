@@ -19,6 +19,8 @@ set(TEST_TARGETS
     shadps5_signals_test
     shadps5_tls_test
     shadps5_agc_test
+    shadps5_equeue_test
+    shadps5_videoout_test
 )
 
 # Every test program needs the log, and the log reads the emulator settings. path_util finds
@@ -141,6 +143,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/equeue.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/file_system.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
@@ -158,6 +161,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/thread_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/videoout/video_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
@@ -336,6 +340,40 @@ set(AGC_TEST_SOURCES
 add_executable(shadps5_agc_test ${AGC_TEST_SOURCES})
 target_link_libraries(shadps5_agc_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 shadps5_guest_address_space(shadps5_agc_test)
+
+set(EQUEUE_TEST_SOURCES
+    # Under test, with what it needs
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_equeue.cpp
+)
+
+add_executable(shadps5_equeue_test ${EQUEUE_TEST_SOURCES})
+target_link_libraries(shadps5_equeue_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+shadps5_guest_address_space(shadps5_equeue_test)
+
+set(VIDEOOUT_TEST_SOURCES
+    # Under test, with what it needs
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_videoout.cpp
+)
+
+add_executable(shadps5_videoout_test ${VIDEOOUT_TEST_SOURCES})
+target_link_libraries(shadps5_videoout_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+shadps5_guest_address_space(shadps5_videoout_test)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE

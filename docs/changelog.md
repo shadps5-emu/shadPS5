@@ -2,6 +2,11 @@
 
 ## 2026-12-07
 
+* Added the kernel event queues, with user, timer and HR timer events, and libSceVideoOut's
+  ports, buffer registration, flip rate, flips, and flip, vblank and pre-vblank events, paced by
+  a 60 Hz vblank thread. Nothing is shown yet. Added `sceAgcDcbSetFlip`, and
+  `sceAgcDriverSubmitDcb` and `sceAgcDriverSubmitMultiDcbs`, which run only the command
+  buffer's flips. The tests are in `shadps5_equeue_test` and `shadps5_videoout_test`.
 * Added libSceAgc's command buffer and its register packet functions: the indirect Cx, Sh and Uc
   register packets and their patching, the direct Sh register range, `sceAgcDcbResetQueue`,
   `sceAgcGetDataPacketPayloadAddress`, `sceAgcCreatePrimState` and

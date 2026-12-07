@@ -202,6 +202,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/agc/agc.h
          src/core/libraries/agc/agc_register_defaults.inc
          src/core/libraries/error_codes.h
+         src/core/libraries/kernel/equeue.cpp
+         src/core/libraries/kernel/equeue.h
          src/core/libraries/kernel/file_system.cpp
          src/core/libraries/kernel/file_system.h
          src/core/libraries/kernel/kernel.cpp
@@ -233,6 +235,9 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/threads/thread_state.h
          src/core/libraries/libs.cpp
          src/core/libraries/libs.h
+         src/core/libraries/videoout/video_out.cpp
+         src/core/libraries/videoout/video_out.h
+         src/core/libraries/videoout/videoout_error.h
          src/core/loader/elf.cpp
          src/core/loader/elf.h
          src/core/loader/symbols_resolver.cpp

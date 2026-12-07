@@ -11,11 +11,13 @@
 //   2026-11-25  The time functions.
 //   2026-12-07  The kernel semaphores.
 //   2026-12-07  open, close, read, write and lseek.
+//   2026-12-07  The event queues.
 
 #include <cerrno>
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/singleton.h"
+#include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/file_system.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
@@ -122,6 +124,7 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     Libraries::Kernel::RegisterTime(sym);
     Libraries::Kernel::RegisterSemaphore(sym);
     Libraries::Kernel::RegisterFileSystem(sym);
+    Libraries::Kernel::RegisterEventQueue(sym);
 
     LIB_OBJ("f7uOxY9mM1U", "libkernel", 1, "libkernel", &g_stack_chk_guard);
     LIB_FUNCTION("Ou3iL1abvng", "libkernel", 1, "libkernel", stack_chk_fail);

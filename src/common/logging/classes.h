@@ -4,6 +4,7 @@
 // History:
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
 //   2026-12-06  Lib_Agc, for libSceAgc's functions.
+//   2026-12-07  shadPS4's Kernel_Event and Lib_VideoOut, for the event queues and libSceVideoOut.
 
 #pragma once
 
@@ -24,10 +25,12 @@ enum class Class {
     Config,            ///< Emulator configuration (including commandline)
     Debug,             ///< Debugging tools
     Kernel,            ///< The HLE implementation of the PS5 kernel.
+    Kernel_Event,      ///< The event management implementation of the kernel.
     Kernel_Fs,         ///< The filesystem implementation of the kernel.
     Kernel_Vmm,        ///< The virtual memory implementation of the kernel.
     Lib_Agc,           ///< The LibSceAgc implementation.
     Lib_Kernel,        ///< The LibKernel implementation.
+    Lib_VideoOut,      ///< The LibSceVideoOut implementation.
     Loader,            ///< ROM loader
     Tty,               ///< Debug output from emu
     Count              ///< Total number of logging classes
