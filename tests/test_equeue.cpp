@@ -181,7 +181,11 @@ void* PS5_SYSV_ABI EventQueueTimers(void*) {
     std::this_thread::sleep_for(std::chrono::milliseconds(35));
     EXPECT_EQ(WaitOne(eq, &ev, &out, 0), PROSPERO_OK);
     EXPECT_GE(ev.data, 3) << "the periods since the last wait";
-    EXPECT_LE(ev.data, 5);
+    // At most the periods since it was added, less the one already delivered. A sleep can run
+    // long on a busy machine.
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+    EXPECT_LE(ev.data, elapsed.count() / 10 - 1);
     EXPECT_EQ(WaitOne(eq, &ev, &out, 1'000'000), PROSPERO_OK) << "and again";
     EXPECT_EQ(DeleteTimerEvent()(eq, 1), PROSPERO_OK);
     EXPECT_EQ(DeleteTimerEvent()(eq, 1), PROSPERO_KERNEL_ERROR_ENOENT);
