@@ -371,7 +371,10 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
     EXPECT_EQ(add_vblank_event(vblanks, handle, nullptr), PROSPERO_OK);
     EXPECT_EQ(add_pre_vblank_event(vblanks, handle, nullptr), PROSPERO_OK);
     EXPECT_EQ(add_vblank_event(vblanks, 2, nullptr), PROSPERO_VIDEO_OUT_ERROR_INVALID_HANDLE);
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    // Two vblanks since the events were added, however slow the machine.
+    const auto wait_vblank = VideoOut<HandleFn>("j6RaAUlaLv0");
+    EXPECT_EQ(wait_vblank(handle), PROSPERO_OK);
+    EXPECT_EQ(wait_vblank(handle), PROSPERO_OK);
     ProsperoKernelEvent evs[2]{};
     int out = -1;
     u32 timeout = 1'000'000;
@@ -387,7 +390,6 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
         }
     }
     EXPECT_TRUE(seen[0] && seen[1]);
-    const auto wait_vblank = VideoOut<HandleFn>("j6RaAUlaLv0");
     EXPECT_EQ(wait_vblank(2), PROSPERO_VIDEO_OUT_ERROR_INVALID_HANDLE);
     EXPECT_EQ(get_vblank_status(handle, &vblank), PROSPERO_OK);
     const u64 before = vblank.count;
