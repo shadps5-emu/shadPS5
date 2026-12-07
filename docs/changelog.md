@@ -2,6 +2,33 @@
 
 ## 2026-12-07
 
+* `sceVideoOutRegisterBuffers2` also checks the attribute's tiling mode (0 to 4,
+  `INVALID_TILING_MODE`), aspect ratio (0, `INVALID_ASPECT_RATIO`) and option bits (bits 0 to 2
+  all or none, and only 3, 4, 5 and 31 besides, `INVALID_OPTION`). An uncompressed set has no DCC
+  control; a compressed one is tiled (mode 0 or 4) and has a DCC control of 0x24, 0x48, 0x208 or
+  0x100024, 0x48 only up to 2560 pixels wide and 0x24 and 0x100024 too unless 64 bits a pixel
+  (`INVALID_DCC_CONTROL`). Added the `INVALID_MODE`, `INVALID_DCC_CONTROL`, `RESOURCE_MISMATCH`
+  and `TIMED_OUT` errors, and names for the ASAP and window flip modes, the tiling modes and the
+  strict colorimetry and premultiplied alpha options.
+* Video out now checks its arguments as libSceVideoOut does. A port's events are named by their
+  kind and port, so `sceVideoOutGetEventId` reads the kind from the ident's top 16 bits, and
+  deleting an event that isn't there is `INVALID_EVENT`. A port opens for the system user
+  (255) only. `sceVideoOutRegisterBuffers2` checks in the module's order: null pointers before
+  the handle, then the option, pitch, set index (`INVALID_INDEX`), range and category,
+  metadata on uncompressed buffers, at least two buffers, a taken set (`SLOT_OCCUPIED`), and
+  the attribute's reserved fields, option bits, resolution and pixel format.
+  `sceVideoOutUnregisterBuffers` of an unknown set is `INVALID_VALUE`. A flip's index is
+  checked before its mode, and modes 1 to 4, 8 and 9 are valid.
+* The event queues now match libkernel more closely. A wait checks the count before the queue
+  and zeroes the count it returns on every error. Timer events count in whole milliseconds, at
+  least one. Short HR timers are waited on together with the other events and fire with a count
+  of 1, and deleting an HR timer finds it whether it's short or not. Event data is signed, and
+  the Ampr, external trigger and process descriptor filters and three more flags are named.
+* Added the kernel event queues, with user, timer and HR timer events, and libSceVideoOut's
+  ports, buffer registration, flip rate, flips, and flip, vblank and pre-vblank events, paced by
+  a 60 Hz vblank thread. Nothing is shown yet. Added `sceAgcDcbSetFlip`, and
+  `sceAgcDriverSubmitDcb` and `sceAgcDriverSubmitMultiDcbs`, which run only the command
+  buffer's flips. The tests are in `shadps5_equeue_test` and `shadps5_videoout_test`.
 * Added libSceAgc's command buffer and its register packet functions: the indirect Cx, Sh and Uc
   register packets and their patching, the direct Sh register range, `sceAgcDcbResetQueue`,
   `sceAgcGetDataPacketPayloadAddress`, `sceAgcCreatePrimState` and

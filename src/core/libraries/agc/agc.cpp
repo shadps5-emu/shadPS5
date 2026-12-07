@@ -11,6 +11,9 @@
 //               Cx, Sh and Uc packets and their patching, the direct Sh range, the queue reset,
 //               packet payloads, prim state and interpolant mapping. Bad arguments are errors,
 //               and nothing is written before they're checked.
+//   2026-12-07  AgcDcbSetFlip, and AgcDriverSubmitDcb and AgcDriverSubmitMultiDcbs, which run
+//               only the command buffer's flips: video out queues them. Bad arguments are
+//               errors.
 
 #include <algorithm>
 #include <array>
@@ -24,7 +27,9 @@
 #include "common/logging/log.h"
 #include "core/libraries/agc/agc.h"
 #include "core/libraries/error_codes.h"
+#include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/videoout/video_out.h"
 
 namespace Libraries::Agc {
 
@@ -642,6 +647,127 @@ s32 PS5_SYSV_ABI sceAgcCreateInterpolantMapping(ShaderRegister* regs, const Shad
     return PROSPERO_OK;
 }
 
+u32* PS5_SYSV_ABI sceAgcDcbSetFlip(CommandBuffer* buf, u32 video_out_handle,
+                                   s32 display_buffer_index, u32 flip_mode, s64 flip_arg) {
+    LOG_TRACE(Lib_Agc,
+              "video_out_handle = {}, display_buffer_index = {}, flip_mode = {}, "
+              "flip_arg = {}",
+              video_out_handle, display_buffer_index, flip_mode, flip_arg);
+    s32 bus = 0;
+    u64* labels = VideoOut::GetBufferLabels(static_cast<s32>(video_out_handle), &bus);
+    if (buf == nullptr || labels == nullptr || display_buffer_index < -2 ||
+        display_buffer_index > 15) {
+        LOG_ERROR(Lib_Agc, "Can't flip: buf = {}, video_out_handle = {}, index = {}", fmt::ptr(buf),
+                  video_out_handle, display_buffer_index);
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, Pm4::FLIP_PACKET_DW);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    using namespace Pm4;
+    const bool shown = display_buffer_index >= 0;
+    const u64 label = shown ? reinterpret_cast<u64>(labels + display_buffer_index) : 0;
+    // The tag holds the flip mode and buffer index; bit 16 and bits 0 to 2 are always set.
+    cmd[0] = Pm4Header(4, IT_SET_UCONFIG_REG, 1);
+    cmd[1] = SQ_THREAD_TRACE_USERDATA_2;
+    cmd[2] = USERDATA_TAG_FLIP | 0x10000u | ((flip_mode & 0xFu) << 8) |
+             ((static_cast<u32>(display_buffer_index) & 0x1Fu) << 3) | 0x7u;
+    cmd[3] = static_cast<u32>(bus);
+    // WRITE_DATA puts both flip argument dwords in SQ_THREAD_TRACE_USERDATA_3, without
+    // incrementing the address.
+    cmd[4] = Pm4Header(6, IT_WRITE_DATA, 1);
+    cmd[5] = 0x06010000u;
+    cmd[6] = 0xC343u;
+    cmd[7] = 0;
+    cmd[8] = static_cast<u32>(static_cast<u64>(flip_arg));
+    cmd[9] = static_cast<u32>(static_cast<u64>(flip_arg) >> 32);
+    // An end-of-pipe CB/DB and GL2 writeback writes 1 to a shown buffer's label, then interrupts
+    // with the port as context id.
+    cmd[10] = Pm4Header(8, IT_RELEASE_MEM, 0);
+    cmd[11] = 0x06200504u;
+    cmd[12] = shown ? 0x42010000u : 0x02010000u;
+    cmd[13] = static_cast<u32>(label) & ~0x3u;
+    cmd[14] = static_cast<u32>(label >> 32);
+    cmd[15] = shown ? 1u : 0u;
+    cmd[16] = 0;
+    cmd[17] = video_out_handle & 0x0FFFFFFFu;
+    cmd[18] = Pm4Header(FLIP_PACKET_DW - 18u, IT_NOP, 0);
+    return cmd;
+}
+
+namespace {
+
+// What the GPU does with a submitted command buffer: only its flips, for now.
+void RunDcb(const u32* dcb, u32 size_dw) {
+    using namespace Pm4;
+    u32 i = 0;
+    while (i < size_dw) {
+        const u32 header = dcb[i];
+        if ((header >> 30) == 2) {
+            // A type 2 packet: one dword of filler.
+            i++;
+            continue;
+        }
+        if ((header >> 30) != 3) {
+            LOG_ERROR(Lib_Agc, "Unknown packet {:#010x} at dword {} of {}", header, i, size_dw);
+            return;
+        }
+        const u32 opcode = (header >> 8) & 0xFF;
+        const bool is_flip = opcode == IT_SET_UCONFIG_REG && ((header >> 2) & 0x3F) == 1 &&
+                             i + 2 < size_dw && dcb[i + 1] == SQ_THREAD_TRACE_USERDATA_2 &&
+                             (dcb[i + 2] & 0xFF000000u) == USERDATA_TAG_FLIP;
+        if (!is_flip) {
+            i += ((header >> 16) & 0x3FFF) + 2;
+            continue;
+        }
+        if (size_dw - i < FLIP_PACKET_DW || dcb[i + 4] != Pm4Header(6, IT_WRITE_DATA, 1) ||
+            dcb[i + 10] != Pm4Header(8, IT_RELEASE_MEM, 0)) {
+            LOG_ERROR(Lib_Agc, "Bad flip packet at dword {} of {}", i, size_dw);
+            return;
+        }
+        const u32 tag = dcb[i + 2];
+        const auto handle = static_cast<s32>(dcb[i + 17]);
+        const s32 index = static_cast<s32>(tag << 24) >> 27;
+        const auto flip_mode = static_cast<s32>((tag >> 8) & 0xF);
+        const auto flip_arg = static_cast<s64>(dcb[i + 8] | (static_cast<u64>(dcb[i + 9]) << 32));
+        const s32 result = VideoOut::SubmitFlipFromGpu(handle, index, flip_mode, flip_arg);
+        if (result != PROSPERO_OK) {
+            LOG_ERROR(Lib_Agc, "Flip of handle {}, index {} failed: {:#x}", handle, index,
+                      static_cast<u32>(result));
+        }
+        i += FLIP_PACKET_DW;
+    }
+}
+
+} // namespace
+
+s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet) {
+    if (packet == nullptr) {
+        LOG_ERROR(Lib_Agc, "packet is null");
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    LOG_TRACE(Lib_Agc, "addr = {}, dw_num = {:#x}, flags = {:#x}", fmt::ptr(packet->addr),
+              packet->dw_num, packet->flags);
+    RunDcb(packet->addr, packet->dw_num);
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceAgcDriverSubmitMultiDcbs(u32* const* dcbs, const u32* sizes_dw, u32 count) {
+    if (count == 0) {
+        return PROSPERO_OK;
+    }
+    if (dcbs == nullptr || sizes_dw == nullptr) {
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    for (u32 i = 0; i < count; i++) {
+        if (dcbs[i] != nullptr) {
+            RunDcb(dcbs[i], sizes_dw[i]);
+        }
+    }
+    return PROSPERO_OK;
+}
+
 s32 PS5_SYSV_ABI sceAgcInit(void* state, u32 version) {
     LOG_INFO(Lib_Agc, "state = {}, version = {}", fmt::ptr(state), version);
     if (version > MaxVersion) {
@@ -687,6 +813,14 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("bxGoVxpdSPQ", "libSceAgc", 1, "libSceAgc",
                  sceAgcCbSetShRegisterRangeDirectGetSize);
     LIB_FUNCTION("TRO721eVt4g", "libSceAgc", 1, "libSceAgc", sceAgcDcbResetQueue);
+    LIB_FUNCTION("YUeqkyT7mEQ", "libSceAgc", 1, "libSceAgc", sceAgcDcbSetFlip);
+    LIB_FUNCTION("UglJIZjGssM", "libSceAgcDriver", 1, "libSceAgcDriver", sceAgcDriverSubmitDcb);
+    // sceAgcDriverAgrSubmitDcb and sceAgcDriverAgrSubmitMultiDcbs.
+    LIB_FUNCTION("AhGvpITrf4M", "libSceAgcDriver", 1, "libSceAgcDriver", sceAgcDriverSubmitDcb);
+    LIB_FUNCTION("6UzEidRZwkg", "libSceAgcDriver", 1, "libSceAgcDriver",
+                 sceAgcDriverSubmitMultiDcbs);
+    LIB_FUNCTION("+T8Xo6LtFJI", "libSceAgcDriver", 1, "libSceAgcDriver",
+                 sceAgcDriverSubmitMultiDcbs);
     LIB_FUNCTION("ZvwO9euwYzc", "libSceAgc", 1, "libSceAgc", sceAgcDcbSetCxRegistersIndirect);
     LIB_FUNCTION("GBCh3zCihoU", "libSceAgc", 1, "libSceAgc",
                  sceAgcDcbSetCxRegistersIndirectGetSize);
