@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-07  shadPS4's GPU settings for the window and presenting (window size, full screen,
+//               present mode, null_gpu, on by default as nothing is drawn yet), and its Vulkan
+//               gpu_id and vkvalidation_enabled.
 
 #pragma once
 
@@ -149,6 +153,48 @@ struct DebugSettings {
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(DebugSettings, config_version)
 
 // -------------------------------
+// GPU settings
+// -------------------------------
+struct GPUSettings {
+    Setting<u32> window_width{1280};
+    Setting<u32> window_height{720};
+    // The game's GPU commands aren't run; only its flips are shown, as black frames. On until
+    // there's a rasterizer.
+    Setting<bool> null_gpu{true};
+    Setting<bool> full_screen{false};
+    // "Windowed" for a borderless window over the display, "Fullscreen" for exclusive.
+    Setting<std::string> full_screen_mode{"Windowed"};
+    // "Mailbox", "Fifo" or "Immediate".
+    Setting<std::string> present_mode{"Mailbox"};
+
+    void ResetGameSpecific() {
+        window_width.reset_game_specific();
+        window_height.reset_game_specific();
+        null_gpu.reset_game_specific();
+        full_screen.reset_game_specific();
+        full_screen_mode.reset_game_specific();
+        present_mode.reset_game_specific();
+    }
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GPUSettings, window_width, window_height, null_gpu, full_screen,
+                                   full_screen_mode, present_mode)
+
+// -------------------------------
+// Vulkan settings
+// -------------------------------
+struct VulkanSettings {
+    // The physical device's index; -1 picks the best one.
+    Setting<s32> gpu_id{-1};
+    Setting<bool> vkvalidation_enabled{false};
+
+    void ResetGameSpecific() {
+        gpu_id.reset_game_specific();
+        vkvalidation_enabled.reset_game_specific();
+    }
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(VulkanSettings, gpu_id, vkvalidation_enabled)
+
+// -------------------------------
 // Main manager
 // -------------------------------
 class EmulatorSettingsImpl {
@@ -189,6 +235,8 @@ private:
     GeneralSettings m_general{};
     LogSettings m_log{};
     DebugSettings m_debug{};
+    GPUSettings m_gpu{};
+    VulkanSettings m_vulkan{};
     ConfigMode m_configMode{ConfigMode::Default};
 
     static std::shared_ptr<EmulatorSettingsImpl> s_instance;
@@ -226,6 +274,18 @@ public:
 
     // Debug settings
     SETTING_FORWARD(m_debug, ConfigVersion, config_version)
+
+    // GPU settings
+    SETTING_FORWARD(m_gpu, WindowWidth, window_width)
+    SETTING_FORWARD(m_gpu, WindowHeight, window_height)
+    SETTING_FORWARD_BOOL(m_gpu, NullGPU, null_gpu)
+    SETTING_FORWARD_BOOL(m_gpu, FullScreen, full_screen)
+    SETTING_FORWARD(m_gpu, FullScreenMode, full_screen_mode)
+    SETTING_FORWARD(m_gpu, PresentMode, present_mode)
+
+    // Vulkan settings
+    SETTING_FORWARD(m_vulkan, GpuId, gpu_id)
+    SETTING_FORWARD_BOOL(m_vulkan, VkValidationEnabled, vkvalidation_enabled)
 
 #undef SETTING_FORWARD
 #undef SETTING_FORWARD_BOOL

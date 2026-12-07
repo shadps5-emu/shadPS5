@@ -2,6 +2,12 @@
 
 ## 2026-12-07
 
+* Added the SDL window (SDL3) and a null Vulkan presenter, which shows black frames at the
+  game's flips and vblanks and follows the window's size. Games run in a window by default;
+  `--headless` runs them without one, and without a window or a Vulkan device they run without
+  one too. Closing the window ends the emulator. Added the GPU and Vulkan settings. SDL3,
+  Vulkan-Headers and Dear ImGui are new submodules (`git submodule update --init`). The tests are
+  in `shadps5_presenter_test` and `shadps5_file_sys_test`.
 * `sceVideoOutRegisterBuffers2` also checks the attribute's tiling mode (0 to 4,
   `INVALID_TILING_MODE`), aspect ratio (0, `INVALID_ASPECT_RATIO`) and option bits (bits 0 to 2
   all or none, and only 3, 4, 5 and 31 besides, `INVALID_OPTION`). An uncompressed set has no DCC

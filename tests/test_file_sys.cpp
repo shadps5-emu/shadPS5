@@ -4,17 +4,23 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_hints.h>
 #include <fmt/format.h>
 #include <zarchive/zarchivereader.h>
 #include <zarchive/zarchivewriter.h>
@@ -32,6 +38,8 @@
 #include "core/libraries/kernel/file_system.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/posix_error.h"
+#include "core/libraries/kernel/threads/pthread.h"
+#include "core/libraries/kernel/threads/thread_state.h"
 #include "core/libraries/libs.h"
 #include "core/linker.h"
 #include "core/loader/symbols_resolver.h"
@@ -39,6 +47,8 @@
 #include "core/module.h"
 #include "elf_builder.h"
 #include "emulator.h"
+#include "sdl_window.h"
+#include "video_core/renderer_vulkan/vk_presenter.h"
 
 namespace fs = std::filesystem;
 using namespace Core::FileSys;
@@ -1145,6 +1155,215 @@ TEST_F(RunTest, TheGameGetsStandardHandles) {
     emulator.reset();
     EXPECT_EQ(handles->GetFile(0), nullptr);
 }
+
+// --- Running in a window -----------------------------------------------------------
+
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
+namespace {
+
+void PS5_SYSV_ABI ExitThread() {
+    Libraries::Kernel::posix_pthread_exit(nullptr);
+}
+
+void* PS5_SYSV_ABI NeverEnds(void*) {
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+}
+
+void PS5_SYSV_ABI StartAnotherThreadAndExit() {
+    Libraries::Kernel::PthreadT thread = nullptr;
+    Libraries::Kernel::posix_pthread_create_name_np(&thread, nullptr, NeverEnds, nullptr,
+                                                    "NeverEnds");
+    Libraries::Kernel::posix_pthread_exit(nullptr);
+}
+
+// An eboot whose entry point calls `function`: sub rsp, 8; mov rax, function; call rax; int3.
+std::vector<u8> CallingEboot(void(PS5_SYSV_ABI* function)()) {
+    std::vector<u8> code(0x10, 0xCC);
+    const std::vector<u8> entry = {0x48, 0x83, 0xEC, 0x08, 0x48, 0xB8, 0,    0,   0,
+                                   0,    0,    0,    0,    0,    0xFF, 0xD0, 0xCC};
+    code.insert(code.end(), entry.begin(), entry.end());
+    const u64 callback = reinterpret_cast<u64>(function);
+    std::memcpy(code.data() + 0x16, &callback, sizeof(callback));
+    return TestElf::MakeModule({{1, 5, 0, code}});
+}
+
+// The game's first thread exits, and the game ends with it.
+std::vector<u8> FirstThreadExits() {
+    return CallingEboot(ExitThread);
+}
+
+// The game's first thread starts another, which never ends, and exits.
+std::vector<u8> SecondThreadOutlivesTheFirst() {
+    return CallingEboot(StartAnotherThreadAndExit);
+}
+
+// A game in a folder of its own for each process: a death test's child process makes its
+// own while the parent's files are open, which Windows doesn't let it delete.
+class RunGameTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+            GTEST_SKIP() << "games can't run in this build";
+        }
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
+        tests = fs::temp_directory_path() / "shadps5_run_game_tests" / info->name();
+        root = tests / std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+        fs::remove_all(root);
+        MakeFolderGame(root / "game");
+        saved_log = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
+        fs::create_directories(root / "log");
+        Common::FS::SetUserPath(Common::FS::PathType::LogDir, root / "log");
+        Common::Log::Setup("run_game_test.txt");
+    }
+
+    void TearDown() override {
+        if constexpr (Core::CAN_RESERVE_GUEST_RANGES) {
+            emulator.reset();
+            Common::Singleton<MntPoints>::Instance()->UnmountAll();
+            Common::Log::Shutdown();
+            Common::FS::SetUserPath(Common::FS::PathType::LogDir, saved_log);
+            // With the folders the death tests' children left.
+            std::error_code ec;
+            fs::remove_all(tests, ec);
+        }
+    }
+
+    void Write(const fs::path& name, const std::vector<u8>& bytes) {
+        WriteFile(root / "game" / name, bytes);
+    }
+
+    std::string GameLog() const {
+        Common::Log::Flush();
+        std::ifstream in{root / "log" / Common::FS::LOG_FILE};
+        return {std::istreambuf_iterator<char>(in), {}};
+    }
+
+    fs::path tests;
+    fs::path root;
+    fs::path saved_log;
+    std::optional<Core::Emulator> emulator{std::in_place};
+};
+
+} // namespace
+
+TEST_F(RunGameTest, WindowedRunEndsWithTheGame) {
+    Write("eboot.bin", FirstThreadExits());
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    emulator->SetWindowed(true);
+    EXPECT_TRUE(emulator->Run(root / "game", {}));
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    const auto log = GameLog();
+    const auto window = log.find("Window 1280x720, video driver offscreen");
+    EXPECT_NE(window, std::string::npos) << log;
+    const bool presented = log.find("Running without a window") == std::string::npos;
+    if (!presented) {
+        std::cout << "No Vulkan device presents to SDL's offscreen windows\n";
+    }
+    EXPECT_NE(log.find("The game ended", window), std::string::npos);
+    EXPECT_EQ(Libraries::Kernel::ThrState::Instance()->active_threads, 0);
+}
+
+TEST_F(RunGameTest, WindowedRunReturns) {
+    // The emulator goes on after the game's end, which a test can't see once the process ended.
+    Write("eboot.bin", FirstThreadExits());
+    EXPECT_EXIT(
+        {
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+            emulator->SetWindowed(true);
+            // Without the static destructors, which a game that's still loaded doesn't survive.
+            std::_Exit(emulator->Run(root / "game", {}) ? 7 : 1);
+        },
+        ::testing::ExitedWithCode(7), "");
+}
+
+TEST_F(RunGameTest, NoWindowRunsWithoutOne) {
+    Write("eboot.bin", FirstThreadExits());
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "no such driver");
+    emulator->SetWindowed(true);
+    EXPECT_TRUE(emulator->Run(root / "game", {}));
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    const auto log = GameLog();
+    const auto fallback = log.find("Running without a window");
+    EXPECT_NE(fallback, std::string::npos) << log;
+    EXPECT_NE(log.find("The game ended", fallback), std::string::npos);
+}
+
+TEST_F(RunGameTest, NoPresenterRunsWithoutAWindow) {
+    Write("eboot.bin", FirstThreadExits());
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    const s32 saved = EmulatorSettings.GetGpuId();
+    EmulatorSettings.SetGpuId(1000);
+    emulator->SetWindowed(true);
+    EXPECT_TRUE(emulator->Run(root / "game", {}));
+    EmulatorSettings.SetGpuId(saved);
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    const auto log = GameLog();
+    const auto window = log.find("Window 1280x720");
+    EXPECT_NE(window, std::string::npos) << log;
+    const auto fallback = log.find("Running without a window", window);
+    EXPECT_NE(fallback, std::string::npos) << "no device 1000";
+    EXPECT_NE(log.find("The game ended", fallback), std::string::npos);
+}
+
+TEST_F(RunGameTest, HeadlessRunHasNoWindow) {
+    Write("eboot.bin", FirstThreadExits());
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    EXPECT_TRUE(emulator->Run(root / "game", {}));
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    const auto log = GameLog();
+    EXPECT_EQ(log.find("Window "), std::string::npos) << "not windowed by default";
+    EXPECT_EQ(log.find("Running without a window"), std::string::npos);
+    EXPECT_NE(log.find("The game ended"), std::string::npos);
+}
+
+TEST_F(RunGameTest, ClosingTheWindowEndsTheEmulator) {
+    // Only with a window to close, which needs a Vulkan device that presents without a display.
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    {
+        auto window = Frontend::WindowSDL::Create(640, 360, "shadPS5 test");
+        if (!window || !Vulkan::Presenter::Create(*window)) {
+            SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+            GTEST_SKIP() << "no Vulkan device presents to SDL's offscreen windows";
+        }
+    }
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    // The game's second thread never ends: only the window's closing ends the emulator.
+    Write("eboot.bin", SecondThreadOutlivesTheFirst());
+    EXPECT_EXIT(
+        {
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+            emulator->SetWindowed(true);
+            std::thread closer([this] {
+                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                while (std::chrono::steady_clock::now() < until &&
+                       GameLog().find("waiting for its other 1 threads") == std::string::npos) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                SDL_Event event{};
+                event.type = SDL_EVENT_QUIT;
+                SDL_PushEvent(&event);
+            });
+            closer.detach();
+            emulator->Run(root / "game", {});
+            std::exit(1);
+        },
+        ::testing::ExitedWithCode(0), "");
+    // The child's log, in its own folder.
+    std::string log;
+    for (const auto& entry : fs::directory_iterator(tests)) {
+        if (entry.path() != root) {
+            std::ifstream in{entry.path() / "log" / Common::FS::LOG_FILE};
+            log = {std::istreambuf_iterator<char>(in), {}};
+        }
+    }
+    const auto closed = log.find("The window was closed");
+    EXPECT_NE(closed, std::string::npos) << log;
+    EXPECT_EQ(log.find("The game ended"), std::string::npos);
+}
+#endif
 
 // --- The kernel's file functions, through their NIDs -----------------------------
 

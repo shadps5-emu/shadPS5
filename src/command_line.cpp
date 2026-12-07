@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-07  --headless: the game runs without a window.
 
 #include <iostream>
 #include <CLI/CLI.hpp>
@@ -70,6 +72,7 @@ std::variant<CommandLine, int> ParseCommandLine(const std::vector<std::string>& 
         ->check(CLI::ExistingDirectory);
     app.add_flag("--log-append", result.log_append,
                  "Add to the game's log instead of replacing it");
+    app.add_flag("--headless", result.headless, "Run the game without a window");
     app.add_option("--add-game-folder", add_game_folder,
                    "Add a folder to search when a game is given by ID, then exit")
         ->check(CLI::ExistingDirectory);

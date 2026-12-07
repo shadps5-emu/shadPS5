@@ -8,8 +8,11 @@
 //   2026-12-07  Flip modes 8 and 9 are valid, as libSceVideoOut has them for a PS5 process.
 //   2026-12-07  Named the ASAP and window flip modes, the tiling modes and two attribute
 //               options.
+//   2026-12-07  A callback at each vblank, for the presenter.
 
 #pragma once
+
+#include <functional>
 
 #include "common/types.h"
 #include "core/libraries/kernel/equeue.h"
@@ -123,6 +126,9 @@ s32 PS5_SYSV_ABI sceVideoOutGetEventData(const Kernel::ProsperoKernelEvent* ev, 
 s32 SubmitFlipFromGpu(s32 handle, s32 index, s32 flip_mode, s64 flip_arg);
 /// The port's labels, one per buffer, and its bus; null if the port isn't open.
 u64* GetBufferLabels(s32 handle, s32* bus);
+/// Called at each vblank on the vblank thread, with whether a port flipped at it; null for none.
+/// The ports are locked meanwhile, so it should only signal.
+void SetVblankCallback(std::function<void(bool flipped)> callback);
 /// Closes the ports and stops the vblank thread, as a game that ends leaves them.
 void Reset();
 

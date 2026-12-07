@@ -108,6 +108,58 @@ TEST_F(SettingsTest, SetDefaultValues) {
     EXPECT_TRUE(settings.GetAllGameInstallDirs().empty());
 }
 
+TEST_F(SettingsTest, GpuAndVulkanDefaults) {
+    EXPECT_EQ(settings.GetWindowWidth(), 1280u);
+    EXPECT_EQ(settings.GetWindowHeight(), 720u);
+    EXPECT_TRUE(settings.IsNullGPU()) << "nothing is drawn yet";
+    EXPECT_FALSE(settings.IsFullScreen());
+    EXPECT_EQ(settings.GetFullScreenMode(), "Windowed");
+    EXPECT_EQ(settings.GetPresentMode(), "Mailbox");
+    EXPECT_EQ(settings.GetGpuId(), -1);
+    EXPECT_FALSE(settings.IsVkValidationEnabled());
+}
+
+TEST_F(SettingsTest, GpuAndVulkanLoadAndSave) {
+    WriteConfig(CurrentConfig({
+        {"GPU",
+         {{"window_width", 1920},
+          {"window_height", 1080},
+          {"null_gpu", false},
+          {"full_screen", true},
+          {"full_screen_mode", "Fullscreen"},
+          {"present_mode", "Fifo"}}},
+        {"Vulkan", {{"gpu_id", 1}, {"vkvalidation_enabled", true}}},
+    }));
+    ASSERT_TRUE(settings.Load());
+    EXPECT_EQ(settings.GetWindowWidth(), 1920u);
+    EXPECT_EQ(settings.GetWindowHeight(), 1080u);
+    EXPECT_FALSE(settings.IsNullGPU());
+    EXPECT_TRUE(settings.IsFullScreen());
+    EXPECT_EQ(settings.GetFullScreenMode(), "Fullscreen");
+    EXPECT_EQ(settings.GetPresentMode(), "Fifo");
+    EXPECT_EQ(settings.GetGpuId(), 1);
+    EXPECT_TRUE(settings.IsVkValidationEnabled());
+
+    settings.SetPresentMode("Immediate");
+    settings.SetGpuId(2);
+    ASSERT_TRUE(settings.Save());
+    const auto j = ReadConfig();
+    EXPECT_EQ(j.at("GPU").at("present_mode"), "Immediate");
+    EXPECT_EQ(j.at("GPU").at("window_width"), 1920);
+    EXPECT_EQ(j.at("Vulkan").at("gpu_id"), 2);
+
+    settings.SetDefaultValues();
+    EXPECT_EQ(settings.GetGpuId(), -1);
+    EXPECT_TRUE(settings.IsNullGPU());
+
+    // A game's own value is dropped.
+    settings.SetWindowWidth(640, true);
+    settings.SetVkValidationEnabled(true, true);
+    settings.ClearGameSpecificOverrides();
+    EXPECT_EQ(settings.GetWindowWidth(), 1280u);
+    EXPECT_FALSE(settings.IsVkValidationEnabled());
+}
+
 // --- Load --------------------------------------------------------------------
 
 TEST_F(SettingsTest, LoadCreatesMissingConfigWithDefaults) {

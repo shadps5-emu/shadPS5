@@ -256,11 +256,25 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/tls.h
 )
 
+set(VIDEO_CORE src/video_core/renderer_vulkan/vk_common.cpp
+               src/video_core/renderer_vulkan/vk_common.h
+               src/video_core/renderer_vulkan/vk_instance.cpp
+               src/video_core/renderer_vulkan/vk_instance.h
+               src/video_core/renderer_vulkan/vk_platform.cpp
+               src/video_core/renderer_vulkan/vk_platform.h
+               src/video_core/renderer_vulkan/vk_presenter.cpp
+               src/video_core/renderer_vulkan/vk_presenter.h
+               src/video_core/renderer_vulkan/vk_swapchain.cpp
+               src/video_core/renderer_vulkan/vk_swapchain.h
+)
+
 set(EMULATOR src/command_line.cpp
              src/command_line.h
              src/emulator.cpp
              src/emulator.h
              src/main.cpp
+             src/sdl_window.cpp
+             src/sdl_window.h
 )
 
 if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
@@ -310,6 +324,7 @@ if(NOT ENABLE_TESTS)
 add_executable(shadPS5
     ${COMMON}
     ${CORE}
+    ${VIDEO_CORE}
     ${EMULATOR}
     ${STUBS}
 )
@@ -324,6 +339,7 @@ target_link_libraries(shadPS5 PRIVATE tsl::robin_map ZArchive::zarchive)
 target_link_libraries(shadPS5 PRIVATE Boost::headers)
 target_link_libraries(shadPS5 PRIVATE xbyak::xbyak)
 target_link_libraries(shadPS5 PRIVATE Zydis::Zydis)
+target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 Vulkan::Headers)
 target_compile_options(shadPS5 PRIVATE ${SHADPS5_WARNINGS})
 shadps5_guest_address_space(shadPS5)
 

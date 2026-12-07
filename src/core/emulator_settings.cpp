@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-07  The GPU and Vulkan settings groups.
 
 #include <algorithm>
 #include <fstream>
@@ -20,6 +22,8 @@ constexpr auto CONFIG_FILE = "config.json";
 constexpr auto GENERAL_KEY = "General";
 constexpr auto LOG_KEY = "Log";
 constexpr auto DEBUG_KEY = "Debug";
+constexpr auto GPU_KEY = "GPU";
+constexpr auto VULKAN_KEY = "Vulkan";
 
 fs::path ConfigPath() {
     return Common::FS::GetUserPath(Common::FS::PathType::UserDir) / CONFIG_FILE;
@@ -104,6 +108,8 @@ bool EmulatorSettingsImpl::Load() {
         MergeGroup(m_general, root, GENERAL_KEY);
         MergeGroup(m_log, root, LOG_KEY);
         MergeGroup(m_debug, root, DEBUG_KEY);
+        MergeGroup(m_gpu, root, GPU_KEY);
+        MergeGroup(m_vulkan, root, VULKAN_KEY);
 
         // Rewrite the file after an update, so it lists any new settings.
         if (GetConfigVersion() != Common::g_scm_rev) {
@@ -135,6 +141,8 @@ bool EmulatorSettingsImpl::Save() {
         SaveGroup(m_general, root, GENERAL_KEY);
         SaveGroup(m_log, root, LOG_KEY);
         SaveGroup(m_debug, root, DEBUG_KEY);
+        SaveGroup(m_gpu, root, GPU_KEY);
+        SaveGroup(m_vulkan, root, VULKAN_KEY);
 
         fs::create_directories(path.parent_path());
         std::ofstream out{path};
@@ -154,12 +162,16 @@ void EmulatorSettingsImpl::SetDefaultValues() {
     m_general = GeneralSettings{};
     m_log = LogSettings{};
     m_debug = DebugSettings{};
+    m_gpu = GPUSettings{};
+    m_vulkan = VulkanSettings{};
 }
 
 void EmulatorSettingsImpl::ClearGameSpecificOverrides() {
     m_general.ResetGameSpecific();
     m_log.ResetGameSpecific();
     m_debug.ResetGameSpecific();
+    m_gpu.ResetGameSpecific();
+    m_vulkan.ResetGameSpecific();
 }
 
 // --- Game folders ------------------------------------------------------------

@@ -5,6 +5,7 @@
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
 //   2026-12-06  Lib_Agc, for libSceAgc's functions.
 //   2026-12-07  shadPS4's Kernel_Event and Lib_VideoOut, for the event queues and libSceVideoOut.
+//   2026-12-07  shadPS4's Frontend, Render and Render_Vulkan, for the window and the presenter.
 
 #include "common/logging/classes.h"
 
@@ -26,6 +27,8 @@ std::string_view NameOf(Class log_class) {
         return "Config";
     case Class::Debug:
         return "Debug";
+    case Class::Frontend:
+        return "Frontend";
     case Class::Kernel:
         return "Kernel";
     case Class::Kernel_Event:
@@ -42,6 +45,10 @@ std::string_view NameOf(Class log_class) {
         return "Lib.VideoOut";
     case Class::Loader:
         return "Loader";
+    case Class::Render:
+        return "Render";
+    case Class::Render_Vulkan:
+        return "Render.Vulkan";
     case Class::Tty:
         return "Tty";
     case Class::Count:

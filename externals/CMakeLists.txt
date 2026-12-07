@@ -94,6 +94,31 @@ if (NOT TARGET ZArchive::zarchive)
     add_library(ZArchive::zarchive ALIAS zarchive)
 endif()
 
+# SDL3
+if (NOT TARGET SDL3::SDL3)
+    set(SDL_TEST_LIBRARY OFF)
+    set(SDL_PIPEWIRE OFF)
+    set(SDL_AVX512F OFF)
+    add_subdirectory(sdl3)
+endif()
+
+# vulkan-headers
+if (NOT TARGET Vulkan::Headers)
+    set(VULKAN_HEADERS_ENABLE_MODULE OFF)
+    add_subdirectory(vulkan-headers)
+endif()
+
+# Dear ImGui
+add_library(Dear_ImGui
+        imgui/imgui.cpp
+        imgui/imgui_demo.cpp
+        imgui/imgui_draw.cpp
+        imgui/imgui_internal.h
+        imgui/imgui_tables.cpp
+        imgui/imgui_widgets.cpp
+)
+target_include_directories(Dear_ImGui INTERFACE imgui/)
+
 # GoogleTest
 if (NOT TARGET GTest::gtest_main)
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
