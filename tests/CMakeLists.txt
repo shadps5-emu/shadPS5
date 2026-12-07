@@ -35,6 +35,8 @@ set(SETTINGS_AND_LOG_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/emulator_settings.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/backends/host_fs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/backends/zarchive_fs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/base_device.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/logger.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/fs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/ifile.cpp
 )
@@ -138,6 +140,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/file_system.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/process.cpp

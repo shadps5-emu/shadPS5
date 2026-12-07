@@ -2,6 +2,10 @@
 
 ## 2026-12-07
 
+* Added the file functions the game needs: `_open`, `_close`, `_read`, `_write` and `lseek`,
+  with the file handle table and the standard handles, whose lines reach the log as Tty.
+  Directories open and close, but reading, seeking or writing in one is EISDIR. Other devices and
+  file functions are not ported yet.
 * Added kernel semaphores: `sceKernelCreateSema`, `sceKernelWaitSema`,
   `sceKernelSignalSema`, `sceKernelPollSema`, `sceKernelCancelSema` and `sceKernelDeleteSema`.
   As in libkernel, creating one with an option parameter is EINVAL.
