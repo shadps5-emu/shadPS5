@@ -129,6 +129,8 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
     EXPECT_EQ(attribute.reserved1[2], 0u);
     VideoOut<AddOptionFn>("MBlv8YWoyOk")(&attribute, 0x20);
     EXPECT_EQ(attribute.option, 0x24u);
+    attribute.option = BufferAttributeOptionAlphaPremultiplied;
+    attribute.dcc_control = 0;
 
     // Registering buffers: checked in this order.
     std::vector<u32> pixels(64);
@@ -197,7 +199,43 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
     EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &bad, 0, nullptr),
               PROSPERO_VIDEO_OUT_ERROR_INVALID_RESOLUTION)
         << "not in this format";
-    EXPECT_EQ(RegisterBuffers()(handle, 0, 14, buffers, 2, &attribute, 1, nullptr), PROSPERO_OK)
+    bad = attribute;
+    bad.tiling_mode = 5;
+    bad.aspect_ratio = 1;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &bad, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_TILING_MODE);
+    bad.tiling_mode = TilingModeTile;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &bad, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_ASPECT_RATIO);
+    bad = attribute;
+    bad.option = 4;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &bad, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_OPTION)
+        << "options 0 to 2 go together";
+    bad.option = 0x40;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &bad, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_OPTION);
+    bad = attribute;
+    bad.dcc_control = 0x24;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &bad, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_DCC_CONTROL)
+        << "uncompressed";
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &bad, 1, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_TILING_MODE)
+        << "compressed, linear";
+    BufferAttribute2 compressed = attribute;
+    compressed.tiling_mode = TilingModeTile;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &compressed, 1, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_DCC_CONTROL)
+        << "compressed, without DCC";
+    compressed.dcc_control = 0x48;
+    compressed.width = 3840;
+    compressed.height = 2160;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &compressed, 1, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_DCC_CONTROL)
+        << "too wide for it";
+    compressed.dcc_control = 0x208;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 14, buffers, 2, &compressed, 1, nullptr), PROSPERO_OK)
         << "the last two";
     EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &attribute, 0, nullptr),
               PROSPERO_VIDEO_OUT_ERROR_SLOT_OCCUPIED)

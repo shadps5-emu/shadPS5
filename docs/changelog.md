@@ -2,6 +2,14 @@
 
 ## 2026-12-07
 
+* `sceVideoOutRegisterBuffers2` also checks the attribute's tiling mode (0 to 4,
+  `INVALID_TILING_MODE`), aspect ratio (0, `INVALID_ASPECT_RATIO`) and option bits (bits 0 to 2
+  all or none, and only 3, 4, 5 and 31 besides, `INVALID_OPTION`). An uncompressed set has no DCC
+  control; a compressed one is tiled (mode 0 or 4) and has a DCC control of 0x24, 0x48, 0x208 or
+  0x100024, 0x48 only up to 2560 pixels wide and 0x24 and 0x100024 too unless 64 bits a pixel
+  (`INVALID_DCC_CONTROL`). Added the `INVALID_MODE`, `INVALID_DCC_CONTROL`, `RESOURCE_MISMATCH`
+  and `TIMED_OUT` errors, and names for the ASAP and window flip modes, the tiling modes and the
+  strict colorimetry and premultiplied alpha options.
 * Video out now checks its arguments as libSceVideoOut does. A port's events are named by their
   kind and port, so `sceVideoOutGetEventId` reads the kind from the ident's top 16 bits, and
   deleting an event that isn't there is `INVALID_EVENT`. A port opens for the system user

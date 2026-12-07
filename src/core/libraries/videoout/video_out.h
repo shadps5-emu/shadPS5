@@ -6,6 +6,8 @@
 //               events sent; nothing is shown yet. No flip master and slave ports, headset port,
 //               output modes or process time counter yet.
 //   2026-12-07  Flip modes 8 and 9 are valid, as libSceVideoOut has them for a PS5 process.
+//   2026-12-07  Named the ASAP and window flip modes, the tiling modes and two attribute
+//               options.
 
 #pragma once
 
@@ -23,6 +25,8 @@ constexpr s32 BusTypeOverlay = 1;
 constexpr s32 BusTypeSub = 2;
 
 constexpr s32 FlipModeVsync = 1;
+constexpr s32 FlipModeAsap = 2;
+constexpr s32 FlipModeWindow = 3;
 constexpr s32 FlipModeVsyncMulti = 4;
 constexpr s32 FlipModeSlave = 8;
 constexpr s32 FlipModeMaster = 9;
@@ -35,6 +39,12 @@ constexpr u32 FlipQueueCapacity = 16;
 
 constexpr s32 BufferAttributeCategoryUncompressed = 0;
 constexpr s32 BufferAttributeCategoryCompressed = 1;
+
+constexpr u32 TilingModeTile = 0;
+constexpr u32 TilingModeLinear = 1;
+
+constexpr u64 BufferAttributeOptionStrictColorimetry = 1ULL << 3;
+constexpr u64 BufferAttributeOptionAlphaPremultiplied = 1ULL << 5;
 
 enum class EventId : s16 {
     Flip = 0,

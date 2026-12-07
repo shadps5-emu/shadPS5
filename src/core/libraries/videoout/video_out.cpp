@@ -13,6 +13,8 @@
 //               fields, option bits, resolution and pixel format too, and two buffers at
 //               least), unregistering an unknown set is INVALID_VALUE, and a flip's index is
 //               checked before its mode, with modes 1 to 4, 8 and 9 valid.
+//   2026-12-07  A set's tiling mode, aspect ratio, option bits and DCC control are checked too,
+//               a compressed set's DCC control against the pixel size and width.
 
 #include <algorithm>
 #include <array>
@@ -182,9 +184,9 @@ bool IsValidResolution(u64 pixel_format, u32 width, u32 height) {
     return !hdr && width >= 1280 && width < 1920 && width % 32 == 0 && height == width / 32 * 18;
 }
 
-// A set's attribute, after its arguments: INVALID_VALUE, INVALID_OPTION, INVALID_RESOLUTION or
-// INVALID_PIXEL_FORMAT, else OK.
-s32 ValidateAttribute(const BufferAttribute2& attribute) {
+// A set's attribute, after its arguments: INVALID_VALUE, INVALID_OPTION, INVALID_RESOLUTION,
+// INVALID_PIXEL_FORMAT, INVALID_TILING_MODE, INVALID_ASPECT_RATIO or INVALID_DCC_CONTROL, else OK.
+s32 ValidateAttribute(const BufferAttribute2& attribute, s32 category) {
     if (attribute.reserved0 != 0 || attribute.reserved1[0] != 0 || attribute.reserved1[1] != 0 ||
         attribute.reserved1[2] != 0) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE;
@@ -197,6 +199,45 @@ s32 ValidateAttribute(const BufferAttribute2& attribute) {
     }
     if (std::ranges::find(PixelFormats, attribute.pixel_format) == PixelFormats.end()) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_PIXEL_FORMAT;
+    }
+    // A PS5 process has tiling modes 0 to 4.
+    if (attribute.tiling_mode > 4) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_TILING_MODE;
+    }
+    if (attribute.aspect_ratio != 0) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_ASPECT_RATIO;
+    }
+    // Options 0 to 2 go together; 3, 4, 5 and 31 stand alone.
+    const u64 low = attribute.option & 7;
+    if ((low != 0 && low != 7) || (attribute.option & ~0x8000003FULL) != 0) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_OPTION;
+    }
+    if (category == BufferAttributeCategoryCompressed) {
+        if (attribute.tiling_mode != TilingModeTile && attribute.tiling_mode != 4) {
+            return PROSPERO_VIDEO_OUT_ERROR_INVALID_TILING_MODE;
+        }
+        // Some are for 64 bits a pixel or widths up to 2560 only.
+        const bool wide = (attribute.pixel_format >> 62) == 3;
+        const bool narrow = attribute.width <= 2560;
+        switch (attribute.dcc_control) {
+        case 0x208:
+            break;
+        case 0x24:
+        case 0x100024:
+            if (!wide && !narrow) {
+                return PROSPERO_VIDEO_OUT_ERROR_INVALID_DCC_CONTROL;
+            }
+            break;
+        case 0x48:
+            if (!narrow) {
+                return PROSPERO_VIDEO_OUT_ERROR_INVALID_DCC_CONTROL;
+            }
+            break;
+        default:
+            return PROSPERO_VIDEO_OUT_ERROR_INVALID_DCC_CONTROL;
+        }
+    } else if (attribute.dcc_control != 0) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_DCC_CONTROL;
     }
     return PROSPERO_OK;
 }
@@ -435,10 +476,10 @@ s32 PS5_SYSV_ABI sceVideoOutRegisterBuffers2(s32 handle, s32 set_index, s32 buff
     }
     LOG_INFO(Lib_VideoOut,
              "handle = {}, set_index = {}, start = {}, num = {}, pixel_format = {:#x}, "
-             "tiling_mode = {}, {}x{}, option = {:#x}, category = {}",
+             "tiling_mode = {}, {}x{}, option = {:#x}, dcc_control = {:#x}, category = {}",
              handle, set_index, buffer_index_start, buffer_num, attribute->pixel_format,
              attribute->tiling_mode, attribute->width, attribute->height, attribute->option,
-             category);
+             attribute->dcc_control, category);
     if (option != nullptr) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_OPTION;
     }
@@ -475,7 +516,7 @@ s32 PS5_SYSV_ABI sceVideoOutRegisterBuffers2(s32 handle, s32 set_index, s32 buff
             return PROSPERO_VIDEO_OUT_ERROR_SLOT_OCCUPIED;
         }
     }
-    if (const s32 result = ValidateAttribute(*attribute); result != PROSPERO_OK) {
+    if (const s32 result = ValidateAttribute(*attribute, category); result != PROSPERO_OK) {
         LOG_ERROR(Lib_VideoOut, "invalid attribute: {:#x}", static_cast<u32>(result));
         return result;
     }
