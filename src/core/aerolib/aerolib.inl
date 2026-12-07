@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-24  Copied from shadPS4 Emulator Project
+//   2026-12-07  Eight libSceAgc functions Dreaming Sarah imports, named by their NIDs.
 // generated using ps4_names2stubs.py
 
 STUB("++-URPJNZ18", _ZN9Inspector17ScriptDebugServer23removeBreakpointActionsEm)
@@ -52240,6 +52241,7 @@ STUB("HV3hA9XLITE", _ZNK3WTF9MediaTime14hasDoubleValueEv)
 STUB(
     "HV47WGnDlDo",
     _ZN3sce7Toolkit2NP9Utilities6FutureISt6vectorINS1_17ActivityFeedStoryENS1_15AppSTLAllocatorIS5_EEEEC2Ev)
+STUB("HV4j+E0MBHE", sceAgcCreateInterpolantMapping_0100)
 STUB(
     "HV5ZbBXRy8k",
     _ZN3sce2Np9CppWebApi6Common11TransactionINS2_12IntrusivePtrINS1_14SessionManager2V150PostGameSessionsSessionIdMemberPlayersResponseBodyEEENS4_INS2_18ResponseHeaderBaseEEEEC2Ev)
@@ -88246,6 +88248,7 @@ STUB("Uzr3-wYLS4Q", Java_com_sun_havi_ui_FreeTypeFontFace_pLoadFontFace)
 STUB("UzxpjXk1rBk", _ZN7WebCore12HTMLDocument5widthEv)
 STUB("Uzy4bEG4Zdo", _ZN3WTF3MD58checksumERSt5arrayIhLm16EE)
 STUB("UzyfSZmeZHE", _ZN9Inspector17ScriptDebugServernaEmPv)
+STUB("V++UgBtQhn0", sceAgcGetDataPacketPayloadAddress_0090)
 STUB("V++vjESqpWU", sceAudioLatencyEstimationInitialize)
 STUB("V+3xSdbGAn4",
      _ZN3sce2Np9CppWebApi6Common12IntrusivePtrINS1_14SessionManager2V117GameSessionPlayerEEC1ERS7_)
@@ -111873,6 +111876,7 @@ STUB(
     "doj2qojZhd0",
     _ZN3sce2Np9CppWebApi6Common6VectorINS2_12IntrusivePtrINS1_15ProfanityFilter2V223FilterProfanityResponseEEEE6resizeEj)
 STUB("dojyaLKzKN0", FT_Tan)
+STUB("dolOmWH+huQ", sceAgcGetFusedShaderSize_0080)
 STUB(
     "donCZFQzU1I",
     _ZN3sce2Np9CppWebApi6Common12IntrusivePtrINS2_6VectorINS3_INS1_14SessionManager2V116SearchAttributesEEEEEE7add_refEv)
@@ -116767,6 +116771,7 @@ STUB("fd0deLslWTs", _ZN7WebCore15StringTruncator13rightTruncateERKN3WTF6StringEf
 STUB(
     "fd2W0V42U78",
     _ZN3sce2Np9CppWebApi14SessionManager2V120RequestPlayerSession22setDisableSystemUiMenuERKNS1_6Common6VectorINS5_6StringEEE)
+STUB("fd5Bp5tGTgo", sceAgcFuseShaderHalves_0200)
 STUB(
     "fdA6jvkaI04",
     _ZN3sce2Np9CppWebApi6Common6VectorINS2_12IntrusivePtrINS1_14SessionManager2V136GetFriendsPlayerSessionsResponseBodyEEEE7popBackEv)
@@ -118873,6 +118878,7 @@ STUB("gQh8NaCbRqo", sceUserServiceSetHmuZoom)
 STUB(
     "gQk+T1MmuHs",
     _ZN3sce2Np9CppWebApi6Common12IntrusivePtrINS1_14SessionManager2V137PatchGameSessionsSessionIdRequestBodyEEaSERKS7_)
+STUB("gQkqkLttcpw", sceAgcAcbAtomicGds_0900)
 STUB("gQn3pCPXk4U", _ZThn664_N7WebCore24CoordinatedGraphicsLayerD1Ev)
 STUB("gQrovTJq2Pk", ufieldpositer_open_67)
 STUB(
@@ -128670,6 +128676,7 @@ STUB(
     "k0D3PhUjII8",
     _ZN3sce2Np9CppWebApi6Common6VectorINS2_12IntrusivePtrINS1_7Matches2V120ReportResultsRequestEEEE5eraseENS2_8IteratorIS8_EERSB_)
 STUB("k0E3kZd2JNM", _ZSt17rethrow_exceptionSt13exception_ptr)
+STUB("k0E7vkgqAuE", sceAgcUpdateInterpolantMapping_0100)
 STUB("k0F+oQKokYc", _ZN4Manx8X509cinf15serialNumberStrEPPc)
 STUB("k0FXPYF5nJE",
      _ZN3sce2Np9CppWebApi6Common12IntrusivePtrINS2_6VectorINS3_INS1_7Matches2V17SubtaskEEEEEEC1Ev)
@@ -146684,6 +146691,7 @@ STUB("qj0dNtgkDbw", _ZN7WebCore15createLiveRangeERKN3WTF8OptionalINS_11SimpleRan
 STUB(
     "qj1f-eb32P4",
     _ZN3sce2Np9CppWebApi6Common6VectorINS2_12IntrusivePtrINS1_13InGameCatalog2V59ContainerEEEE6insertENS2_13ConstIteratorIS8_EERKS8_RSB_)
+STUB("qj7QZpgr9Uw", sceAgcDcbContextStateOp_0100)
 STUB("qjBlw2cVMAM", vasprintf)
 STUB("qjHCYVd2NH0", _ZN9Inspector30TargetBackendDispatcherHandlerD0Ev)
 STUB("qjNxRFy6JC0", _ZN9Inspector14InspectorAgentnwEmPv)
@@ -169406,6 +169414,7 @@ STUB(
     _ZN3sce2Np9CppWebApi6Common13ConstIteratorINS2_12IntrusivePtrINS1_11UserProfile2V16AvatarEEEEC1EPS8_)
 STUB("zAHAj5CNMBk", ulistfmt_close_67)
 STUB("zANZ8G7tRWs", _ZN3sce7Toolkit2NP2V24Core8ResponseINS2_3TUS16FriendsVariablesEE3getEv)
+STUB("zARR5aCmkoY", sceAgcDcbAtomicGds_0900)
 STUB("zARyDXgocuk", _ZN3sce2np3ipc17ServiceIpmiClientC2Ev)
 STUB("zAXnjSRSwII", jvmciHotSpotVMStructs)
 STUB("zAZawbpZMdY", udict_swap_67)

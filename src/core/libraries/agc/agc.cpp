@@ -7,9 +7,16 @@
 //   2026-12-07  AgcCreateShader, without the renderer's shader registry and the dump. Bad
 //               arguments and headers are errors; the header is checked before its pointers are
 //               changed.
+//   2026-12-07  The command buffer allocation and its register packet functions: the indirect
+//               Cx, Sh and Uc packets and their patching, the direct Sh range, the queue reset,
+//               packet payloads, prim state and interpolant mapping. Bad arguments are errors,
+//               and nothing is written before they're checked.
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
+#include <initializer_list>
 #include <mutex>
 #include <vector>
 #include <fmt/format.h>
@@ -170,6 +177,204 @@ s32 PatchProgramAddress(ShaderRegister* regs, u32 num_regs, u8 type, u64 base) {
     return PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM;
 }
 
+// The dwords left for packets, past the space the game keeps free.
+u64 AvailableDW(const CommandBuffer* buf) {
+    const auto distance = static_cast<s64>(reinterpret_cast<uintptr_t>(buf->cursor_down) -
+                                           reinterpret_cast<uintptr_t>(buf->cursor_up));
+    const auto available = static_cast<u64>(distance >> 2);
+    return available <= buf->reserved_dw ? 0 : available - buf->reserved_dw;
+}
+
+bool ReserveDW(CommandBuffer* buf, u32 num_dw) {
+    const u64 remaining = AvailableDW(buf);
+    if (num_dw <= remaining) {
+        return true;
+    }
+    if (buf->callback == nullptr) {
+        LOG_ERROR(Lib_Agc, "The command buffer is full and can't grow: {} dwords wanted, {} left",
+                  num_dw, remaining);
+        return false;
+    }
+    if (!buf->callback(buf, num_dw + buf->reserved_dw, buf->user_data)) {
+        LOG_ERROR(Lib_Agc, "The game couldn't grow the command buffer by {} dwords", num_dw);
+        return false;
+    }
+    if (AvailableDW(buf) < num_dw) {
+        LOG_ERROR(Lib_Agc, "The game grew the command buffer to {} dwords, not {}",
+                  AvailableDW(buf), num_dw);
+        return false;
+    }
+    return true;
+}
+
+u32* AllocateDW(CommandBuffer* buf, u32 size_dw) {
+    if (!ReserveDW(buf, size_dw)) {
+        return nullptr;
+    }
+    u32* cmd = buf->cursor_up;
+    buf->cursor_up += size_dw;
+    return cmd;
+}
+
+enum class RegIndirect { Cx, Sh, Uc };
+
+u32 RegIndirectOpcode(RegIndirect type) {
+    switch (type) {
+    case RegIndirect::Cx:
+        return Pm4::IT_SET_CONTEXT_REG_INDIRECT;
+    case RegIndirect::Sh:
+        return Pm4::IT_SET_SH_REG_INDIRECT;
+    case RegIndirect::Uc:
+        return Pm4::IT_SET_UCONFIG_REG_INDIRECT;
+    }
+    return 0;
+}
+
+bool IsRegIndirectPacket(const u32* cmd, RegIndirect type) {
+    return ((cmd[0] >> 8) & 0xFF) == RegIndirectOpcode(type);
+}
+
+u32* WriteRegIndirect(CommandBuffer* buf, const volatile ShaderRegister* regs, u32 num_regs,
+                      RegIndirect type) {
+    if (buf == nullptr) {
+        LOG_ERROR(Lib_Agc, "No command buffer");
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, RegIndirectPacketSizeDw);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    const auto address = reinterpret_cast<u64>(regs);
+    // TODO: R is 1 for Uc packets in PS5 Pro (Trinity) mode.
+    cmd[0] = Pm4Header(RegIndirectPacketSizeDw, RegIndirectOpcode(type), 0);
+    cmd[1] = static_cast<u32>(address) & 0xFFFFFFFC;
+    cmd[2] = static_cast<u32>(address >> 32);
+    cmd[3] = 0x80000000;
+    cmd[4] = num_regs & 0x3FFF;
+    return cmd;
+}
+
+s32 PatchSetAddress(u32* cmd, const volatile ShaderRegister* regs, RegIndirect type) {
+    if (cmd == nullptr || regs == nullptr || !IsRegIndirectPacket(cmd, type)) {
+        LOG_ERROR(Lib_Agc, "Not a register indirect packet: {}", fmt::ptr(cmd));
+        return PROSPERO_AGC_ERROR_INVALID_PACKET;
+    }
+    const auto address = reinterpret_cast<u64>(regs);
+    cmd[1] = (cmd[1] & 0x3) | (static_cast<u32>(address) & 0xFFFFFFFC);
+    cmd[2] = static_cast<u32>(address >> 32);
+    return PROSPERO_OK;
+}
+
+s32 PatchSetNumRegisters(u32* cmd, u32 num_regs, RegIndirect type) {
+    if (cmd == nullptr || !IsRegIndirectPacket(cmd, type)) {
+        LOG_ERROR(Lib_Agc, "Not a register indirect packet: {}", fmt::ptr(cmd));
+        return PROSPERO_AGC_ERROR_INVALID_PACKET;
+    }
+    cmd[4] = (cmd[4] & ~0x3FFFu) | (num_regs & 0x3FFF);
+    return PROSPERO_OK;
+}
+
+s32 PatchAddRegisters(u32* cmd, u32 num_regs, RegIndirect type) {
+    if (cmd == nullptr || !IsRegIndirectPacket(cmd, type)) {
+        LOG_ERROR(Lib_Agc, "Not a register indirect packet: {}", fmt::ptr(cmd));
+        return PROSPERO_AGC_ERROR_INVALID_PACKET;
+    }
+    const u32 total = ((cmd[4] & 0x3FFF) + num_regs) & 0x3FFF;
+    cmd[4] = (cmd[4] & ~0x3FFFu) | total;
+    return PROSPERO_OK;
+}
+
+// What a geometry shader puts out for a primitive type.
+u32 GsOutPrimType(u32 prim_type) {
+    switch (prim_type) {
+    case 1: // point list
+        return 0;
+    case 2:  // line list
+    case 3:  // line strip
+    case 10: // line list with adjacency
+    case 11: // line strip with adjacency
+    case 18: // line loop
+        return 1;
+    case 7: // rect list
+        return 3;
+    case 17: // legacy rect list
+        return 4;
+    default: // triangles
+        return 2;
+    }
+}
+
+u32 InterpolantDefaultValue(u32 value, u32 ps_word) {
+    value &= ~0x00000300u;
+    value |= ((ps_word >> 28) & 0x3) << 8;
+    return value;
+}
+
+u32 InterpolantDefaultValueHi(u32 value, u32 ps_word) {
+    value &= ~0x00600000u;
+    value |= ((ps_word >> 30) & 0x3) << 21;
+    return value;
+}
+
+u32 InterpolantMappingValue(u32 value, u32 ps_word, u32 gs_word) {
+    const u32 flat_shade =
+        (ps_word & 0x00400000) != 0 || (ps_word & 0x01000000) != 0 ? 0x00000400 : 0;
+    value &= ~0x0000001Fu;
+    value |= (gs_word >> 8) & 0x1F;
+    value &= ~0x00000400u;
+    value |= flat_shade;
+    return InterpolantDefaultValue(value, ps_word);
+}
+
+u32 InterpolantUnmappedValue(u32 value, u32 ps_word) {
+    value &= ~0x0000001Fu;
+    value &= ~0x00000400u;
+    return InterpolantDefaultValue(value, ps_word);
+}
+
+u32 InterpolantF16Value(u32 ps_word, const ShaderSemantic* gs_semantic) {
+    u32 value = (ps_word << 4) & 0x03000000;
+    if (gs_semantic == nullptr) {
+        value |= 0x00180020;
+    } else {
+        const u32 common_word = ps_word & gs_semantic->word;
+        value &= 0xFFF7FFDF;
+        value |= (common_word >> 15) & 0x20;
+        value ^= 0x00080020;
+        value &= ~0x00100000u;
+        value |= (~common_word >> 1) & 0x00100000;
+    }
+    return InterpolantDefaultValueHi(value, ps_word);
+}
+
+u32 InterpolantNonF16Value(u32 ps_word, const ShaderSemantic* gs_semantic) {
+    return (ps_word & 0x01000000) != 0 || gs_semantic == nullptr ? 0x20 : 0;
+}
+
+const ShaderSemantic* FindOutputSemantic(const Shader* gs, u32 semantic) {
+    if (gs->output_semantics == nullptr) {
+        return nullptr;
+    }
+    for (u16 i = 0; i < gs->num_output_semantics; i++) {
+        if (gs->output_semantics[i].Semantic() == semantic) {
+            return &gs->output_semantics[i];
+        }
+    }
+    return nullptr;
+}
+
+void SetInterpolantRegister(ShaderRegister* regs, u32 index, u32 value) {
+    regs[index].offset = Pm4::SPI_PS_INPUT_CNTL_0 + index;
+    regs[index].value = value;
+}
+
+// The inputs the pixel shader doesn't use read their own slot.
+void SetIdentityInterpolantRegisters(ShaderRegister* regs, u32 first) {
+    for (u32 i = first; i < 32; i++) {
+        SetInterpolantRegister(regs, i, i);
+    }
+}
+
 } // namespace
 
 s32 PS5_SYSV_ABI sceAgcCreateShader(Shader** dst, void* header, const volatile void* code) {
@@ -216,6 +421,227 @@ s32 PS5_SYSV_ABI sceAgcCreateShader(Shader** dst, void* header, const volatile v
     return PROSPERO_OK;
 }
 
+s32 PS5_SYSV_ABI sceAgcGetDataPacketPayloadAddress(u32** addr, u32* cmd, s32 type) {
+    LOG_DEBUG(Lib_Agc, "cmd = {}, type = {}", fmt::ptr(cmd), type);
+    if (addr == nullptr || cmd == nullptr) {
+        LOG_ERROR(Lib_Agc, "A null argument: addr = {}, cmd = {}", fmt::ptr(addr), fmt::ptr(cmd));
+        return PROSPERO_AGC_ERROR_INVALID_PACKET;
+    }
+    if (type != 0) {
+        *addr = cmd + 2;
+        return PROSPERO_OK;
+    }
+    *addr = (~cmd[0] & 0x3FFF0000) != 0 ? cmd + 1 : nullptr;
+    return PROSPERO_OK;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbSetCxRegistersIndirect(CommandBuffer* buf,
+                                                  const volatile ShaderRegister* regs,
+                                                  u32 num_regs) {
+    LOG_DEBUG(Lib_Agc, "regs = {}, num_regs = {}", fmt::ptr(const_cast<ShaderRegister*>(regs)),
+              num_regs);
+    return WriteRegIndirect(buf, regs, num_regs, RegIndirect::Cx);
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbSetShRegistersIndirect(CommandBuffer* buf,
+                                                  const volatile ShaderRegister* regs,
+                                                  u32 num_regs) {
+    LOG_DEBUG(Lib_Agc, "regs = {}, num_regs = {}", fmt::ptr(const_cast<ShaderRegister*>(regs)),
+              num_regs);
+    return WriteRegIndirect(buf, regs, num_regs, RegIndirect::Sh);
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbSetUcRegistersIndirect(CommandBuffer* buf,
+                                                  const volatile ShaderRegister* regs,
+                                                  u32 num_regs) {
+    LOG_DEBUG(Lib_Agc, "regs = {}, num_regs = {}", fmt::ptr(const_cast<ShaderRegister*>(regs)),
+              num_regs);
+    return WriteRegIndirect(buf, regs, num_regs, RegIndirect::Uc);
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbSetCxRegistersIndirectGetSize() {
+    return RegIndirectPacketSizeDw * sizeof(u32);
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbSetShRegistersIndirectGetSize() {
+    return RegIndirectPacketSizeDw * sizeof(u32);
+}
+
+s32 PS5_SYSV_ABI sceAgcSetCxRegIndirectPatchSetAddress(u32* cmd,
+                                                       const volatile ShaderRegister* regs) {
+    return PatchSetAddress(cmd, regs, RegIndirect::Cx);
+}
+
+s32 PS5_SYSV_ABI sceAgcSetShRegIndirectPatchSetAddress(u32* cmd,
+                                                       const volatile ShaderRegister* regs) {
+    return PatchSetAddress(cmd, regs, RegIndirect::Sh);
+}
+
+s32 PS5_SYSV_ABI sceAgcSetUcRegIndirectPatchSetAddress(u32* cmd,
+                                                       const volatile ShaderRegister* regs) {
+    return PatchSetAddress(cmd, regs, RegIndirect::Uc);
+}
+
+s32 PS5_SYSV_ABI sceAgcSetCxRegIndirectPatchSetNumRegisters(u32* cmd, u32 num_regs) {
+    return PatchSetNumRegisters(cmd, num_regs, RegIndirect::Cx);
+}
+
+s32 PS5_SYSV_ABI sceAgcSetShRegIndirectPatchSetNumRegisters(u32* cmd, u32 num_regs) {
+    return PatchSetNumRegisters(cmd, num_regs, RegIndirect::Sh);
+}
+
+s32 PS5_SYSV_ABI sceAgcSetUcRegIndirectPatchSetNumRegisters(u32* cmd, u32 num_regs) {
+    return PatchSetNumRegisters(cmd, num_regs, RegIndirect::Uc);
+}
+
+s32 PS5_SYSV_ABI sceAgcSetCxRegIndirectPatchAddRegisters(u32* cmd, u32 num_regs) {
+    return PatchAddRegisters(cmd, num_regs, RegIndirect::Cx);
+}
+
+s32 PS5_SYSV_ABI sceAgcSetShRegIndirectPatchAddRegisters(u32* cmd, u32 num_regs) {
+    return PatchAddRegisters(cmd, num_regs, RegIndirect::Sh);
+}
+
+s32 PS5_SYSV_ABI sceAgcSetUcRegIndirectPatchAddRegisters(u32* cmd, u32 num_regs) {
+    return PatchAddRegisters(cmd, num_regs, RegIndirect::Uc);
+}
+
+u32* PS5_SYSV_ABI sceAgcCbSetShRegisterRangeDirect(CommandBuffer* buf, u32 offset,
+                                                   const u32* values, u32 num_values) {
+    LOG_DEBUG(Lib_Agc, "offset = {:#x}, num_values = {}", offset, num_values);
+    if (buf == nullptr) {
+        LOG_ERROR(Lib_Agc, "No command buffer");
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, num_values + 2);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    cmd[0] = Pm4Header(num_values + 2, Pm4::IT_SET_SH_REG, 0);
+    cmd[1] = offset & 0xFFFF;
+    if (values != nullptr) {
+        std::memcpy(cmd + 2, values, static_cast<size_t>(num_values) * sizeof(u32));
+    }
+    return cmd;
+}
+
+u32 PS5_SYSV_ABI sceAgcCbSetShRegisterRangeDirectGetSize(u32 num_values) {
+    return 4 * num_values + 8;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbResetQueue(CommandBuffer* buf, u32 op, u32 state) {
+    LOG_DEBUG(Lib_Agc, "op = {:#x}, state = {:#x}", op, state);
+    if (buf == nullptr || (op & ~0xFFFu) != 0) {
+        LOG_ERROR(Lib_Agc, "Can't reset the queue: buf = {}, op = {:#x}", fmt::ptr(buf), op);
+        return nullptr;
+    }
+    using namespace Pm4;
+    std::array<u32, 29> packets{Pm4Header(3, IT_SET_UCONFIG_REG, 1), SQ_THREAD_TRACE_USERDATA_2,
+                                USERDATA_TAG_RESET_QUEUE | op};
+    u32* end = packets.data() + 3;
+    const auto emit = [&](u32 bit, std::initializer_list<u32> dwords) {
+        if ((op & bit) != 0) {
+            end = std::copy(dwords.begin(), dwords.end(), end);
+        }
+    };
+    emit(ResetQueueOp::InstanceCount, {Pm4Header(2, IT_NUM_INSTANCES, 0), 1});
+    emit(ResetQueueOp::IndexAttributes,
+         {Pm4Header(3, IT_SET_UCONFIG_REG_INDEX, 0), 0x20000000u | VGT_INDEX_TYPE, 0x480,
+          Pm4Header(3, IT_INDEX_BASE, 0), 0, 0, Pm4Header(2, IT_INDEX_BUFFER_SIZE, 0), 0xFFFFFFFF});
+    emit(ResetQueueOp::BaseIndirectPointers,
+         {Pm4Header(4, IT_SET_BASE, 0) | 2u, 1, 0, 0, Pm4Header(4, IT_SET_BASE, 0), 1, 0, 0});
+    // GL2 writeback and invalidation of every cache over the whole address space.
+    emit(ResetQueueOp::FlushCaches,
+         {Pm4Header(8, IT_ACQUIRE_MEM, 0), 0x86007FC0, 0xFFFFFFFE, 0xFF, 1, 0, 0x19, 0xC3E1});
+    u32* cmd = AllocateDW(buf, static_cast<u32>(end - packets.data()));
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    std::copy(packets.data(), end, cmd);
+    return cmd;
+}
+
+s32 PS5_SYSV_ABI sceAgcCreatePrimState(ShaderRegister* cx_regs, ShaderRegister* uc_regs,
+                                       const Shader* hs, const Shader* gs, u32 prim_type) {
+    LOG_DEBUG(Lib_Agc, "hs = {}, gs = {}, prim_type = {}", fmt::ptr(hs), fmt::ptr(gs), prim_type);
+    if (cx_regs == nullptr && uc_regs == nullptr) {
+        return PROSPERO_OK;
+    }
+    const auto is = [](const Shader* shader, ShaderType type) {
+        return shader->type == static_cast<u8>(type) && shader->specials != nullptr;
+    };
+    if (gs == nullptr || !is(gs, ShaderType::Gs) || (hs != nullptr && !is(hs, ShaderType::Hs))) {
+        LOG_ERROR(Lib_Agc, "Not a geometry and hull shader: gs = {}, hs = {}", fmt::ptr(gs),
+                  fmt::ptr(hs));
+        return PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM;
+    }
+    const auto& g = *gs->specials;
+    const auto* h = hs != nullptr ? hs->specials : nullptr;
+    const bool cx_ok =
+        g.vgt_shader_stages_en.offset == Pm4::VGT_SHADER_STAGES_EN &&
+        g.vgt_gs_out_prim_type.offset == Pm4::VGT_GS_OUT_PRIM_TYPE &&
+        (h == nullptr || (h->vgt_shader_stages_en.offset == Pm4::VGT_SHADER_STAGES_EN &&
+                          h->vgt_gs_out_prim_type.offset == Pm4::VGT_GS_OUT_PRIM_TYPE));
+    const bool uc_ok = g.ge_cntl.offset == Pm4::GE_CNTL &&
+                       g.ge_user_vgpr_en.offset == Pm4::GE_USER_VGPR_EN &&
+                       (h == nullptr || h->ge_user_vgpr_en.offset == Pm4::GE_USER_VGPR_EN);
+    if ((cx_regs != nullptr && !cx_ok) || (uc_regs != nullptr && !uc_ok)) {
+        LOG_ERROR(Lib_Agc, "The shaders' special registers aren't the ones expected");
+        return PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM;
+    }
+
+    if (cx_regs != nullptr) {
+        cx_regs[0] = g.vgt_shader_stages_en;
+        if ((cx_regs[0].value & 0x20) != 0) {
+            cx_regs[1] = g.vgt_gs_out_prim_type;
+        } else {
+            cx_regs[1] = {Pm4::VGT_GS_OUT_PRIM_TYPE, GsOutPrimType(prim_type)};
+        }
+        if (h != nullptr) {
+            cx_regs[0].value |= h->vgt_shader_stages_en.value;
+            if ((cx_regs[0].value & 0x20) == 0) {
+                cx_regs[1] = h->vgt_gs_out_prim_type;
+            }
+        }
+    }
+    if (uc_regs != nullptr) {
+        uc_regs[0] = g.ge_cntl;
+        uc_regs[1] = h != nullptr ? h->ge_user_vgpr_en : g.ge_user_vgpr_en;
+        uc_regs[2] = {Pm4::VGT_PRIMITIVE_TYPE, prim_type};
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceAgcCreateInterpolantMapping(ShaderRegister* regs, const Shader* gs,
+                                                const Shader* ps) {
+    LOG_DEBUG(Lib_Agc, "gs = {}, ps = {}", fmt::ptr(gs), fmt::ptr(ps));
+    if (regs == nullptr) {
+        LOG_ERROR(Lib_Agc, "No registers to fill");
+        return PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM;
+    }
+    if (ps == nullptr || ps->num_input_semantics == 0) {
+        SetIdentityInterpolantRegisters(regs, 0);
+        return PROSPERO_OK;
+    }
+    if (ps->input_semantics == nullptr || ps->num_input_semantics > 32 || gs == nullptr ||
+        (gs->num_output_semantics != 0 && gs->output_semantics == nullptr)) {
+        LOG_ERROR(Lib_Agc, "Shaders without their semantics: gs = {}, ps = {}", fmt::ptr(gs),
+                  fmt::ptr(ps));
+        return PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM;
+    }
+    for (u32 i = 0; i < ps->num_input_semantics; i++) {
+        const u32 ps_word = ps->input_semantics[i].word;
+        const auto* gs_semantic = FindOutputSemantic(gs, ps->input_semantics[i].Semantic());
+        u32 value = (ps_word & 0x00300000) != 0 ? InterpolantF16Value(ps_word, gs_semantic)
+                                                : InterpolantNonF16Value(ps_word, gs_semantic);
+        value = gs_semantic == nullptr ? InterpolantUnmappedValue(value, ps_word)
+                                       : InterpolantMappingValue(value, ps_word, gs_semantic->word);
+        SetInterpolantRegister(regs, i, value);
+    }
+    SetIdentityInterpolantRegisters(regs, ps->num_input_semantics);
+    return PROSPERO_OK;
+}
+
 s32 PS5_SYSV_ABI sceAgcInit(void* state, u32 version) {
     LOG_INFO(Lib_Agc, "state = {}, version = {}", fmt::ptr(state), version);
     if (version > MaxVersion) {
@@ -239,6 +665,35 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("2JtWUUiYBXs", "libSceAgc", 1, "libSceAgc", sceAgcGetRegisterDefaults2);
     LIB_FUNCTION("wRbq6ZjNop4", "libSceAgc", 1, "libSceAgc", sceAgcGetRegisterDefaults2Internal);
     LIB_FUNCTION("f3dg2CSgRKY", "libSceAgc", 1, "libSceAgc", sceAgcCreateShader);
+    LIB_FUNCTION("vcmNN+AAXnY", "libSceAgc", 1, "libSceAgc", sceAgcSetCxRegIndirectPatchSetAddress);
+    LIB_FUNCTION("Qrj4c+61z4A", "libSceAgc", 1, "libSceAgc", sceAgcSetShRegIndirectPatchSetAddress);
+    LIB_FUNCTION("6lNcCp+fxi4", "libSceAgc", 1, "libSceAgc", sceAgcSetUcRegIndirectPatchSetAddress);
+    LIB_FUNCTION("whb1RL7K4Ss", "libSceAgc", 1, "libSceAgc",
+                 sceAgcSetCxRegIndirectPatchSetNumRegisters);
+    LIB_FUNCTION("nCUgItdN2ms", "libSceAgc", 1, "libSceAgc",
+                 sceAgcSetShRegIndirectPatchSetNumRegisters);
+    LIB_FUNCTION("fRG-JOH5+sI", "libSceAgc", 1, "libSceAgc",
+                 sceAgcSetUcRegIndirectPatchSetNumRegisters);
+    LIB_FUNCTION("d-6uF9sZDIU", "libSceAgc", 1, "libSceAgc",
+                 sceAgcSetCxRegIndirectPatchAddRegisters);
+    LIB_FUNCTION("z2duB-hHQSM", "libSceAgc", 1, "libSceAgc",
+                 sceAgcSetShRegIndirectPatchAddRegisters);
+    LIB_FUNCTION("vRoArM9zaIk", "libSceAgc", 1, "libSceAgc",
+                 sceAgcSetUcRegIndirectPatchAddRegisters);
+    LIB_FUNCTION("D9sr1xGUriE", "libSceAgc", 1, "libSceAgc", sceAgcCreatePrimState);
+    LIB_FUNCTION("HV4j+E0MBHE", "libSceAgc", 1, "libSceAgc", sceAgcCreateInterpolantMapping);
+    LIB_FUNCTION("V++UgBtQhn0", "libSceAgc", 1, "libSceAgc", sceAgcGetDataPacketPayloadAddress);
+    LIB_FUNCTION("n2fD4A+pb+g", "libSceAgc", 1, "libSceAgc", sceAgcCbSetShRegisterRangeDirect);
+    LIB_FUNCTION("bxGoVxpdSPQ", "libSceAgc", 1, "libSceAgc",
+                 sceAgcCbSetShRegisterRangeDirectGetSize);
+    LIB_FUNCTION("TRO721eVt4g", "libSceAgc", 1, "libSceAgc", sceAgcDcbResetQueue);
+    LIB_FUNCTION("ZvwO9euwYzc", "libSceAgc", 1, "libSceAgc", sceAgcDcbSetCxRegistersIndirect);
+    LIB_FUNCTION("GBCh3zCihoU", "libSceAgc", 1, "libSceAgc",
+                 sceAgcDcbSetCxRegistersIndirectGetSize);
+    LIB_FUNCTION("-HOOCn0JY48", "libSceAgc", 1, "libSceAgc", sceAgcDcbSetShRegistersIndirect);
+    LIB_FUNCTION("nNlUtdDDvZ0", "libSceAgc", 1, "libSceAgc",
+                 sceAgcDcbSetShRegistersIndirectGetSize);
+    LIB_FUNCTION("hvUfkUIQcOE", "libSceAgc", 1, "libSceAgc", sceAgcDcbSetUcRegistersIndirect);
 }
 
 } // namespace Libraries::Agc

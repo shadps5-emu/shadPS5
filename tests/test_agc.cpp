@@ -4,7 +4,9 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <memory>
 #include <utility>
+#include <vector>
 #include <fmt/format.h>
 
 #include "core/libraries/agc/agc.h"
@@ -42,9 +44,9 @@ struct ShaderBinary {
     ShaderUserData user_data{};
     u16 direct[2]{};
     u16 sharp[2]{};
-    u32 specials[4]{};
-    u32 inputs[2]{};
-    u32 outputs[2]{};
+    ShaderSpecialRegs specials[1]{};
+    ShaderSemantic inputs[2]{};
+    ShaderSemantic outputs[2]{};
 
     template <typename T, typename U>
     static void Point(T*& field, U* target) {
@@ -235,4 +237,383 @@ TEST(AgcTest, CreateShader) {
     EXPECT_EQ(create(nullptr, &args.header, CODE), PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM);
     EXPECT_EQ(create(&shader, nullptr, CODE), PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM);
     EXPECT_EQ(create(&shader, &args.header, nullptr), PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM);
+}
+
+namespace {
+
+using WriteIndirectFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, const volatile ShaderRegister*, u32);
+using PatchAddressFn = s32(PS5_SYSV_ABI*)(u32*, const volatile ShaderRegister*);
+using PatchCountFn = s32(PS5_SYSV_ABI*)(u32*, u32);
+using SizeFn = u64(PS5_SYSV_ABI*)();
+using RangeFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, const u32*, u32);
+using RangeSizeFn = u32(PS5_SYSV_ABI*)(u32);
+using ResetQueueFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, u32);
+using PayloadFn = s32(PS5_SYSV_ABI*)(u32**, u32*, s32);
+using PrimStateFn = s32(PS5_SYSV_ABI*)(ShaderRegister*, ShaderRegister*, const Shader*,
+                                       const Shader*, u32);
+using InterpolantsFn = s32(PS5_SYSV_ABI*)(ShaderRegister*, const Shader*, const Shader*);
+
+// A command buffer over a vector, as the game sets one up.
+struct TestCommandBuffer {
+    std::vector<u32> memory;
+    CommandBuffer buf{};
+
+    explicit TestCommandBuffer(u32 size_dw, u32 reserved_dw = 0) : memory(size_dw, 0xDEADBEEF) {
+        Point(memory, reserved_dw);
+    }
+
+    void Point(std::vector<u32>& to, u32 reserved_dw) {
+        buf.bottom = to.data();
+        buf.top = to.data() + to.size();
+        buf.cursor_up = buf.bottom;
+        buf.cursor_down = buf.top;
+        buf.reserved_dw = reserved_dw;
+    }
+
+    u32 Used() const {
+        return static_cast<u32>(buf.cursor_up - buf.bottom);
+    }
+};
+
+// What the grow callback saw, and what it does.
+struct Growth {
+    u32 calls = 0;
+    u32 asked_dw = 0;
+    bool result = true;
+    std::vector<u32>* next = nullptr;
+};
+
+PS5_SYSV_ABI bool Grow(CommandBuffer* buf, u32 num_dw, void* user_data) {
+    auto* growth = static_cast<Growth*>(user_data);
+    growth->calls++;
+    growth->asked_dw = num_dw;
+    if (growth->next != nullptr) {
+        buf->bottom = growth->next->data();
+        buf->top = buf->bottom + growth->next->size();
+        buf->cursor_up = buf->bottom;
+        buf->cursor_down = buf->top;
+    }
+    return growth->result;
+}
+
+const Core::Loader::SymbolsResolver& AgcSymbols() {
+    static const auto sym = [] {
+        auto resolver = std::make_unique<Core::Loader::SymbolsResolver>();
+        RegisterLib(resolver.get());
+        return resolver;
+    }();
+    return *sym;
+}
+
+// A function the library registers under the NID.
+template <typename F>
+F Agc(const char* nid) {
+    Core::Loader::SymbolResolver wanted{};
+    wanted.name = nid;
+    wanted.library = "libSceAgc";
+    wanted.module = "libSceAgc";
+    wanted.library_version = 1;
+    const auto* record = AgcSymbols().FindSymbol(wanted);
+    EXPECT_NE(record, nullptr) << nid;
+    return record ? reinterpret_cast<F>(record->virtual_address) : nullptr;
+}
+
+constexpr u32 Header(u32 length, u32 opcode, u32 r = 0) {
+    return 0xC0000000u | ((length - 2) << 16) | (opcode << 8) | (r << 2);
+}
+
+} // namespace
+
+TEST(AgcTest, RegisterIndirectPackets) {
+    const struct {
+        const char* write;
+        const char* set_address;
+        const char* set_count;
+        const char* add;
+        u32 opcode;
+    } kinds[] = {
+        {"ZvwO9euwYzc", "vcmNN+AAXnY", "whb1RL7K4Ss", "d-6uF9sZDIU", 0x9F},
+        {"-HOOCn0JY48", "Qrj4c+61z4A", "nCUgItdN2ms", "z2duB-hHQSM", 0x63},
+        {"hvUfkUIQcOE", "6lNcCp+fxi4", "fRG-JOH5+sI", "vRoArM9zaIk", 0x64},
+    };
+    ShaderRegister regs[4]{};
+    ShaderRegister other[4]{};
+    const auto address = reinterpret_cast<u64>(regs);
+    const auto other_address = reinterpret_cast<u64>(other);
+    for (size_t k = 0; k < std::size(kinds); ++k) {
+        const auto& kind = kinds[k];
+        SCOPED_TRACE(kind.write);
+        TestCommandBuffer cb{16};
+        u32* cmd = Agc<WriteIndirectFn>(kind.write)(&cb.buf, regs, 3);
+        ASSERT_EQ(cmd, cb.memory.data());
+        EXPECT_EQ(cb.Used(), 5u);
+        EXPECT_EQ(cmd[0], Header(5, kind.opcode));
+        EXPECT_EQ(cmd[1], static_cast<u32>(address) & 0xFFFFFFFC);
+        EXPECT_EQ(cmd[2], static_cast<u32>(address >> 32));
+        EXPECT_EQ(cmd[3], 0x80000000u);
+        EXPECT_EQ(cmd[4], 3u);
+        EXPECT_EQ(cb.memory[5], 0xDEADBEEFu) << "nothing past the packet";
+
+        // Patching: the address keeps cmd[1]'s low bits, the count keeps cmd[4]'s upper ones.
+        cmd[1] |= 1;
+        cmd[4] |= 0x80000000;
+        EXPECT_EQ(Agc<PatchAddressFn>(kind.set_address)(cmd, other), PROSPERO_OK);
+        EXPECT_EQ(cmd[1], (static_cast<u32>(other_address) & 0xFFFFFFFC) | 1);
+        EXPECT_EQ(cmd[2], static_cast<u32>(other_address >> 32));
+        EXPECT_EQ(Agc<PatchCountFn>(kind.add)(cmd, 5), PROSPERO_OK);
+        EXPECT_EQ(cmd[4], 0x80000000u | 8);
+        EXPECT_EQ(Agc<PatchCountFn>(kind.add)(cmd, 0x3FFF), PROSPERO_OK);
+        EXPECT_EQ(cmd[4], 0x80000000u | 7) << "the count wraps at 14 bits";
+        EXPECT_EQ(Agc<PatchCountFn>(kind.set_count)(cmd, 0x10002), PROSPERO_OK);
+        EXPECT_EQ(cmd[4], 0x80000000u | 2);
+
+        // Another kind's packet isn't patched.
+        const auto& wrong = kinds[(k + 1) % std::size(kinds)];
+        const std::vector<u32> before(cmd, cmd + 5);
+        EXPECT_EQ(Agc<PatchAddressFn>(wrong.set_address)(cmd, regs),
+                  PROSPERO_AGC_ERROR_INVALID_PACKET);
+        EXPECT_EQ(Agc<PatchCountFn>(wrong.set_count)(cmd, 1), PROSPERO_AGC_ERROR_INVALID_PACKET);
+        EXPECT_EQ(Agc<PatchCountFn>(wrong.add)(cmd, 1), PROSPERO_AGC_ERROR_INVALID_PACKET);
+        EXPECT_EQ(std::vector<u32>(cmd, cmd + 5), before);
+        EXPECT_EQ(Agc<PatchAddressFn>(kind.set_address)(nullptr, regs),
+                  PROSPERO_AGC_ERROR_INVALID_PACKET);
+        EXPECT_EQ(Agc<PatchAddressFn>(kind.set_address)(cmd, nullptr),
+                  PROSPERO_AGC_ERROR_INVALID_PACKET);
+        EXPECT_EQ(Agc<PatchCountFn>(kind.set_count)(nullptr, 1), PROSPERO_AGC_ERROR_INVALID_PACKET);
+        EXPECT_EQ(Agc<PatchCountFn>(kind.add)(nullptr, 1), PROSPERO_AGC_ERROR_INVALID_PACKET);
+        EXPECT_EQ(Agc<WriteIndirectFn>(kind.write)(nullptr, regs, 1), nullptr);
+
+        // The address is dword aligned, and the count 14 bits.
+        const auto* odd = reinterpret_cast<const volatile ShaderRegister*>(address + 2);
+        cmd = Agc<WriteIndirectFn>(kind.write)(&cb.buf, odd, 0x4003);
+        ASSERT_NE(cmd, nullptr);
+        EXPECT_EQ(cmd[1], static_cast<u32>(address) & 0xFFFFFFFC);
+        EXPECT_EQ(cmd[4], 3u);
+    }
+    EXPECT_EQ(Agc<SizeFn>("GBCh3zCihoU")(), 20u);
+    EXPECT_EQ(Agc<SizeFn>("nNlUtdDDvZ0")(), 20u);
+}
+
+TEST(AgcTest, CommandBufferGrows) {
+    const auto write = Agc<WriteIndirectFn>("ZvwO9euwYzc");
+    ShaderRegister regs[1]{};
+
+    // Room for one packet: 8 dwords, 2 of them kept free.
+    TestCommandBuffer cb{8, 2};
+    ASSERT_NE(write(&cb.buf, regs, 1), nullptr);
+    EXPECT_EQ(write(&cb.buf, regs, 1), nullptr) << "full, and no callback";
+    EXPECT_EQ(cb.Used(), 5u);
+
+    // The callback is asked for the packet and the space kept free.
+    std::vector<u32> bigger(32, 0);
+    Growth growth;
+    growth.next = &bigger;
+    cb.buf.callback = Grow;
+    cb.buf.user_data = &growth;
+    u32* cmd = write(&cb.buf, regs, 1);
+    EXPECT_EQ(cmd, bigger.data());
+    EXPECT_EQ(growth.calls, 1u);
+    EXPECT_EQ(growth.asked_dw, 7u);
+    EXPECT_EQ(bigger[0], Header(5, 0x9F));
+
+    // A callback that fails, or gives too little.
+    TestCommandBuffer full{6, 2};
+    Growth fails;
+    fails.result = false;
+    full.buf.callback = Grow;
+    full.buf.user_data = &fails;
+    EXPECT_EQ(write(&full.buf, regs, 1), nullptr);
+    EXPECT_EQ(fails.calls, 1u);
+    std::vector<u32> small(6, 0);
+    Growth too_little;
+    too_little.next = &small;
+    full.buf.user_data = &too_little;
+    EXPECT_EQ(write(&full.buf, regs, 1), nullptr);
+    EXPECT_EQ(too_little.calls, 1u);
+    EXPECT_EQ(full.Used(), 0u);
+}
+
+TEST(AgcTest, ShRangeQueueResetAndPayloads) {
+    TestCommandBuffer cb{64};
+    const u32 values[] = {11, 22, 33};
+    u32* cmd = Agc<RangeFn>("n2fD4A+pb+g")(&cb.buf, 0xABCD0042, values, 3);
+    ASSERT_EQ(cmd, cb.memory.data());
+    EXPECT_EQ(cmd[0], Header(5, 0x76));
+    EXPECT_EQ(cmd[1], 0x42u);
+    EXPECT_EQ(cmd[2], 11u);
+    EXPECT_EQ(cmd[4], 33u);
+    u32* empty = Agc<RangeFn>("n2fD4A+pb+g")(&cb.buf, 0x10, nullptr, 2);
+    ASSERT_EQ(empty, cmd + 5);
+    EXPECT_EQ(empty[2], 0xDEADBEEFu) << "room for the values, left for the game";
+    EXPECT_EQ(cb.Used(), 9u);
+    EXPECT_EQ(Agc<RangeSizeFn>("bxGoVxpdSPQ")(3), 20u);
+    EXPECT_EQ(Agc<RangeFn>("n2fD4A+pb+g")(nullptr, 0, values, 3), nullptr);
+
+    // The queue reset: a marker, then the packets op asks for.
+    const auto reset = Agc<ResetQueueFn>("TRO721eVt4g");
+    TestCommandBuffer q{64};
+    cmd = reset(&q.buf, 0, 0);
+    ASSERT_NE(cmd, nullptr);
+    EXPECT_EQ(q.Used(), 3u);
+    EXPECT_EQ(cmd[0], Header(3, 0x79, 1));
+    EXPECT_EQ(cmd[1], 0x342u);
+    EXPECT_EQ(cmd[2], 0xCE000000u);
+    cmd = reset(&q.buf, 0x78, 0);
+    ASSERT_EQ(cmd, q.memory.data() + 3);
+    EXPECT_EQ(q.Used(), 3u + 29);
+    EXPECT_EQ(cmd[2], 0xCE000078u);
+    EXPECT_EQ(cmd[3], Header(2, 0x2F));
+    EXPECT_EQ(cmd[4], 1u) << "one instance";
+    EXPECT_EQ(cmd[5], Header(3, 0x7A));
+    EXPECT_EQ(cmd[6], 0x20000243u);
+    EXPECT_EQ(cmd[13], Header(4, 0x11) | 2);
+    EXPECT_EQ(cmd[21], Header(8, 0x58));
+    EXPECT_EQ(cmd[28], 0xC3E1u);
+    cmd = reset(&q.buf, 0x40, 0);
+    EXPECT_EQ(cmd[3], Header(8, 0x58)) << "only the cache flush";
+    EXPECT_EQ(reset(&q.buf, 0x1000, 0), nullptr);
+    EXPECT_EQ(reset(nullptr, 0, 0), nullptr);
+
+    // Payloads: past the header and one dword, or past the header if the packet has a body.
+    const auto payload = Agc<PayloadFn>("V++UgBtQhn0");
+    u32 packet[4] = {Header(4, 0x10), 0, 0, 0};
+    u32* addr = nullptr;
+    EXPECT_EQ(payload(&addr, packet, 1), PROSPERO_OK);
+    EXPECT_EQ(addr, packet + 2);
+    EXPECT_EQ(payload(&addr, packet, 0), PROSPERO_OK);
+    EXPECT_EQ(addr, packet + 1);
+    packet[0] = 0xFFFF1000;
+    EXPECT_EQ(payload(&addr, packet, 0), PROSPERO_OK);
+    EXPECT_EQ(addr, nullptr) << "the longest packet has no payload";
+    EXPECT_EQ(payload(nullptr, packet, 0), PROSPERO_AGC_ERROR_INVALID_PACKET);
+    EXPECT_EQ(payload(&addr, nullptr, 0), PROSPERO_AGC_ERROR_INVALID_PACKET);
+}
+
+TEST(AgcTest, PrimState) {
+    const auto create = Agc<PrimStateFn>("D9sr1xGUriE");
+    ShaderSpecialRegs gs_regs{};
+    gs_regs.ge_cntl = {Pm4::GE_CNTL, 0x111};
+    gs_regs.vgt_shader_stages_en = {Pm4::VGT_SHADER_STAGES_EN, 0x400};
+    gs_regs.vgt_gs_out_prim_type = {Pm4::VGT_GS_OUT_PRIM_TYPE, 0x9};
+    gs_regs.ge_user_vgpr_en = {Pm4::GE_USER_VGPR_EN, 0x222};
+    Shader gs{};
+    gs.type = static_cast<u8>(ShaderType::Gs);
+    gs.specials = &gs_regs;
+    ShaderRegister cx[2]{};
+    ShaderRegister uc[3]{};
+
+    // Without the GS output stage bit, the output type comes from the primitive type.
+    const std::pair<u32, u32> types[] = {{1, 0},  {2, 1}, {3, 1},  {10, 1}, {11, 1},
+                                         {18, 1}, {7, 3}, {17, 4}, {4, 2},  {6, 2}};
+    for (const auto& [prim, out] : types) {
+        ASSERT_EQ(create(cx, uc, nullptr, &gs, prim), PROSPERO_OK);
+        EXPECT_EQ(cx[0].offset, Pm4::VGT_SHADER_STAGES_EN);
+        EXPECT_EQ(cx[0].value, 0x400u);
+        EXPECT_EQ(cx[1].offset, Pm4::VGT_GS_OUT_PRIM_TYPE);
+        EXPECT_EQ(cx[1].value, out) << prim;
+        EXPECT_EQ(uc[0].value, 0x111u);
+        EXPECT_EQ(uc[1].value, 0x222u);
+        EXPECT_EQ(uc[2].offset, Pm4::VGT_PRIMITIVE_TYPE);
+        EXPECT_EQ(uc[2].value, prim);
+    }
+    // With it, the shader's own.
+    gs_regs.vgt_shader_stages_en.value = 0x420;
+    ASSERT_EQ(create(cx, nullptr, nullptr, &gs, 4), PROSPERO_OK);
+    EXPECT_EQ(cx[1].value, 0x9u);
+
+    // A hull shader adds its stages, and its own output type and VGPRs.
+    ShaderSpecialRegs hs_regs = gs_regs;
+    hs_regs.vgt_shader_stages_en.value = 0x3;
+    hs_regs.vgt_gs_out_prim_type.value = 0x5;
+    hs_regs.ge_user_vgpr_en.value = 0x333;
+    Shader hs{};
+    hs.type = static_cast<u8>(ShaderType::Hs);
+    hs.specials = &hs_regs;
+    gs_regs.vgt_shader_stages_en.value = 0x400;
+    ASSERT_EQ(create(cx, uc, &hs, &gs, 4), PROSPERO_OK);
+    EXPECT_EQ(cx[0].value, 0x403u);
+    EXPECT_EQ(cx[1].value, 0x5u);
+    EXPECT_EQ(uc[1].value, 0x333u);
+    gs_regs.vgt_shader_stages_en.value = 0x420;
+    ASSERT_EQ(create(cx, nullptr, &hs, &gs, 4), PROSPERO_OK);
+    EXPECT_EQ(cx[0].value, 0x423u);
+    EXPECT_EQ(cx[1].value, 0x9u) << "the GS output stage keeps the GS's type";
+
+    // Nothing to fill, and errors, which fill nothing.
+    EXPECT_EQ(create(nullptr, nullptr, nullptr, nullptr, 4), PROSPERO_OK);
+    const auto fails = [&](const Shader* h, const Shader* g, const char* why) {
+        ShaderRegister c[2] = {{1, 1}, {1, 1}};
+        ShaderRegister u[3] = {{1, 1}, {1, 1}, {1, 1}};
+        EXPECT_EQ(create(c, u, h, g, 4), PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM) << why;
+        EXPECT_EQ(c[0].offset, 1u) << why;
+        EXPECT_EQ(u[2].offset, 1u) << why;
+    };
+    fails(nullptr, nullptr, "no GS");
+    fails(nullptr, &hs, "an HS as the GS");
+    fails(&gs, &gs, "a GS as the HS");
+    Shader bare = gs;
+    bare.specials = nullptr;
+    fails(nullptr, &bare, "no special registers");
+    gs_regs.ge_cntl.offset = 0;
+    fails(nullptr, &gs, "a wrong uc register");
+    EXPECT_EQ(create(cx, nullptr, nullptr, &gs, 4), PROSPERO_OK) << "uc registers aren't needed";
+    gs_regs.ge_cntl.offset = Pm4::GE_CNTL;
+    hs_regs.vgt_gs_out_prim_type.offset = 0;
+    fails(&hs, &gs, "a wrong HS cx register");
+    EXPECT_EQ(create(nullptr, uc, &hs, &gs, 4), PROSPERO_OK) << "cx registers aren't needed";
+}
+
+TEST(AgcTest, InterpolantMapping) {
+    const auto create = Agc<InterpolantsFn>("HV4j+E0MBHE");
+    ShaderRegister regs[32]{};
+
+    // No pixel shader inputs: each slot reads its own.
+    ASSERT_EQ(create(regs, nullptr, nullptr), PROSPERO_OK);
+    for (u32 i = 0; i < 32; ++i) {
+        EXPECT_EQ(regs[i].offset, Pm4::SPI_PS_INPUT_CNTL_0 + i);
+        EXPECT_EQ(regs[i].value, i);
+    }
+
+    // The GS puts semantic 5 in slot 7, and semantic 6 in slot 3.
+    ShaderSemantic outputs[] = {{0x00000705}, {0x00100306}};
+    Shader gs{};
+    gs.output_semantics = outputs;
+    gs.num_output_semantics = 2;
+    ShaderSemantic inputs[] = {
+        {0x20400005}, // semantic 5, flat, default value 2
+        {0x01000009}, // semantic 9, custom, not put out
+        {0x00100009}, // semantic 9, 16-bit, not put out
+        {0x00100006}, // semantic 6, 16-bit
+        {0x01000005}, // semantic 5, custom
+    };
+    Shader ps{};
+    ps.input_semantics = inputs;
+    ps.num_input_semantics = 5;
+    for (auto& reg : regs) {
+        reg = {0xFFFF, 0xFFFF};
+    }
+    ASSERT_EQ(create(regs, &gs, &ps), PROSPERO_OK);
+    EXPECT_EQ(regs[0].value, 0x00000607u) << "slot 7, flat, default 2";
+    EXPECT_EQ(regs[1].value, 0x00000020u);
+    EXPECT_EQ(regs[2].value, 0x01180020u);
+    EXPECT_EQ(regs[3].value, 0x01180003u);
+    EXPECT_EQ(regs[3].offset, Pm4::SPI_PS_INPUT_CNTL_0 + 3);
+    EXPECT_EQ(regs[4].value, 0x00000427u) << "slot 7, custom inputs are flat";
+    EXPECT_EQ(regs[5].value, 5u) << "the rest read their own slots";
+    EXPECT_EQ(regs[5].offset, Pm4::SPI_PS_INPUT_CNTL_0 + 5);
+    EXPECT_EQ(regs[31].value, 31u);
+
+    EXPECT_EQ(create(nullptr, &gs, &ps), PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM);
+    EXPECT_EQ(create(regs, nullptr, &ps), PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM);
+    ps.num_input_semantics = 33;
+    EXPECT_EQ(create(regs, &gs, &ps), PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM) << "only 32 slots";
+    ps.num_input_semantics = 5;
+    ps.input_semantics = nullptr;
+    EXPECT_EQ(create(regs, &gs, &ps), PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM);
+    ps.input_semantics = inputs;
+    gs.output_semantics = nullptr;
+    EXPECT_EQ(create(regs, &gs, &ps), PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM);
+    gs.num_output_semantics = 0;
+    EXPECT_EQ(create(regs, &gs, &ps), PROSPERO_OK) << "a GS without outputs";
+    EXPECT_EQ(regs[0].value, 0x00000220u) << "unmapped, default 2";
 }
