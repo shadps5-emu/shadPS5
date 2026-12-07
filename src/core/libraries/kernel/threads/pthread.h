@@ -15,6 +15,7 @@
 //               libkernel links them.
 //   2026-12-06  A mutex remembers whether it has been named.
 //   2026-12-06  A timed sleep reads its clock through clock_gettime.
+//   2026-12-07  Semaphore registration.
 
 #pragma once
 
@@ -403,5 +404,6 @@ void RegisterThreadAttr(Core::Loader::SymbolsResolver* sym);
 void RegisterThread(Core::Loader::SymbolsResolver* sym);
 void RegisterMutex(Core::Loader::SymbolsResolver* sym);
 void RegisterCond(Core::Loader::SymbolsResolver* sym);
+void RegisterSemaphore(Core::Loader::SymbolsResolver* sym);
 
 } // namespace Libraries::Kernel

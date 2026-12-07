@@ -2,6 +2,9 @@
 
 ## 2026-12-07
 
+* Added kernel semaphores: `sceKernelCreateSema`, `sceKernelWaitSema`,
+  `sceKernelSignalSema`, `sceKernelPollSema`, `sceKernelCancelSema` and `sceKernelDeleteSema`.
+  As in libkernel, creating one with an option parameter is EINVAL.
 * Added `CLOCK_BOOTTIME`, counted as the monotonic clock, and
   `CLOCK_PROCESS_CPUTIME_ID` to `clock_gettime`, and `CLOCK_BOOTTIME` to `clock_getres`.
   `sceKernelSleep` returns unsigned.
