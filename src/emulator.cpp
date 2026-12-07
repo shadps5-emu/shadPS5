@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-07  The game's file descriptors: the standard ones at load, all closed on release.
 
 #include <algorithm>
 #include <array>
@@ -63,6 +65,8 @@ void Emulator::ReleaseGame() {
         Common::ElfInfo::Instance().initialized = false;
     }
     m_args.clear();
+    // The files the last game left open, the standard ones too.
+    Common::Singleton<FileSys::HandleTable>::Instance()->Reset();
 }
 
 bool Emulator::Run(fs::path file, std::vector<std::string> args,
@@ -220,6 +224,8 @@ bool Emulator::Load(fs::path file, std::vector<std::string> args,
     // Applications expect to be run from /app0 so mount the file's parent path as app0.
     auto* mnt = Common::Singleton<FileSys::MntPoints>::Instance();
     mnt->Mount(game_folder, "/app0", true);
+    // The game's stdin, stdout and stderr: descriptors 0 to 2.
+    Common::Singleton<FileSys::HandleTable>::Instance()->CreateStdHandles();
 
     // Load param.json details if it exists.
     m_param.Reset();

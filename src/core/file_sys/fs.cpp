@@ -4,6 +4,8 @@
 // History:
 //   2026-11-23  Mount points from shadPS4's fs.cpp, without the update/patch/mod overlays, the
 //               file handle table and devices.
+//   2026-11-25  The file handle table, from shadPS4's fs.cpp, without duplicated descriptors,
+//               their flags and sockets. Reset closes every descriptor.
 
 #include <algorithm>
 #include <array>
@@ -13,6 +15,7 @@
 #include "common/string_util.h"
 #include "core/file_sys/backends/host_fs.h"
 #include "core/file_sys/backends/zarchive_fs.h"
+#include "core/file_sys/devices/logger.h"
 #include "core/file_sys/fs.h"
 
 namespace Core::FileSys {
@@ -570,6 +573,120 @@ std::optional<std::vector<u8>> MntPoints::ReadFile(std::string_view guest_path) 
         return std::nullopt;
     }
     return buf;
+}
+
+int HandleTable::CreateHandle() {
+    std::scoped_lock lock{m_mutex};
+
+    auto* file = new File{};
+    file->is_opened = false;
+
+    int existingFilesNum = m_files.size();
+
+    for (int index = 0; index < existingFilesNum; index++) {
+        if (m_files.at(index) == nullptr) {
+            m_files[index] = file;
+            return index;
+        }
+    }
+
+    m_files.push_back(file);
+    return m_files.size() - 1;
+}
+
+File* HandleTable::UnrefHandle(int d) {
+    File* to_delete = nullptr;
+    {
+        std::scoped_lock lock{m_mutex};
+        if (d < 0 || static_cast<size_t>(d) >= m_files.size()) {
+            return nullptr;
+        }
+        auto* file = m_files[d];
+        if (!file) {
+            return nullptr;
+        }
+        m_files[d] = nullptr;
+        if (--file->ref_count == 0) {
+            to_delete = file;
+        }
+    }
+    return to_delete;
+}
+
+void HandleTable::DeleteHandle(int d) {
+    delete UnrefHandle(d);
+}
+
+File* HandleTable::GetFile(int d) {
+    std::scoped_lock lock{m_mutex};
+    if (d < 0 || static_cast<size_t>(d) >= m_files.size()) {
+        return nullptr;
+    }
+    return m_files.at(d);
+}
+
+File* HandleTable::GetFile(const std::filesystem::path& host_name) {
+    std::scoped_lock lock{m_mutex};
+    for (auto* file : m_files) {
+        if (file != nullptr && file->m_host_name == host_name) {
+            return file;
+        }
+    }
+    return nullptr;
+}
+
+void HandleTable::CreateStdHandles() {
+    auto setup = [this](const char* path, Devices::BaseDevice* device) {
+        int fd = CreateHandle();
+        auto* file = GetFile(fd);
+        file->is_opened = true;
+        file->type = FileType::Device;
+        file->m_guest_name = path;
+        file->device = std::shared_ptr<Devices::BaseDevice>{device};
+    };
+    // order matters
+    setup("/dev/stdin", new Devices::Logger("stdin", false));   // stdin
+    setup("/dev/stdout", new Devices::Logger("stdout", false)); // stdout
+    setup("/dev/stderr", new Devices::Logger("stderr", true));  // stderr
+}
+
+int HandleTable::GetFileDescriptor(File* file) {
+    std::scoped_lock lock{m_mutex};
+    auto it = std::find(m_files.begin(), m_files.end(), file);
+
+    if (it != m_files.end()) {
+        return std::distance(m_files.begin(), it);
+    }
+    return 0;
+}
+
+void HandleTable::FlushAll() {
+    std::scoped_lock lock{m_mutex};
+    for (auto* file : m_files) {
+        if (file != nullptr && file->is_opened) {
+            std::scoped_lock lk{file->m_mutex};
+            if (file->type == FileType::Device && file->device) {
+                file->device->fsync();
+            } else if (file->type == FileType::Regular) {
+                file->Flush();
+            }
+        }
+    }
+}
+
+void HandleTable::Reset() {
+    // What the game wrote last reaches the log and the host files.
+    FlushAll();
+    std::vector<File*> files;
+    {
+        std::scoped_lock lock{m_mutex};
+        files.swap(m_files);
+    }
+    for (auto* file : files) {
+        if (file != nullptr && --file->ref_count == 0) {
+            delete file;
+        }
+    }
 }
 
 } // namespace Core::FileSys

@@ -190,6 +190,10 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/file_sys/backends/host_fs.h
          src/core/file_sys/backends/zarchive_fs.cpp
          src/core/file_sys/backends/zarchive_fs.h
+         src/core/file_sys/devices/base_device.cpp
+         src/core/file_sys/devices/base_device.h
+         src/core/file_sys/devices/logger.cpp
+         src/core/file_sys/devices/logger.h
          src/core/file_sys/fs.cpp
          src/core/file_sys/fs.h
          src/core/file_sys/ifile.cpp
@@ -198,6 +202,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/agc/agc.h
          src/core/libraries/agc/agc_register_defaults.inc
          src/core/libraries/error_codes.h
+         src/core/libraries/kernel/file_system.cpp
+         src/core/libraries/kernel/file_system.h
          src/core/libraries/kernel/kernel.cpp
          src/core/libraries/kernel/kernel.h
          src/core/libraries/kernel/memory.cpp

@@ -4,6 +4,9 @@
 // History:
 //   2026-11-23  Mount points from shadPS4's fs.h, without the update/patch/mod overlays, the
 //               file handle table and devices.
+//   2026-11-25  The file handle table, from shadPS4's fs.h: files, devices and directories. No
+//               sockets, equeues, directory listings or duplicated descriptors yet. Reset
+//               closes every descriptor, for the next game.
 
 #pragma once
 
@@ -17,6 +20,10 @@
 #include "common/io_file.h"
 #include "common/logging/formatter.h"
 #include "core/file_sys/ifile.h"
+
+namespace Core::Devices {
+class BaseDevice;
+}
 
 namespace Core::FileSys {
 
@@ -114,6 +121,90 @@ private:
     std::vector<MntPair> m_mnt_pairs;
     std::vector<std::filesystem::path> path_parts;
     tsl::robin_map<std::filesystem::path, std::filesystem::path> path_cache;
+    std::mutex m_mutex;
+};
+
+enum class FileType {
+    Regular, // standard file
+    Directory,
+    Device,
+    Socket,
+    Equeue
+};
+
+struct File {
+    std::atomic_bool is_opened{};
+    std::atomic<FileType> type{FileType::Regular};
+    std::atomic<u32> ref_count{1};
+    std::atomic<s32> m_flags{0};
+    std::filesystem::path m_host_name;
+    std::string m_guest_name;
+    std::unique_ptr<IFile> handle;
+    std::mutex m_mutex;
+    // TODO: the directory's entries (shadPS4's Directories::BaseDirectory), for getdents.
+    std::shared_ptr<Devices::BaseDevice> device; // only valid for type == Device
+
+    bool IsBackendOpen() const {
+        return handle && handle->IsOpen();
+    }
+
+    s64 Read(void* dst, u64 size) {
+        return handle ? handle->Read(dst, size) : -1;
+    }
+
+    s64 Write(const void* src, u64 size) {
+        return handle ? handle->Write(src, size) : -1;
+    }
+
+    bool Seek(s64 offset, Common::FS::SeekOrigin origin = Common::FS::SeekOrigin::SetOrigin) {
+        return handle ? handle->Seek(offset, origin) : false;
+    }
+
+    s64 Tell() const {
+        return handle ? static_cast<s64>(handle->Tell()) : -1;
+    }
+
+    u64 GetSize() const {
+        return handle ? handle->Size() : 0;
+    }
+
+    bool Flush() {
+        return handle ? handle->Flush() : false;
+    }
+
+    bool IsReadOnly() const {
+        return handle ? handle->IsReadOnly() : false;
+    }
+
+    bool IsWriteOnly() const {
+        return handle ? handle->IsWriteOnly() : false;
+    }
+
+    Common::FS::IOFile* GetHostFile() const {
+        return handle ? handle->GetHostFile() : nullptr;
+    }
+};
+
+class HandleTable {
+public:
+    HandleTable() = default;
+    virtual ~HandleTable() = default;
+
+    int CreateHandle();
+    void DeleteHandle(int d);
+    File* UnrefHandle(int d);
+    // TODO: DuplicateHandleFrom/To and the descriptor flags, for dup and fcntl.
+    File* GetFile(int d);
+    File* GetFile(const std::filesystem::path& host_name);
+    int GetFileDescriptor(File* file);
+
+    void CreateStdHandles();
+    void FlushAll();
+    /// Closes every descriptor, the standard ones too.
+    void Reset();
+
+private:
+    std::vector<File*> m_files;
     std::mutex m_mutex;
 };
 

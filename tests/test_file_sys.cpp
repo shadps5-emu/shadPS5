@@ -29,7 +29,12 @@
 #include "core/file_sys/backends/zarchive_fs.h"
 #include "core/file_sys/fs.h"
 #include "core/file_sys/ifile.h"
+#include "core/libraries/kernel/file_system.h"
+#include "core/libraries/kernel/kernel.h"
+#include "core/libraries/kernel/posix_error.h"
+#include "core/libraries/libs.h"
 #include "core/linker.h"
+#include "core/loader/symbols_resolver.h"
 #include "core/memory.h"
 #include "core/module.h"
 #include "elf_builder.h"
@@ -1120,4 +1125,291 @@ TEST_F(RunTest, NoParamJson) {
     fs::remove(folder / "sce_sys" / "param.json");
     ASSERT_TRUE(emulator->Load(folder, {}));
     EXPECT_EQ(emulator->GetParam().GameId(), "");
+}
+
+TEST_F(RunTest, TheGameGetsStandardHandles) {
+    auto* handles = Common::Singleton<HandleTable>::Instance();
+    handles->Reset();
+    ASSERT_TRUE(emulator->Load(folder, {}));
+    for (s32 fd = 0; fd < 3; ++fd) {
+        ASSERT_NE(handles->GetFile(fd), nullptr) << fd;
+        EXPECT_EQ(handles->GetFile(fd)->type, FileType::Device) << fd;
+    }
+    EXPECT_EQ(handles->GetFile(0)->m_guest_name, "/dev/stdin");
+    EXPECT_EQ(handles->GetFile(2)->m_guest_name, "/dev/stderr");
+    EXPECT_EQ(handles->GetFile(3), nullptr);
+
+    // Loading again starts over, and so does letting the game go.
+    ASSERT_TRUE(emulator->Load(folder, {}));
+    EXPECT_EQ(handles->GetFile(3), nullptr) << "no second set of standard handles";
+    emulator.reset();
+    EXPECT_EQ(handles->GetFile(0), nullptr);
+}
+
+// --- The kernel's file functions, through their NIDs -----------------------------
+
+namespace {
+
+using OpenFn = s32(PS5_SYSV_ABI*)(const char*, s32, u16);
+using CloseFn = s32(PS5_SYSV_ABI*)(s32);
+using WriteFn = s64(PS5_SYSV_ABI*)(s32, const void*, u64);
+using ReadFn = s64(PS5_SYSV_ABI*)(s32, void*, u64);
+using LseekFn = s64(PS5_SYSV_ABI*)(s32, s64, s32);
+
+constexpr s32 O_RDONLY = 0;
+constexpr s32 O_WRONLY = 1;
+constexpr s32 O_RDWR = 2;
+constexpr s32 O_APPEND = 0x8;
+constexpr s32 O_CREAT = 0x200;
+constexpr s32 O_TRUNC = 0x400;
+constexpr s32 O_EXCL = 0x800;
+constexpr s32 O_DIRECTORY = 0x20000;
+constexpr s32 SEEK_SET_ = 0;
+constexpr s32 SEEK_CUR_ = 1;
+constexpr s32 SEEK_END_ = 2;
+
+// /app0 is the game, read-only; /data a writable folder.
+class KernelFileTest : public FileSysTest {
+protected:
+    void SetUp() override {
+        FileSysTest::SetUp();
+        saved_log = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
+        fs::create_directories(root / "log");
+        Common::FS::SetUserPath(Common::FS::PathType::LogDir, root / "log");
+        Common::Log::Setup("kernel_file_test.txt");
+        data = root / "data";
+        fs::create_directories(data);
+        mnt->Mount(folder, "/app0", true);
+        mnt->Mount(data, "/data", false);
+        handles->Reset();
+        handles->CreateStdHandles();
+        Libraries::InitHLELibs(&hle);
+        *Libraries::Kernel::__Error() = 0;
+    }
+
+    void TearDown() override {
+        handles->Reset();
+        mnt->UnmountAll();
+        Common::Log::Shutdown();
+        Common::FS::SetUserPath(Common::FS::PathType::LogDir, saved_log);
+        FileSysTest::TearDown();
+    }
+
+    // The function with this NID, as the game gets it.
+    template <typename F>
+    F Fn(const char* nid, const char* library = "libkernel") {
+        Core::Loader::SymbolResolver wanted{};
+        wanted.name = nid;
+        wanted.library = library;
+        wanted.module = "libkernel";
+        wanted.library_version = 1;
+        const auto* symbol = hle.FindSymbol(wanted);
+        EXPECT_NE(symbol, nullptr) << nid << " in " << library;
+        return symbol ? reinterpret_cast<F>(symbol->virtual_address) : nullptr;
+    }
+
+    // -1 and this errno.
+    static ::testing::AssertionResult Fails(s64 result, s32 error) {
+        const s32 got = *Libraries::Kernel::__Error();
+        *Libraries::Kernel::__Error() = 0;
+        if (result == -1 && got == error) {
+            return ::testing::AssertionSuccess();
+        }
+        return ::testing::AssertionFailure()
+               << "got " << result << " with errno " << got << ", wanted -1 with " << error;
+    }
+
+    std::string GameLog() const {
+        Common::Log::Flush();
+        std::ifstream in{root / "log" / "kernel_file_test.txt"};
+        return {std::istreambuf_iterator<char>(in), {}};
+    }
+
+    // The log line with this text, or nothing.
+    static std::string Line(const std::string& log, std::string_view text) {
+        const auto at = log.find(text);
+        if (at == std::string::npos) {
+            return {};
+        }
+        const auto start = log.rfind('\n', at);
+        const auto end = log.find('\n', at);
+        return log.substr(start == std::string::npos ? 0 : start + 1,
+                          end == std::string::npos ? std::string::npos : end - start - 1);
+    }
+
+    static std::string HostFile(const fs::path& path) {
+        std::ifstream in{path, std::ios::binary};
+        return {std::istreambuf_iterator<char>(in), {}};
+    }
+
+    OpenFn Open() {
+        return Fn<OpenFn>("6c3rCVE-fTU");
+    }
+    CloseFn Close() {
+        return Fn<CloseFn>("NNtFaKJbPt0");
+    }
+    ReadFn Read() {
+        return Fn<ReadFn>("DRuBt2pvICk");
+    }
+    WriteFn Write() {
+        return Fn<WriteFn>("FxVZqBAA7ks");
+    }
+    LseekFn Lseek(const char* library = "libkernel") {
+        return Fn<LseekFn>("Oy6IpwgtYOk", library);
+    }
+
+    MntPoints* mnt = Common::Singleton<MntPoints>::Instance();
+    HandleTable* handles = Common::Singleton<HandleTable>::Instance();
+    Core::Loader::SymbolsResolver hle;
+    fs::path data;
+    fs::path saved_log;
+};
+
+} // namespace
+
+TEST_F(KernelFileTest, OpensReadsAndSeeksAGameFile) {
+    const s32 fd = Open()("/app0/Data/Levels/Level1.bin", O_RDONLY, 0);
+    ASSERT_EQ(fd, 3) << "the first after stdin, stdout and stderr";
+    EXPECT_EQ(handles->GetFile(fd)->GetSize(), LEVEL.size());
+
+    std::vector<u8> buf(16);
+    EXPECT_EQ(Read()(fd, buf.data(), buf.size()), 16);
+    EXPECT_TRUE(std::equal(buf.begin(), buf.end(), LEVEL.begin()));
+    EXPECT_EQ(Read()(fd, nullptr, 0), 0);
+    EXPECT_EQ(Lseek()(fd, 0, SEEK_CUR_), 16) << "a read moves the position";
+
+    EXPECT_EQ(Lseek()(fd, 100'000, SEEK_SET_), 100'000);
+    EXPECT_EQ(Lseek()(fd, -10, SEEK_CUR_), 99'990);
+    EXPECT_EQ(Read()(fd, buf.data(), buf.size()), 16);
+    EXPECT_TRUE(std::equal(buf.begin(), buf.end(), LEVEL.begin() + 99'990));
+    EXPECT_EQ(Lseek("libScePosix")(fd, -4, SEEK_END_), static_cast<s64>(LEVEL.size()) - 4);
+    EXPECT_EQ(Read()(fd, buf.data(), buf.size()), 4) << "up to the end";
+    EXPECT_TRUE(std::equal(buf.begin(), buf.begin() + 4, LEVEL.end() - 4));
+    EXPECT_EQ(Read()(fd, buf.data(), buf.size()), 0) << "at the end";
+    EXPECT_TRUE(Fails(Lseek()(fd, 0, 3), POSIX_EINVAL)) << "no SEEK_DATA";
+    EXPECT_TRUE(Fails(Lseek()(fd, 0, 5), POSIX_EINVAL));
+    EXPECT_TRUE(Fails(Write()(fd, "x", 1), POSIX_EBADF)) << "opened read-only";
+
+    EXPECT_EQ(Close()(fd), 0);
+    EXPECT_TRUE(Fails(Close()(fd), POSIX_EBADF)) << "closed already";
+    EXPECT_TRUE(Fails(Lseek()(fd, 0, SEEK_SET_), POSIX_EBADF));
+    EXPECT_TRUE(Fails(Read()(fd, buf.data(), 1), POSIX_EBADF));
+}
+
+TEST_F(KernelFileTest, WritesInAWritableMount) {
+    const s32 fd = Open()("/data/save.bin", O_RDWR | O_CREAT | O_TRUNC, 0777);
+    ASSERT_GE(fd, 3);
+    EXPECT_EQ(Write()(fd, "hello world", 11), 11);
+    EXPECT_EQ(Lseek()(fd, 0, SEEK_CUR_), 11);
+    EXPECT_EQ(Lseek()(fd, 0, SEEK_SET_), 0);
+    EXPECT_EQ(Write()(fd, "HELLO", 5), 5);
+    EXPECT_EQ(Lseek()(fd, 0, SEEK_SET_), 0);
+    char back[12] = {};
+    EXPECT_EQ(Read()(fd, back, 11), 11) << "O_RDWR reads too";
+    EXPECT_STREQ(back, "HELLO world");
+    EXPECT_EQ(Close()(fd), 0);
+    EXPECT_EQ(HostFile(data / "save.bin"), "HELLO world");
+
+    // O_APPEND writes at the end, wherever the position is.
+    const s32 append = Open()("/data/save.bin", O_WRONLY | O_APPEND, 0);
+    ASSERT_GE(append, 3);
+    EXPECT_EQ(Lseek()(append, 0, SEEK_SET_), 0);
+    EXPECT_EQ(Write()(append, "!", 1), 1);
+    EXPECT_TRUE(Fails(Read()(append, back, 1), POSIX_EBADF)) << "opened write-only";
+    EXPECT_EQ(Close()(append), 0);
+    EXPECT_EQ(HostFile(data / "save.bin"), "HELLO world!");
+
+    // O_TRUNC empties it.
+    const s32 again = Open()("/data/save.bin", O_WRONLY | O_TRUNC, 0);
+    ASSERT_GE(again, 3);
+    EXPECT_EQ(Lseek()(again, 0, SEEK_END_), 0);
+    EXPECT_EQ(Close()(again), 0);
+    EXPECT_EQ(HostFile(data / "save.bin"), "");
+}
+
+TEST_F(KernelFileTest, Errors) {
+    EXPECT_TRUE(Fails(Open()(nullptr, O_RDONLY, 0), POSIX_EFAULT));
+    EXPECT_TRUE(Fails(Open()("", O_RDONLY, 0), POSIX_ENOENT));
+    const std::string long_path = "/app0/" + std::string(Libraries::Kernel::PROSPERO_MAX_PATH, 'a');
+    EXPECT_TRUE(Fails(Open()(long_path.c_str(), O_RDONLY, 0), POSIX_ENAMETOOLONG));
+    EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", 3, 0), POSIX_EINVAL)) << "no such access mode";
+    EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", O_RDONLY | O_TRUNC, 0), POSIX_EINVAL));
+    EXPECT_TRUE(Fails(Open()("/app0/missing", O_RDONLY, 0), POSIX_ENOENT));
+
+    // /app0 is read-only.
+    EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", O_WRONLY, 0), POSIX_EROFS));
+    EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", O_RDWR, 0), POSIX_EROFS));
+    EXPECT_TRUE(Fails(Open()("/app0/new.bin", O_WRONLY | O_CREAT, 0), POSIX_EROFS));
+
+    // What's there already, and what isn't.
+    WriteFile(data / "file.bin", {1});
+    EXPECT_TRUE(Fails(Open()("/data/file.bin", O_RDWR | O_CREAT | O_EXCL, 0), POSIX_EEXIST));
+    EXPECT_TRUE(Fails(Open()("/data/none/file.bin", O_RDWR | O_CREAT, 0), POSIX_ENOENT));
+    EXPECT_TRUE(Fails(Open()("/data/file.bin/x", O_RDWR | O_CREAT, 0), POSIX_ENOTDIR));
+
+    // Directories open read-only, and nothing reads, seeks or writes in them.
+    EXPECT_TRUE(Fails(Open()("/app0/Data", O_RDWR, 0), POSIX_EISDIR));
+    EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", O_RDONLY | O_DIRECTORY, 0), POSIX_ENOTDIR));
+    const s32 dir = Open()("/app0/Data", O_RDONLY, 0);
+    ASSERT_GE(dir, 3);
+    char c = 0;
+    EXPECT_TRUE(Fails(Read()(dir, &c, 1), POSIX_EISDIR));
+    EXPECT_TRUE(Fails(Lseek()(dir, 0, SEEK_SET_), POSIX_EISDIR));
+    EXPECT_TRUE(Fails(Write()(dir, "x", 1), POSIX_EISDIR));
+    EXPECT_EQ(Close()(dir), 0);
+
+    // Descriptors.
+    EXPECT_TRUE(Fails(Read()(99, &c, 1), POSIX_EBADF));
+    EXPECT_TRUE(Fails(Read()(3, nullptr, 1), POSIX_EFAULT));
+    EXPECT_TRUE(Fails(Read()(0, &c, 1), POSIX_EBADF)) << "nothing to read from stdin";
+    EXPECT_TRUE(Fails(Write()(99, &c, 1), POSIX_EBADF));
+    EXPECT_TRUE(Fails(Write()(-1, &c, 1), POSIX_EBADF));
+    EXPECT_TRUE(Fails(Write()(1, nullptr, 1), POSIX_EFAULT));
+    EXPECT_TRUE(Fails(Close()(99), POSIX_EBADF));
+    EXPECT_TRUE(Fails(Close()(1), POSIX_EPERM)) << "stdout stays";
+}
+
+TEST_F(KernelFileTest, DescriptorsAreReused) {
+    const s32 a = Open()("/app0/eboot.bin", O_RDONLY, 0);
+    const s32 b = Open()("/app0/sce_sys/param.json", O_RDONLY, 0);
+    EXPECT_EQ(a, 3);
+    EXPECT_EQ(b, 4);
+    EXPECT_EQ(Close()(a), 0);
+    EXPECT_EQ(Open()("/app0/Data/Empty.txt", O_RDONLY, 0), 3) << "the lowest free one";
+    EXPECT_EQ(Open()("/app0/Data/Empty.txt", O_RDONLY, 0), 5);
+
+    // Reset closes them all, the standard ones too.
+    handles->Reset();
+    for (s32 fd = 0; fd < 6; ++fd) {
+        EXPECT_EQ(handles->GetFile(fd), nullptr) << fd;
+    }
+    handles->CreateStdHandles();
+    EXPECT_EQ(Open()("/app0/eboot.bin", O_RDONLY, 0), 3);
+}
+
+TEST_F(KernelFileTest, StdoutAndStderrReachTheLog) {
+    const std::string out = "hello from the game\n";
+    EXPECT_EQ(Write()(1, out.data(), out.size()), static_cast<s64>(out.size()));
+    EXPECT_EQ(Write()(2, "something failed\r\n", 18), 18);
+    // The device names reach the same descriptors.
+    const s32 fd = Open()("/dev/stdout", O_WRONLY, 0);
+    ASSERT_GE(fd, 3);
+    EXPECT_EQ(Write()(fd, "by name\n", 8), 8);
+    EXPECT_TRUE(Fails(Lseek()(fd, 0, SEEK_SET_), POSIX_EBADF)) << "no seeking in the log";
+    EXPECT_EQ(Close()(fd), 0);
+    EXPECT_EQ(Write()(1, "last words", 10), 10);
+
+    auto log = GameLog();
+    EXPECT_NE(log.find("[stdout] hello from the game"), std::string::npos) << log;
+    EXPECT_NE(log.find("[stdout] by name"), std::string::npos) << log;
+    EXPECT_NE(Line(log, "[stdout] hello").find("<Info>"), std::string::npos) << log;
+    EXPECT_NE(Line(log, "[stderr] something failed").find("<Error>"), std::string::npos)
+        << "stderr is logged as an error: " << log;
+    EXPECT_EQ(log.find("something failed\r"), std::string::npos) << "without the carriage return";
+    EXPECT_EQ(log.find("last words"), std::string::npos) << "a line is logged once it ends";
+
+    // Closing the game's files logs the rest.
+    handles->Reset();
+    EXPECT_NE(GameLog().find("[stdout] last words"), std::string::npos);
+    handles->CreateStdHandles();
 }
