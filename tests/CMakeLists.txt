@@ -18,6 +18,7 @@ set(TEST_TARGETS
     shadps5_pthread_test
     shadps5_signals_test
     shadps5_tls_test
+    shadps5_agc_test
 )
 
 # Every test program needs the log, and the log reads the emulator settings. path_util finds
@@ -318,6 +319,23 @@ set(TLS_TEST_SOURCES
 add_executable(shadps5_tls_test ${TLS_TEST_SOURCES})
 target_link_libraries(shadps5_tls_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 shadps5_guest_address_space(shadps5_tls_test)
+
+set(AGC_TEST_SOURCES
+    # Under test, with what it needs
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_agc.cpp
+)
+
+add_executable(shadps5_agc_test ${AGC_TEST_SOURCES})
+target_link_libraries(shadps5_agc_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+shadps5_guest_address_space(shadps5_agc_test)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE

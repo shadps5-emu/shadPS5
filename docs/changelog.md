@@ -2,6 +2,11 @@
 
 ## 2026-12-07
 
+* Moved the Agc tests out of the linker tests into their own `shadps5_agc_test`. It calls the
+  functions directly, without loading modules or setting up guest memory.
+* Added `sceAgcCreateShader`: it checks the shader header, turns its offsets into pointers and
+  points the program address registers at the shader's code. Bad arguments, headers and code
+  addresses are `0x8A6C0005`. Shaders aren't registered with the renderer or dumped yet.
 * Added the file functions the game needs: `_open`, `_close`, `_read`, `_write` and `lseek`,
   with the file handle table and the standard handles, whose lines reach the log as Tty.
   Directories open and close, but reading, seeking or writing in one is EISDIR. Other devices and
