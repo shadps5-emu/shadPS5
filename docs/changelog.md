@@ -2,6 +2,15 @@
 
 ## 2026-12-07
 
+* Video out now checks its arguments as libSceVideoOut does. A port's events are named by their
+  kind and port, so `sceVideoOutGetEventId` reads the kind from the ident's top 16 bits, and
+  deleting an event that isn't there is `INVALID_EVENT`. A port opens for the system user
+  (255) only. `sceVideoOutRegisterBuffers2` checks in the module's order: null pointers before
+  the handle, then the option, pitch, set index (`INVALID_INDEX`), range and category,
+  metadata on uncompressed buffers, at least two buffers, a taken set (`SLOT_OCCUPIED`), and
+  the attribute's reserved fields, option bits, resolution and pixel format.
+  `sceVideoOutUnregisterBuffers` of an unknown set is `INVALID_VALUE`. A flip's index is
+  checked before its mode, and modes 1 to 4, 8 and 9 are valid.
 * The event queues now match libkernel more closely. A wait checks the count before the queue
   and zeroes the count it returns on every error. Timer events count in whole milliseconds, at
   least one. Short HR timers are waited on together with the other events and fire with a count

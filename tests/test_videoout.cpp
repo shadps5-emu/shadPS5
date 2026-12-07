@@ -98,6 +98,8 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
     // Opening: the main port is 1, and opens once.
     EXPECT_EQ(Open()(255, 7, 0, nullptr), PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE) << "no such bus";
     EXPECT_EQ(Open()(255, BusTypeMain, 1, nullptr), PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE);
+    EXPECT_EQ(Open()(0, BusTypeMain, 0, nullptr), PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE)
+        << "the system user's only";
     const s32 handle = Open()(255, BusTypeMain, 0, nullptr);
     EXPECT_EQ(handle, 1);
     EXPECT_EQ(Open()(255, BusTypeMain, 0, nullptr), PROSPERO_VIDEO_OUT_ERROR_RESOURCE_BUSY);
@@ -128,46 +130,92 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
     VideoOut<AddOptionFn>("MBlv8YWoyOk")(&attribute, 0x20);
     EXPECT_EQ(attribute.option, 0x24u);
 
-    // Registering buffers.
+    // Registering buffers: checked in this order.
     std::vector<u32> pixels(64);
     const Buffers buffers[2] = {{pixels.data(), nullptr, {}}, {pixels.data() + 32, nullptr, {}}};
+    EXPECT_EQ(RegisterBuffers()(2, 0, 0, nullptr, 2, &attribute, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_ADDRESS)
+        << "before the handle";
     EXPECT_EQ(RegisterBuffers()(2, 0, 0, buffers, 2, &attribute, 0, nullptr),
               PROSPERO_VIDEO_OUT_ERROR_INVALID_HANDLE);
     EXPECT_EQ(RegisterBuffers()(handle, 0, 0, nullptr, 2, &attribute, 0, nullptr),
               PROSPERO_VIDEO_OUT_ERROR_INVALID_ADDRESS);
     EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, nullptr, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_ADDRESS);
+    int option = 0;
+    EXPECT_EQ(RegisterBuffers()(handle, 4, 0, buffers, 2, &attribute, 0, &option),
               PROSPERO_VIDEO_OUT_ERROR_INVALID_OPTION);
-    EXPECT_EQ(RegisterBuffers()(handle, 4, 0, buffers, 2, &attribute, 0, nullptr),
-              PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE);
+    BufferAttribute2 bad = attribute;
+    bad.pitch_in_pixel = 1920;
+    EXPECT_EQ(RegisterBuffers()(handle, 4, 0, buffers, 2, &bad, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_PITCH);
+    EXPECT_EQ(RegisterBuffers()(handle, 4, -1, buffers, 2, &attribute, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_INDEX);
     EXPECT_EQ(RegisterBuffers()(handle, -1, 0, buffers, 2, &attribute, 0, nullptr),
-              PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE);
-    EXPECT_EQ(RegisterBuffers()(handle, 0, -1, buffers, 2, &attribute, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_INDEX);
+    EXPECT_EQ(RegisterBuffers()(handle, 0, -1, buffers, 2, &attribute, 9, nullptr),
               PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE);
     EXPECT_EQ(RegisterBuffers()(handle, 0, 15, buffers, 2, &attribute, 0, nullptr),
               PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE);
     EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 0, &attribute, 0, nullptr),
               PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE);
-    int option = 0;
-    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &attribute, 0, &option),
-              PROSPERO_VIDEO_OUT_ERROR_INVALID_OPTION);
     EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &attribute, 2, nullptr),
               PROSPERO_VIDEO_OUT_ERROR_INVALID_CATEGORY);
+    const Buffers with_metadata[2] = {{pixels.data(), pixels.data(), {}},
+                                      {pixels.data() + 32, pixels.data(), {}}};
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, with_metadata, 2, &attribute, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_ADDRESS)
+        << "uncompressed: no metadata";
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 1, &attribute, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE)
+        << "two at least";
+    bad = attribute;
+    bad.reserved0 = 1;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &bad, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE);
+    bad = attribute;
+    bad.reserved1[1] = 1;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &bad, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE);
+    bad = attribute;
+    bad.option = 0x80000007;
+    bad.width = 1000;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &bad, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_OPTION);
+    bad = attribute;
+    bad.width = 1000;
+    bad.pixel_format = 0x1234;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &bad, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_RESOLUTION);
+    bad.width = 1920;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &bad, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_PIXEL_FORMAT);
+    bad = attribute;
+    bad.pixel_format = 0xc001120400000000ULL;
+    bad.width = 3840;
+    bad.height = 1600;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &bad, 0, nullptr),
+              PROSPERO_VIDEO_OUT_ERROR_INVALID_RESOLUTION)
+        << "not in this format";
     EXPECT_EQ(RegisterBuffers()(handle, 0, 14, buffers, 2, &attribute, 1, nullptr), PROSPERO_OK)
         << "the last two";
     EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &attribute, 0, nullptr),
-              PROSPERO_VIDEO_OUT_ERROR_INVALID_INDEX)
+              PROSPERO_VIDEO_OUT_ERROR_SLOT_OCCUPIED)
         << "the set's taken";
     EXPECT_EQ(RegisterBuffers()(handle, 1, 13, buffers, 2, &attribute, 0, nullptr),
               PROSPERO_VIDEO_OUT_ERROR_SLOT_OCCUPIED);
     const auto unregister = VideoOut<HandleIntFn>("N5KDtkIjjJ4");
-    EXPECT_EQ(unregister(handle, 1), PROSPERO_VIDEO_OUT_ERROR_INVALID_INDEX);
-    EXPECT_EQ(unregister(handle, 4), PROSPERO_VIDEO_OUT_ERROR_INVALID_INDEX);
+    EXPECT_EQ(unregister(handle, 1), PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE);
+    EXPECT_EQ(unregister(handle, 4), PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE);
     EXPECT_EQ(unregister(2, 0), PROSPERO_VIDEO_OUT_ERROR_INVALID_HANDLE);
     EXPECT_EQ(unregister(handle, 0), PROSPERO_OK);
     EXPECT_EQ(SubmitFlip()(handle, 14, FlipModeVsync, 0), PROSPERO_VIDEO_OUT_ERROR_INVALID_INDEX)
         << "unregistered";
-    EXPECT_EQ(RegisterBuffers()(handle, 1, 13, buffers, 2, &attribute, 0, nullptr), PROSPERO_OK)
-        << "free again";
+    bad = attribute;
+    bad.width = 1600;
+    bad.height = 900;
+    EXPECT_EQ(RegisterBuffers()(handle, 1, 13, buffers, 2, &bad, 0, nullptr), PROSPERO_OK)
+        << "free again, at a 16:9 size of its own";
     EXPECT_EQ(unregister(handle, 1), PROSPERO_OK);
     EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &attribute, 0, nullptr), PROSPERO_OK);
 
@@ -187,9 +235,12 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
     EXPECT_EQ(status.current_buffer, -1);
     EXPECT_EQ(SubmitFlip()(2, 0, FlipModeVsync, 0), PROSPERO_VIDEO_OUT_ERROR_INVALID_HANDLE);
     EXPECT_EQ(SubmitFlip()(handle, 0, 0, 0), PROSPERO_VIDEO_OUT_ERROR_INVALID_FLIP_MODE);
-    EXPECT_EQ(SubmitFlip()(handle, 0, FlipModeSlave, 0),
-              PROSPERO_VIDEO_OUT_ERROR_INVALID_FLIP_MODE);
-    EXPECT_EQ(SubmitFlip()(handle, 0, 5, 0), PROSPERO_VIDEO_OUT_ERROR_INVALID_FLIP_MODE);
+    EXPECT_EQ(SubmitFlip()(handle, 0, 5, 0), PROSPERO_VIDEO_OUT_ERROR_INVALID_FLIP_MODE)
+        << "a PS4 process's";
+    EXPECT_EQ(SubmitFlip()(handle, 0, 7, 0), PROSPERO_VIDEO_OUT_ERROR_INVALID_FLIP_MODE);
+    EXPECT_EQ(SubmitFlip()(handle, 0, 10, 0), PROSPERO_VIDEO_OUT_ERROR_INVALID_FLIP_MODE);
+    EXPECT_EQ(SubmitFlip()(handle, 16, 0, 0), PROSPERO_VIDEO_OUT_ERROR_INVALID_INDEX)
+        << "before the mode";
     EXPECT_EQ(SubmitFlip()(handle, 16, FlipModeVsync, 0), PROSPERO_VIDEO_OUT_ERROR_INVALID_INDEX);
     EXPECT_EQ(SubmitFlip()(handle, -3, FlipModeVsync, 0), PROSPERO_VIDEO_OUT_ERROR_INVALID_INDEX);
     EXPECT_EQ(SubmitFlip()(handle, 2, FlipModeVsync, 0), PROSPERO_VIDEO_OUT_ERROR_INVALID_INDEX);
@@ -211,6 +262,8 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
         EXPECT_EQ(WaitOne(eq, &ev, &out, 1'000'000), PROSPERO_OK);
         EXPECT_EQ(out, 1);
         EXPECT_EQ(ev.udata, &udata);
+        EXPECT_EQ(ev.ident, (0x06ULL << 48) | (static_cast<u64>(handle) << 40))
+            << "its kind and port";
         EXPECT_EQ(GetEventCount()(&ev), 1);
         EXPECT_EQ(ev.fflags, 1u);
         s64 arg = 0;
@@ -228,9 +281,11 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
         other = ev;
         other.ident = 3;
         EXPECT_EQ(GetEventId()(&other), PROSPERO_VIDEO_OUT_ERROR_INVALID_EVENT);
-        other.ident = 8;
+        other.ident = 0x51ULL << 48;
         EXPECT_EQ(GetEventId()(&other), 8);
-        other.ident = 1;
+        other.ident = 0x60ULL << 48;
+        EXPECT_EQ(GetEventId()(&other), 0xe);
+        other.ident = 0x07ULL << 48;
         other.data = static_cast<s64>(0x8000000000000000ULL);
         EXPECT_EQ(GetEventData()(&other, &arg), PROSPERO_OK);
         EXPECT_EQ(arg, 0x800000000000) << "a vblank's isn't signed";
@@ -406,9 +461,11 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
     EXPECT_EQ(delete_vblank_event(vblanks + 1000, handle),
               PROSPERO_VIDEO_OUT_ERROR_INVALID_EVENT_QUEUE);
     EXPECT_EQ(delete_vblank_event(vblanks, handle), PROSPERO_OK);
-    EXPECT_EQ(delete_vblank_event(vblanks, handle), PROSPERO_OK) << "twice";
+    EXPECT_EQ(delete_vblank_event(vblanks, handle), PROSPERO_VIDEO_OUT_ERROR_INVALID_EVENT)
+        << "twice";
     EXPECT_EQ(delete_pre_vblank_event(vblanks, handle), PROSPERO_OK);
-    EXPECT_EQ(delete_flip_event(vblanks, handle), PROSPERO_OK) << "never added";
+    EXPECT_EQ(delete_flip_event(vblanks, handle), PROSPERO_VIDEO_OUT_ERROR_INVALID_EVENT)
+        << "never added";
     timeout = 0;
     while (WaitEqueue()(vblanks, evs, 2, &out, &timeout) == PROSPERO_OK) {
     }

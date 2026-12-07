@@ -7,6 +7,12 @@
 //               at, and nothing is shown. No flip master and slave ports, headset port, output
 //               modes or process time counter yet. Bad arguments are errors.
 //   2026-12-07  An event's data is signed, so its argument is read unsigned.
+//   2026-12-07  Checked as libSceVideoOut checks: events are named by their kind and port,
+//               deleting one that isn't there is an error, a port opens for the system user
+//               only, a buffer set is checked in its order (its pitch, metadata, reserved
+//               fields, option bits, resolution and pixel format too, and two buffers at
+//               least), unregistering an unknown set is INVALID_VALUE, and a flip's index is
+//               checked before its mode, with modes 1 to 4, 8 and 9 valid.
 
 #include <algorithm>
 #include <array>
@@ -38,6 +44,44 @@ constexpr std::array Buses{BusTypeMain, BusTypeOverlay, BusTypeSub};
 constexpr s32 NumPorts = static_cast<s32>(Buses.size());
 
 constexpr auto VblankPeriod = std::chrono::nanoseconds(1'000'000'000 / 60);
+
+// The only user a port opens for.
+constexpr s32 SystemUserId = 0xff;
+
+// The kinds of event a port's are, in their idents' top 16 bits.
+constexpr u16 InternalFlip = 0x06;
+constexpr u16 InternalVblank = 0x07;
+constexpr u16 InternalPreVblankStart = 0x59;
+
+constexpr std::array<u64, 30> PixelFormats{
+    0x8000000000000000ULL, 0x8000000022000000ULL, 0x8000000600000000ULL, 0x8000020200000000ULL,
+    0x8000020207000000ULL, 0x8000030200000000ULL, 0x8000030207000000ULL, 0x8000040200000000ULL,
+    0x8000050200000000ULL, 0x80000d0200000000ULL, 0x8100000000000000ULL, 0x8100000022000000ULL,
+    0x8100000600000000ULL, 0x8100000622000000ULL, 0x8100030207000000ULL, 0x8100070200000000ULL,
+    0x8100070400000000ULL, 0x8100070422000000ULL, 0x8100070800000000ULL, 0x8100080200000000ULL,
+    0x8100080207000000ULL, 0x8100080400000000ULL, 0x8100080407000000ULL, 0x8100090022000000ULL,
+    0x8601070800000000ULL, 0xc001000600000000ULL, 0xc001000622000000ULL, 0xc001070700000000ULL,
+    0xc001070722000000ULL, 0xc001120400000000ULL,
+};
+
+// These two formats come in the first six resolutions only.
+constexpr u64 PixelFormatHdrA = 0x80000d0200000000ULL;
+constexpr u64 PixelFormatHdrB = 0xc001120400000000ULL;
+
+struct Resolution {
+    u32 width;
+    u32 height;
+};
+
+constexpr std::array<Resolution, 32> Resolutions{{
+    {3840, 2160}, {2560, 1440}, {1920, 1080}, {1280, 720},  {960, 540},   {640, 360},
+    {3680, 2070}, {3520, 1980}, {3360, 1890}, {3200, 1800}, {3040, 1710}, {2880, 1620},
+    {2720, 1530}, {2400, 1350}, {2240, 1260}, {2080, 1170}, {3680, 2160}, {3520, 2160},
+    {3360, 2160}, {3200, 2160}, {3040, 2160}, {2880, 2160}, {7680, 4320}, {4000, 2040},
+    {5120, 2880}, {6400, 3600}, {3840, 1600}, {3440, 1440}, {2560, 1080}, {3840, 1080},
+    {720, 480},   {720, 576},
+}};
+constexpr size_t NumHdrResolutions = 6;
 
 struct Buffer {
     s32 group_index = -1;
@@ -95,6 +139,14 @@ size_t EventSlot(EventId id) {
     }
 }
 
+// An event's ident: its kind, then its port's handle.
+u64 MakeIdent(EventId id, s32 handle) {
+    const u16 internal = id == EventId::Flip     ? InternalFlip
+                         : id == EventId::Vblank ? InternalVblank
+                                                 : InternalPreVblankStart;
+    return (static_cast<u64>(internal) << 48) | (static_cast<u64>(handle) << 40);
+}
+
 // The open port with this handle, or null. g_mutex is held.
 Port* GetPort(s32 handle) {
     if (handle < 1 || handle > NumPorts) {
@@ -104,13 +156,49 @@ Port* GetPort(s32 handle) {
     return port.opened ? &port : nullptr;
 }
 
+s32 HandleOf(const Port& port) {
+    return static_cast<s32>(&port - g_ports.data()) + 1;
+}
+
 void TriggerEvents(Port& port, EventId id, u64 arg) {
+    const u64 ident = MakeIdent(id, HandleOf(port));
     for (const auto eq : port.events[EventSlot(id)]) {
         if (const auto queue = Kernel::GetEqueue(eq)) {
-            queue->TriggerEvent(static_cast<u64>(id), ProsperoKernelEvent::Filter::VideoOut,
+            queue->TriggerEvent(ident, ProsperoKernelEvent::Filter::VideoOut,
                                 reinterpret_cast<void*>(arg));
         }
     }
+}
+
+bool IsValidResolution(u64 pixel_format, u32 width, u32 height) {
+    const bool hdr = pixel_format == PixelFormatHdrA || pixel_format == PixelFormatHdrB;
+    const size_t count = hdr ? NumHdrResolutions : Resolutions.size();
+    for (size_t i = 0; i < count; i++) {
+        if (Resolutions[i].width == width && Resolutions[i].height == height) {
+            return true;
+        }
+    }
+    // And any 16:9 one between 720p and 1080p, its width a multiple of 32.
+    return !hdr && width >= 1280 && width < 1920 && width % 32 == 0 && height == width / 32 * 18;
+}
+
+// A set's attribute, after its arguments: INVALID_VALUE, INVALID_OPTION, INVALID_RESOLUTION or
+// INVALID_PIXEL_FORMAT, else OK.
+s32 ValidateAttribute(const BufferAttribute2& attribute) {
+    if (attribute.reserved0 != 0 || attribute.reserved1[0] != 0 || attribute.reserved1[1] != 0 ||
+        attribute.reserved1[2] != 0) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE;
+    }
+    if ((attribute.option & 0x80000007ULL) == 0x80000007ULL) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_OPTION;
+    }
+    if (!IsValidResolution(attribute.pixel_format, attribute.width, attribute.height)) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_RESOLUTION;
+    }
+    if (std::ranges::find(PixelFormats, attribute.pixel_format) == PixelFormats.end()) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_PIXEL_FORMAT;
+    }
+    return PROSPERO_OK;
 }
 
 // A flip is due once flip_rate + 1 vblanks have passed since the last one.
@@ -171,9 +259,10 @@ bool IsSpecialBufferIndex(s32 index) {
     return index == BufferIndexBlank || index == BufferIndexBlack;
 }
 
-// There are no master and slave ports, so their modes aren't valid either.
+// A PS5 process's: 5 and 6 are a PS4 process's only, and 7 is no mode.
 bool IsValidFlipMode(s32 mode) {
-    return mode >= FlipModeVsync && mode <= FlipModeVsyncMulti;
+    return (mode >= FlipModeVsync && mode <= FlipModeVsyncMulti) || mode == FlipModeSlave ||
+           mode == FlipModeMaster;
 }
 
 s32 ReserveFlip(s32 handle, s32 index, s32 flip_mode, s64 flip_arg, bool from_gpu) {
@@ -182,13 +271,13 @@ s32 ReserveFlip(s32 handle, s32 index, s32 flip_mode, s64 flip_arg, bool from_gp
     if (port == nullptr) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_HANDLE;
     }
-    if (!IsValidFlipMode(flip_mode)) {
-        LOG_ERROR(Lib_VideoOut, "unsupported flip_mode = {}", flip_mode);
-        return PROSPERO_VIDEO_OUT_ERROR_INVALID_FLIP_MODE;
-    }
     if (!IsValidBufferIndex(index) ||
         (!IsSpecialBufferIndex(index) && !port->buffers[index].Occupied())) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_INDEX;
+    }
+    if (!IsValidFlipMode(flip_mode)) {
+        LOG_ERROR(Lib_VideoOut, "unsupported flip_mode = {}", flip_mode);
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_FLIP_MODE;
     }
     if (static_cast<u32>(port->flip_status.flip_pending_num) >= FlipQueueCapacity) {
         return PROSPERO_VIDEO_OUT_ERROR_FLIP_QUEUE_FULL;
@@ -210,7 +299,7 @@ s32 AddEvent(ProsperoKernelEqueue eq, s32 handle, EventId id, void* udata) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_EVENT_QUEUE;
     }
     Kernel::EqueueEvent event{};
-    event.event.ident = static_cast<u64>(id);
+    event.event.ident = MakeIdent(id, handle);
     event.event.filter = ProsperoKernelEvent::Filter::VideoOut;
     event.event.flags = ProsperoKernelEvent::Flags::Add;
     event.event.udata = udata;
@@ -234,20 +323,22 @@ s32 DeleteEvent(ProsperoKernelEqueue eq, s32 handle, EventId id) {
     if (!queue) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_EVENT_QUEUE;
     }
-    // One that isn't there is deleted too.
-    queue->RemoveEvent(static_cast<u64>(id), ProsperoKernelEvent::Filter::VideoOut);
     std::erase(port->events[EventSlot(id)], eq);
+    if (!queue->RemoveEvent(MakeIdent(id, handle), ProsperoKernelEvent::Filter::VideoOut)) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_EVENT;
+    }
     return PROSPERO_OK;
 }
 
 // Deletes the port's events from their queues. g_mutex is held.
 void ClosePort(Port& port) {
+    const s32 handle = HandleOf(port);
     for (size_t slot = 0; slot < port.events.size(); slot++) {
         const auto id =
             slot == 0 ? EventId::Flip : (slot == 1 ? EventId::Vblank : EventId::PreVblankStart);
         for (const auto eq : port.events[slot]) {
             if (const auto queue = Kernel::GetEqueue(eq)) {
-                queue->RemoveEvent(static_cast<u64>(id), ProsperoKernelEvent::Filter::VideoOut);
+                queue->RemoveEvent(MakeIdent(id, handle), ProsperoKernelEvent::Filter::VideoOut);
             }
         }
         port.events[slot].clear();
@@ -266,7 +357,7 @@ s32 PS5_SYSV_ABI sceVideoOutOpen(s32 user_id, s32 bus_type, s32 index, const voi
     LOG_INFO(Lib_VideoOut, "user_id = {}, bus_type = {}, index = {}, param = {}", user_id, bus_type,
              index, fmt::ptr(param));
     const auto bus = std::ranges::find(Buses, bus_type);
-    if (bus == Buses.end() || index != 0) {
+    if (bus == Buses.end() || index != 0 || user_id != SystemUserId) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE;
     }
     std::scoped_lock lock{g_mutex};
@@ -334,20 +425,13 @@ s32 PS5_SYSV_ABI sceVideoOutRegisterBuffers2(s32 handle, s32 set_index, s32 buff
                                              const Buffers* buffers, s32 buffer_num,
                                              const BufferAttribute2* attribute, s32 category,
                                              void* option) {
+    if (buffers == nullptr || attribute == nullptr) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_ADDRESS;
+    }
     std::scoped_lock lock{g_mutex};
     Port* port = GetPort(handle);
     if (port == nullptr) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_HANDLE;
-    }
-    if (buffers == nullptr) {
-        return PROSPERO_VIDEO_OUT_ERROR_INVALID_ADDRESS;
-    }
-    if (attribute == nullptr) {
-        return PROSPERO_VIDEO_OUT_ERROR_INVALID_OPTION;
-    }
-    if (set_index < 0 || set_index >= MaxDisplayBufferGroups || buffer_index_start < 0 ||
-        buffer_num < 1 || buffer_index_start + buffer_num > MaxDisplayBuffers) {
-        return PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE;
     }
     LOG_INFO(Lib_VideoOut,
              "handle = {}, set_index = {}, start = {}, num = {}, pixel_format = {:#x}, "
@@ -358,17 +442,42 @@ s32 PS5_SYSV_ABI sceVideoOutRegisterBuffers2(s32 handle, s32 set_index, s32 buff
     if (option != nullptr) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_OPTION;
     }
-    if (category != BufferAttributeCategoryUncompressed &&
-        category != BufferAttributeCategoryCompressed) {
+    if (attribute->pitch_in_pixel != 0) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_PITCH;
+    }
+    if (static_cast<u32>(set_index) >= MaxDisplayBufferGroups) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_INDEX;
+    }
+    if (static_cast<u32>(buffer_index_start) > MaxDisplayBuffers || buffer_num < 1 ||
+        buffer_num > MaxDisplayBuffers || buffer_index_start + buffer_num > MaxDisplayBuffers) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE;
+    }
+    if (static_cast<u32>(category) > BufferAttributeCategoryCompressed) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_CATEGORY;
     }
+    // Only a compressed buffer has metadata.
+    if (category == BufferAttributeCategoryUncompressed) {
+        for (s32 i = 0; i < buffer_num; i++) {
+            if (buffers[i].metadata != nullptr) {
+                return PROSPERO_VIDEO_OUT_ERROR_INVALID_ADDRESS;
+            }
+        }
+    }
+    // A PS5 process's set has two buffers at least.
+    if (buffer_num < 2) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE;
+    }
     if (port->groups[set_index].occupied) {
-        return PROSPERO_VIDEO_OUT_ERROR_INVALID_INDEX;
+        return PROSPERO_VIDEO_OUT_ERROR_SLOT_OCCUPIED;
     }
     for (s32 i = 0; i < buffer_num; i++) {
         if (port->buffers[buffer_index_start + i].Occupied()) {
             return PROSPERO_VIDEO_OUT_ERROR_SLOT_OCCUPIED;
         }
+    }
+    if (const s32 result = ValidateAttribute(*attribute); result != PROSPERO_OK) {
+        LOG_ERROR(Lib_VideoOut, "invalid attribute: {:#x}", static_cast<u32>(result));
+        return result;
     }
     port->groups[set_index] = {*attribute, category, true};
     for (s32 i = 0; i < buffer_num; i++) {
@@ -386,8 +495,10 @@ s32 PS5_SYSV_ABI sceVideoOutUnregisterBuffers(s32 handle, s32 set_index) {
     if (port == nullptr) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_HANDLE;
     }
-    if (set_index < 0 || set_index >= MaxDisplayBufferGroups || !port->groups[set_index].occupied) {
-        return PROSPERO_VIDEO_OUT_ERROR_INVALID_INDEX;
+    // Nothing locks a buffer yet, so none is busy.
+    if (static_cast<u32>(set_index) >= MaxDisplayBufferGroups ||
+        !port->groups[set_index].occupied) {
+        return PROSPERO_VIDEO_OUT_ERROR_INVALID_VALUE;
     }
     port->groups[set_index] = {};
     for (auto& buffer : port->buffers) {
@@ -513,12 +624,34 @@ s32 PS5_SYSV_ABI sceVideoOutGetEventId(const ProsperoKernelEvent* ev) {
     if (ev->filter != ProsperoKernelEvent::Filter::VideoOut) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_EVENT;
     }
-    switch (static_cast<EventId>(ev->ident)) {
-    case EventId::Flip:
-    case EventId::Vblank:
-    case EventId::PreVblankStart:
-    case EventId::SetMode:
-        return static_cast<s32>(ev->ident);
+    switch (ev->ident >> 48) {
+    case 0x06:
+    case 0x65:
+        return static_cast<s32>(EventId::Flip);
+    case 0x07:
+    case 0x63:
+    case 0x64:
+    case 0x70:
+        return static_cast<s32>(EventId::Vblank);
+    case 0x59:
+    case 0x76:
+        return static_cast<s32>(EventId::PreVblankStart);
+    case 0x51:
+    case 0x66:
+    case 0x73:
+        return static_cast<s32>(EventId::SetMode);
+    case 0x0a:
+    case 0x67:
+        return 0xa;
+    case 0x58:
+        return 0xc;
+    case 0x60:
+        return 0xe;
+    case 0x62:
+    case 0x77:
+        return 0xf;
+    case 0x53:
+        return 0x10;
     default:
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_EVENT;
     }
@@ -534,7 +667,7 @@ s32 PS5_SYSV_ABI sceVideoOutGetEventData(const ProsperoKernelEvent* ev, s64* dat
     // The argument's 48 bits; a flip's is signed.
     const u64 raw = static_cast<u64>(ev->data);
     u64 event_data = raw >> 16;
-    if (ev->ident == static_cast<u64>(EventId::Flip) && (raw & 0x8000000000000000ULL) != 0) {
+    if ((ev->ident >> 48) == InternalFlip && (raw & 0x8000000000000000ULL) != 0) {
         event_data |= 0xffff000000000000ULL;
     }
     *data = static_cast<s64>(event_data);

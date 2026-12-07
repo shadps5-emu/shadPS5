@@ -5,6 +5,7 @@
 //               ports' flip queue, paced by a 60 Hz vblank thread. Flips are counted and their
 //               events sent; nothing is shown yet. No flip master and slave ports, headset port,
 //               output modes or process time counter yet.
+//   2026-12-07  Flip modes 8 and 9 are valid, as libSceVideoOut has them for a PS5 process.
 
 #pragma once
 
