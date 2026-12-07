@@ -3,6 +3,8 @@
 // History:
 //   2026-11-25  libSceAgc's initialisation and register defaults.
 //   2026-12-07  The shader header and sceAgcCreateShader.
+//   2026-12-07  The command buffer, special registers and semantics, and the functions that
+//               write and patch register packets.
 
 #pragma once
 
@@ -61,6 +63,31 @@ struct ShaderUserData {
 };
 static_assert(offsetof(ShaderUserData, eud_size_dw) == 0x28);
 
+// The registers a shader sets for its stage.
+struct ShaderSpecialRegs {
+    ShaderRegister ge_cntl;
+    ShaderRegister vgt_shader_stages_en;
+    u32 dispatch_modifier;
+    u16 user_data_start;
+    u16 user_data_end;
+    u32 draw_modifier[2];
+    ShaderRegister vgt_gs_out_prim_type;
+    ShaderRegister ge_user_vgpr_en;
+};
+static_assert(offsetof(ShaderSpecialRegs, vgt_gs_out_prim_type) == 0x20);
+static_assert(sizeof(ShaderSpecialRegs) == 0x30);
+
+// A shader input or output: the semantic in bits 0 to 7, its hardware slot in 8 to 15, then
+// the size, 16-bit, flat, linear, custom and default value flags.
+struct ShaderSemantic {
+    u32 word;
+
+    u32 Semantic() const {
+        return word & 0xFF;
+    }
+};
+static_assert(sizeof(ShaderSemantic) == 4);
+
 // A shader's header, as the game's shader binaries hold it. Until sceAgcCreateShader, its
 // pointers are offsets from where they're stored.
 struct Shader {
@@ -70,9 +97,9 @@ struct Shader {
     const volatile void* code;
     ShaderRegister* cx_registers;
     ShaderRegister* sh_registers;
-    void* specials;
-    void* input_semantics;
-    void* output_semantics;
+    ShaderSpecialRegs* specials;
+    ShaderSemantic* input_semantics;
+    ShaderSemantic* output_semantics;
     u32 header_size;
     u32 shader_size;
     u32 embedded_constant_buffer_size_dqw;
@@ -102,12 +129,74 @@ constexpr u32 SPI_SHADER_PGM_LO_LS = 0x148;
 constexpr u32 COMPUTE_PGM_LO = 0x20C;
 
 constexpr s32 PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM = static_cast<s32>(0x8A6C0005);
+constexpr s32 PROSPERO_AGC_ERROR_INVALID_PACKET = static_cast<s32>(0x8A6C000C);
+
+// A command buffer the game fills: packets go up from the bottom. When there's no room, the
+// game's callback is asked for at least the given number of dwords.
+struct CommandBuffer {
+    using Callback = bool(PS5_SYSV_ABI*)(CommandBuffer*, u32, void*);
+
+    u32* bottom;
+    u32* top;
+    u32* cursor_up;
+    u32* cursor_down;
+    Callback callback;
+    void* user_data;
+    u32 reserved_dw;
+};
+static_assert(offsetof(CommandBuffer, reserved_dw) == 0x30);
+
+// A PM4 type 3 packet's first dword: its length in dwords, its opcode and its R bits.
+constexpr u32 Pm4Header(u32 length_dw, u32 opcode, u32 r) {
+    return 0xC0000000u | (((static_cast<u16>(length_dw) - 2u) & 0x3FFFu) << 16) |
+           ((opcode & 0xFFu) << 8) | ((r & 0x3Fu) << 2);
+}
+
+namespace Pm4 {
+constexpr u32 IT_SET_BASE = 0x11;
+constexpr u32 IT_INDEX_BUFFER_SIZE = 0x13;
+constexpr u32 IT_INDEX_BASE = 0x26;
+constexpr u32 IT_NUM_INSTANCES = 0x2F;
+constexpr u32 IT_ACQUIRE_MEM = 0x58;
+constexpr u32 IT_SET_SH_REG_INDIRECT = 0x63;
+constexpr u32 IT_SET_UCONFIG_REG_INDIRECT = 0x64;
+constexpr u32 IT_SET_SH_REG = 0x76;
+constexpr u32 IT_SET_UCONFIG_REG = 0x79;
+constexpr u32 IT_SET_UCONFIG_REG_INDEX = 0x7A;
+constexpr u32 IT_SET_CONTEXT_REG_INDIRECT = 0x9F;
+
+constexpr u32 SPI_PS_INPUT_CNTL_0 = 0x191;
+constexpr u32 VGT_PRIMITIVE_TYPE = 0x242;
+constexpr u32 VGT_INDEX_TYPE = 0x243;
+constexpr u32 GE_CNTL = 0x25B;
+constexpr u32 GE_USER_VGPR_EN = 0x262;
+constexpr u32 VGT_GS_OUT_PRIM_TYPE = 0x29B;
+constexpr u32 VGT_SHADER_STAGES_EN = 0x2D5;
+constexpr u32 SQ_THREAD_TRACE_USERDATA_2 = 0x342;
+constexpr u32 USERDATA_TAG_RESET_QUEUE = 0xCE000000;
+
+// What sceAgcDcbResetQueue resets.
+namespace ResetQueueOp {
+constexpr u32 InstanceCount = 1u << 3;
+constexpr u32 IndexAttributes = 1u << 4;
+constexpr u32 BaseIndirectPointers = 1u << 5;
+constexpr u32 FlushCaches = 1u << 6;
+} // namespace ResetQueueOp
+} // namespace Pm4
+
+// The dwords of a register indirect packet.
+constexpr u32 RegIndirectPacketSizeDw = 5;
 
 // A guessed name: the NID's isn't known.
 s32 PS5_SYSV_ABI sceAgcInit(void* state, u32 version);
 RegisterDefaults* PS5_SYSV_ABI sceAgcGetRegisterDefaults2(u32 version);
 RegisterDefaults* PS5_SYSV_ABI sceAgcGetRegisterDefaults2Internal(u32 version);
 s32 PS5_SYSV_ABI sceAgcCreateShader(Shader** dst, void* header, const volatile void* code);
+s32 PS5_SYSV_ABI sceAgcCreatePrimState(ShaderRegister* cx_regs, ShaderRegister* uc_regs,
+                                       const Shader* hs, const Shader* gs, u32 prim_type);
+s32 PS5_SYSV_ABI sceAgcCreateInterpolantMapping(ShaderRegister* regs, const Shader* gs,
+                                                const Shader* ps);
+s32 PS5_SYSV_ABI sceAgcGetDataPacketPayloadAddress(u32** addr, u32* cmd, s32 type);
 
 void RegisterLib(Core::Loader::SymbolsResolver* sym);
 

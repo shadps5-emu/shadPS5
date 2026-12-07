@@ -2,6 +2,13 @@
 
 ## 2026-12-07
 
+* Added libSceAgc's command buffer and its register packet functions: the indirect Cx, Sh and Uc
+  register packets and their patching, the direct Sh register range, `sceAgcDcbResetQueue`,
+  `sceAgcGetDataPacketPayloadAddress`, `sceAgcCreatePrimState` and
+  `sceAgcCreateInterpolantMapping`. The shader header now has its special registers and
+  semantics. Bad arguments are errors, and nothing is written before they're checked.
+* Added the names of eight libSceAgc functions that games import to the NID table, so the log
+  names them instead of saying `Unknown`. Each name was checked against its NID.
 * Moved the Agc tests out of the linker tests into their own `shadps5_agc_test`. It calls the
   functions directly, without loading modules or setting up guest memory.
 * Added `sceAgcCreateShader`: it checks the shader header, turns its offsets into pointers and
