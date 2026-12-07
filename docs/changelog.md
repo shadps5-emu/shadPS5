@@ -2,6 +2,11 @@
 
 ## 2026-12-07
 
+* The event queues now match libkernel more closely. A wait checks the count before the queue
+  and zeroes the count it returns on every error. Timer events count in whole milliseconds, at
+  least one. Short HR timers are waited on together with the other events and fire with a count
+  of 1, and deleting an HR timer finds it whether it's short or not. Event data is signed, and
+  the Ampr, external trigger and process descriptor filters and three more flags are named.
 * Added the kernel event queues, with user, timer and HR timer events, and libSceVideoOut's
   ports, buffer registration, flip rate, flips, and flip, vblank and pre-vblank events, paced by
   a 60 Hz vblank thread. Nothing is shown yet. Added `sceAgcDcbSetFlip`, and

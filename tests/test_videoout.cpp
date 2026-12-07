@@ -231,7 +231,7 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
         other.ident = 8;
         EXPECT_EQ(GetEventId()(&other), 8);
         other.ident = 1;
-        other.data = 0x8000000000000000ULL;
+        other.data = static_cast<s64>(0x8000000000000000ULL);
         EXPECT_EQ(GetEventData()(&other, &arg), PROSPERO_OK);
         EXPECT_EQ(arg, 0x800000000000) << "a vblank's isn't signed";
     }

@@ -24,6 +24,7 @@ using TriggerUserEventFn = s32(PS5_SYSV_ABI*)(ProsperoKernelEqueue, int, void*);
 using AddTimerFn = s32(PS5_SYSV_ABI*)(ProsperoKernelEqueue, int, ProsperoKernelUseconds, void*);
 using AddHrTimerFn = s32(PS5_SYSV_ABI*)(ProsperoKernelEqueue, int, ProsperoKernelTimespec*, void*);
 using EventU64Fn = u64(PS5_SYSV_ABI*)(const ProsperoKernelEvent*);
+using EventS64Fn = s64(PS5_SYSV_ABI*)(const ProsperoKernelEvent*);
 using EventIntFn = int(PS5_SYSV_ABI*)(const ProsperoKernelEvent*);
 using EventPtrFn = void*(PS5_SYSV_ABI*)(const ProsperoKernelEvent*);
 
@@ -79,8 +80,13 @@ void* PS5_SYSV_ABI EventQueueUserEvents(void*) {
     int out = -1;
     u32 no_time = 0;
     EXPECT_EQ(WaitEqueue()(eq + 1000, ev, 1, &out, &no_time), PROSPERO_KERNEL_ERROR_EBADF);
+    EXPECT_EQ(out, 0) << "every error zeroes it";
+    out = -1;
     EXPECT_EQ(WaitEqueue()(eq, nullptr, 1, &out, &no_time), PROSPERO_KERNEL_ERROR_EFAULT);
-    EXPECT_EQ(WaitEqueue()(eq, ev, 0, &out, &no_time), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(out, 0);
+    out = -1;
+    EXPECT_EQ(WaitEqueue()(eq + 1000, ev, 0, &out, &no_time), PROSPERO_KERNEL_ERROR_EINVAL)
+        << "the count is checked first";
     EXPECT_EQ(out, 0);
     EXPECT_EQ(WaitOne(eq, ev, &out, 0), PROSPERO_KERNEL_ERROR_ETIMEDOUT) << "a poll of nothing";
     EXPECT_EQ(out, 0);
@@ -102,7 +108,7 @@ void* PS5_SYSV_ABI EventQueueUserEvents(void*) {
         EXPECT_EQ(Libkernel<EventU64Fn>("mJ7aghmgvfc")(ev), 1u);
         EXPECT_EQ(Libkernel<EventIntFn>("23CPPI1tyBY")(ev), ProsperoKernelEvent::Filter::User);
         EXPECT_EQ(Libkernel<EventPtrFn>("vz+pg2zdopI")(ev), &value);
-        EXPECT_EQ(Libkernel<EventU64Fn>("kwGyyjohI50")(ev), reinterpret_cast<u64>(&value));
+        EXPECT_EQ(Libkernel<EventS64Fn>("kwGyyjohI50")(ev), reinterpret_cast<intptr_t>(&value));
         EXPECT_EQ(Libkernel<EventIntFn>("Uu-iDFC9aUc")(ev), 0);
         EXPECT_EQ(Libkernel<EventU64Fn>("Q0qr9AyqJSk")(ev), 0u);
         EXPECT_EQ(ev[0].flags & ProsperoKernelEvent::Flags::Clear, 0);
@@ -171,16 +177,24 @@ void* PS5_SYSV_ABI EventQueueTimers(void*) {
     EXPECT_EQ(ev.ident, 1u);
     EXPECT_EQ(ev.filter, ProsperoKernelEvent::Filter::Timer);
     EXPECT_EQ(ev.udata, &value);
-    EXPECT_GE(ev.data, 1u);
+    EXPECT_GE(ev.data, 1);
     std::this_thread::sleep_for(std::chrono::milliseconds(35));
     EXPECT_EQ(WaitOne(eq, &ev, &out, 0), PROSPERO_OK);
-    EXPECT_GE(ev.data, 3u) << "the periods since the last wait";
-    EXPECT_LE(ev.data, 5u);
+    EXPECT_GE(ev.data, 3) << "the periods since the last wait";
+    EXPECT_LE(ev.data, 5);
     EXPECT_EQ(WaitOne(eq, &ev, &out, 1'000'000), PROSPERO_OK) << "and again";
     EXPECT_EQ(DeleteTimerEvent()(eq, 1), PROSPERO_OK);
     EXPECT_EQ(DeleteTimerEvent()(eq, 1), PROSPERO_KERNEL_ERROR_ENOENT);
     EXPECT_EQ(DeleteTimerEvent()(eq + 1000, 1), PROSPERO_KERNEL_ERROR_EBADF);
     EXPECT_EQ(WaitOne(eq, &ev, &out, 30'000), PROSPERO_KERNEL_ERROR_ETIMEDOUT) << "deleted";
+
+    // One under a millisecond is a millisecond, and still periodic.
+    EXPECT_EQ(AddTimerEvent()(eq, 7, 0, nullptr), PROSPERO_OK);
+    for (int i = 0; i < 2; i++) {
+        EXPECT_EQ(WaitOne(eq, &ev, &out, 1'000'000), PROSPERO_OK) << i;
+        EXPECT_EQ(ev.ident, 7u);
+    }
+    EXPECT_EQ(DeleteTimerEvent()(eq, 7), PROSPERO_OK);
 
     // An HR timer fires once.
     ProsperoKernelTimespec ts{0, 20'000'000};
@@ -218,12 +232,28 @@ void* PS5_SYSV_ABI EventQueueTimers(void*) {
     EXPECT_EQ(Join()(waiter, &result), PROSPERO_OK);
     EXPECT_EQ(reinterpret_cast<intptr_t>(result), PROSPERO_OK);
 
-    // A short one spins.
+    // A short one spins, with the other events.
     ts = {0, 500'000};
     EXPECT_EQ(AddHrTimerEvent()(eq, 4, &ts, nullptr), PROSPERO_OK);
     EXPECT_EQ(WaitOne(eq, &ev, &out, 1'000'000), PROSPERO_OK);
     EXPECT_EQ(ev.ident, 4u);
+    EXPECT_EQ(ev.filter, ProsperoKernelEvent::Filter::HrTimer);
+    EXPECT_EQ(ev.data, 1) << "it fired once";
+    EXPECT_EQ(AddUserEventEdge()(eq, 8), PROSPERO_OK);
+    EXPECT_EQ(TriggerUserEvent()(eq, 8, nullptr), PROSPERO_OK);
+    EXPECT_EQ(AddHrTimerEvent()(eq, 4, &ts, nullptr), PROSPERO_OK);
+    ProsperoKernelEvent two[2]{};
+    u32 second = 1'000'000;
+    EXPECT_EQ(WaitEqueue()(eq, two, 2, &out, &second), PROSPERO_OK);
+    EXPECT_TRUE(two[0].ident == 8u || (out == 2 && two[1].ident == 8u)) << "not only the timer";
+    EXPECT_EQ(DeleteUserEvent()(eq, 8), PROSPERO_OK);
+    DeleteHrTimerEvent()(eq, 4); // Gone if it fired in that wait.
+
+    // Deleting a long one finds it while a short one waits.
     EXPECT_EQ(AddHrTimerEvent()(eq, 5, &ts, nullptr), PROSPERO_OK);
+    ProsperoKernelTimespec long_ts{10, 0};
+    EXPECT_EQ(AddHrTimerEvent()(eq, 9, &long_ts, nullptr), PROSPERO_OK);
+    EXPECT_EQ(DeleteHrTimerEvent()(eq, 9), PROSPERO_OK);
     EXPECT_EQ(DeleteHrTimerEvent()(eq, 5), PROSPERO_OK);
     EXPECT_EQ(DeleteHrTimerEvent()(eq, 5), PROSPERO_KERNEL_ERROR_ENOENT);
     EXPECT_EQ(DeleteHrTimerEvent()(eq + 1000, 5), PROSPERO_KERNEL_ERROR_EBADF);

@@ -6,6 +6,7 @@
 //               paced by a 60 Hz vblank thread. A flip completes at the first vblank it's due
 //               at, and nothing is shown. No flip master and slave ports, headset port, output
 //               modes or process time counter yet. Bad arguments are errors.
+//   2026-12-07  An event's data is signed, so its argument is read unsigned.
 
 #include <algorithm>
 #include <array>
@@ -531,8 +532,9 @@ s32 PS5_SYSV_ABI sceVideoOutGetEventData(const ProsperoKernelEvent* ev, s64* dat
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_EVENT;
     }
     // The argument's 48 bits; a flip's is signed.
-    u64 event_data = ev->data >> 16;
-    if (ev->ident == static_cast<u64>(EventId::Flip) && (ev->data & 0x8000000000000000ULL) != 0) {
+    const u64 raw = static_cast<u64>(ev->data);
+    u64 event_data = raw >> 16;
+    if (ev->ident == static_cast<u64>(EventId::Flip) && (raw & 0x8000000000000000ULL) != 0) {
         event_data |= 0xffff000000000000ULL;
     }
     *data = static_cast<s64>(event_data);

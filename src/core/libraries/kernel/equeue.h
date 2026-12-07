@@ -6,6 +6,9 @@
 //               checks. The queues are shared, so one deleted while waited on stays valid until
 //               the wait ends. No I/O events (read, write, vnode) or kqueue yet. A video out
 //               event counts its triggers and packs its data.
+//   2026-12-07  As in libkernel: an event's data is signed, and the process descriptor, Ampr,
+//               external trigger and Ampr system filters and three more flags are named. Short
+//               HR timers are waited on with the other events.
 
 #pragma once
 
@@ -47,6 +50,7 @@ struct ProsperoKernelEvent {
         Proc = -5,
         Signal = -6,
         Timer = -7,
+        ProcDesc = -8,
         Fs = -9,
         Lio = -10,
         User = -11,
@@ -54,6 +58,9 @@ struct ProsperoKernelEvent {
         VideoOut = -13,
         GraphicsCore = -14,
         HrTimer = -15,
+        Ampr = -25,
+        ExternalTrigger = -29,
+        AmprSystem = -30,
     };
 
     enum Flags : u16 {
@@ -65,7 +72,10 @@ struct ProsperoKernelEvent {
         Clear = 0x20u,
         Receipt = 0x40u,
         Dispatch = 0x80u,
+        ForceOneShot = 0x100u,
+        Drop = 0x1000u,
         Flag1 = 0x2000u,
+        Flag2 = 0x4000u,
         Error = 0x4000u,
         Eof = 0x8000u,
         System = 0xf000u,
@@ -75,7 +85,7 @@ struct ProsperoKernelEvent {
     Filter filter = Filter::None; /* filter for event */
     u16 flags = 0;
     u32 fflags = 0;
-    u64 data = 0;
+    s64 data = 0;
     void* udata = nullptr; /* opaque user data identifier */
 };
 static_assert(sizeof(ProsperoKernelEvent) == 0x20);
@@ -105,17 +115,17 @@ struct EqueueEvent {
 
     void Trigger(void* data) {
         is_triggered = true;
-        event.data = reinterpret_cast<uintptr_t>(data);
+        event.data = reinterpret_cast<intptr_t>(data);
     }
 
     // The argument is in data as well.
     void TriggerUser(void* data) {
         is_triggered = true;
-        event.data = reinterpret_cast<uintptr_t>(data);
+        event.data = reinterpret_cast<intptr_t>(data);
         event.udata = data;
     }
 
-    void TriggerTimer(u64 count = 1) {
+    void TriggerTimer(s64 count = 1) {
         is_triggered = true;
         event.data += count;
     }
@@ -161,19 +171,10 @@ public:
     int GetTriggeredEvents(ProsperoKernelEvent* ev, int num);
 
     bool AddSmallTimer(EqueueEvent& event);
-    bool HasSmallTimer() {
-        std::scoped_lock lock{m_mutex};
-        return !m_small_timers.empty();
-    }
     bool RemoveSmallTimer(u64 id) {
-        if (HasSmallTimer()) {
-            std::scoped_lock lock{m_mutex};
-            return m_small_timers.erase(id) > 0;
-        }
-        return false;
+        std::scoped_lock lock{m_mutex};
+        return m_small_timers.erase(id) > 0;
     }
-
-    int WaitForSmallTimer(ProsperoKernelEvent* ev, int num, u32 micros);
 
     bool EventExists(u64 id, s16 filter);
 
@@ -181,6 +182,8 @@ public:
     void Close();
 
 private:
+    int GetExpiredSmallTimers(ProsperoKernelEvent* ev, int num,
+                              std::chrono::steady_clock::time_point now);
     void TriggerExpiredTimers(std::chrono::steady_clock::time_point now);
     std::chrono::steady_clock::time_point NextDeadline() const;
 
@@ -202,7 +205,7 @@ s32 PS5_SYSV_ABI sceKernelCreateEqueue(ProsperoKernelEqueue* eq, const char* nam
 s32 PS5_SYSV_ABI sceKernelDeleteEqueue(ProsperoKernelEqueue eq);
 s32 PS5_SYSV_ABI sceKernelWaitEqueue(ProsperoKernelEqueue eq, ProsperoKernelEvent* ev, int num,
                                      int* out, ProsperoKernelUseconds* timo);
-u64 PS5_SYSV_ABI sceKernelGetEventData(const ProsperoKernelEvent* ev);
+s64 PS5_SYSV_ABI sceKernelGetEventData(const ProsperoKernelEvent* ev);
 
 void RegisterEventQueue(Core::Loader::SymbolsResolver* sym);
 

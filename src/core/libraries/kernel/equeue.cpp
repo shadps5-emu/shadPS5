@@ -7,6 +7,10 @@
 //               so one deleted while waited on stays valid, and its waiters wake with EBADF. A
 //               user event's argument is in data too, and HR timers check their time. No I/O
 //               events (read, write, vnode), kqueue or kevent yet.
+//   2026-12-07  As in libkernel: a wait checks its count first and zeroes the count it returns
+//               on every error, and timers are whole milliseconds, at least one. Short HR timers
+//               are waited on with the other events, fire with a count of 1, and deleting an HR
+//               timer finds either kind.
 
 #include <algorithm>
 #include <limits>
@@ -59,7 +63,7 @@ void EqueueEvent::TriggerDisplay(void* data) {
         count++;
     }
     const u64 arg = reinterpret_cast<u64>(data) & 0xffffffffffffULL;
-    event.data = (__rdtsc() & 0xfff) | (count << 12) | (arg << 16);
+    event.data = static_cast<s64>((__rdtsc() & 0xfff) | (count << 12) | (arg << 16));
 }
 
 // Events are uniquely identified by id and filter.
@@ -76,8 +80,8 @@ bool EqueueInternal::AddEvent(EqueueEvent& event) {
     // Calculate timer interval
     event.time_added = Clock::now();
     if (event.event.filter == ProsperoKernelEvent::Filter::Timer) {
-        // Set timer interval, this is stored in microseconds for timers.
-        event.timer_interval = std::chrono::microseconds(event.event.data);
+        // Set timer interval, this is stored in milliseconds for timers.
+        event.timer_interval = std::chrono::milliseconds(event.event.data);
     } else if (event.event.filter == ProsperoKernelEvent::Filter::HrTimer) {
         // Retrieve inputted time, this is stored in the bintime format.
         ProsperoKernelBintime* time = reinterpret_cast<ProsperoKernelBintime*>(event.event.data);
@@ -180,34 +184,32 @@ Clock::time_point EqueueInternal::NextDeadline() const {
 
 int EqueueInternal::WaitForEvents(ProsperoKernelEvent* ev, int num,
                                   const ProsperoKernelUseconds* timo) {
-    if (timo != nullptr && *timo == 0) {
-        // Effectively acts as a poll; only events that have already
-        // arrived at the time of this function call can be received
-        std::scoped_lock lock{m_mutex};
-        return m_closed ? PROSPERO_KERNEL_ERROR_EBADF : GetTriggeredEvents(ev, num);
-    }
-    const auto micros = timo ? *timo : 0u;
-
-    if (HasSmallTimer()) {
-        // If a small timer is set, just wait for it to expire.
-        return WaitForSmallTimer(ev, num, micros);
-    }
-
-    // Wait indefinitely for events, or up until the timeout value. A timer's deadline wakes the
-    // wait early, to fire it.
-    const auto end =
-        micros == 0 ? Clock::time_point::max() : Clock::now() + std::chrono::microseconds(micros);
+    // With no timeout, wait until an event arrives; a timeout of zero is a poll. A timer's
+    // deadline wakes the wait early, to fire it.
+    const auto end = timo == nullptr ? Clock::time_point::max()
+                                     : Clock::now() + std::chrono::microseconds(*timo);
     std::unique_lock lock{m_mutex};
     while (true) {
         if (m_closed) {
             return PROSPERO_KERNEL_ERROR_EBADF;
         }
-        const int count = GetTriggeredEvents(ev, num);
+        const auto now = Clock::now();
+        int count = GetExpiredSmallTimers(ev, num, now);
+        if (count < num) {
+            count += GetTriggeredEvents(ev + count, num - count);
+        }
         if (count > 0) {
             return count;
         }
-        if (Clock::now() >= end) {
+        if (now >= end) {
             return 0;
+        }
+        if (!m_small_timers.empty()) {
+            // A short HR timer is spun on, as the condition variable would fire it late.
+            lock.unlock();
+            std::this_thread::yield();
+            lock.lock();
+            continue;
         }
         const auto wake = std::min(end, NextDeadline());
         if (wake == Clock::time_point::max()) {
@@ -278,47 +280,37 @@ bool EqueueInternal::AddSmallTimer(EqueueEvent& ev) {
     ts.tv_sec = time->sec;
     ts.tv_nsec = ((1000000000 * (time->frac >> 32)) >> 32);
 
-    // Create the small timer
+    // Create the small timer. It fires once, like the other HR timers.
     SmallTimer st;
     st.event = ev.event;
+    st.event.flags &= ~ProsperoKernelEvent::Flags::Add;
+    st.event.flags |= ProsperoKernelEvent::Flags::Clear;
+    st.event.data = 1;
     st.added = Clock::now();
     st.interval = std::chrono::nanoseconds(ts.tv_nsec + ts.tv_sec * 1000000000);
     {
         std::scoped_lock lock{m_mutex};
+        if (m_closed) {
+            return false;
+        }
         m_small_timers[st.event.ident] = std::move(st);
     }
+    // A waiter asleep on the condition variable has to spin now.
+    m_cond.notify_one();
     return true;
 }
 
-int EqueueInternal::WaitForSmallTimer(ProsperoKernelEvent* ev, int num, u32 micros) {
-    ASSERT(num >= 1);
-
-    auto curr_clock = Clock::now();
-    const auto wait_end_us =
-        (micros == 0) ? Clock::time_point::max() : curr_clock + std::chrono::microseconds{micros};
+int EqueueInternal::GetExpiredSmallTimers(ProsperoKernelEvent* ev, int num, Clock::time_point now) {
     int count = 0;
-    do {
-        curr_clock = Clock::now();
-        {
-            std::scoped_lock lock{m_mutex};
-            for (auto it = m_small_timers.begin(); it != m_small_timers.end() && count < num;) {
-                const SmallTimer& st = it->second;
-
-                if (curr_clock - st.added >= st.interval) {
-                    ev[count++] = st.event;
-                    it = m_small_timers.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-
-            if (count > 0)
-                return count;
+    for (auto it = m_small_timers.begin(); it != m_small_timers.end() && count < num;) {
+        if (now - it->second.added >= it->second.interval) {
+            ev[count++] = it->second.event;
+            it = m_small_timers.erase(it);
+        } else {
+            ++it;
         }
-        std::this_thread::yield();
-    } while (curr_clock < wait_end_us);
-
-    return 0;
+    }
+    return count;
 }
 
 bool EqueueInternal::EventExists(u64 id, s16 filter) {
@@ -397,20 +389,23 @@ s32 PS5_SYSV_ABI sceKernelDeleteEqueue(ProsperoKernelEqueue eq) {
 
 s32 PS5_SYSV_ABI sceKernelWaitEqueue(ProsperoKernelEqueue eq, ProsperoKernelEvent* ev, int num,
                                      int* out, ProsperoKernelUseconds* timo) {
+    // As in libkernel, the count is checked first, and every error zeroes out.
+    if (num < 1) {
+        *out = 0;
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+
     const auto equeue = GetEqueue(eq);
     if (!equeue) {
+        *out = 0;
         return PROSPERO_KERNEL_ERROR_EBADF;
     }
 
     LOG_TRACE(Kernel_Event, "equeue = {} num = {}", equeue->GetName(), num);
 
     if (ev == nullptr) {
-        return PROSPERO_KERNEL_ERROR_EFAULT;
-    }
-
-    if (num < 1) {
         *out = 0;
-        return PROSPERO_KERNEL_ERROR_EINVAL;
+        return PROSPERO_KERNEL_ERROR_EFAULT;
     }
 
     const int count = equeue->WaitForEvents(ev, num, timo);
@@ -473,13 +468,11 @@ s32 PS5_SYSV_ABI sceKernelDeleteHRTimerEvent(ProsperoKernelEqueue eq, int id) {
         return PROSPERO_KERNEL_ERROR_EBADF;
     }
 
-    if (equeue->HasSmallTimer()) {
-        return equeue->RemoveSmallTimer(id) ? PROSPERO_OK : PROSPERO_KERNEL_ERROR_ENOENT;
-    } else {
-        return equeue->RemoveEvent(id, ProsperoKernelEvent::Filter::HrTimer)
-                   ? PROSPERO_OK
-                   : PROSPERO_KERNEL_ERROR_ENOENT;
+    if (equeue->RemoveSmallTimer(id) ||
+        equeue->RemoveEvent(id, ProsperoKernelEvent::Filter::HrTimer)) {
+        return PROSPERO_OK;
     }
+    return PROSPERO_KERNEL_ERROR_ENOENT;
 }
 
 s32 PS5_SYSV_ABI sceKernelAddTimerEvent(ProsperoKernelEqueue eq, int id,
@@ -494,7 +487,9 @@ s32 PS5_SYSV_ABI sceKernelAddTimerEvent(ProsperoKernelEqueue eq, int id,
     event.event.filter = ProsperoKernelEvent::Filter::Timer;
     event.event.flags = ProsperoKernelEvent::Flags::Add;
     event.event.fflags = 0;
-    event.event.data = usec;
+    // libkernel passes the kernel whole milliseconds, and the kernel makes a periodic timer of
+    // 0 one of 1, as FreeBSD does.
+    event.event.data = std::max<s64>(usec / 1000, 1);
     event.event.udata = udata;
 
     if (!equeue->AddEvent(event)) {
@@ -585,7 +580,7 @@ int PS5_SYSV_ABI sceKernelGetEventFilter(const ProsperoKernelEvent* ev) {
     return ev->filter;
 }
 
-u64 PS5_SYSV_ABI sceKernelGetEventData(const ProsperoKernelEvent* ev) {
+s64 PS5_SYSV_ABI sceKernelGetEventData(const ProsperoKernelEvent* ev) {
     ASSERT(ev);
     return ev->data;
 }
