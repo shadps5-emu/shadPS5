@@ -145,7 +145,12 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/string_literal.h
            src/common/error.cpp
            src/common/error.h
+           src/common/crypto.cpp
+           src/common/crypto.h
+           src/common/endian.h
            src/common/hash.h
+           src/common/kraken.cpp
+           src/common/kraken.h
            src/common/io_file.cpp
            src/common/io_file.h
            src/common/logging/classes.cpp
@@ -185,10 +190,22 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/cpu_patches.h
          src/core/emulator_settings.cpp
          src/core/emulator_settings.h
+         src/core/file_format/npbind.cpp
+         src/core/file_format/npbind.h
          src/core/file_format/param.cpp
          src/core/file_format/param.h
+         src/core/file_format/ps5_pkg.cpp
+         src/core/file_format/ps5_pkg.h
+         src/core/file_format/ps5_pkg_extract.cpp
+         src/core/file_format/ps5_pkg_extract.h
+         src/core/file_format/ps5_pkg_image.cpp
+         src/core/file_format/ps5_pkg_image.h
+         src/core/file_format/ps5_pkg_keys.cpp
+         src/core/file_format/ps5_pkg_keys.h
          src/core/file_sys/backends/host_fs.cpp
          src/core/file_sys/backends/host_fs.h
+         src/core/file_sys/backends/pkg_fs.cpp
+         src/core/file_sys/backends/pkg_fs.h
          src/core/file_sys/backends/zarchive_fs.cpp
          src/core/file_sys/backends/zarchive_fs.h
          src/core/file_sys/devices/base_device.cpp
@@ -351,6 +368,7 @@ target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 Vulkan::Headers)
 target_compile_options(shadPS5 PRIVATE ${SHADPS5_WARNINGS})
 shadps5_guest_address_space(shadPS5)
 add_dependencies(shadPS5 host_shaders)
+target_link_libraries(shadPS5 PRIVATE libdeflate::libdeflate_static)
 target_include_directories(shadPS5 PRIVATE ${HOST_SHADERS_INCLUDE})
 
 

@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -33,6 +34,7 @@
 #include "common/singleton.h"
 #include "core/emulator_settings.h"
 #include "core/file_sys/backends/host_fs.h"
+#include "core/file_sys/backends/pkg_fs.h"
 #include "core/file_sys/backends/zarchive_fs.h"
 #include "core/file_sys/fs.h"
 #include "core/file_sys/ifile.h"
@@ -122,6 +124,311 @@ void MakeZarGame(const fs::path& zar) {
     writer.Finalize();
 }
 
+// --- PS5 packages -------------------------------------------------------------------
+
+// How often the backend went to the package's source.
+struct PkgSourceCalls {
+    int open_game_files = 0;
+    int metadata_reads = 0;
+    int game_reads = 0;
+};
+
+// A package's files kept in memory: param.json as the metadata container's entry, the rest as
+// the inner image's game files. The image has its own sce_sys/param.json, which the metadata
+// entry must win over, as the installer does.
+class FakePkgSource final : public PkgSource {
+public:
+    explicit FakePkgSource(std::shared_ptr<PkgSourceCalls> calls, bool keys_work = true)
+        : m_calls(std::move(calls)), m_keys_work(keys_work) {
+        for (const auto& [name, data] : FILES) {
+            if (name != "sce_sys/param.json") {
+                m_game.emplace_back(name, data);
+            }
+        }
+        const std::string inner = R"({"titleId": "WRONG0000"})";
+        m_game.emplace_back("sce_sys/param.json", std::vector<u8>{inner.begin(), inner.end()});
+        // Packages write their paths their own way; the backend cleans them up.
+        m_game.emplace_back("/Data\\Levels//Level2.bin", Pattern(10, 4));
+    }
+
+    std::vector<Entry> MetadataFiles() override {
+        return {{"sce_sys/param.json", PARAM_JSON.size()}};
+    }
+
+    std::optional<std::vector<u8>> ReadMetadataFile(size_t index, std::string*) override {
+        ++m_calls->metadata_reads;
+        EXPECT_EQ(index, 0u);
+        return std::vector<u8>{PARAM_JSON.begin(), PARAM_JSON.end()};
+    }
+
+    bool OpenGameFiles(std::string* problem) override {
+        ++m_calls->open_game_files;
+        if (!m_keys_work) {
+            *problem = "The package keys could not be verified.";
+            return false;
+        }
+        return true;
+    }
+
+    std::vector<Entry> GameFiles() override {
+        std::vector<Entry> files;
+        for (const auto& [name, data] : m_game) {
+            files.push_back({name, data.size()});
+        }
+        return files;
+    }
+
+    bool ReadGameFile(size_t index, u64 offset, std::span<u8> out, std::string* problem) override {
+        ++m_calls->game_reads;
+        const auto& data = m_game.at(index).second;
+        if (offset > data.size() || out.size() > data.size() - offset) {
+            *problem = "read past the end";
+            return false;
+        }
+        std::copy_n(data.begin() + static_cast<std::ptrdiff_t>(offset), out.size(), out.begin());
+        return true;
+    }
+
+private:
+    std::shared_ptr<PkgSourceCalls> m_calls;
+    bool m_keys_work;
+    std::vector<std::pair<std::string, std::vector<u8>>> m_game;
+};
+
+// A metadata container as PS5 packages hold it (big-endian), with an entry-name table and the
+// given entries. On its own it is a metadata-only package; behind a finalized image header it is
+// a debug package without a game image.
+struct CntFile {
+    u32 id;
+    std::string name;
+    std::vector<u8> data;
+};
+
+void PutBe32(std::vector<u8>& out, size_t at, u32 v) {
+    out[at] = static_cast<u8>(v >> 24);
+    out[at + 1] = static_cast<u8>(v >> 16);
+    out[at + 2] = static_cast<u8>(v >> 8);
+    out[at + 3] = static_cast<u8>(v);
+}
+
+void PutLe64(std::vector<u8>& out, size_t at, u64 v) {
+    for (int i = 0; i < 8; ++i) {
+        out[at + i] = static_cast<u8>(v >> (8 * i));
+    }
+}
+
+std::vector<u8> MakeCnt(const std::vector<CntFile>& files, u32 content_type = 0) {
+    constexpr size_t HEADER = 0x5A0;
+    constexpr size_t ENTRY = 0x20;
+    std::vector<u8> out(HEADER);
+    const std::string magic = "\x7F"
+                              "CNT";
+    std::copy(magic.begin(), magic.end(), out.begin());
+    const std::string content_id = "UP9000-PPSA99901_00-TESTGAME00000000";
+    std::copy(content_id.begin(), content_id.end(), out.begin() + 0x40);
+    PutBe32(out, 0x74, content_type);
+
+    // Entry 0 is the name table; offset 0 in it means "no name".
+    std::string names(1, '\0');
+    std::vector<u32> name_offsets;
+    for (const auto& file : files) {
+        name_offsets.push_back(static_cast<u32>(names.size()));
+        names += file.name;
+        names += '\0';
+    }
+    const u32 count = static_cast<u32>(files.size() + 1);
+    PutBe32(out, 0x10, count);
+    PutBe32(out, 0x18, static_cast<u32>(HEADER));
+    out.resize(HEADER + count * ENTRY);
+
+    const auto add_data = [&](const void* data, size_t size) {
+        out.resize((out.size() + 15) & ~size_t{15});
+        const u32 at = static_cast<u32>(out.size());
+        out.insert(out.end(), static_cast<const u8*>(data), static_cast<const u8*>(data) + size);
+        return at;
+    };
+    const auto put_entry = [&](u32 index, u32 id, u32 name_offset, u32 offset, u32 size) {
+        const size_t at = HEADER + index * ENTRY;
+        PutBe32(out, at, id);
+        PutBe32(out, at + 0x04, name_offset);
+        PutBe32(out, at + 0x10, offset);
+        PutBe32(out, at + 0x14, size);
+    };
+    put_entry(0, 0x0200, 0, add_data(names.data(), names.size()), static_cast<u32>(names.size()));
+    for (u32 i = 0; i < files.size(); ++i) {
+        put_entry(i + 1, files[i].id, name_offsets[i],
+                  add_data(files[i].data.data(), files[i].data.size()),
+                  static_cast<u32>(files[i].data.size()));
+    }
+    return out;
+}
+
+// A finalized image header (debug kind) in front of the container, and no game image.
+std::vector<u8> MakeDebugPkg(const std::vector<u8>& cnt) {
+    std::vector<u8> out(0x1000);
+    const std::string magic = "\x7F"
+                              "FIH";
+    std::copy(magic.begin(), magic.end(), out.begin());
+    out[0x05] = 0x00; // debug
+    PutLe64(out, 0x58, out.size());
+    out.insert(out.end(), cnt.begin(), cnt.end());
+    return out;
+}
+
+// A homebrew package, as the SharpEmu demo's is: an unsigned, unencrypted outer filesystem
+// whose superblock starts it and whose root holds pfs_image.dat and naps_pkg_layout.dat
+// directly, a stored layout (compression type 0), and an inner image with the files under
+// uroot. Its blocks are 4 KiB; pfs_image.dat is big enough for an indirect block.
+std::vector<u8> MakeHomebrewPkg(const std::vector<u8>& cnt,
+                                const std::vector<std::pair<std::string, std::vector<u8>>>& files) {
+    constexpr u32 bs = 0x1000;
+    const auto put32 = [](std::vector<u8>& out, size_t at, u32 v) {
+        for (int i = 0; i < 4; i++) {
+            out[at + i] = static_cast<u8>(v >> (8 * i));
+        }
+    };
+    const auto align = [](size_t v, size_t a) { return (v + a - 1) / a * a; };
+    const auto dirent = [&](std::vector<u8>& out, u32 ino, u32 type, const std::string& name) {
+        const size_t at = out.size();
+        const size_t size = align(16 + name.size() + 1, 8);
+        out.resize(at + size);
+        put32(out, at, ino);
+        put32(out, at + 4, type);
+        put32(out, at + 8, static_cast<u32>(name.size()));
+        put32(out, at + 12, static_cast<u32>(size));
+        std::copy(name.begin(), name.end(), out.begin() + at + 16);
+    };
+
+    // The inner image: each file's data in a region, then the metadata region, a PFS whose
+    // inodes give their data's offset in the image.
+    std::vector<u8> image;
+    std::vector<u64> marks;
+    std::vector<std::pair<u64, u64>> placed; // offset, size
+    for (const auto& [name, data] : files) {
+        marks.push_back(image.size());
+        placed.emplace_back(image.size(), data.size());
+        image.insert(image.end(), data.begin(), data.end());
+        image.resize(align(image.size(), bs));
+    }
+    const u64 meta = image.size();
+    marks.push_back(meta);
+    const u32 inner_inodes = 2 + static_cast<u32>(files.size());
+    std::vector<u8> m(0x10000); // at least 64 KiB, as real images have
+    PutLe64(m, 0x00, 2);
+    PutLe64(m, 0x08, 20130315);
+    put32(m, 0x20, bs);
+    PutLe64(m, 0x30, inner_inodes);
+    std::vector<u8> super_root, uroot;
+    dirent(super_root, 0, 4, ".");
+    dirent(super_root, 0, 5, "..");
+    dirent(super_root, 1, 3, "uroot");
+    dirent(uroot, 1, 4, ".");
+    dirent(uroot, 0, 5, "..");
+    for (size_t i = 0; i < files.size(); i++) {
+        dirent(uroot, static_cast<u32>(2 + i), 2, files[i].first);
+    }
+    const auto inner_inode = [&](u32 n, u16 mode, u64 size, u64 offset) {
+        const size_t at = bs + n * 0xA8;
+        m[at] = static_cast<u8>(mode);
+        m[at + 1] = static_cast<u8>(mode >> 8);
+        PutLe64(m, at + 8, size);
+        PutLe64(m, at + 0x60, offset);
+    };
+    std::copy(super_root.begin(), super_root.end(), m.begin() + 2 * bs);
+    std::copy(uroot.begin(), uroot.end(), m.begin() + 3 * bs);
+    inner_inode(0, 0x41ED, super_root.size(), meta + 2 * bs);
+    inner_inode(1, 0x41ED, uroot.size(), meta + 3 * bs);
+    for (size_t i = 0; i < files.size(); i++) {
+        inner_inode(static_cast<u32>(2 + i), 0x81A4, placed[i].second, placed[i].first);
+    }
+    image.insert(image.end(), m.begin(), m.end());
+    marks.push_back(image.size());
+
+    // The stored layout: its header, no outer block table or shuffles, and the regions.
+    std::vector<u8> layout(16);
+    PutLe64(layout, 0, (marks.size() - 1) | (u64{0} << 24));
+    PutLe64(layout, 8, 0);
+    for (size_t i = 0; i < marks.size(); i++) {
+        const size_t at = layout.size();
+        layout.resize(at + 6);
+        for (int b = 0; b < 5; b++) {
+            layout[at + b] = static_cast<u8>(marks[i] >> (8 * b));
+        }
+        layout[at + 5] = i + 1 == marks.size() ? 0x40 : 0;
+    }
+
+    // The outer filesystem: superblock, inode table, root, the image, its indirect block and
+    // the layout.
+    const u32 image_blocks = static_cast<u32>(align(image.size(), bs) / bs);
+    const u32 image_first = 3;
+    const u32 indirect = image_first + image_blocks;
+    const u32 layout_block = indirect + 1;
+    std::vector<u8> pfs((layout_block + 1) * size_t{bs});
+    PutLe64(pfs, 0x00, 2);
+    PutLe64(pfs, 0x08, 20130315);
+    pfs[0x1C] = 0x04; // marked encrypted, as the demo's is, but stored plain
+    put32(pfs, 0x20, bs);
+    PutLe64(pfs, 0x28, layout_block + 1);
+    PutLe64(pfs, 0x30, 3);
+    PutLe64(pfs, 0x40, 1);
+    PutLe64(pfs, 0xD8, 1); // the inode table's block
+    const auto outer_inode = [&](u32 n, u16 mode, u64 size, const std::vector<u32>& direct,
+                                 u32 single) {
+        const size_t at = bs + n * 0xA8;
+        pfs[at] = static_cast<u8>(mode);
+        pfs[at + 1] = static_cast<u8>(mode >> 8);
+        PutLe64(pfs, at + 8, size);
+        for (size_t i = 0; i < direct.size() && i < 12; i++) {
+            put32(pfs, at + 0x64 + i * 4, direct[i]);
+        }
+        put32(pfs, at + 0x94, single);
+    };
+    std::vector<u8> root_dir;
+    dirent(root_dir, 0, 4, ".");
+    dirent(root_dir, 0, 5, "..");
+    dirent(root_dir, 1, 2, "pfs_image.dat");
+    dirent(root_dir, 2, 2, "naps_pkg_layout.dat");
+    std::copy(root_dir.begin(), root_dir.end(), pfs.begin() + 2 * bs);
+    std::vector<u32> image_direct;
+    for (u32 i = 0; i < image_blocks; i++) {
+        image_direct.push_back(image_first + i);
+        if (i >= 12) {
+            put32(pfs, size_t{indirect} * bs + (i - 12) * 4, image_first + i);
+        }
+    }
+    // Unsigned inodes leave the block count 0, as the demo's do.
+    outer_inode(0, 0x41ED, bs, {2}, 0);
+    outer_inode(1, 0x81A4, image.size(), image_direct, image_blocks > 12 ? indirect : 0);
+    outer_inode(2, 0x81A4, layout.size(), {layout_block}, 0);
+    std::copy(image.begin(), image.end(), pfs.begin() + size_t{image_first} * bs);
+    std::copy(layout.begin(), layout.end(), pfs.begin() + size_t{layout_block} * bs);
+
+    // The finalized image header, the filesystem, then the metadata container.
+    std::vector<u8> out(0x1000);
+    const std::string magic = "\x7F"
+                              "FIH";
+    std::copy(magic.begin(), magic.end(), out.begin());
+    out[0x05] = 0x00; // debug
+    PutLe64(out, 0x10, out.size());
+    PutLe64(out, 0x18, pfs.size());
+    PutLe64(out, 0x20, out.size()); // the superblock starts the filesystem
+    PutLe64(out, 0x58, out.size() + pfs.size());
+    out.insert(out.end(), pfs.begin(), pfs.end());
+    out.insert(out.end(), cnt.begin(), cnt.end());
+    return out;
+}
+
+const std::vector<u8> ICON = Pattern(3000, 7);
+const std::vector<u8> TROPHY = Pattern(100, 8);
+
+std::vector<CntFile> SceSysFiles() {
+    return {
+        {0x2000, "param.json", {PARAM_JSON.begin(), PARAM_JSON.end()}},
+        {0x1200, "icon0.png", ICON},
+        {0x1400, "trophy2/trophy00.ucp", TROPHY},
+    };
+}
+
 // Gives each test a fresh folder with the game unpacked (game/) and packed (game.zar).
 class FileSysTest : public ::testing::Test {
 protected:
@@ -148,8 +455,9 @@ protected:
     fs::path zar;
 };
 
-// The same tests for both backends.
-enum class Kind { Folder, Zar };
+// The same tests for every backend. Pkg is the package backend over files kept in memory: a real
+// package with game files needs the console's packaging tools.
+enum class Kind { Folder, Zar, Pkg };
 
 class BackendTest : public FileSysTest, public ::testing::WithParamInterface<Kind> {
 protected:
@@ -157,10 +465,17 @@ protected:
         FileSysTest::SetUp();
         if (GetParam() == Kind::Folder) {
             backend = std::make_unique<HostFsBackend>(folder, /*read_only=*/true);
-        } else {
+        } else if (GetParam() == Kind::Zar) {
             auto z = std::make_unique<ZArchiveBackend>(zar);
             ASSERT_TRUE(z->IsOpen());
             backend = std::move(z);
+        } else {
+            // The file only gives the package its identity and times.
+            WriteFile(root / "game.pkg", {'p', 'k', 'g'});
+            auto p = std::make_unique<PkgBackend>(root / "game.pkg",
+                                                  std::make_unique<FakePkgSource>(pkg_calls));
+            ASSERT_TRUE(p->IsOpen());
+            backend = std::move(p);
         }
     }
 
@@ -171,11 +486,25 @@ protected:
         return data;
     }
 
+    // A package can't hold an empty folder: its file list only names files.
+    bool HasEmptyFolders() const {
+        return GetParam() != Kind::Pkg;
+    }
+
+    std::shared_ptr<PkgSourceCalls> pkg_calls = std::make_shared<PkgSourceCalls>();
     std::unique_ptr<IBackend> backend;
 };
 
 std::string KindName(const ::testing::TestParamInfo<Kind>& info) {
-    return info.param == Kind::Folder ? "Folder" : "Zar";
+    switch (info.param) {
+    case Kind::Folder:
+        return "Folder";
+    case Kind::Zar:
+        return "Zar";
+    case Kind::Pkg:
+        return "Pkg";
+    }
+    return "Unknown";
 }
 
 // Mount points on their own, not the shared instance Run uses.
@@ -198,7 +527,9 @@ TEST_P(BackendTest, ExistsAndIsDirectory) {
     EXPECT_FALSE(backend->IsDirectory("eboot.bin"));
     EXPECT_TRUE(backend->Exists("Data/Levels"));
     EXPECT_TRUE(backend->IsDirectory("Data/Levels"));
-    EXPECT_TRUE(backend->IsDirectory("Data/EmptyDir"));
+    if (HasEmptyFolders()) {
+        EXPECT_TRUE(backend->IsDirectory("Data/EmptyDir"));
+    }
     EXPECT_TRUE(backend->IsDirectory(""));
     EXPECT_FALSE(backend->Exists("missing.bin"));
     EXPECT_FALSE(backend->Exists("Data/missing/x"));
@@ -281,30 +612,40 @@ TEST_P(BackendTest, OpenDir) {
     while (dir->Next(entry)) {
         seen[entry.name] = entry;
     }
-    ASSERT_EQ(seen.size(), 3u);
+    const size_t expected = HasEmptyFolders() ? 3 : 2;
+    ASSERT_EQ(seen.size(), expected);
     EXPECT_TRUE(seen.at("Levels").is_directory);
-    EXPECT_TRUE(seen.at("EmptyDir").is_directory);
+    if (HasEmptyFolders()) {
+        EXPECT_TRUE(seen.at("EmptyDir").is_directory);
+    }
     EXPECT_FALSE(seen.at("Empty.txt").is_directory);
     EXPECT_EQ(seen.at("Empty.txt").size, 0u);
 
     // Rewind lists them again.
     dir->Rewind();
-    int again = 0;
+    size_t again = 0;
     while (dir->Next(entry)) {
         ++again;
     }
-    EXPECT_EQ(again, 3);
+    EXPECT_EQ(again, expected);
 
     auto levels = backend->OpenDir("Data/Levels");
     ASSERT_NE(levels, nullptr);
     ASSERT_TRUE(levels->Next(entry));
     EXPECT_EQ(entry.name, "Level1.bin");
     EXPECT_EQ(entry.size, LEVEL.size());
+    if (GetParam() == Kind::Pkg) {
+        // The package also has Level2.bin, written with a messy path.
+        ASSERT_TRUE(levels->Next(entry));
+        EXPECT_EQ(entry.name, "Level2.bin");
+    }
     EXPECT_FALSE(levels->Next(entry));
 
-    auto empty = backend->OpenDir("Data/EmptyDir");
-    ASSERT_NE(empty, nullptr);
-    EXPECT_FALSE(empty->Next(entry));
+    if (HasEmptyFolders()) {
+        auto empty = backend->OpenDir("Data/EmptyDir");
+        ASSERT_NE(empty, nullptr);
+        EXPECT_FALSE(empty->Next(entry));
+    }
 
     EXPECT_EQ(backend->OpenDir("eboot.bin"), nullptr);
     EXPECT_EQ(backend->OpenDir("missing"), nullptr);
@@ -350,7 +691,8 @@ TEST_P(BackendTest, WrongLetterCase) {
     EXPECT_EQ(file->Size(), LEVEL.size());
 }
 
-INSTANTIATE_TEST_SUITE_P(Backends, BackendTest, ::testing::Values(Kind::Folder, Kind::Zar),
+INSTANTIATE_TEST_SUITE_P(Backends, BackendTest,
+                         ::testing::Values(Kind::Folder, Kind::Zar, Kind::Pkg),
                          KindName);
 
 // --- Mount points --------------------------------------------------------------
@@ -763,6 +1105,297 @@ TEST_F(FileSysTest, FindGameByIdFindsArchives) {
     EXPECT_EQ(*found, games / "PPSA99901.zar");
 }
 
+// --- PS5 packages -----------------------------------------------------------------
+
+namespace {
+
+std::unique_ptr<PkgBackend> FakePkg(const fs::path& path, std::shared_ptr<PkgSourceCalls> calls,
+                                    bool keys_work = true) {
+    WriteFile(path, {'p', 'k', 'g'});
+    return std::make_unique<PkgBackend>(path, std::make_unique<FakePkgSource>(calls, keys_work));
+}
+
+} // namespace
+
+TEST_F(FileSysTest, PkgOpensTheGameImageOnlyWhenNeeded) {
+    auto calls = std::make_shared<PkgSourceCalls>();
+    auto pkg = FakePkg(root / "game.pkg", calls);
+
+    // sce_sys entries come from the metadata container, in any letter case.
+    EXPECT_EQ(Text(*pkg->ReadFile("sce_sys/param.json")), PARAM_JSON);
+    EXPECT_TRUE(pkg->Exists("SCE_SYS/Param.json"));
+    FileStat st{};
+    EXPECT_TRUE(pkg->Stat("sce_sys/param.json", st));
+    EXPECT_EQ(st.size, PARAM_JSON.size());
+    EXPECT_EQ(calls->open_game_files, 0);
+
+    // Anything else opens the image, once.
+    EXPECT_TRUE(pkg->Exists("eboot.bin"));
+    EXPECT_FALSE(pkg->Exists("missing.bin"));
+    EXPECT_TRUE(pkg->HasGameFiles());
+    EXPECT_TRUE(pkg->GameFilesProblem().empty());
+    EXPECT_EQ(calls->open_game_files, 1);
+
+    // The metadata entry wins over the image's own copy, also once the image is open.
+    EXPECT_EQ(Text(*pkg->ReadFile("sce_sys/param.json")), PARAM_JSON);
+    auto file = pkg->Open("sce_sys/param.json", FileAccessMode::Read);
+    ASSERT_NE(file, nullptr);
+    EXPECT_EQ(file->Size(), PARAM_JSON.size());
+}
+
+TEST_F(FileSysTest, PkgWithoutUsableKeysStillHasSceSys) {
+    auto calls = std::make_shared<PkgSourceCalls>();
+    auto pkg = FakePkg(root / "game.pkg", calls, /*keys_work=*/false);
+    EXPECT_EQ(Text(*pkg->ReadFile("sce_sys/param.json")), PARAM_JSON);
+    EXPECT_FALSE(pkg->Exists("eboot.bin"));
+    EXPECT_EQ(pkg->Open("eboot.bin", FileAccessMode::Read), nullptr);
+    EXPECT_FALSE(pkg->HasGameFiles());
+    EXPECT_EQ(pkg->GameFilesProblem(), "The package keys could not be verified.");
+    // The root lists what there is.
+    auto dir = pkg->OpenDir("");
+    ASSERT_NE(dir, nullptr);
+    DirEntry entry;
+    ASSERT_TRUE(dir->Next(entry));
+    EXPECT_EQ(entry.name, "sce_sys");
+    EXPECT_FALSE(dir->Next(entry));
+    // It doesn't try again for every lookup.
+    EXPECT_FALSE(pkg->Exists("Data"));
+    EXPECT_EQ(calls->open_game_files, 1);
+}
+
+TEST_F(FileSysTest, PkgFilesShareTheMetadataEntry) {
+    auto calls = std::make_shared<PkgSourceCalls>();
+    auto pkg = FakePkg(root / "game.pkg", calls);
+    auto a = pkg->Open("sce_sys/param.json", FileAccessMode::Read);
+    auto b = pkg->Open("sce_sys/param.json", FileAccessMode::Read);
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    EXPECT_EQ(calls->metadata_reads, 1);
+    // Each file has its own position.
+    std::vector<u8> buf(4);
+    ASSERT_EQ(a->Read(buf.data(), 4), 4);
+    EXPECT_EQ(b->Tell(), 0u);
+    // Once nothing has it open, it is read again.
+    a.reset();
+    b.reset();
+    EXPECT_TRUE(pkg->ReadFile("sce_sys/param.json").has_value());
+    EXPECT_EQ(calls->metadata_reads, 2);
+}
+
+TEST_F(FileSysTest, PkgMapCopiesTheFile) {
+    auto pkg = FakePkg(root / "game.pkg", std::make_shared<PkgSourceCalls>());
+    auto file = pkg->Open("Data/Levels/Level1.bin", FileAccessMode::Read);
+    ASSERT_NE(file, nullptr);
+    EXPECT_EQ(file->GetMmapPolicy(), MmapPolicy::Copy);
+    EXPECT_EQ(file->GetMetadataHostPath(), root / "game.pkg");
+
+    // Main's mapping context: anonymous pages, which start zeroed, then the protection.
+    std::vector<u8> pages(16 * 1024, 0xEE);
+    std::vector<std::string> calls;
+    u32 prot = 0;
+    FileMapContext ctx;
+    ctx.map_anonymous = [&](u8* addr, u64 size) {
+        EXPECT_EQ(addr, pages.data());
+        std::fill_n(addr, size, u8{0});
+        calls.push_back("anonymous");
+    };
+    ctx.protect = [&](u8*, u64, u32 p) {
+        prot = p;
+        calls.push_back("protect");
+    };
+    ctx.map_native = [&](u8*, u64, u64, u32, uintptr_t) { calls.push_back("native"); };
+    ASSERT_TRUE(file->Map(pages.data(), pages.size(), LEVEL.size() - 4000, 1, ctx));
+    EXPECT_EQ(calls, (std::vector<std::string>{"anonymous", "protect"}));
+    EXPECT_EQ(prot, 1u);
+    EXPECT_TRUE(std::equal(pages.begin(), pages.begin() + 4000, LEVEL.end() - 4000));
+    EXPECT_TRUE(std::all_of(pages.begin() + 4000, pages.end(), [](u8 b) { return b == 0; }))
+        << "past the end of the file";
+}
+
+TEST_F(FileSysTest, PkgReadsFromManyThreads) {
+    auto pkg = FakePkg(root / "game.pkg", std::make_shared<PkgSourceCalls>());
+    std::vector<std::thread> threads;
+    std::atomic<int> good{0};
+    for (int t = 0; t < 8; ++t) {
+        threads.emplace_back([&, t] {
+            auto file = pkg->Open("Data/Levels/Level1.bin", FileAccessMode::Read);
+            if (!file) {
+                return;
+            }
+            std::vector<u8> buf(1000);
+            bool ok = true;
+            for (u64 pos = static_cast<u64>(t) * 997; pos + buf.size() <= LEVEL.size();
+                 pos += 7919) {
+                file->Seek(static_cast<s64>(pos), SeekOrigin::SetOrigin);
+                ok &= file->Read(buf.data(), buf.size()) == static_cast<s64>(buf.size()) &&
+                      std::equal(buf.begin(), buf.end(), LEVEL.begin() + pos);
+            }
+            good += ok;
+        });
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
+    EXPECT_EQ(good, 8);
+}
+
+TEST_F(FileSysTest, IsPkgFile) {
+    const auto pkg = root / "game.pkg";
+    WriteFile(pkg, MakeCnt(SceSysFiles()));
+    EXPECT_TRUE(IsPkgFile(pkg));
+    EXPECT_TRUE(IsGameArchiveFile(pkg));
+    WriteFile(root / "upper.PKG", MakeCnt(SceSysFiles()));
+    EXPECT_TRUE(IsPkgFile(root / "upper.PKG"));
+    // Named like one, but not a package.
+    WriteFile(root / "fake.pkg", Pattern(5000, 9));
+    EXPECT_FALSE(IsPkgFile(root / "fake.pkg"));
+    EXPECT_FALSE(IsPkgFile(root / "missing.pkg"));
+    EXPECT_FALSE(IsPkgFile(zar));
+    EXPECT_TRUE(IsGameArchiveFile(zar));
+    EXPECT_FALSE(IsGameArchiveFile(folder));
+
+    EXPECT_TRUE(HasGameArchiveExtension("a/game.zar"));
+    EXPECT_TRUE(HasGameArchiveExtension("game.Pkg"));
+    EXPECT_FALSE(HasGameArchiveExtension("game.bin"));
+    EXPECT_EQ(StripGameArchiveExtension(pkg), root / "game");
+    EXPECT_EQ(StripGameArchiveExtension(zar), root / "game");
+    EXPECT_EQ(StripGameArchiveExtension(folder), folder);
+}
+
+TEST_F(FileSysTest, MetadataOnlyPkg) {
+    const auto pkg = root / "meta.pkg";
+    WriteFile(pkg, MakeCnt(SceSysFiles()));
+    auto backend = OpenGameBackend(pkg);
+    ASSERT_NE(backend, nullptr);
+    EXPECT_EQ(Text(*backend->ReadFile("sce_sys/param.json")), PARAM_JSON);
+    EXPECT_EQ(*backend->ReadFile("sce_sys/icon0.png"), ICON);
+    EXPECT_EQ(*backend->ReadFile("sce_sys/trophy2/trophy00.ucp"), TROPHY);
+    EXPECT_TRUE(backend->IsDirectory("sce_sys/trophy2"));
+    EXPECT_FALSE(backend->Exists("eboot.bin"));
+    auto* pkg_backend = dynamic_cast<PkgBackend*>(backend.get());
+    ASSERT_NE(pkg_backend, nullptr);
+    EXPECT_FALSE(pkg_backend->HasGameFiles());
+    EXPECT_EQ(pkg_backend->GameFilesProblem(), "The package holds metadata only.");
+
+    // Read through a mount, as a game does.
+    MntPoints mnt;
+    mnt.Mount(pkg, "/app0", true);
+    EXPECT_EQ(Text(*mnt.ReadFile("/app0/sce_sys/param.json")), PARAM_JSON);
+    auto file = mnt.Open("/app0/sce_sys/icon0.png");
+    ASSERT_NE(file, nullptr);
+    std::vector<u8> buf(100);
+    ASSERT_TRUE(file->Seek(1000, SeekOrigin::SetOrigin));
+    ASSERT_EQ(file->Read(buf.data(), buf.size()), 100);
+    EXPECT_TRUE(std::equal(buf.begin(), buf.end(), ICON.begin() + 1000));
+    std::set<std::string> listed;
+    auto dir = mnt.OpenDir("/app0/sce_sys");
+    ASSERT_NE(dir, nullptr);
+    DirEntry entry;
+    while (dir->Next(entry)) {
+        listed.insert(entry.name);
+    }
+    EXPECT_EQ(listed, (std::set<std::string>{"icon0.png", "param.json", "trophy2"}));
+}
+
+TEST_F(FileSysTest, DebugPkgWithoutGameImage) {
+    const auto pkg = root / "debug.pkg";
+    WriteFile(pkg, MakeDebugPkg(MakeCnt(SceSysFiles())));
+    auto backend = OpenGameBackend(pkg);
+    ASSERT_NE(backend, nullptr);
+    EXPECT_EQ(Text(*backend->ReadFile("sce_sys/param.json")), PARAM_JSON);
+    auto* pkg_backend = dynamic_cast<PkgBackend*>(backend.get());
+    ASSERT_NE(pkg_backend, nullptr);
+    EXPECT_FALSE(pkg_backend->HasGameFiles());
+    EXPECT_FALSE(pkg_backend->GameFilesProblem().empty());
+}
+
+// A homebrew package, as the SharpEmu demo's: unsigned and unencrypted, with a stored layout.
+TEST_F(FileSysTest, HomebrewPkg) {
+    const auto pkg = root / "homebrew.pkg";
+    const std::vector<u8> eboot = Pattern(80000, 11);
+    const std::vector<u8> data = Pattern(5000, 12);
+    WriteFile(pkg,
+              MakeHomebrewPkg(MakeCnt(SceSysFiles()), {{"eboot.bin", eboot}, {"data.bin", data}}));
+    auto backend = OpenGameBackend(pkg);
+    ASSERT_NE(backend, nullptr);
+    auto* pkg_backend = dynamic_cast<PkgBackend*>(backend.get());
+    ASSERT_NE(pkg_backend, nullptr);
+    EXPECT_EQ(*backend->ReadFile("eboot.bin"), eboot) << pkg_backend->GameFilesProblem();
+    EXPECT_TRUE(pkg_backend->HasGameFiles());
+    EXPECT_EQ(*backend->ReadFile("data.bin"), data);
+    EXPECT_EQ(Text(*backend->ReadFile("sce_sys/param.json")), PARAM_JSON);
+
+    // Part of a file, across the outer filesystem's direct and indirect blocks.
+    auto file = backend->Open("eboot.bin", Common::FS::FileAccessMode::Read);
+    ASSERT_NE(file, nullptr);
+    std::vector<u8> part(20000);
+    EXPECT_EQ(file->Seek(40000, Common::FS::SeekOrigin::SetOrigin), true);
+    EXPECT_EQ(file->Read(part.data(), part.size()), static_cast<s64>(part.size()));
+    EXPECT_TRUE(std::equal(part.begin(), part.end(), eboot.begin() + 40000));
+}
+
+TEST_F(FileSysTest, PkgsThatCantBeOpened) {
+    // A PS4 package.
+    WriteFile(root / "ps4.pkg", MakeCnt(SceSysFiles(), /*content_type=*/0x1A));
+    EXPECT_EQ(OpenGameBackend(root / "ps4.pkg"), nullptr);
+    // Damaged headers.
+    auto cnt = MakeCnt(SceSysFiles());
+    cnt.resize(0x100);
+    WriteFile(root / "short.pkg", cnt);
+    EXPECT_EQ(OpenGameBackend(root / "short.pkg"), nullptr);
+    auto bad_table = MakeCnt(SceSysFiles());
+    PutBe32(bad_table, 0x10, 0x5000); // more entries than the file holds
+    WriteFile(root / "table.pkg", bad_table);
+    EXPECT_EQ(OpenGameBackend(root / "table.pkg"), nullptr);
+    MntPoints mnt;
+    EXPECT_EQ(mnt.CreateBackend(root / "table.pkg", true), nullptr);
+    // Every entry pointing past the end: the package opens, the entries don't read.
+    auto past = MakeCnt(SceSysFiles());
+    for (u32 i = 1; i <= 3; ++i) {
+        PutBe32(past, 0x5A0 + i * 0x20 + 0x10, 0x7FFFFFF0);
+    }
+    WriteFile(root / "past.pkg", past);
+    auto backend = OpenGameBackend(root / "past.pkg");
+    ASSERT_NE(backend, nullptr);
+    EXPECT_FALSE(backend->ReadFile("sce_sys/param.json").has_value());
+    EXPECT_EQ(backend->Open("sce_sys/param.json", FileAccessMode::Read), nullptr);
+}
+
+TEST_F(FileSysTest, PkgGameRoots) {
+    fs::remove_all(folder);
+    fs::remove(zar);
+    const auto pkg = root / "game.pkg";
+    WriteFile(pkg, MakeCnt(SceSysFiles()));
+    // "game" finds "game.pkg" once there is no folder or .zar.
+    EXPECT_EQ(ResolveGameRoot(root / "game"), pkg);
+    EXPECT_EQ(ResolveGameRoot(pkg), pkg);
+    EXPECT_EQ(Text(*ReadGameFile(root / "game", "sce_sys/param.json")), PARAM_JSON);
+    EXPECT_EQ(GetGameRootSize(pkg), fs::file_size(pkg));
+    MntPoints mnt;
+    EXPECT_NE(mnt.CreateBackend(root / "game", true), nullptr);
+
+    // A .zar of the same name comes first.
+    MakeZarGame(zar);
+    EXPECT_EQ(ResolveGameRoot(root / "game"), zar);
+
+    const auto games = root / "games";
+    fs::create_directories(games);
+    fs::rename(pkg, games / "PPSA99901.pkg");
+    const auto found = Common::FS::FindGameByID(games, "PPSA99901", 0);
+    ASSERT_TRUE(found.has_value());
+    EXPECT_EQ(*found, games / "PPSA99901.pkg");
+
+    const auto saved = Common::FS::GetUserPath(Common::FS::PathType::CacheDir);
+    fs::create_directories(root / "cache");
+    Common::FS::SetUserPath(Common::FS::PathType::CacheDir, root / "cache");
+    const auto extracted = ResolveGameFilePath(games / "PPSA99901.pkg", "sce_sys/icon0.png");
+    Common::FS::SetUserPath(Common::FS::PathType::CacheDir, saved);
+    ASSERT_TRUE(extracted.has_value());
+    std::ifstream in{*extracted, std::ios::binary};
+    EXPECT_EQ(std::vector<u8>(std::istreambuf_iterator<char>(in), {}), ICON);
+}
+
+
 // --- Emulator::Run ---------------------------------------------------------------
 
 namespace {
@@ -838,6 +1471,16 @@ TEST_F(RunTest, MissingEbootInsideArchive) {
 TEST_F(RunTest, BrokenArchive) {
     WriteFile(root / "broken.zar", Pattern(5000, 9));
     EXPECT_FALSE(emulator->Load(root / "broken.zar", {}));
+}
+
+// From the playground: the package opens and its param.json is read, but there's no eboot to run.
+TEST_F(RunTest, PkgWithoutGameFiles) {
+    const auto pkg = root / "PPSA99901.pkg";
+    WriteFile(pkg, MakeCnt(SceSysFiles()));
+    EXPECT_FALSE(emulator->Load(pkg, {}));
+    const auto log = GameLog();
+    EXPECT_NE(log.find("only sce_sys is readable"), std::string::npos) << log;
+    EXPECT_NE(log.find("/app0/eboot.bin does not exist"), std::string::npos) << log;
 }
 
 TEST_F(RunTest, MemoryFromParamJson) {

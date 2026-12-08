@@ -9,6 +9,7 @@
 //               the emulator. Without a window, or one that can't be made, Run waits as before.
 //   2026-12-08  The window's title is shadPS4's: version, branch and git description (or the
 //               fork's owner), then "<id> - <title> <<app version>>".
+//   2026-12-08  a .pkg, like a .zar, is a game root to boot from.
 
 #include <algorithm>
 #include <array>
@@ -247,7 +248,7 @@ bool Emulator::Load(fs::path file, std::vector<std::string> args,
         for (const auto& comp : file) {
             if (!found) {
                 accum /= comp;
-                if (comp.extension() == ".zar") {
+                if (FileSys::HasGameArchiveExtension(comp)) {
                     found = true;
                     archive_path = accum;
                 }
@@ -255,7 +256,7 @@ bool Emulator::Load(fs::path file, std::vector<std::string> args,
                 archive_inner /= comp;
             }
         }
-        // Only treat it as an archive if the .zar element is a real file.
+        // Only treat it as an archive if the .zar or .pkg element is a real file.
         if (found && !fs::is_regular_file(archive_path)) {
             found = false;
             archive_path.clear();

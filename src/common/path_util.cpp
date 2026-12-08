@@ -5,6 +5,7 @@
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project
 //   2026-11-22  Modifications done : Only use portable user folder , adapt FindGameByID for ps5
+//   2026-12-08  Games found by ID may be .pkg files too.
 
 #include <fstream>
 #include <unordered_map>
@@ -104,7 +105,7 @@ std::optional<fs::path> FindGameByID(const fs::path& dir, const std::string& gam
             }
             return std::nullopt;
         }
-        if (Core::FileSys::IsZArchiveFile(root) &&
+        if (Core::FileSys::IsGameArchiveFile(root) &&
             Core::FileSys::ReadGameFile(root, "sce_sys/param.json").has_value()) {
             return root;
         }
@@ -128,8 +129,10 @@ std::optional<fs::path> FindGameByID(const fs::path& dir, const std::string& gam
         if (auto found = boot_path_for(dir / game_id)) {
             return found;
         }
-        if (auto found = boot_path_for(dir / (game_id + ".zar"))) {
-            return found;
+        for (const char* ext : {".zar", ".pkg", ".PKG"}) {
+            if (auto found = boot_path_for(dir / (game_id + ext))) {
+                return found;
+            }
         }
     }
 
