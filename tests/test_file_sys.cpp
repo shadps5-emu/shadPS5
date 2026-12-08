@@ -32,6 +32,7 @@
 #include "common/path_util.h"
 #include "common/scm_rev.h"
 #include "common/singleton.h"
+#include "core/devtools/widget/module_list.h"
 #include "core/emulator_settings.h"
 #include "core/file_sys/backends/host_fs.h"
 #include "core/file_sys/backends/pkg_fs.h"
@@ -50,6 +51,7 @@
 #include "core/module.h"
 #include "elf_builder.h"
 #include "emulator.h"
+#include "imgui_text.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "vulkan_window.h"
@@ -1687,6 +1689,10 @@ TEST_F(RunTest, NeededModules) {
         EXPECT_NE(GameLog().find("Left to HLE: libSceSystem.prx"), std::string::npos);
         NewEmulator();
     }
+    Core::Devtools::Widget::ModuleList list;
+    list.open = true;
+    const std::string text = TestImGui::DrawnText([&] { list.Draw(); });
+    EXPECT_NE(text.find("| libGame.prx | Game Module | LLE |"), std::string::npos) << text;
 }
 
 TEST_F(RunTest, TheGameIsLetGo) {

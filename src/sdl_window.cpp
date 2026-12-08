@@ -8,6 +8,8 @@
 //               or making the window are returned instead of stopping.
 //   2026-12-08  The window is made a Vulkan window: "flags" isn't an SDL property, so it was made
 //               with no graphics flag, which on macOS is an OpenGL window.
+//   2026-12-08  Events go to ImGui first, and the window's size too, as in shadPS4. F10 toggles
+//               the FPS counter, which shadPS4's input config binds.
 
 #include <string>
 #include <SDL3/SDL_events.h>
@@ -17,7 +19,9 @@
 #include <SDL3/SDL_video.h>
 
 #include "common/logging/log.h"
+#include "core/devtools/layer.h"
 #include "core/emulator_settings.h"
+#include "imgui/renderer/imgui_core.h"
 #include "sdl_window.h"
 
 namespace Frontend {
@@ -108,6 +112,9 @@ void WindowSDL::WaitEvent() {
     if (!SDL_WaitEvent(&event)) {
         return;
     }
+    if (ImGui::Core::ProcessEvent(&event)) {
+        return;
+    }
     HandleEvent(event);
 }
 
@@ -132,6 +139,10 @@ void WindowSDL::HandleEvent(const SDL_Event& event) {
         OnResize();
         break;
     case SDL_EVENT_KEY_DOWN:
+        if (event.key.key == SDLK_F10 && !event.key.repeat &&
+            (event.key.mod & SDL_KMOD_CTRL) == 0) {
+            Overlay::ToggleSimpleFps();
+        }
         if (event.key.key == SDLK_F11 && !event.key.repeat) {
             const bool full_screen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
             SDL_SetWindowFullscreen(window, !full_screen);
@@ -152,6 +163,7 @@ void WindowSDL::OnResize() {
     SDL_GetWindowSizeInPixels(window, &w, &h);
     width = w;
     height = h;
+    ImGui::Core::OnResize();
 }
 
 } // namespace Frontend

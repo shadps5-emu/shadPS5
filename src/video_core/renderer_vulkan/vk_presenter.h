@@ -13,6 +13,10 @@
 //               texture cache yet, so the buffer is read from the game's memory on the CPU and
 //               uploaded, and no ImGui, so the frame is blitted into the swapchain's image. A
 //               null GPU prepares no frames
+//   2026-12-08  shadPS4's ImGui: the presenter starts it with the devtools layer, and each frame
+//               draws it, with the game frame in its "Display" window, before the overlay hook.
+//               Each game frame has an ImGui texture, read by its shader. Frames come every 16 ms
+//               without vblanks while ImGui must keep drawing.
 
 #pragma once
 
@@ -27,6 +31,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <imgui.h>
 
 #include "common/types.h"
 #include "video_core/renderer_vulkan/host_passes/pp_pass.h"
@@ -55,8 +61,9 @@ struct Frame {
     vk::Fence present_done;
     u64 ready_tick;
     u8 id{};
-    // Whether the image is in the layout it's blitted from.
-    bool transfer_src{};
+    ImTextureID imgui_texture{};
+    // Whether the image is in the layout ImGui's shader reads.
+    bool shader_read{};
 
     // Until there's a texture cache: the buffer read from the game's memory, and the image it's
     // copied into, which the post-process pass samples.
@@ -126,6 +133,8 @@ private:
     static constexpr auto FlipTimeout = std::chrono::milliseconds(100);
     // How long without a request before a frame is drawn anyway: video out isn't open.
     static constexpr auto IdleTimeout = std::chrono::milliseconds(200);
+    // The same while ImGui must keep drawing, as when the devtools' menu bar is shown.
+    static constexpr auto KeepDrawingTimeout = std::chrono::milliseconds(16);
 
     // A swapchain frame's command buffer and fence.
     struct SwapFrame {
@@ -186,6 +195,7 @@ private:
     std::array<SwapFrame, FramesInFlight> frames{};
     u32 frame_index = 0;
     OverlayHook overlay;
+    bool imgui_started = false;
 
     std::mutex request_mutex;
     std::condition_variable_any request_cond;

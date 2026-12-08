@@ -18,6 +18,7 @@
 #include "common/singleton.h"
 #include "core/aerolib/aerolib.h"
 #include "core/aerolib/stubs.h"
+#include "core/devtools/widget/module_list.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/error_codes.h"
 #include "core/libraries/kernel/kernel.h"
@@ -29,6 +30,7 @@
 #include "core/memory.h"
 #include "core/tls.h"
 #include "elf_builder.h"
+#include "imgui_text.h"
 
 namespace fs = std::filesystem;
 using namespace Core;
@@ -725,6 +727,24 @@ TEST_F(LinkerTest, HleFirst) {
     ASSERT_TRUE(linker->RelocateAllImports());
     EXPECT_EQ(Read64(linker->GetModule(0)->GetBaseAddress() + 0x4000),
               reinterpret_cast<u64>(HOST_CALL(HleFunc)));
+}
+
+TEST_F(LinkerTest, ModuleList) {
+    Write("eboot.bin", Importer({}, {{0x4000, R_JUMP_SLOT, FUNC_A}}));
+    Write("sce_module/libGame.prx", GameLibrary());
+    linker = std::make_unique<Linker>();
+    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
+    ASSERT_EQ(linker->LoadModule("/app0/sce_module/libGame.prx"), 1);
+    auto* sym = &linker->GetHLESymbols();
+    LIB_FUNCTION("funcA", "libGame", 1, "libGame", HleFunc);
+    ASSERT_TRUE(linker->RelocateAllImports());
+    Core::Devtools::Widget::ModuleList list;
+    list.open = true;
+    const std::string text = TestImGui::DrawnText([&] { list.Draw(); });
+    EXPECT_NE(text.find("| libGame.prx | Game Module | LLE |"), std::string::npos) << text;
+    EXPECT_NE(text.find("| libGame.prx | System Module | HLE |"), std::string::npos)
+        << "where its import came from: " << text;
+    EXPECT_EQ(text.find("eboot.bin"), std::string::npos);
 }
 
 TEST_F(LinkerTest, LibraryVersionMustMatch) {

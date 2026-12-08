@@ -6,6 +6,7 @@
 //   2026-12-06  Lib_Agc, for libSceAgc's functions.
 //   2026-12-07  shadPS4's Kernel_Event and Lib_VideoOut, for the event queues and libSceVideoOut.
 //   2026-12-07  shadPS4's Frontend, Render and Render_Vulkan, for the window and the presenter.
+//   2026-12-08  shadPS4's ImGui, for the overlay.
 
 #include "common/logging/classes.h"
 
@@ -29,6 +30,8 @@ std::string_view NameOf(Class log_class) {
         return "Debug";
     case Class::Frontend:
         return "Frontend";
+    case Class::ImGui:
+        return "ImGui";
     case Class::Kernel:
         return "Kernel";
     case Class::Kernel_Event:
