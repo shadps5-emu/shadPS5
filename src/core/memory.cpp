@@ -9,6 +9,7 @@
 //               ClampRangeSize, MapFile or InvalidateMemory yet. VirtualQuery clears the info
 //               first, as the PS5 struct has fields it doesn't set. Read-only protection stays
 //               read-only.
+//   2026-12-08  AMPR and ACP access gets host read and write when protecting, as GPU access does
 
 #include <algorithm>
 #include <bit>
@@ -905,6 +906,13 @@ s64 MemoryManager::ProtectBytes(VAddr addr, VirtualMemoryArea& vma_base, u64 siz
     }
     if (True(prot & MemoryProt::GpuWrite)) {
         perms |= Core::MemoryPermission::Write;
+    }
+    // AMPR and ACP access is done by the host CPU, as GPU access is.
+    if (True(prot & (MemoryProt::AmprRead | MemoryProt::AcpRead))) {
+        perms |= Core::MemoryPermission::Read;
+    }
+    if (True(prot & (MemoryProt::AmprWrite | MemoryProt::AcpWrite))) {
+        perms |= Core::MemoryPermission::ReadWrite;
     }
 
     if (vma_base.type == VMAType::Direct || vma_base.type == VMAType::Pooled ||
