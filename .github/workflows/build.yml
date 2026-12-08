@@ -118,8 +118,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          # SDL3 is built from source and needs X11 and Wayland to make windows
-          sudo apt-get install -y ninja-build libstdc++-14-dev \
+          # SDL3 is built from source and needs X11 and Wayland to make windows.
+          # Mesa's software Vulkan (lavapipe) lets the window and presenter tests run.
+          sudo apt-get install -y ninja-build libstdc++-14-dev libvulkan1 mesa-vulkan-drivers \
             libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libdrm-dev libgbm-dev
 
       - name: Configure CMake

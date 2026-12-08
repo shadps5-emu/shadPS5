@@ -20,6 +20,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
+#include "vulkan_window.h"
 
 using namespace std::chrono_literals;
 using Libraries::Kernel::ProsperoKernelEqueue;
@@ -95,6 +96,9 @@ class PresenterTest : public ::testing::Test {
 protected:
     void SetUp() override {
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+        if (!CanMakeVulkanWindows()) {
+            GTEST_SKIP() << "SDL can't load Vulkan, which the emulator's windows need";
+        }
         window = Frontend::WindowSDL::Create(640, 360, "shadPS5 test");
         ASSERT_NE(window, nullptr) << "SDL's offscreen driver makes a window";
         presenter = Vulkan::Presenter::Create(*window);
@@ -136,6 +140,10 @@ TEST(WindowTest, NoVideoDriverNoWindow) {
 
 TEST(WindowTest, Events) {
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    if (!CanMakeVulkanWindows()) {
+        SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+        GTEST_SKIP() << "SDL can't load Vulkan, which the emulator's windows need";
+    }
     auto window = Frontend::WindowSDL::Create(800, 450, "shadPS5 test");
     ASSERT_NE(window, nullptr);
     EXPECT_EQ(window->GetWidth(), 800);

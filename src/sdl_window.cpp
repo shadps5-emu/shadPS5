@@ -6,6 +6,8 @@
 //               minimize, expose and quit. No input, icon, ImGui or debug events yet. F11
 //               toggles full screen, which shadPS4's input config binds. Errors in starting SDL
 //               or making the window are returned instead of stopping.
+//   2026-12-08  The window is made a Vulkan window: "flags" isn't an SDL property, so it was made
+//               with no graphics flag, which on macOS is an OpenGL window.
 
 #include <string>
 #include <SDL3/SDL_events.h>
@@ -48,7 +50,10 @@ bool WindowSDL::Init(std::string_view window_title) {
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, width);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, height);
-    SDL_SetNumberProperty(props, "flags", SDL_WINDOW_VULKAN);
+    // A Vulkan window: SDL loads Vulkan to make it, and without Vulkan there is no window to
+    // present to. Without a graphics flag at all, SDL on macOS makes an OpenGL window, and
+    // fails where there's no OpenGL (its offscreen driver).
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN, true);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
     // Creating the window directly in fullscreen avoids a visible windowed -> fullscreen
     // transition on startup. SDL sizes the window to the display and keeps the requested

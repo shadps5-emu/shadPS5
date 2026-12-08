@@ -49,6 +49,7 @@
 #include "emulator.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
+#include "vulkan_window.h"
 
 namespace fs = std::filesystem;
 using namespace Core::FileSys;
@@ -1252,6 +1253,10 @@ protected:
 TEST_F(RunGameTest, WindowedRunEndsWithTheGame) {
     Write("eboot.bin", FirstThreadExits());
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    if (!CanMakeVulkanWindows()) {
+        SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+        GTEST_SKIP() << "SDL can't load Vulkan, which the emulator's windows need";
+    }
     emulator->SetWindowed(true);
     EXPECT_TRUE(emulator->Run(root / "game", {}));
     SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
@@ -1294,6 +1299,10 @@ TEST_F(RunGameTest, NoWindowRunsWithoutOne) {
 TEST_F(RunGameTest, NoPresenterRunsWithoutAWindow) {
     Write("eboot.bin", FirstThreadExits());
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    if (!CanMakeVulkanWindows()) {
+        SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+        GTEST_SKIP() << "SDL can't load Vulkan, which the emulator's windows need";
+    }
     const s32 saved = EmulatorSettings.GetGpuId();
     EmulatorSettings.SetGpuId(1000);
     emulator->SetWindowed(true);
