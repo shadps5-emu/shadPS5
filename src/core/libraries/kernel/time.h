@@ -7,6 +7,7 @@
 //   2026-11-25  The timeval and timezone, the clocks, and the sleep and clock functions. No TSC,
 //               time setting or local time conversion yet.
 //   2026-12-07  The boot time and process CPU time clocks.
+//   2026-12-08  The local time conversions.
 
 #pragma once
 
@@ -27,6 +28,12 @@ struct ProsperoKernelTimeval {
 struct ProsperoKernelTimezone {
     s32 tz_minuteswest;
     s32 tz_dsttime;
+};
+
+struct ProsperoKernelTimesec {
+    s64 t;
+    u32 west_sec;
+    u32 dst_sec;
 };
 
 struct ProsperoKernelTimespec {
@@ -66,6 +73,10 @@ u64 PS5_SYSV_ABI sceKernelGetProcessTime();
 s32 PS5_SYSV_ABI sceKernelClockGettime(u32 clock_id, ProsperoKernelTimespec* tp);
 s32 PS5_SYSV_ABI sceKernelGettimezone(ProsperoKernelTimezone* tz);
 s32 PS5_SYSV_ABI sceKernelUsleep(u32 microseconds);
+s32 PS5_SYSV_ABI sceKernelConvertUtcToLocaltime(s64 time, s64* local_time,
+                                                ProsperoKernelTimesec* st, u64* dst_sec);
+s32 PS5_SYSV_ABI sceKernelConvertLocaltimeToUtc(s64 local_time, s64 reserved, s64* utc_time,
+                                                ProsperoKernelTimezone* tz, s32* dst_seconds);
 s32 PS5_SYSV_ABI posix_clock_gettime(u32 clock_id, ProsperoKernelTimespec* ts);
 
 void RegisterTime(Core::Loader::SymbolsResolver* sym);

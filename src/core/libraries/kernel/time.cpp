@@ -13,6 +13,8 @@
 //               seconds and returns the rest; and _nanosleep is libkernel's only.
 //   2026-12-07  The boot time clock, counted as the monotonic clock, and the process CPU time
 //               clock; sceKernelSleep returns unsigned.
+//   2026-12-08  the conversions between UTC and local time. They use the host's offsets at the
+//               time converted, not at the current time, and a daylight saving offset of an hour.
 
 #include <algorithm>
 #include <cerrno>
@@ -611,6 +613,76 @@ s32 PS5_SYSV_ABI sceKernelGettimezone(ProsperoKernelTimezone* tz) {
     return PROSPERO_OK;
 }
 
+namespace {
+
+struct LocalOffsets {
+    s64 standard; // East of UTC, in seconds
+    s64 dst;      // Seconds
+};
+
+// The host's offsets from UTC for local time at the UTC time.
+LocalOffsets HostOffsets(s64 utc) {
+    const auto t = static_cast<std::time_t>(utc);
+    std::tm local{};
+#ifdef _WIN64
+    if (localtime_s(&local, &t) != 0) {
+        return {};
+    }
+    _tzset();
+    long west = 0;
+    long dst_bias = 0;
+    _get_timezone(&west);
+    _get_dstbias(&dst_bias);
+    const s64 dst = local.tm_isdst > 0 ? -static_cast<s64>(dst_bias) : 0;
+    return {-static_cast<s64>(west), dst};
+#else
+    if (localtime_r(&t, &local) == nullptr) {
+        return {};
+    }
+    const s64 dst = local.tm_isdst > 0 ? 3600 : 0;
+    return {static_cast<s64>(local.tm_gmtoff) - dst, dst};
+#endif
+}
+
+} // namespace
+
+s32 PS5_SYSV_ABI sceKernelConvertUtcToLocaltime(s64 time, s64* local_time,
+                                                ProsperoKernelTimesec* st, u64* dst_sec) {
+    const auto offsets = HostOffsets(time);
+    if (local_time != nullptr) {
+        *local_time = time + offsets.standard + offsets.dst;
+    }
+    if (st != nullptr) {
+        st->t = time;
+        st->west_sec = static_cast<u32>(offsets.standard);
+        st->dst_sec = static_cast<u32>(offsets.dst);
+    }
+    if (dst_sec != nullptr) {
+        *dst_sec = static_cast<u64>(offsets.dst);
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceKernelConvertLocaltimeToUtc(s64 local_time, s64 /*reserved*/, s64* utc_time,
+                                                ProsperoKernelTimezone* tz, s32* dst_seconds) {
+    if (tz == nullptr) {
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    // The offsets at the UTC time the local time is about, found from the standard offset.
+    const auto guess = HostOffsets(local_time);
+    const auto offsets = HostOffsets(local_time - guess.standard);
+    // As sceKernelGettimezone gives it.
+    tz->tz_minuteswest = static_cast<s32>(offsets.standard / 60);
+    tz->tz_dsttime = static_cast<s32>(offsets.dst / 60);
+    if (utc_time != nullptr) {
+        *utc_time = local_time - offsets.standard - offsets.dst;
+    }
+    if (dst_seconds != nullptr) {
+        *dst_seconds = static_cast<s32>(offsets.dst);
+    }
+    return PROSPERO_OK;
+}
+
 void RegisterTime(Core::Loader::SymbolsResolver* sym) {
     network_boottime = std::chrono::system_clock::now();
     initial_uptime = std::chrono::steady_clock::now();
@@ -636,6 +708,8 @@ void RegisterTime(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("wRYVA5Zolso", "libkernel", 1, "libkernel", sceKernelClockGetres);
     LIB_FUNCTION("ejekcaNQNq0", "libkernel", 1, "libkernel", sceKernelGettimeofday);
     LIB_FUNCTION("kOcnerypnQA", "libkernel", 1, "libkernel", sceKernelGettimezone);
+    LIB_FUNCTION("-o5uEDpN+oY", "libkernel", 1, "libkernel", sceKernelConvertUtcToLocaltime);
+    LIB_FUNCTION("0NTHN1NKONI", "libkernel", 1, "libkernel", sceKernelConvertLocaltimeToUtc);
 }
 
 } // namespace Libraries::Kernel
