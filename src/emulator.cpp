@@ -10,6 +10,8 @@
 //   2026-12-08  The window's title is shadPS4's: version, branch and git description (or the
 //               fork's owner), then "<id> - <title> <<app version>>".
 //   2026-12-08  a .pkg, like a .zar, is a game root to boot from.
+//   2026-12-09  The user at player index 1 is logged in when a game loads, and the user service
+//               is terminated on release.
 
 #include <algorithm>
 #include <array>
@@ -35,11 +37,13 @@
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/thread_state.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/system/userservice.h"
 #include "core/libraries/videoout/video_out.h"
 #include "core/linker.h"
 #include "core/loader/elf.h"
 #include "core/memory.h"
 #include "core/signals.h"
+#include "core/user_settings.h"
 #include "emulator.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
@@ -76,6 +80,7 @@ void Emulator::ReleaseGame() {
     if (m_loaded) {
         // The vblanks stop, and what waits on a port or a queue wakes.
         Libraries::VideoOut::Reset();
+        Libraries::UserService::Reset();
         Libraries::Kernel::ResetEqueues();
         Libraries::Kernel::ThrState::Instance()->Reset();
         Common::Singleton<Linker>::Instance()->Reset();
@@ -479,6 +484,8 @@ bool Emulator::Load(fs::path file, std::vector<std::string> args,
             ReleaseGame();
             return false;
         };
+        // The first user is logged in, as on a console with one controller.
+        UserManagement.LoginUser(UserManagement.GetUserByPlayerIndex(1), 1);
         Libraries::InitHLELibs(&linker->GetHLESymbols());
         if (linker->LoadModule(guest_eboot_path) != 0) {
             LOG_CRITICAL(Loader, "Can't load {}", guest_eboot_path);

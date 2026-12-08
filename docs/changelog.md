@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-09
+
+* Added libSceUserService with the PS5 module's functions. Initialize takes NULL params (priority
+  700) or a priority from 256 to 767, Initialize2 the same range; both return
+  `ALREADY_INITIALIZED` when called twice. The other functions return `NOT_INITIALIZED` before
+  Initialize, GetEvent and UnregisterEventCallback `INVALID_ARGUMENT` for a null pointer, and
+  GetEvent gives only login and logout events. Initialize queues a login event for every user
+  already logged in, and Terminate clears the events and callbacks. Added the users
+  (`users.json` in the user folder, with a default user 1000 named shadPS5) and their settings,
+  and a `home` folder with a folder for each user. The user at player index 1 is logged in when a game loads, and the service is reset
+  when the game is released. The tests are in `shadps5_userservice_test`.
+
 ## 2026-12-08
 
 * Added a memory map, a disassembler and a memory viewer to the devtools' "Debug" menu. The

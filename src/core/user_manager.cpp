@@ -1,0 +1,213 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-09  From shadPS4's user manager. One default user, shadPS5, and no save or
+//               trophy migration. Users' directories are under the user directory's home/, as
+//               shadPS4's when no home directory is set. GetDefaultUser is no user when no
+//               user is at player index 1. SetDefaultUser and SetControllerPort take
+//               an s32 user ID, as the other functions do.
+
+#include <algorithm>
+#include <filesystem>
+#include <iostream>
+#include <common/assert.h>
+#include <common/path_util.h>
+#include "libraries/system/userservice.h"
+#include "user_manager.h"
+#include "user_settings.h"
+
+namespace fs = std::filesystem;
+
+bool UserManager::AddUser(const User& user) {
+    for (const auto& u : m_users.user) {
+        if (u.user_id == user.user_id)
+            return false; // already exists
+    }
+
+    m_users.user.push_back(user);
+
+    // Create user home directory and subfolders
+    const auto user_dir =
+        Common::FS::GetUserPath(Common::FS::PathType::HomeDir) / std::to_string(user.user_id);
+
+    std::error_code ec;
+    if (!std::filesystem::exists(user_dir)) {
+        std::filesystem::create_directory(user_dir, ec);
+        std::filesystem::create_directory(user_dir / "savedata", ec);
+        std::filesystem::create_directory(user_dir / "trophy", ec);
+        std::filesystem::create_directory(user_dir / "inputs", ec);
+    }
+
+    Save();
+    return true;
+}
+
+bool UserManager::RemoveUser(s32 user_id) {
+    auto it = std::remove_if(m_users.user.begin(), m_users.user.end(),
+                             [user_id](const User& u) { return u.user_id == user_id; });
+    if (it == m_users.user.end())
+        return false; // not found
+
+    const auto user_dir =
+        Common::FS::GetUserPath(Common::FS::PathType::HomeDir) / std::to_string(user_id);
+
+    if (std::filesystem::exists(user_dir)) {
+        std::error_code ec;
+        std::filesystem::remove_all(user_dir, ec);
+    }
+
+    m_users.user.erase(it, m_users.user.end());
+    Save();
+    return true;
+}
+
+bool UserManager::RenameUser(s32 user_id, const std::string& new_name) {
+    // Find user in the internal list
+    for (auto& user : m_users.user) {
+        if (user.user_id == user_id) {
+            if (user.user_name == new_name)
+                return true; // no change
+
+            user.user_name = new_name;
+            return true;
+        }
+    }
+    Save();
+    return false;
+}
+
+User* UserManager::GetUserByID(s32 user_id) {
+    for (auto& u : m_users.user) {
+        if (u.user_id == user_id)
+            return &u;
+    }
+    return nullptr;
+}
+
+User* UserManager::GetUserByPlayerIndex(s32 index) {
+    for (auto& u : m_users.user) {
+        if (u.player_index == index)
+            return &u;
+    }
+    return nullptr;
+}
+
+const std::vector<User>& UserManager::GetAllUsers() const {
+    return m_users.user;
+}
+
+Users UserManager::CreateDefaultUsers() {
+    Users default_users;
+    default_users.user = {
+        {
+            .user_id = 1000,
+            .user_name = "shadPS5",
+            .user_color = 1,
+            .player_index = 1,
+            .shadnet_npid = "",
+            .shadnet_password = "",
+            .shadnet_token = "",
+            .shadnet_email = "",
+            .shadnet_enabled = false,
+        },
+    };
+
+    for (auto& u : default_users.user) {
+        const auto user_dir =
+            Common::FS::GetUserPath(Common::FS::PathType::HomeDir) / std::to_string(u.user_id);
+
+        if (!std::filesystem::exists(user_dir)) {
+            std::filesystem::create_directory(user_dir);
+            std::filesystem::create_directory(user_dir / "savedata");
+            std::filesystem::create_directory(user_dir / "trophy");
+            std::filesystem::create_directory(user_dir / "inputs");
+        }
+    }
+
+    return default_users;
+}
+
+bool UserManager::SetDefaultUser(s32 user_id) {
+    auto it = std::find_if(m_users.user.begin(), m_users.user.end(),
+                           [user_id](const User& u) { return u.user_id == user_id; });
+    if (it == m_users.user.end())
+        return false;
+
+    SetControllerPort(user_id, 1); // Set default user to port 1
+    return Save();
+}
+
+User UserManager::GetDefaultUser() {
+    const auto* user = GetUserByPlayerIndex(1);
+    return user != nullptr ? *user : User{};
+}
+
+void UserManager::SetControllerPort(s32 user_id, int port) {
+    for (auto& u : m_users.user) {
+        if (u.user_id != user_id && u.player_index == port)
+            u.player_index = -1;
+        if (u.user_id == user_id)
+            u.player_index = port;
+    }
+    Save();
+}
+// Returns a list of users that have valid home directories
+std::vector<User> UserManager::GetValidUsers() const {
+    std::vector<User> result;
+    result.reserve(m_users.user.size());
+
+    const auto home_dir = Common::FS::GetUserPath(Common::FS::PathType::HomeDir);
+
+    for (const auto& user : m_users.user) {
+        const auto user_dir = home_dir / std::to_string(user.user_id);
+        if (std::filesystem::exists(user_dir)) {
+            result.push_back(user);
+        }
+    }
+
+    return result;
+}
+
+LoggedInUsers UserManager::GetLoggedInUsers() const {
+    return logged_in_users;
+}
+
+using namespace Libraries::UserService;
+
+void UserManager::LoginUser(User* u, s32 player_index) {
+    if (!u || player_index < 1 || player_index > static_cast<s32>(logged_in_users.size())) {
+        return;
+    }
+
+    // if a controller triggers a login event for an already logged in user for the same index (e.g.
+    // the primary user is logged on at boot, with no controllers being connected at that time, then
+    // a controller is connected, triggering another login for the first user), do nothing
+    if (logged_in_users[player_index - 1] == u) {
+        return;
+    }
+    // if the same user is attempted to be registered in two different slots, crash
+    for (auto& logged_in_user : logged_in_users) {
+        ASSERT(logged_in_user != u);
+    }
+
+    u->logged_in = true;
+    u->player_index = player_index;
+    AddUserServiceEvent({ProsperoUserServiceEventType::Login, u->user_id});
+    logged_in_users[player_index - 1] = u;
+}
+
+void UserManager::LogoutUser(User* u) {
+    if (!u) {
+        return;
+    }
+    u->logged_in = false;
+    AddUserServiceEvent({ProsperoUserServiceEventType::Logout, u->user_id});
+    if (u->player_index >= 1 && u->player_index <= static_cast<s32>(logged_in_users.size())) {
+        logged_in_users[u->player_index - 1] = {};
+    }
+}
+
+bool UserManager::Save() const {
+    return UserSettings.Save();
+}

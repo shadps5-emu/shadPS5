@@ -277,6 +277,13 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/videoout/video_out.cpp
          src/core/libraries/videoout/video_out.h
          src/core/libraries/videoout/videoout_error.h
+         src/core/libraries/system/userservice.cpp
+         src/core/libraries/system/userservice.h
+         src/core/libraries/system/userservice_error.h
+         src/core/user_manager.cpp
+         src/core/user_manager.h
+         src/core/user_settings.cpp
+         src/core/user_settings.h
          src/core/loader/elf.cpp
          src/core/loader/elf.h
          src/core/loader/symbols_resolver.cpp

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-07  The game runs in a window, unless --headless.
+//   2026-12-09  The users are loaded with the settings.
 
 #include <filesystem>
 #include <variant>
@@ -14,6 +15,7 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "core/emulator_settings.h"
+#include "core/user_settings.h"
 #include "emulator.h"
 
 int main(int argc, char** argv) {
@@ -31,6 +33,7 @@ int main(int argc, char** argv) {
     LOG_INFO(Loader, "Command line: {}", cli.full_line);
 
     EmulatorSettings.Load();
+    UserSettings.Load();
     Common::Log::ApplySettings();
 
     if (cli.add_game_folder) {

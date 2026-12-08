@@ -6,6 +6,7 @@
 //   2026-11-19  Copied from shadPS4 Emulator Project
 //   2026-11-22  Modifications done : Only use portable user folder , adapt FindGameByID for ps5
 //   2026-12-08  Games found by ID may be .pkg files too.
+//   2026-12-09  shadPS4's HomeDir, where the users' directories are.
 
 #include <fstream>
 #include <unordered_map>
@@ -44,6 +45,7 @@ static auto UserPaths = [] {
     create_path(PathType::UserDir, user_dir);
     create_path(PathType::LogDir, user_dir / LOG_DIR);
     create_path(PathType::CacheDir, user_dir / CACHE_DIR);
+    create_path(PathType::HomeDir, user_dir / HOME_DIR);
 
     return paths;
 }();

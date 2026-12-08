@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project
+//   2026-12-09  shadPS4's HomeDir, where the users' directories are.
 
 #pragma once
 
@@ -17,6 +18,7 @@ enum class PathType {
     UserDir,  // Where shadPS5 stores its data.
     LogDir,   // Where log files are stored.
     CacheDir, // Where pipeline,shader cache,zar meta is stored.
+    HomeDir,  // Where the users' directories are.
 };
 
 constexpr auto PORTABLE_DIR = "user";
@@ -24,6 +26,7 @@ constexpr auto PORTABLE_DIR = "user";
 // Sub-directories contained within a user data directory
 constexpr auto LOG_DIR = "log";
 constexpr auto CACHE_DIR = "cache";
+constexpr auto HOME_DIR = "home";
 
 // Filenames
 constexpr auto LOG_FILE = "shad_log.txt";
