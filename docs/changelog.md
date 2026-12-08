@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-12-08
+
+* Added a memory map, a disassembler and a memory viewer to the devtools' "Debug" menu. The
+  memory map lists the virtual areas (type, protection, name) and the direct memory, and a
+  double-click opens an area in the memory viewer. The disassembler (Zydis) shows the code at
+  an address or a module+offset, with the module, symbol and branch targets. The memory viewer
+  reads only mapped, readable memory, and searches it for bytes, numbers or text. Their state is
+  saved in ImGui's ini. The memory manager gets `ReadMapped` and `ForEachArea`, modules their
+  trampoline size and the linker `WithModules`. On Windows, backing memory is mapped with full
+  access and protected after, so it can later be made executable. magic_enum is a new submodule
+  (`git submodule update --init`).
+* Added Dear ImGui and the devtools. The presenter now draws the game's frame as an ImGui image
+  in a "Display" window that fills the window, and the ImGui layers on top of it. F10 shows an
+  FPS counter, and Ctrl+F10 the devtools menu bar: "GPU Tools" with the frame info (frame graph,
+  frame and presenter times, flip frame and output resolution) and help, and "Debug" with the
+  module list. Their state is saved in ImGui's ini. The presenter keeps drawing every 16 ms
+  while a window needs it. Added the General `show_fps_counter` and `console_language` settings
+  and an Input group (`cursor_state`, `cursor_hide_timeout`, `is_circle_enter`). The fonts are
+  embedded (licenses in `LICENSES/`). The Vulkan backend locks its descriptor pool, because game
+  frames add their textures on the flipping threads while the present thread draws.
+
 ## 2026-12-07
 
 * Added the SDL window (SDL3) and a null Vulkan presenter, which shows black frames at the

@@ -7,6 +7,8 @@
 //               on destruction. Linux reserves with MAP_FIXED_NOREPLACE. No FreeBSD, no MapFile.
 //               The Windows backing is reserved and committed per mapping. Windows logs its
 //               ranges too.
+//   2026-12-08  Windows maps backing views with full access and protects them after, so
+//               memory can later be made executable.
 
 #include <algorithm>
 #include <bit>
@@ -301,7 +303,7 @@ struct AddressSpace::Impl {
                 // Protect the memory area appropriately
                 ret = VirtualProtect(ptr, size, prot, &resultvar);
                 ASSERT_MSG(ret, "VirtualProtect failed. {}", Common::GetLastErrorMsg());
-            } else {
+            } else if (fd != -1) {
                 if (prot == PAGE_NOACCESS) {
                     DWORD resultvar;
                     ptr = MapViewOfFile3(backing, process, reinterpret_cast<PVOID>(virtual_addr),
@@ -315,6 +317,18 @@ struct AddressSpace::Impl {
                         MapViewOfFile3(backing, process, reinterpret_cast<PVOID>(virtual_addr),
                                        phys_addr, size, MEM_REPLACE_PLACEHOLDER, prot, nullptr, 0);
                     ASSERT_MSG(ptr, "MapViewOfFile3 failed. {}", Common::GetLastErrorMsg());
+                }
+            } else {
+                // A view can't later be protected past the access it was mapped with, so map the
+                // backing memory with full access, as it was created, and protect it after.
+                ptr = MapViewOfFile3(backing, process, reinterpret_cast<PVOID>(virtual_addr),
+                                     phys_addr, size, MEM_REPLACE_PLACEHOLDER,
+                                     PAGE_EXECUTE_READWRITE, nullptr, 0);
+                ASSERT_MSG(ptr, "MapViewOfFile3 failed. {}", Common::GetLastErrorMsg());
+                if (prot != PAGE_EXECUTE_READWRITE) {
+                    DWORD resultvar;
+                    const bool ret = VirtualProtect(ptr, size, prot, &resultvar);
+                    ASSERT_MSG(ret, "VirtualProtect failed. {}", Common::GetLastErrorMsg());
                 }
             }
         } else {

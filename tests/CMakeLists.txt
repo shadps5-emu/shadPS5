@@ -188,8 +188,33 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
 )
 
-# The window and the presenter.
+# The devtools' windows over the game's code and memory, and the module list. Link Dear_ImGui.
+set(DEVTOOLS_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/guest_code.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/disassembler.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_map.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_search.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_viewer.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/module_list.cpp
+)
+
+# ImGui's fonts, built once for the tests that draw it.
+add_library(shadps5_imgui_fonts STATIC ${CMAKE_SOURCE_DIR}/src/imgui/renderer/font_data.cpp)
+add_dependencies(shadps5_imgui_fonts ImGui_Resources)
+target_include_directories(shadps5_imgui_fonts PRIVATE ${IMGUI_RESOURCES_INCLUDE})
+
+# The window and the presenter, with ImGui and the devtools. Link Dear_ImGui and
+# shadps5_imgui_fonts.
 set(PRESENT_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/core/debug_state.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/layer.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/layer_extra.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/frame_graph.cpp
+    ${DEVTOOLS_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/imgui/renderer/font_stack.cpp
+    ${CMAKE_SOURCE_DIR}/src/imgui/renderer/imgui_core.cpp
+    ${CMAKE_SOURCE_DIR}/src/imgui/renderer/imgui_impl_sdl3.cpp
+    ${CMAKE_SOURCE_DIR}/src/imgui/renderer/imgui_impl_vulkan.cpp
     ${CMAKE_SOURCE_DIR}/src/sdl_window.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/display_buffer.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
@@ -224,7 +249,7 @@ set(FILE_SYS_TEST_SOURCES
 
 add_executable(shadps5_file_sys_test ${FILE_SYS_TEST_SOURCES})
 target_link_libraries(shadps5_file_sys_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
-    SDL3::SDL3 Vulkan::Headers)
+    SDL3::SDL3 Vulkan::Headers Dear_ImGui shadps5_imgui_fonts)
 shadps5_guest_address_space(shadps5_file_sys_test)
 shadps5_host_shaders(shadps5_file_sys_test)
 
@@ -310,12 +335,16 @@ set(LINKER_TEST_SOURCES
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
 
+    # The devtools, drawn by their tests
+    ${DEVTOOLS_SOURCES}
+
     # Tests
     test_linker.cpp
+    test_guest_code.cpp
 )
 
 add_executable(shadps5_linker_test ${LINKER_TEST_SOURCES})
-target_link_libraries(shadps5_linker_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+target_link_libraries(shadps5_linker_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers Dear_ImGui)
 shadps5_guest_address_space(shadps5_linker_test)
 
 add_executable(shadps5_pthread_test
@@ -447,7 +476,7 @@ set(PRESENTER_TEST_SOURCES
 
 add_executable(shadps5_presenter_test ${PRESENTER_TEST_SOURCES})
 target_link_libraries(shadps5_presenter_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
-    SDL3::SDL3 Vulkan::Headers)
+    SDL3::SDL3 Vulkan::Headers Dear_ImGui shadps5_imgui_fonts)
 shadps5_guest_address_space(shadps5_presenter_test)
 shadps5_host_shaders(shadps5_presenter_test)
 
@@ -457,7 +486,7 @@ foreach(target IN LISTS TEST_TARGETS)
         ${CMAKE_SOURCE_DIR}/stubs/include
     )
     target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json tsl::robin_map
-                          ZArchive::zarchive xbyak::xbyak Zydis::Zydis)
+                          ZArchive::zarchive xbyak::xbyak Zydis::Zydis magic_enum::magic_enum)
     if (WIN32)
         target_link_libraries(${target} PRIVATE mincore)
     endif()

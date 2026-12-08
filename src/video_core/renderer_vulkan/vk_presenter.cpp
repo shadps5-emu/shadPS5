@@ -17,14 +17,30 @@
 //               image instead of drawn in the "Display" window. Frames are prepared one at a
 //               time, a timeline semaphore marks them drawn, and the queue's submits and presents
 //               take a lock, as the threads that flip and the present thread both use it.
+//   2026-12-08  shadPS4's ImGui: started with the devtools layer once the swapchain is made, and
+//               shut down with the presenter, after the game frames. The game frame is drawn by
+//               ImGui in shadPS4's "Display" window, fitted to its content area, which is the size
+//               the frames are made for, instead of blitted, with the null GPU notice. Each game
+//               frame has an ImGui texture. A flip counts a frame for the devtools, and frames
+//               without one reuse ImGui's frame time. The thread frees SDL's data for it when it
+//               ends.
 
 #include <algorithm>
 #include <array>
+#include <utility>
+
+#include <SDL3/SDL_thread.h>
+#include <imgui.h>
 
 #include "common/assert.h"
 #include "common/logging/log.h"
+#include "common/singleton.h"
+#include "core/debug_state.h"
+#include "core/devtools/layer.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/videoout/video_out.h"
+#include "imgui/renderer/imgui_core.h"
+#include "imgui/renderer/imgui_impl_vulkan.h"
 #include "sdl_window.h"
 #include "video_core/display_buffer.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -187,6 +203,11 @@ bool Presenter::Init() {
     ready_semaphore = std::move(semaphore);
     pp_pass.Create(device, swapchain->GetSurfaceFormat().format);
 
+    ImGui::Layer::AddLayer(Common::Singleton<Core::Devtools::Layer>::Instance());
+    ImGui::Core::Initialize(*instance, window, swapchain->GetImageCount(),
+                            swapchain->GetSurfaceFormat().format);
+    imgui_started = true;
+
     if (!EmulatorSettings.IsNullGPU()) {
         LOG_WARNING(Render_Vulkan, "There's no rasterizer yet: only what the CPU writes to the "
                                    "flipped buffers is seen");
@@ -219,9 +240,20 @@ Presenter::~Presenter() {
         if (result != vk::Result::eSuccess) {
             LOG_WARNING(Render_Vulkan, "Failed to wait for the device: {}", vk::to_string(result));
         }
+        // The frames' ImGui textures are removed before ImGui shuts down.
         for (auto& frame : game_frames) {
             DestroyFrame(frame);
             DestroyUpload(frame);
+        }
+    }
+    if (imgui_started) {
+        ImGui::Layer::RemoveLayer(Common::Singleton<Core::Devtools::Layer>::Instance());
+        ImGui::Core::Shutdown(device);
+    }
+    if (device) {
+        const auto result = device.waitIdle();
+        if (result != vk::Result::eSuccess) {
+            LOG_WARNING(Render_Vulkan, "Failed to wait for the device: {}", vk::to_string(result));
         }
         for (auto& frame : frames) {
             if (frame.fence) {
@@ -266,11 +298,12 @@ void Presenter::OnVblank(bool flipped, u64 frame_tag) {
 
 void Presenter::PresentThread(std::stop_token token) {
     while (!token.stop_requested()) {
+        const auto timeout = ImGui::Core::MustKeepDrawing() ? KeepDrawingTimeout : IdleTimeout;
         bool flipped = false;
         u64 tag = 0;
         {
             std::unique_lock lock{request_mutex};
-            request_cond.wait_for(lock, token, IdleTimeout, [this] { return frame_requested; });
+            request_cond.wait_for(lock, token, timeout, [this] { return frame_requested; });
             if (token.stop_requested()) {
                 break;
             }
@@ -302,10 +335,12 @@ void Presenter::PresentThread(std::stop_token token) {
         }
         DrawFrame(flipped);
     }
+    // ImGui's SDL backend runs on this thread, which SDL didn't make: its thread data is freed
+    // here.
+    SDL_CleanupTLS();
 }
 
-// Whether it is for a flip matters to ImGui only, which there isn't yet.
-bool Presenter::DrawFrame([[maybe_unused]] bool flipped) {
+bool Presenter::DrawFrame(bool flipped) {
     const u32 width = static_cast<u32>(std::max(window.GetWidth(), 0));
     const u32 height = static_cast<u32>(std::max(window.GetHeight(), 0));
     if (!window.IsShown() || width == 0 || height == 0) {
@@ -344,7 +379,7 @@ bool Presenter::DrawFrame([[maybe_unused]] bool flipped) {
     ASSERT_MSG(begin_result == vk::Result::eSuccess, "Failed to begin the frame: {}",
                vk::to_string(begin_result));
 
-    // The game frame shown: blitted once the post-process pass has drawn it.
+    // The game frame shown: drawn by ImGui once the post-process pass has drawn it.
     Frame* game_frame = nullptr;
     {
         std::scoped_lock lock{frames_mutex};
@@ -355,14 +390,14 @@ bool Presenter::DrawFrame([[maybe_unused]] bool flipped) {
             std::scoped_lock lock{fence_mutex};
             game_frame->present_done = frame.fence;
         }
-        if (!game_frame->transfer_src) {
+        if (!game_frame->shader_read) {
             const vk::ImageMemoryBarrier2 to_read = {
                 .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
                 .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
-                .dstStageMask = vk::PipelineStageFlagBits2::eBlit,
-                .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
+                .dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader,
+                .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
                 .oldLayout = vk::ImageLayout::eGeneral,
-                .newLayout = vk::ImageLayout::eTransferSrcOptimal,
+                .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
                 .image = game_frame->image,
                 .subresourceRange = ColorRange,
             };
@@ -370,7 +405,7 @@ bool Presenter::DrawFrame([[maybe_unused]] bool flipped) {
                 .imageMemoryBarrierCount = 1,
                 .pImageMemoryBarriers = &to_read,
             });
-            game_frame->transfer_src = true;
+            game_frame->shader_read = true;
         }
     }
 
@@ -406,55 +441,45 @@ bool Presenter::DrawFrame([[maybe_unused]] bool flipped) {
     });
     cmdbuf.endRendering();
 
-    // The frames that come are made for the window's size, as shadPS4's are for its display.
-    SetExpectedGameSize(static_cast<s32>(extent.width), static_cast<s32>(extent.height));
-    if (game_frame) {
-        // Where the "Display" window would draw it: fitted, centered.
-        const vk::Rect2D rect =
-            FitImage(game_frame->width, game_frame->height, static_cast<s32>(extent.width),
-                     static_cast<s32>(extent.height));
-        const vk::ImageMemoryBarrier2 to_blit = {
-            .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-            .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
-            .dstStageMask = vk::PipelineStageFlagBits2::eBlit,
-            .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
-            .oldLayout = vk::ImageLayout::eColorAttachmentOptimal,
-            .newLayout = vk::ImageLayout::eTransferDstOptimal,
-            .image = image,
-            .subresourceRange = ColorRange,
-        };
-        cmdbuf.pipelineBarrier2(vk::DependencyInfo{
-            .imageMemoryBarrierCount = 1,
-            .pImageMemoryBarriers = &to_blit,
-        });
-        const vk::ImageBlit blit = {
-            .srcSubresource = ColorLayers,
-            .srcOffsets = std::array{vk::Offset3D{0, 0, 0},
-                                     vk::Offset3D{static_cast<s32>(game_frame->width),
-                                                  static_cast<s32>(game_frame->height), 1}},
-            .dstSubresource = ColorLayers,
-            .dstOffsets =
-                std::array{vk::Offset3D{rect.offset.x, rect.offset.y, 0},
-                           vk::Offset3D{rect.offset.x + static_cast<s32>(rect.extent.width),
-                                        rect.offset.y + static_cast<s32>(rect.extent.height), 1}},
-        };
-        cmdbuf.blitImage(game_frame->image, vk::ImageLayout::eTransferSrcOptimal, image,
-                         vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eLinear);
-        const vk::ImageMemoryBarrier2 after_blit = {
-            .srcStageMask = vk::PipelineStageFlagBits2::eBlit,
-            .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
-            .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-            .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentRead |
-                             vk::AccessFlagBits2::eColorAttachmentWrite,
-            .oldLayout = vk::ImageLayout::eTransferDstOptimal,
-            .newLayout = vk::ImageLayout::eColorAttachmentOptimal,
-            .image = image,
-            .subresourceRange = ColorRange,
-        };
-        cmdbuf.pipelineBarrier2(vk::DependencyInfo{
-            .imageMemoryBarrierCount = 1,
-            .pImageMemoryBarriers = &after_blit,
-        });
+    DebugState.output_resolution = {extent.width, extent.height};
+    const ImGuiID dockId = ImGui::Core::NewFrame(!flipped);
+    { // Draw the game
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0.0f});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        ImGui::SetNextWindowDockID(dockId, ImGuiCond_Once);
+        if (ImGui::Begin("Display##game_display", nullptr, ImGuiWindowFlags_NoNav)) {
+            // The frames that come are made for the content area's size.
+            const ImVec2 content_area = ImGui::GetContentRegionAvail();
+            SetExpectedGameSize(static_cast<s32>(content_area.x), static_cast<s32>(content_area.y));
+            if (game_frame) {
+                const auto image_rect =
+                    FitImage(game_frame->width, game_frame->height,
+                             static_cast<s32>(content_area.x), static_cast<s32>(content_area.y));
+                const ImVec2 offset{
+                    static_cast<float>(image_rect.offset.x),
+                    static_cast<float>(image_rect.offset.y),
+                };
+                const ImVec2 size{
+                    static_cast<float>(image_rect.extent.width),
+                    static_cast<float>(image_rect.extent.height),
+                };
+                const ImVec2 start = ImGui::GetCursorStartPos();
+                ImGui::SetCursorPos(ImVec2{start.x + offset.x, start.y + offset.y});
+                ImGui::Image(game_frame->imgui_texture, size);
+            }
+            if (EmulatorSettings.IsNullGPU()) {
+                Core::Devtools::Layer::DrawNullGpuNotice();
+            }
+        }
+        ImGui::End();
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleColor();
+    }
+    ImGui::Core::Render(cmdbuf, swapchain->ImageView(), extent);
+    if (flipped) {
+        DebugState.IncFlipFrameNum();
     }
 
     OverlayHook hook;
@@ -648,7 +673,7 @@ u64 Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttribute2& attribu
 
     // Submitted marking the frame drawn at its tick.
     frame->ready_tick = ++ready_tick;
-    frame->transfer_src = false;
+    frame->shader_read = false;
     const vk::SemaphoreSubmitInfo signal_info = {
         .semaphore = *ready_semaphore,
         .value = frame->ready_tick,
@@ -737,6 +762,10 @@ std::optional<u32> Presenter::FindMemoryType(u32 type_bits,
 
 void Presenter::DestroyFrame(Frame& frame) {
     const vk::Device device = instance->GetDevice();
+    if (frame.imgui_texture) {
+        ImGui::Vulkan::RemoveTexture(frame.imgui_texture);
+        frame.imgui_texture = nullptr;
+    }
     if (frame.image_view) {
         device.destroyImageView(frame.image_view);
         frame.image_view = nullptr;
@@ -765,7 +794,7 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
         .arrayLayers = 1,
         .samples = vk::SampleCountFlagBits::e1,
         .usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferDst |
-                 vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eSampled,
+                 vk::ImageUsageFlagBits::eSampled,
     };
     // Until there's an allocator: its own device memory.
     frame->image = Check<"create frame image">(device.createImage(image_info));
@@ -794,6 +823,7 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
     };
     auto view = Check<"create frame image view">(device.createImageView(view_info));
     frame->image_view = view;
+    frame->imgui_texture = ImGui::Vulkan::AddTexture(view, vk::ImageLayout::eShaderReadOnlyOptimal);
     frame->width = width;
     frame->height = height;
 }

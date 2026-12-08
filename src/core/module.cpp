@@ -11,6 +11,7 @@
 //   2026-12-05  The guest's fs accesses are patched where the host needs it, with shadPS4's
 //               trampoline area after each module.
 //   2026-12-06  The module info reports a segment's CPU protection, not its ELF flags.
+//   2026-12-08  GetTrampolineSize, for the devtools.
 
 #include <algorithm>
 #include <bit>
@@ -946,6 +947,10 @@ const LibraryInfo* Module::FindLibrary(std::string_view id) {
         i++;
     }
     return id.empty() && !export_libs.empty() ? &export_libs[0] : nullptr;
+}
+
+u64 Module::GetTrampolineSize() {
+    return TrampolineSize;
 }
 
 bool Module::IsMapped(u64 offset, u64 size) const {

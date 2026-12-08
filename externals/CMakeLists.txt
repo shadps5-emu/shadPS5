@@ -63,6 +63,11 @@ if (NOT TARGET Zydis::Zydis)
     add_subdirectory(zydis)
 endif()
 
+# magic_enum
+if (NOT TARGET magic_enum::magic_enum)
+    add_subdirectory(magic_enum)
+endif()
+
 # robin-map
 if (NOT TARGET tsl::robin_map)
     add_subdirectory(robin-map)

@@ -119,6 +119,59 @@ TEST_F(SettingsTest, GpuAndVulkanDefaults) {
     EXPECT_FALSE(settings.IsVkValidationEnabled());
 }
 
+TEST_F(SettingsTest, OverlayDefaults) {
+    EXPECT_FALSE(settings.IsShowFpsCounter());
+    EXPECT_EQ(settings.GetConsoleLanguage(), 1) << "English (US)";
+    EXPECT_EQ(settings.GetCursorState(), HideCursorState::Idle);
+    EXPECT_EQ(settings.GetCursorHideTimeout(), 5);
+    EXPECT_FALSE(settings.IsCircleEnter());
+    EXPECT_FALSE(settings.IsVkHostMarkersEnabled());
+}
+
+TEST_F(SettingsTest, OverlayLoadAndSave) {
+    WriteConfig(CurrentConfig({
+        {"General", {{"show_fps_counter", true}, {"console_language", 0}}},
+        {"Input", {{"cursor_state", 2}, {"cursor_hide_timeout", 9}, {"is_circle_enter", true}}},
+        {"Vulkan", {{"vkhost_markers", true}}},
+    }));
+    ASSERT_TRUE(settings.Load());
+    EXPECT_TRUE(settings.IsShowFpsCounter());
+    EXPECT_EQ(settings.GetConsoleLanguage(), 0);
+    EXPECT_EQ(settings.GetCursorState(), HideCursorState::Always);
+    EXPECT_EQ(settings.GetCursorHideTimeout(), 9);
+    EXPECT_TRUE(settings.IsCircleEnter());
+    EXPECT_TRUE(settings.IsVkHostMarkersEnabled());
+
+    settings.SetCursorHideTimeout(3);
+    settings.SetShowFpsCounter(false);
+    ASSERT_TRUE(settings.Save());
+    const auto j = ReadConfig();
+    EXPECT_EQ(j.at("Input").at("cursor_hide_timeout"), 3);
+    EXPECT_EQ(j.at("Input").at("is_circle_enter"), true);
+    EXPECT_EQ(j.at("General").at("show_fps_counter"), false);
+    EXPECT_EQ(j.at("General").at("console_language"), 0);
+    EXPECT_EQ(j.at("Vulkan").at("vkhost_markers"), true);
+
+    settings.SetDefaultValues();
+    EXPECT_EQ(settings.GetCursorHideTimeout(), 5);
+    EXPECT_FALSE(settings.IsCircleEnter());
+
+    // A game's own value is dropped.
+    settings.SetCursorState(HideCursorState::Never, true);
+    settings.SetConsoleLanguage(9, true);
+    settings.SetCircleEnter(true, true);
+    settings.SetVkHostMarkersEnabled(true, true);
+    settings.SetShowFpsCounter(true, true);
+    settings.SetCursorHideTimeout(1, true);
+    settings.ClearGameSpecificOverrides();
+    EXPECT_EQ(settings.GetCursorState(), HideCursorState::Idle);
+    EXPECT_EQ(settings.GetConsoleLanguage(), 1);
+    EXPECT_FALSE(settings.IsCircleEnter());
+    EXPECT_FALSE(settings.IsVkHostMarkersEnabled());
+    EXPECT_FALSE(settings.IsShowFpsCounter());
+    EXPECT_EQ(settings.GetCursorHideTimeout(), 5);
+}
+
 TEST_F(SettingsTest, GpuAndVulkanLoadAndSave) {
     WriteConfig(CurrentConfig({
         {"GPU",

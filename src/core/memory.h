@@ -5,9 +5,12 @@
 //   2026-11-24  From shadPS4's memory.h. The address space has the PS5 budget, and
 //               SetupMemoryRegions takes param.json's memory sizes. No rasterizer, PRT areas,
 //               sparse copies, MapFile or devtools yet.
+//   2026-12-08  shadPS4's devtools friend, the memory map. ReadMapped and ForEachArea, for the
+//               devtools' guest code and memory viewer.
 
 #pragma once
 
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -22,6 +25,10 @@
 
 namespace Libraries::Kernel {
 struct ProsperoQueryInfo;
+}
+
+namespace Core::Devtools::Widget {
+class MemoryMapViewer;
 }
 
 namespace Core {
@@ -317,6 +324,14 @@ public:
 
     s32 IsStack(VAddr addr, void** start, void** end);
 
+    // Copies guest memory at addr to dst, up to the first byte that isn't mapped readable or
+    // executable. Returns how many bytes were copied. Nothing can be unmapped meanwhile.
+    u64 ReadMapped(VAddr addr, void* dst, u64 size);
+
+    // Calls func with each area of the address space that isn't free, in address order. Nothing
+    // can be mapped or unmapped meanwhile, so func mustn't.
+    void ForEachArea(const std::function<void(const VirtualMemoryArea&)>& func);
+
     s32 SetDirectMemoryType(VAddr addr, u64 size, s32 memory_type);
 
     void NameVirtualRange(VAddr virtual_addr, u64 size, std::string_view name);
@@ -376,6 +391,8 @@ private:
     u64 flexible_usage{};
     u64 pool_budget{};
     // TODO: the rasterizer and PRT areas, once there is a GPU.
+
+    friend class ::Core::Devtools::Widget::MemoryMapViewer;
 };
 
 using Memory = Common::Singleton<MemoryManager>;

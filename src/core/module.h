@@ -5,6 +5,7 @@
 //   2026-11-24  From shadPS4's module.h. Loading reports failure instead of asserting, and a
 //               module gives its memory back when it goes. PS5 dynamic info.
 //               No trampoline, Start, kernel module info queries or system modules yet.
+//   2026-12-08  GetTrampolineSize, for the devtools.
 
 #pragma once
 
@@ -224,6 +225,9 @@ public:
 
     // Whether [offset, offset + size) of the module is on one range of mapped pages.
     bool IsMapped(u64 offset, u64 size) const;
+
+    // The size of the area after the module where the instruction patcher puts trampolines.
+    static u64 GetTrampolineSize();
 
     // TODO: FindByName, with libc internal's LLE (it needs the NID hash).
     void* FindByNid(std::string_view nid);

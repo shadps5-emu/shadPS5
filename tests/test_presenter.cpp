@@ -6,23 +6,39 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_video.h>
+#include <imgui.h>
+#include <imgui_internal.h>
 
 #include "common/logging/log.h"
+#include "common/path_util.h"
+#include "core/address_space.h"
+#include "core/debug_state.h"
+#include "core/devtools/widget/module_list.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/videoout/video_out.h"
+#include "imgui_text.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
 #include "vulkan_window.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 using namespace std::chrono_literals;
 using Libraries::Kernel::ProsperoKernelEqueue;
@@ -92,11 +108,29 @@ SDL_Event Event(u32 type) {
     return event;
 }
 
+// A key pressed or let go, with the modifier keys held.
+SDL_Event Key(SDL_Keycode key, SDL_Scancode scancode, bool down, SDL_Keymod mod = SDL_KMOD_NONE) {
+    SDL_Event event = Event(down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP);
+    event.key.key = key;
+    event.key.scancode = scancode;
+    event.key.mod = mod;
+    event.key.down = down;
+    return event;
+}
+
 // SDL's offscreen video driver, presenting through a Vulkan device that can present without
 // a display (lavapipe, say); the tests are skipped without one.
 class PresenterTest : public ::testing::Test {
 protected:
     void SetUp() override {
+        // A user folder of the test's own, for ImGui's layout: another test program running
+        // meanwhile, or an earlier run, would change what's shown.
+        saved_user = Common::FS::GetUserPath(Common::FS::PathType::UserDir);
+        user = std::filesystem::temp_directory_path() /
+               ("shadps5_presenter_" + std::to_string(ProcessId()));
+        std::filesystem::remove_all(user);
+        std::filesystem::create_directories(user);
+        Common::FS::SetUserPath(Common::FS::PathType::UserDir, user);
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
         if (!CanMakeVulkanWindows()) {
             GTEST_SKIP() << "SDL can't load Vulkan, which the emulator's windows need";
@@ -115,6 +149,17 @@ protected:
         Libraries::VideoOut::Reset();
         Libraries::Kernel::ResetEqueues();
         SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+        Common::FS::SetUserPath(Common::FS::PathType::UserDir, saved_user);
+        std::error_code ec;
+        std::filesystem::remove_all(user, ec);
+    }
+
+    static u64 ProcessId() {
+#ifdef _WIN32
+        return GetCurrentProcessId();
+#else
+        return static_cast<u64>(getpid());
+#endif
     }
 
     u64 Frames() const {
@@ -128,6 +173,45 @@ protected:
         return Frames() - before;
     }
 
+    static std::filesystem::path IniPath() {
+        return Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "imgui.ini";
+    }
+
+    // Runs inspect on the presenter's thread at the next frame, once ImGui has drawn it.
+    template <typename Inspect>
+    void AfterFrame(Inspect inspect) {
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        presenter->SetOverlay([done, inspect](vk::CommandBuffer, vk::ImageView, vk::Extent2D) {
+            if (!*done) {
+                inspect();
+                *done = true;
+            }
+        });
+        presenter->RequestFrame();
+        EXPECT_TRUE(WaitFor([&] { return done->load(); }));
+        presenter->SetOverlay(nullptr);
+    }
+
+    // Whether the ImGui window was drawn in the next frame.
+    bool Drawn(const char* name) {
+        bool drawn = false;
+        AfterFrame([&] {
+            const ImGuiWindow* imgui_window = ImGui::FindWindowByName(name);
+            drawn = imgui_window != nullptr && imgui_window->Active;
+        });
+        return drawn;
+    }
+
+    // Presses and lets go of a key, with a frame between.
+    void Press(SDL_Keycode key, SDL_Scancode scancode, SDL_Keymod mod = SDL_KMOD_NONE) {
+        Send(*window, Key(key, scancode, true, mod));
+        AfterFrame([] {});
+        Send(*window, Key(key, scancode, false));
+        AfterFrame([] {});
+    }
+
+    std::filesystem::path saved_user;
+    std::filesystem::path user;
     std::unique_ptr<Frontend::WindowSDL> window;
     std::unique_ptr<Vulkan::Presenter> presenter;
 };
@@ -221,9 +305,11 @@ TEST_F(PresenterTest, NoDeviceNoPresenter) {
 TEST_F(PresenterTest, FramesWithoutVideoOut) {
     // Every 200 ms, as nothing asks for them.
     ASSERT_TRUE(WaitFor([&] { return Frames() >= 1; }));
+    const float frame_time = DebugState.FrameDeltaTime;
     const u64 idle = FramesDuring(1000ms);
     EXPECT_GE(idle, 3u);
     EXPECT_LE(idle, 7u);
+    EXPECT_EQ(DebugState.FrameDeltaTime, frame_time) << "the game's frame time, from flips alone";
 
     // One asked for comes at once.
     const u64 before = Frames();
@@ -266,9 +352,10 @@ void PS5_SYSV_ABI FramesAtFlipsAndVblanks(const Vulkan::Presenter& presenter) {
     std::this_thread::sleep_for(100ms);
     EXPECT_GE(FramesDuring(presenter, 200ms), 8u) << "the vblanks again";
 
-    // A frame per flip.
+    // A frame per flip, each counted for the devtools, with the time since the last.
     u64 flips = 0;
     const u64 start = frames();
+    const u32 flip_frames = DebugState.GetFrameNum();
     for (int i = 0; i < 20; i++) {
         EXPECT_EQ(FlipBlack(handle), 0);
         EXPECT_EQ(WaitForFlip(eq), 0);
@@ -276,6 +363,10 @@ void PS5_SYSV_ABI FramesAtFlipsAndVblanks(const Vulkan::Presenter& presenter) {
     }
     EXPECT_TRUE(WaitFor([&] { return frames() - start >= flips - 2; }));
     EXPECT_LE(frames() - start, flips + 2);
+    EXPECT_TRUE(WaitFor([&] { return DebugState.GetFrameNum() - flip_frames >= flips - 2; }));
+    EXPECT_LE(DebugState.GetFrameNum() - flip_frames, flips);
+    EXPECT_GT(DebugState.FrameDeltaTime, 0.005f);
+    EXPECT_LT(DebugState.FrameDeltaTime, 0.05f);
     EXPECT_EQ(DeleteQueue(eq), 0);
 }
 
@@ -605,10 +696,14 @@ TEST_F(PresenterTest, FollowsTheWindow) {
     ASSERT_TRUE(WaitFor([&] { return Frames() > before; }));
     EXPECT_EQ(presenter->GetSwapchain().GetWidth(), 800u);
     EXPECT_EQ(presenter->GetSwapchain().GetHeight(), 450u);
+    ImVec2 imgui_size{};
+    AfterFrame([&] { imgui_size = ImGui::GetIO().DisplaySize; });
+    EXPECT_EQ(imgui_size.x, 800.0f) << "ImGui's too";
+    EXPECT_EQ(imgui_size.y, 450.0f);
 
-    // Nothing while minimized.
+    // Nothing while minimized, once a frame already being drawn is done.
     Send(*window, Event(SDL_EVENT_WINDOW_MINIMIZED));
-    std::this_thread::sleep_for(50ms);
+    ASSERT_TRUE(WaitFor([&] { return FramesDuring(300ms) == 0; }));
     before = Frames();
     presenter->RequestFrame();
     EXPECT_EQ(FramesDuring(450ms), 0u);
@@ -630,4 +725,161 @@ TEST_F(PresenterTest, StopsFramesWhenGone) {
     presenter = Vulkan::Presenter::Create(*window);
     ASSERT_NE(presenter, nullptr);
     EXPECT_TRUE(WaitFor([&] { return Frames() >= 1; }));
+}
+
+TEST_F(PresenterTest, ImGuiStartsAndStopsWithIt) {
+    EXPECT_NE(ImGui::GetCurrentContext(), nullptr);
+    std::string ini;
+    bool display = false;
+    AfterFrame([&] {
+        ini = ImGui::GetIO().IniFilename;
+        display = ImGui::FindWindowByName("Display##game_display") != nullptr;
+    });
+    EXPECT_EQ(std::filesystem::path(ini), IniPath());
+    EXPECT_TRUE(display) << "the game's window";
+    EXPECT_EQ(DebugState.output_resolution, (std::pair<u32, u32>{640, 360}));
+    EXPECT_TRUE(Drawn("Display##game_display"));
+
+    presenter.reset();
+    EXPECT_EQ(ImGui::GetCurrentContext(), nullptr);
+    EXPECT_TRUE(std::filesystem::exists(IniPath())) << "the layout is saved";
+
+    // Events without ImGui are the window's alone.
+    Send(*window, Event(SDL_EVENT_WINDOW_MINIMIZED));
+    EXPECT_FALSE(window->IsShown());
+    Send(*window, Event(SDL_EVENT_WINDOW_EXPOSED));
+    EXPECT_TRUE(window->IsShown());
+}
+
+TEST_F(PresenterTest, NullGpuNotice) {
+    const auto display_vertices = [&] {
+        int vertices = -1;
+        AfterFrame([&] {
+            if (const ImGuiWindow* display = ImGui::FindWindowByName("Display##game_display")) {
+                vertices = display->DrawList->VtxBuffer.Size;
+            }
+        });
+        return vertices;
+    };
+    ASSERT_TRUE(EmulatorSettings.IsNullGPU());
+    const int with_notice = display_vertices();
+    EmulatorSettings.SetNullGPU(false);
+    const int without = display_vertices();
+    EmulatorSettings.SetNullGPU(true);
+    EXPECT_GE(without, 0);
+    EXPECT_GT(with_notice, without + 100) << "its letters";
+}
+
+TEST_F(PresenterTest, FpsCounterWithF10) {
+    ASSERT_FALSE(Drawn("Video Info"));
+    Press(SDLK_F10, SDL_SCANCODE_F10);
+    EXPECT_TRUE(Drawn("Video Info"));
+    Press(SDLK_F10, SDL_SCANCODE_F10);
+    EXPECT_FALSE(Drawn("Video Info"));
+
+    // Shown from the start by the setting.
+    presenter.reset();
+    EmulatorSettings.SetShowFpsCounter(true);
+    presenter = Vulkan::Presenter::Create(*window);
+    EmulatorSettings.SetShowFpsCounter(false);
+    ASSERT_NE(presenter, nullptr);
+    EXPECT_TRUE(Drawn("Video Info"));
+    Press(SDLK_F10, SDL_SCANCODE_F10);
+    EXPECT_FALSE(Drawn("Video Info"));
+}
+
+TEST_F(PresenterTest, DevtoolsWithCtrlF10) {
+    ASSERT_FALSE(DebugState.IsShowingDebugMenuBar());
+    Press(SDLK_F10, SDL_SCANCODE_F10, SDL_KMOD_LCTRL);
+    EXPECT_TRUE(DebugState.IsShowingDebugMenuBar());
+    EXPECT_TRUE(Drawn("##MainMenuBar"));
+    EXPECT_TRUE(Drawn("Video debug info")) << "the frame info";
+    EXPECT_FALSE(Drawn("Video Info")) << "not the FPS counter";
+    // Frames keep coming while it's shown.
+    EXPECT_GE(FramesDuring(500ms), 15u);
+
+    // Kept in ImGui's layout, with the windows open.
+    presenter.reset();
+    DebugState.IsShowingDebugMenuBar() = false;
+    presenter = Vulkan::Presenter::Create(*window);
+    ASSERT_NE(presenter, nullptr);
+    EXPECT_TRUE(Drawn("Video debug info"));
+    EXPECT_TRUE(DebugState.IsShowingDebugMenuBar());
+
+    Press(SDLK_F10, SDL_SCANCODE_F10, SDL_KMOD_LCTRL);
+    EXPECT_FALSE(DebugState.IsShowingDebugMenuBar());
+    EXPECT_FALSE(Drawn("##MainMenuBar"));
+    EXPECT_FALSE(Drawn("Video debug info"));
+    std::this_thread::sleep_for(50ms);
+    EXPECT_LE(FramesDuring(500ms), 4u) << "every 200 ms again";
+}
+
+TEST_F(PresenterTest, TextInputDoesntWaitForTheMainThread) {
+    // ImGui starts SDL's text input when a text field is active, from the presenter's thread.
+    // The main thread may be waiting for ImGui's frame lock then, so it mustn't be waited for.
+    const auto ime = [&](bool visible) {
+        AfterFrame([visible] {
+            ImGuiPlatformImeData data{};
+            data.WantVisible = visible;
+            data.InputPos = ImVec2{10.0f, 10.0f};
+            data.InputLineHeight = 16.0f;
+            ImGui::GetPlatformIO().Platform_SetImeDataFn(ImGui::GetCurrentContext(),
+                                                         ImGui::GetMainViewport(), &data);
+        });
+        HandleEvents(*window); // which runs what was left for the main thread
+    };
+    SDL_StopTextInput(window->GetSDLWindow());
+    ime(true);
+    EXPECT_TRUE(SDL_TextInputActive(window->GetSDLWindow()));
+    ime(false);
+    EXPECT_FALSE(SDL_TextInputActive(window->GetSDLWindow()));
+}
+
+TEST_F(PresenterTest, DevtoolsWindowsFromTheLayout) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "the memory windows need the guest's ranges, where this sanitizer's "
+                        "shadow memory is";
+    }
+    const auto layout = [&](int shown) {
+        presenter.reset();
+        std::ofstream{IniPath()} << "[DevtoolsLayer][Data]\n"
+                                 << "show_advanced_debug=" << shown << "\n"
+                                 << "show_memory_map=" << shown << "\n"
+                                 << "show_disassembler=" << shown << "\n"
+                                 << "show_memory_viewer=" << shown << "\n";
+        presenter = Vulkan::Presenter::Create(*window);
+        ASSERT_NE(presenter, nullptr);
+    };
+    layout(1);
+    EXPECT_TRUE(Drawn("Memory map"));
+    EXPECT_TRUE(Drawn("Disassembler"));
+    EXPECT_TRUE(Drawn("Memory viewer"));
+    presenter.reset();
+    std::ifstream saved{IniPath()};
+    const std::string ini{std::istreambuf_iterator<char>(saved), {}};
+    EXPECT_NE(ini.find("show_memory_map=1"), std::string::npos) << ini;
+    EXPECT_NE(ini.find("show_disassembler=1"), std::string::npos) << ini;
+    EXPECT_NE(ini.find("show_memory_viewer=1"), std::string::npos) << ini;
+
+    layout(0);
+    EXPECT_FALSE(Drawn("Memory map"));
+    EXPECT_FALSE(Drawn("Disassembler"));
+    EXPECT_FALSE(Drawn("Memory viewer"));
+    EXPECT_FALSE(DebugState.IsShowingDebugMenuBar());
+}
+
+TEST(ModuleListTest, Modules) {
+    using Core::Devtools::Widget::ModuleList;
+    ModuleList::AddModule("eboot.bin", "/app0/eboot.bin");
+    ModuleList::AddModule("libListedGame.prx", "/app0/sce_module/libListedGame.prx");
+    ModuleList::AddModule("libSceListedHle");
+    ModuleList::AddModule("libSceListedHle");
+    ModuleList list;
+    list.open = true;
+    const std::string text = TestImGui::DrawnText([&] { list.Draw(); });
+    EXPECT_NE(text.find("| libListedGame.prx | Game Module | LLE |"), std::string::npos) << text;
+    EXPECT_NE(text.find("| libSceListedHle.prx | System Module | HLE |"), std::string::npos)
+        << text;
+    EXPECT_EQ(text.find("libSceListedHle.prx"), text.rfind("libSceListedHle.prx")) << "once";
+    EXPECT_EQ(text.find("eboot.bin"), std::string::npos) << "the eboot isn't a module of the list";
 }

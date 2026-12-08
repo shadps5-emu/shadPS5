@@ -10,6 +10,7 @@
 //   2026-11-24  shadPS4's TLS. TlsGetAddr finds a module by its TLS ID, not by its position, and
 //               the primary thread's TLS is unmapped, not freed as heap memory. The eboot's
 //               static TLS is set when it loads, where shadPS4 sets it in Execute.
+//   2026-12-08  Loaded modules and HLE libraries are added to the devtools' module list.
 
 #include <algorithm>
 #include <cctype>
@@ -26,6 +27,7 @@
 #include "common/string_util.h"
 #include "core/aerolib/aerolib.h"
 #include "core/aerolib/stubs.h"
+#include "core/devtools/widget/module_list.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/kernel/threads/pthread.h"
@@ -119,7 +121,7 @@ s32 Linker::LoadModule(const std::filesystem::path& elf_name, bool is_dynamic) {
         static_tls_size = eboot->tls.offset = eboot->tls.image_size;
     }
 
-    // TODO: Core::Devtools::Widget::ModuleList::AddModule, with the devtools.
+    Core::Devtools::Widget::ModuleList::AddModule(elf_name.filename().string(), elf_name);
 
     return mod_id;
 }
@@ -457,7 +459,7 @@ bool Linker::Resolve(const std::string& name, Loader::SymbolType sym_type, Modul
     const auto* record = m_hle_symbols.FindSymbol(sr);
     if (record) {
         *return_info = *record;
-        // TODO: Core::Devtools::Widget::ModuleList::AddModule, with the devtools.
+        Core::Devtools::Widget::ModuleList::AddModule(sr.library);
         if (from_hle) {
             *from_hle = true;
         }

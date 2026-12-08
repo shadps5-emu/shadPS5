@@ -50,3 +50,6 @@
 [submodule "externals/libdeflate"]
 	path = externals/libdeflate
 	url = https://github.com/shadexternals/libdeflate.git
+[submodule "externals/magic_enum"]
+	path = externals/magic_enum
+	url = https://github.com/shadexternals/magic_enum.git
