@@ -15,6 +15,7 @@
 //               checked before its mode, with modes 1 to 4, 8 and 9 valid.
 //   2026-12-07  A set's tiling mode, aspect ratio, option bits and DCC control are checked too,
 //               a compressed set's DCC control against the pixel size and width.
+//   2026-12-07  A callback at each vblank, for the presenter.
 
 #include <algorithm>
 #include <array>
@@ -129,6 +130,7 @@ struct Port {
 std::mutex g_mutex;
 std::array<Port, NumPorts> g_ports;
 std::jthread g_vblank_thread;
+std::function<void(bool)> g_vblank_callback;
 
 size_t EventSlot(EventId id) {
     switch (id) {
@@ -250,6 +252,7 @@ bool IsFlipDue(const Port& port) {
 
 void Vblank() {
     std::scoped_lock lock{g_mutex};
+    bool flipped = false;
     for (auto& port : g_ports) {
         if (!port.opened) {
             continue;
@@ -267,11 +270,15 @@ void Vblank() {
             status.flip_pending_num--;
             status.gc_queue_num -= flip.from_gpu ? 1 : 0;
             TriggerEvents(port, EventId::Flip, static_cast<u64>(flip.flip_arg));
+            flipped = true;
         }
         port.vblank_status.count++;
         port.vblank_status.process_time = Kernel::sceKernelGetProcessTime();
         TriggerEvents(port, EventId::Vblank, port.vblank_status.count);
         port.vblank_cond.notify_all();
+    }
+    if (g_vblank_callback) {
+        g_vblank_callback(flipped);
     }
 }
 
@@ -723,6 +730,11 @@ s32 PS5_SYSV_ABI sceVideoOutGetEventCount(const ProsperoKernelEvent* ev) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_EVENT;
     }
     return static_cast<s32>((ev->data >> 12) & 0xf);
+}
+
+void SetVblankCallback(std::function<void(bool flipped)> callback) {
+    std::scoped_lock lock{g_mutex};
+    g_vblank_callback = std::move(callback);
 }
 
 void Reset() {

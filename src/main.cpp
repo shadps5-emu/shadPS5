@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-07  The game runs in a window, unless --headless.
 
 #include <filesystem>
 #include <variant>
@@ -59,6 +61,7 @@ int main(int argc, char** argv) {
     }
 
     Core::Emulator emulator;
+    emulator.SetWindowed(!cli.headless);
     if (!emulator.Run(*eboot_path, cli.game_args, cli.override_root, cli.log_append)) {
         return 1;
     }

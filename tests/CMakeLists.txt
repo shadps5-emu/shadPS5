@@ -21,6 +21,7 @@ set(TEST_TARGETS
     shadps5_agc_test
     shadps5_equeue_test
     shadps5_videoout_test
+    shadps5_presenter_test
 )
 
 # Every test program needs the log, and the log reads the emulator settings. path_util finds
@@ -172,10 +173,21 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
 )
 
+# The window and the presenter.
+set(PRESENT_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/sdl_window.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_platform.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_presenter.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_swapchain.cpp
+)
+
 set(FILE_SYS_TEST_SOURCES
     # Under test: the file system (in SETTINGS_AND_LOG_SOURCES) and Emulator::Run
     ${GAME_CODE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/emulator.cpp
+    ${PRESENT_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
 
@@ -187,7 +199,8 @@ set(FILE_SYS_TEST_SOURCES
 )
 
 add_executable(shadps5_file_sys_test ${FILE_SYS_TEST_SOURCES})
-target_link_libraries(shadps5_file_sys_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+target_link_libraries(shadps5_file_sys_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
+    SDL3::SDL3 Vulkan::Headers)
 shadps5_guest_address_space(shadps5_file_sys_test)
 
 
@@ -374,6 +387,25 @@ set(VIDEOOUT_TEST_SOURCES
 add_executable(shadps5_videoout_test ${VIDEOOUT_TEST_SOURCES})
 target_link_libraries(shadps5_videoout_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 shadps5_guest_address_space(shadps5_videoout_test)
+
+set(PRESENTER_TEST_SOURCES
+    # Under test, with what it needs
+    ${PRESENT_SOURCES}
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_presenter.cpp
+)
+
+add_executable(shadps5_presenter_test ${PRESENTER_TEST_SOURCES})
+target_link_libraries(shadps5_presenter_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
+    SDL3::SDL3 Vulkan::Headers)
+shadps5_guest_address_space(shadps5_presenter_test)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE

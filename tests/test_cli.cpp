@@ -114,6 +114,7 @@ TEST(ParseTest, GameAsPositional) {
     EXPECT_EQ(cli.game, GAME_ID);
     EXPECT_TRUE(cli.game_args.empty());
     EXPECT_FALSE(cli.log_append);
+    EXPECT_FALSE(cli.headless) << "a window by default";
     EXPECT_FALSE(cli.override_root.has_value());
     EXPECT_FALSE(cli.add_game_folder.has_value());
 }
@@ -129,6 +130,11 @@ TEST(ParseTest, NoGameIsAllowed) {
     const auto cli = ParseOk({"--log-append"});
     EXPECT_FALSE(cli.game.has_value());
     EXPECT_TRUE(cli.log_append);
+}
+
+TEST(ParseTest, Headless) {
+    EXPECT_TRUE(ParseOk({GAME_ID, "--headless"}).headless);
+    EXPECT_FALSE(ParseOk({GAME_ID, "--", "--headless"}).headless) << "the game's";
 }
 
 // --- Arguments after "--" ----------------------------------------------------

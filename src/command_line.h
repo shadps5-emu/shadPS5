@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-07  --headless: the game runs without a window.
 
 #pragma once
 
@@ -16,6 +18,7 @@ struct CommandLine {
     std::optional<std::filesystem::path> override_root;   // --override-root
     std::optional<std::filesystem::path> add_game_folder; // --add-game-folder
     bool log_append = false;                              // --log-append
+    bool headless = false;                                // --headless
     std::vector<std::string> game_args;                   // Everything after "--"
     std::string full_line; // The whole command line in UTF-8, for the log
 };

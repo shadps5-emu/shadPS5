@@ -4,17 +4,23 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_hints.h>
 #include <fmt/format.h>
 #include <zarchive/zarchivereader.h>
 #include <zarchive/zarchivewriter.h>
@@ -23,6 +29,7 @@
 #include "common/arch.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "common/scm_rev.h"
 #include "common/singleton.h"
 #include "core/emulator_settings.h"
 #include "core/file_sys/backends/host_fs.h"
@@ -32,6 +39,8 @@
 #include "core/libraries/kernel/file_system.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/posix_error.h"
+#include "core/libraries/kernel/threads/pthread.h"
+#include "core/libraries/kernel/threads/thread_state.h"
 #include "core/libraries/libs.h"
 #include "core/linker.h"
 #include "core/loader/symbols_resolver.h"
@@ -39,6 +48,9 @@
 #include "core/module.h"
 #include "elf_builder.h"
 #include "emulator.h"
+#include "sdl_window.h"
+#include "video_core/renderer_vulkan/vk_presenter.h"
+#include "vulkan_window.h"
 
 namespace fs = std::filesystem;
 using namespace Core::FileSys;
@@ -1146,6 +1158,241 @@ TEST_F(RunTest, TheGameGetsStandardHandles) {
     EXPECT_EQ(handles->GetFile(0), nullptr);
 }
 
+// --- Running in a window -----------------------------------------------------------
+
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
+namespace {
+
+void PS5_SYSV_ABI ExitThread() {
+    Libraries::Kernel::posix_pthread_exit(nullptr);
+}
+
+void* PS5_SYSV_ABI NeverEnds(void*) {
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+}
+
+void PS5_SYSV_ABI StartAnotherThreadAndExit() {
+    Libraries::Kernel::PthreadT thread = nullptr;
+    Libraries::Kernel::posix_pthread_create_name_np(&thread, nullptr, NeverEnds, nullptr,
+                                                    "NeverEnds");
+    Libraries::Kernel::posix_pthread_exit(nullptr);
+}
+
+// An eboot whose entry point calls `function`: sub rsp, 8; mov rax, function; call rax; int3.
+std::vector<u8> CallingEboot(void(PS5_SYSV_ABI* function)()) {
+    std::vector<u8> code(0x10, 0xCC);
+    const std::vector<u8> entry = {0x48, 0x83, 0xEC, 0x08, 0x48, 0xB8, 0,    0,   0,
+                                   0,    0,    0,    0,    0,    0xFF, 0xD0, 0xCC};
+    code.insert(code.end(), entry.begin(), entry.end());
+    const u64 callback = reinterpret_cast<u64>(function);
+    std::memcpy(code.data() + 0x16, &callback, sizeof(callback));
+    return TestElf::MakeModule({{1, 5, 0, code}});
+}
+
+// The game's first thread exits, and the game ends with it.
+std::vector<u8> FirstThreadExits() {
+    return CallingEboot(ExitThread);
+}
+
+// The game's first thread starts another, which never ends, and exits.
+std::vector<u8> SecondThreadOutlivesTheFirst() {
+    return CallingEboot(StartAnotherThreadAndExit);
+}
+
+// A game in a folder of its own for each process: a death test's child process makes its
+// own while the parent's files are open, which Windows doesn't let it delete.
+class RunGameTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+            GTEST_SKIP() << "games can't run in this build";
+        }
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
+        tests = fs::temp_directory_path() / "shadps5_run_game_tests" / info->name();
+        root = tests / std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+        fs::remove_all(root);
+        MakeFolderGame(root / "game");
+        saved_log = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
+        fs::create_directories(root / "log");
+        Common::FS::SetUserPath(Common::FS::PathType::LogDir, root / "log");
+        Common::Log::Setup("run_game_test.txt");
+    }
+
+    void TearDown() override {
+        if constexpr (Core::CAN_RESERVE_GUEST_RANGES) {
+            emulator.reset();
+            Common::Singleton<MntPoints>::Instance()->UnmountAll();
+            Common::Log::Shutdown();
+            Common::FS::SetUserPath(Common::FS::PathType::LogDir, saved_log);
+            // With the folders the death tests' children left.
+            std::error_code ec;
+            fs::remove_all(tests, ec);
+        }
+    }
+
+    void Write(const fs::path& name, const std::vector<u8>& bytes) {
+        WriteFile(root / "game" / name, bytes);
+    }
+
+    std::string GameLog() const {
+        Common::Log::Flush();
+        std::ifstream in{root / "log" / Common::FS::LOG_FILE};
+        return {std::istreambuf_iterator<char>(in), {}};
+    }
+
+    fs::path tests;
+    fs::path root;
+    fs::path saved_log;
+    std::optional<Core::Emulator> emulator{std::in_place};
+};
+
+} // namespace
+
+TEST_F(RunGameTest, WindowedRunEndsWithTheGame) {
+    Write("eboot.bin", FirstThreadExits());
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    if (!CanMakeVulkanWindows()) {
+        SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+        GTEST_SKIP() << "SDL can't load Vulkan, which the emulator's windows need";
+    }
+    emulator->SetWindowed(true);
+    EXPECT_TRUE(emulator->Run(root / "game", {}));
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    const auto log = GameLog();
+    const auto window = log.find("Window 1280x720, video driver offscreen");
+    EXPECT_NE(window, std::string::npos) << log;
+    const bool presented = log.find("Running without a window") == std::string::npos;
+    if (!presented) {
+        std::cout << "No Vulkan device presents to SDL's offscreen windows\n";
+    }
+    EXPECT_NE(log.find("The game ended", window), std::string::npos);
+    EXPECT_EQ(Libraries::Kernel::ThrState::Instance()->active_threads, 0);
+}
+
+TEST_F(RunGameTest, WindowedRunReturns) {
+    // The emulator goes on after the game's end, which a test can't see once the process ended.
+    Write("eboot.bin", FirstThreadExits());
+    EXPECT_EXIT(
+        {
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+            emulator->SetWindowed(true);
+            // Without the static destructors, which a game that's still loaded doesn't survive.
+            std::_Exit(emulator->Run(root / "game", {}) ? 7 : 1);
+        },
+        ::testing::ExitedWithCode(7), "");
+}
+
+TEST_F(RunGameTest, NoWindowRunsWithoutOne) {
+    Write("eboot.bin", FirstThreadExits());
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "no such driver");
+    emulator->SetWindowed(true);
+    EXPECT_TRUE(emulator->Run(root / "game", {}));
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    const auto log = GameLog();
+    const auto fallback = log.find("Running without a window");
+    EXPECT_NE(fallback, std::string::npos) << log;
+    EXPECT_NE(log.find("The game ended", fallback), std::string::npos);
+}
+
+TEST_F(RunGameTest, NoPresenterRunsWithoutAWindow) {
+    Write("eboot.bin", FirstThreadExits());
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    if (!CanMakeVulkanWindows()) {
+        SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+        GTEST_SKIP() << "SDL can't load Vulkan, which the emulator's windows need";
+    }
+    const s32 saved = EmulatorSettings.GetGpuId();
+    EmulatorSettings.SetGpuId(1000);
+    emulator->SetWindowed(true);
+    EXPECT_TRUE(emulator->Run(root / "game", {}));
+    EmulatorSettings.SetGpuId(saved);
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    const auto log = GameLog();
+    const auto window = log.find("Window 1280x720");
+    EXPECT_NE(window, std::string::npos) << log;
+    const auto fallback = log.find("Running without a window", window);
+    EXPECT_NE(fallback, std::string::npos) << "no device 1000";
+    EXPECT_NE(log.find("The game ended", fallback), std::string::npos);
+}
+
+TEST(WindowTitleTest, AsShadPS4s) {
+    const std::string title = Core::Emulator::WindowTitle("PPSA99901", "Test Game", "01.000.000");
+    // The game, as "<id> - <title> <<app version>>".
+    EXPECT_TRUE(title.ends_with(" | PPSA99901 - Test Game <01.000.000>")) << title;
+    EXPECT_TRUE(title.starts_with("shadPS5 ")) << title;
+    EXPECT_NE(title.find(fmt::format("v{}", Common::g_version)), std::string::npos) << title;
+    if (!Common::g_is_release) {
+        // Which build it is: the branch and git description.
+        EXPECT_NE(title.find(fmt::format(" {} | ", Common::g_scm_desc)), std::string::npos)
+            << title;
+        EXPECT_NE(title.find(Common::g_scm_branch), std::string::npos) << title;
+    }
+    const std::string remote = Common::GetRemoteNameFromLink();
+    if (remote != "shadps5-emu" && std::string_view(Common::g_scm_remote_url) != "") {
+        EXPECT_NE(title.find(remote + "/"), std::string::npos) << "a fork's owner: " << title;
+    }
+}
+
+TEST_F(RunGameTest, HeadlessRunHasNoWindow) {
+    Write("eboot.bin", FirstThreadExits());
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    EXPECT_TRUE(emulator->Run(root / "game", {}));
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    const auto log = GameLog();
+    EXPECT_EQ(log.find("Window "), std::string::npos) << "not windowed by default";
+    EXPECT_EQ(log.find("Running without a window"), std::string::npos);
+    EXPECT_NE(log.find("The game ended"), std::string::npos);
+}
+
+TEST_F(RunGameTest, ClosingTheWindowEndsTheEmulator) {
+    // Only with a window to close, which needs a Vulkan device that presents without a display.
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    {
+        auto window = Frontend::WindowSDL::Create(640, 360, "shadPS5 test");
+        if (!window || !Vulkan::Presenter::Create(*window)) {
+            SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+            GTEST_SKIP() << "no Vulkan device presents to SDL's offscreen windows";
+        }
+    }
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    // The game's second thread never ends: only the window's closing ends the emulator.
+    Write("eboot.bin", SecondThreadOutlivesTheFirst());
+    EXPECT_EXIT(
+        {
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+            emulator->SetWindowed(true);
+            std::thread closer([this] {
+                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                while (std::chrono::steady_clock::now() < until &&
+                       GameLog().find("waiting for its other 1 threads") == std::string::npos) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                SDL_Event event{};
+                event.type = SDL_EVENT_QUIT;
+                SDL_PushEvent(&event);
+            });
+            closer.detach();
+            emulator->Run(root / "game", {});
+            std::exit(1);
+        },
+        ::testing::ExitedWithCode(0), "");
+    // The child's log, in its own folder.
+    std::string log;
+    for (const auto& entry : fs::directory_iterator(tests)) {
+        if (entry.path() != root) {
+            std::ifstream in{entry.path() / "log" / Common::FS::LOG_FILE};
+            log = {std::istreambuf_iterator<char>(in), {}};
+        }
+    }
+    const auto closed = log.find("The window was closed");
+    EXPECT_NE(closed, std::string::npos) << log;
+    EXPECT_EQ(log.find("The game ended"), std::string::npos);
+}
+#endif
+
 // --- The kernel's file functions, through their NIDs -----------------------------
 
 namespace {
@@ -1156,14 +1403,16 @@ using WriteFn = s64(PS5_SYSV_ABI*)(s32, const void*, u64);
 using ReadFn = s64(PS5_SYSV_ABI*)(s32, void*, u64);
 using LseekFn = s64(PS5_SYSV_ABI*)(s32, s64, s32);
 
-constexpr s32 O_RDONLY = 0;
-constexpr s32 O_WRONLY = 1;
-constexpr s32 O_RDWR = 2;
-constexpr s32 O_APPEND = 0x8;
-constexpr s32 O_CREAT = 0x200;
-constexpr s32 O_TRUNC = 0x400;
-constexpr s32 O_EXCL = 0x800;
-constexpr s32 O_DIRECTORY = 0x20000;
+// The open flags are the kernel's PROSPERO_KERNEL_O_*: O_RDONLY and the rest are macros of the
+// host's <fcntl.h> on some hosts (macOS), with other values.
+using Libraries::Kernel::PROSPERO_KERNEL_O_APPEND;
+using Libraries::Kernel::PROSPERO_KERNEL_O_CREAT;
+using Libraries::Kernel::PROSPERO_KERNEL_O_DIRECTORY;
+using Libraries::Kernel::PROSPERO_KERNEL_O_EXCL;
+using Libraries::Kernel::PROSPERO_KERNEL_O_RDONLY;
+using Libraries::Kernel::PROSPERO_KERNEL_O_RDWR;
+using Libraries::Kernel::PROSPERO_KERNEL_O_TRUNC;
+using Libraries::Kernel::PROSPERO_KERNEL_O_WRONLY;
 constexpr s32 SEEK_SET_ = 0;
 constexpr s32 SEEK_CUR_ = 1;
 constexpr s32 SEEK_END_ = 2;
@@ -1268,7 +1517,7 @@ protected:
 } // namespace
 
 TEST_F(KernelFileTest, OpensReadsAndSeeksAGameFile) {
-    const s32 fd = Open()("/app0/Data/Levels/Level1.bin", O_RDONLY, 0);
+    const s32 fd = Open()("/app0/Data/Levels/Level1.bin", PROSPERO_KERNEL_O_RDONLY, 0);
     ASSERT_EQ(fd, 3) << "the first after stdin, stdout and stderr";
     EXPECT_EQ(handles->GetFile(fd)->GetSize(), LEVEL.size());
 
@@ -1297,7 +1546,9 @@ TEST_F(KernelFileTest, OpensReadsAndSeeksAGameFile) {
 }
 
 TEST_F(KernelFileTest, WritesInAWritableMount) {
-    const s32 fd = Open()("/data/save.bin", O_RDWR | O_CREAT | O_TRUNC, 0777);
+    const s32 fd =
+        Open()("/data/save.bin",
+               PROSPERO_KERNEL_O_RDWR | PROSPERO_KERNEL_O_CREAT | PROSPERO_KERNEL_O_TRUNC, 0777);
     ASSERT_GE(fd, 3);
     EXPECT_EQ(Write()(fd, "hello world", 11), 11);
     EXPECT_EQ(Lseek()(fd, 0, SEEK_CUR_), 11);
@@ -1311,7 +1562,8 @@ TEST_F(KernelFileTest, WritesInAWritableMount) {
     EXPECT_EQ(HostFile(data / "save.bin"), "HELLO world");
 
     // O_APPEND writes at the end, wherever the position is.
-    const s32 append = Open()("/data/save.bin", O_WRONLY | O_APPEND, 0);
+    const s32 append =
+        Open()("/data/save.bin", PROSPERO_KERNEL_O_WRONLY | PROSPERO_KERNEL_O_APPEND, 0);
     ASSERT_GE(append, 3);
     EXPECT_EQ(Lseek()(append, 0, SEEK_SET_), 0);
     EXPECT_EQ(Write()(append, "!", 1), 1);
@@ -1320,7 +1572,8 @@ TEST_F(KernelFileTest, WritesInAWritableMount) {
     EXPECT_EQ(HostFile(data / "save.bin"), "HELLO world!");
 
     // O_TRUNC empties it.
-    const s32 again = Open()("/data/save.bin", O_WRONLY | O_TRUNC, 0);
+    const s32 again =
+        Open()("/data/save.bin", PROSPERO_KERNEL_O_WRONLY | PROSPERO_KERNEL_O_TRUNC, 0);
     ASSERT_GE(again, 3);
     EXPECT_EQ(Lseek()(again, 0, SEEK_END_), 0);
     EXPECT_EQ(Close()(again), 0);
@@ -1328,29 +1581,42 @@ TEST_F(KernelFileTest, WritesInAWritableMount) {
 }
 
 TEST_F(KernelFileTest, Errors) {
-    EXPECT_TRUE(Fails(Open()(nullptr, O_RDONLY, 0), POSIX_EFAULT));
-    EXPECT_TRUE(Fails(Open()("", O_RDONLY, 0), POSIX_ENOENT));
+    EXPECT_TRUE(Fails(Open()(nullptr, PROSPERO_KERNEL_O_RDONLY, 0), POSIX_EFAULT));
+    EXPECT_TRUE(Fails(Open()("", PROSPERO_KERNEL_O_RDONLY, 0), POSIX_ENOENT));
     const std::string long_path = "/app0/" + std::string(Libraries::Kernel::PROSPERO_MAX_PATH, 'a');
-    EXPECT_TRUE(Fails(Open()(long_path.c_str(), O_RDONLY, 0), POSIX_ENAMETOOLONG));
+    EXPECT_TRUE(Fails(Open()(long_path.c_str(), PROSPERO_KERNEL_O_RDONLY, 0), POSIX_ENAMETOOLONG));
     EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", 3, 0), POSIX_EINVAL)) << "no such access mode";
-    EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", O_RDONLY | O_TRUNC, 0), POSIX_EINVAL));
-    EXPECT_TRUE(Fails(Open()("/app0/missing", O_RDONLY, 0), POSIX_ENOENT));
+    EXPECT_TRUE(
+        Fails(Open()("/app0/eboot.bin", PROSPERO_KERNEL_O_RDONLY | PROSPERO_KERNEL_O_TRUNC, 0),
+              POSIX_EINVAL));
+    EXPECT_TRUE(Fails(Open()("/app0/missing", PROSPERO_KERNEL_O_RDONLY, 0), POSIX_ENOENT));
 
     // /app0 is read-only.
-    EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", O_WRONLY, 0), POSIX_EROFS));
-    EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", O_RDWR, 0), POSIX_EROFS));
-    EXPECT_TRUE(Fails(Open()("/app0/new.bin", O_WRONLY | O_CREAT, 0), POSIX_EROFS));
+    EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", PROSPERO_KERNEL_O_WRONLY, 0), POSIX_EROFS));
+    EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", PROSPERO_KERNEL_O_RDWR, 0), POSIX_EROFS));
+    EXPECT_TRUE(
+        Fails(Open()("/app0/new.bin", PROSPERO_KERNEL_O_WRONLY | PROSPERO_KERNEL_O_CREAT, 0),
+              POSIX_EROFS));
 
     // What's there already, and what isn't.
     WriteFile(data / "file.bin", {1});
-    EXPECT_TRUE(Fails(Open()("/data/file.bin", O_RDWR | O_CREAT | O_EXCL, 0), POSIX_EEXIST));
-    EXPECT_TRUE(Fails(Open()("/data/none/file.bin", O_RDWR | O_CREAT, 0), POSIX_ENOENT));
-    EXPECT_TRUE(Fails(Open()("/data/file.bin/x", O_RDWR | O_CREAT, 0), POSIX_ENOTDIR));
+    EXPECT_TRUE(
+        Fails(Open()("/data/file.bin",
+                     PROSPERO_KERNEL_O_RDWR | PROSPERO_KERNEL_O_CREAT | PROSPERO_KERNEL_O_EXCL, 0),
+              POSIX_EEXIST));
+    EXPECT_TRUE(
+        Fails(Open()("/data/none/file.bin", PROSPERO_KERNEL_O_RDWR | PROSPERO_KERNEL_O_CREAT, 0),
+              POSIX_ENOENT));
+    EXPECT_TRUE(
+        Fails(Open()("/data/file.bin/x", PROSPERO_KERNEL_O_RDWR | PROSPERO_KERNEL_O_CREAT, 0),
+              POSIX_ENOTDIR));
 
     // Directories open read-only, and nothing reads, seeks or writes in them.
-    EXPECT_TRUE(Fails(Open()("/app0/Data", O_RDWR, 0), POSIX_EISDIR));
-    EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", O_RDONLY | O_DIRECTORY, 0), POSIX_ENOTDIR));
-    const s32 dir = Open()("/app0/Data", O_RDONLY, 0);
+    EXPECT_TRUE(Fails(Open()("/app0/Data", PROSPERO_KERNEL_O_RDWR, 0), POSIX_EISDIR));
+    EXPECT_TRUE(
+        Fails(Open()("/app0/eboot.bin", PROSPERO_KERNEL_O_RDONLY | PROSPERO_KERNEL_O_DIRECTORY, 0),
+              POSIX_ENOTDIR));
+    const s32 dir = Open()("/app0/Data", PROSPERO_KERNEL_O_RDONLY, 0);
     ASSERT_GE(dir, 3);
     char c = 0;
     EXPECT_TRUE(Fails(Read()(dir, &c, 1), POSIX_EISDIR));
@@ -1370,13 +1636,14 @@ TEST_F(KernelFileTest, Errors) {
 }
 
 TEST_F(KernelFileTest, DescriptorsAreReused) {
-    const s32 a = Open()("/app0/eboot.bin", O_RDONLY, 0);
-    const s32 b = Open()("/app0/sce_sys/param.json", O_RDONLY, 0);
+    const s32 a = Open()("/app0/eboot.bin", PROSPERO_KERNEL_O_RDONLY, 0);
+    const s32 b = Open()("/app0/sce_sys/param.json", PROSPERO_KERNEL_O_RDONLY, 0);
     EXPECT_EQ(a, 3);
     EXPECT_EQ(b, 4);
     EXPECT_EQ(Close()(a), 0);
-    EXPECT_EQ(Open()("/app0/Data/Empty.txt", O_RDONLY, 0), 3) << "the lowest free one";
-    EXPECT_EQ(Open()("/app0/Data/Empty.txt", O_RDONLY, 0), 5);
+    EXPECT_EQ(Open()("/app0/Data/Empty.txt", PROSPERO_KERNEL_O_RDONLY, 0), 3)
+        << "the lowest free one";
+    EXPECT_EQ(Open()("/app0/Data/Empty.txt", PROSPERO_KERNEL_O_RDONLY, 0), 5);
 
     // Reset closes them all, the standard ones too.
     handles->Reset();
@@ -1384,7 +1651,7 @@ TEST_F(KernelFileTest, DescriptorsAreReused) {
         EXPECT_EQ(handles->GetFile(fd), nullptr) << fd;
     }
     handles->CreateStdHandles();
-    EXPECT_EQ(Open()("/app0/eboot.bin", O_RDONLY, 0), 3);
+    EXPECT_EQ(Open()("/app0/eboot.bin", PROSPERO_KERNEL_O_RDONLY, 0), 3);
 }
 
 TEST_F(KernelFileTest, StdoutAndStderrReachTheLog) {
@@ -1392,7 +1659,7 @@ TEST_F(KernelFileTest, StdoutAndStderrReachTheLog) {
     EXPECT_EQ(Write()(1, out.data(), out.size()), static_cast<s64>(out.size()));
     EXPECT_EQ(Write()(2, "something failed\r\n", 18), 18);
     // The device names reach the same descriptors.
-    const s32 fd = Open()("/dev/stdout", O_WRONLY, 0);
+    const s32 fd = Open()("/dev/stdout", PROSPERO_KERNEL_O_WRONLY, 0);
     ASSERT_GE(fd, 3);
     EXPECT_EQ(Write()(fd, "by name\n", 8), 8);
     EXPECT_TRUE(Fails(Lseek()(fd, 0, SEEK_SET_), POSIX_EBADF)) << "no seeking in the log";

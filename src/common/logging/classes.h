@@ -24,6 +24,7 @@ enum class Class {
     Core_Linker,       ///< The module loader
     Config,            ///< Emulator configuration (including commandline)
     Debug,             ///< Debugging tools
+    Frontend,          ///< Emulator UI
     Kernel,            ///< The HLE implementation of the PS5 kernel.
     Kernel_Event,      ///< The event management implementation of the kernel.
     Kernel_Fs,         ///< The filesystem implementation of the kernel.
@@ -32,6 +33,8 @@ enum class Class {
     Lib_Kernel,        ///< The LibKernel implementation.
     Lib_VideoOut,      ///< The LibSceVideoOut implementation.
     Loader,            ///< ROM loader
+    Render,            ///< Video Core
+    Render_Vulkan,     ///< Vulkan backend
     Tty,               ///< Debug output from emu
     Count              ///< Total number of logging classes
 };
