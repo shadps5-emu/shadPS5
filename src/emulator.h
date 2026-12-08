@@ -8,6 +8,7 @@
 //   2026-12-07  Run can show the game in a window, with SDL's event loop on the calling thread,
 //               as shadPS4's does; without a window, or one that can't be made, it runs as
 //               before.
+//   2026-12-08  WindowTitle, as shadPS4's window title.
 
 #pragma once
 
@@ -15,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/file_format/param.h"
@@ -44,6 +46,14 @@ public:
     void SetWindowed(bool windowed) {
         m_windowed = windowed;
     }
+
+    /**
+     * The window's title, as shadPS4's: the version, the branch and git description when this
+     * isn't a release, the remote's owner when it isn't shadps5-emu, then
+     * "<id> - <title> <<app version>>".
+     */
+    static std::string WindowTitle(std::string_view id, std::string_view title,
+                                   std::string_view app_version);
 
     /**
      * Prepares a game and loads its eboot and dependent modules.

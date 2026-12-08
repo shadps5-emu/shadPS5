@@ -29,6 +29,7 @@
 #include "common/arch.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "common/scm_rev.h"
 #include "common/singleton.h"
 #include "core/emulator_settings.h"
 #include "core/file_sys/backends/host_fs.h"
@@ -1315,6 +1316,24 @@ TEST_F(RunGameTest, NoPresenterRunsWithoutAWindow) {
     const auto fallback = log.find("Running without a window", window);
     EXPECT_NE(fallback, std::string::npos) << "no device 1000";
     EXPECT_NE(log.find("The game ended", fallback), std::string::npos);
+}
+
+TEST(WindowTitleTest, AsShadPS4s) {
+    const std::string title = Core::Emulator::WindowTitle("PPSA99901", "Test Game", "01.000.000");
+    // The game, as "<id> - <title> <<app version>>".
+    EXPECT_TRUE(title.ends_with(" | PPSA99901 - Test Game <01.000.000>")) << title;
+    EXPECT_TRUE(title.starts_with("shadPS5 ")) << title;
+    EXPECT_NE(title.find(fmt::format("v{}", Common::g_version)), std::string::npos) << title;
+    if (!Common::g_is_release) {
+        // Which build it is: the branch and git description.
+        EXPECT_NE(title.find(fmt::format(" {} | ", Common::g_scm_desc)), std::string::npos)
+            << title;
+        EXPECT_NE(title.find(Common::g_scm_branch), std::string::npos) << title;
+    }
+    const std::string remote = Common::GetRemoteNameFromLink();
+    if (remote != "shadps5-emu" && std::string_view(Common::g_scm_remote_url) != "") {
+        EXPECT_NE(title.find(remote + "/"), std::string::npos) << "a fork's owner: " << title;
+    }
 }
 
 TEST_F(RunGameTest, HeadlessRunHasNoWindow) {

@@ -7,6 +7,8 @@
 //   2026-12-07  With a window, SDL's events are handled on Run's thread while another waits for
 //               the game, as in shadPS4; the game's end closes the window, and closing it ends
 //               the emulator. Without a window, or one that can't be made, Run waits as before.
+//   2026-12-08  The window's title is shadPS4's: version, branch and git description (or the
+//               fork's owner), then "<id> - <title> <<app version>>".
 
 #include <algorithm>
 #include <array>
@@ -149,13 +151,30 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
     return true;
 }
 
+std::string Emulator::WindowTitle(std::string_view id, std::string_view title,
+                                  std::string_view app_version) {
+    const std::string game = fmt::format("{} - {} <{}>", id, title, app_version);
+    const std::string remote_url(Common::g_scm_remote_url);
+    const std::string remote_host = Common::GetRemoteNameFromLink();
+    // Builds of shadps5-emu's own repository don't name it; a fork's name its owner.
+    const bool upstream = remote_host == "shadps5-emu" || remote_url.empty();
+    if (Common::g_is_release) {
+        return upstream ? fmt::format("shadPS5 v{} | {}", Common::g_version, game)
+                        : fmt::format("shadPS5 {}/v{} | {}", remote_host, Common::g_version, game);
+    }
+    return upstream ? fmt::format("shadPS5 v{} {} {} | {}", Common::g_version, Common::g_scm_branch,
+                                  Common::g_scm_desc, game)
+                    : fmt::format("shadPS5 v{} {}/{} {} | {}", Common::g_version, remote_host,
+                                  Common::g_scm_branch, Common::g_scm_desc, game);
+}
+
 bool Emulator::OpenWindow() {
-    const std::string title = m_param.title.empty() ? m_param.GameId() : m_param.title;
-    const auto window_title = title.empty()
-                                  ? fmt::format("shadPS5 v{}", Common::g_version)
-                                  : fmt::format("shadPS5 v{} | {}", Common::g_version, title);
+    // The same names as Load logs.
+    const std::string title = m_param.title.empty() ? "Unknown title" : m_param.title;
+    const std::string app_version = m_param.app_ver.empty() ? "Unknown version" : m_param.app_ver;
     m_window = Frontend::WindowSDL::Create(EmulatorSettings.GetWindowWidth(),
-                                           EmulatorSettings.GetWindowHeight(), window_title);
+                                           EmulatorSettings.GetWindowHeight(),
+                                           WindowTitle(m_param.GameId(), title, app_version));
     if (!m_window) {
         return false;
     }
