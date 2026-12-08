@@ -20,6 +20,7 @@ set(TEST_TARGETS
     shadps5_tls_test
     shadps5_agc_test
     shadps5_equeue_test
+    shadps5_time_test
     shadps5_videoout_test
     shadps5_presenter_test
 )
@@ -370,6 +371,23 @@ set(EQUEUE_TEST_SOURCES
 add_executable(shadps5_equeue_test ${EQUEUE_TEST_SOURCES})
 target_link_libraries(shadps5_equeue_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 shadps5_guest_address_space(shadps5_equeue_test)
+
+set(TIME_TEST_SOURCES
+    # Under test, with what it needs
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_time.cpp
+)
+
+add_executable(shadps5_time_test ${TIME_TEST_SOURCES})
+target_link_libraries(shadps5_time_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+shadps5_guest_address_space(shadps5_time_test)
 
 set(VIDEOOUT_TEST_SOURCES
     # Under test, with what it needs
