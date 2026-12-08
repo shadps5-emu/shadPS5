@@ -111,7 +111,7 @@ TEST_F(SettingsTest, SetDefaultValues) {
 TEST_F(SettingsTest, GpuAndVulkanDefaults) {
     EXPECT_EQ(settings.GetWindowWidth(), 1280u);
     EXPECT_EQ(settings.GetWindowHeight(), 720u);
-    EXPECT_TRUE(settings.IsNullGPU()) << "nothing is drawn yet";
+    EXPECT_FALSE(settings.IsNullGPU()) << "off by default, as in shadPS4";
     EXPECT_FALSE(settings.IsFullScreen());
     EXPECT_EQ(settings.GetFullScreenMode(), "Windowed");
     EXPECT_EQ(settings.GetPresentMode(), "Mailbox");
@@ -124,7 +124,7 @@ TEST_F(SettingsTest, GpuAndVulkanLoadAndSave) {
         {"GPU",
          {{"window_width", 1920},
           {"window_height", 1080},
-          {"null_gpu", false},
+          {"null_gpu", true},
           {"full_screen", true},
           {"full_screen_mode", "Fullscreen"},
           {"present_mode", "Fifo"}}},
@@ -133,7 +133,7 @@ TEST_F(SettingsTest, GpuAndVulkanLoadAndSave) {
     ASSERT_TRUE(settings.Load());
     EXPECT_EQ(settings.GetWindowWidth(), 1920u);
     EXPECT_EQ(settings.GetWindowHeight(), 1080u);
-    EXPECT_FALSE(settings.IsNullGPU());
+    EXPECT_TRUE(settings.IsNullGPU()) << "not the default, so it was read";
     EXPECT_TRUE(settings.IsFullScreen());
     EXPECT_EQ(settings.GetFullScreenMode(), "Fullscreen");
     EXPECT_EQ(settings.GetPresentMode(), "Fifo");
@@ -150,7 +150,7 @@ TEST_F(SettingsTest, GpuAndVulkanLoadAndSave) {
 
     settings.SetDefaultValues();
     EXPECT_EQ(settings.GetGpuId(), -1);
-    EXPECT_TRUE(settings.IsNullGPU());
+    EXPECT_FALSE(settings.IsNullGPU());
 
     // A game's own value is dropped.
     settings.SetWindowWidth(640, true);

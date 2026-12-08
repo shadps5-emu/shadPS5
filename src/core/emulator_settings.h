@@ -5,6 +5,7 @@
 //   2026-12-07  shadPS4's GPU settings for the window and presenting (window size, full screen,
 //               present mode, null_gpu, on by default as nothing is drawn yet), and its Vulkan
 //               gpu_id and vkvalidation_enabled.
+//   2026-12-08  null_gpu is off by default, as in shadPS4.
 
 #pragma once
 
