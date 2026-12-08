@@ -3,10 +3,12 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <memory>
 #include <thread>
+#include <vector>
 
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_hints.h>
@@ -297,6 +299,273 @@ s32 PS5_SYSV_ABI OpenPortOrFlip(bool flip) {
 
 TEST_F(PresenterTest, FramesAtFlipsAndVblanks) {
     CallSysv(FramesAtFlipsAndVblanks, *presenter);
+}
+
+TEST(VideoOutTest, SettingTheFlipCallbackWaitsForItsCalls) {
+    ASSERT_EQ(CallSysv(OpenPortOrFlip, false), 1);
+    std::atomic<bool> started{false};
+    std::atomic<bool> finished{false};
+    Libraries::VideoOut::SetFlipCallback(
+        [&](VAddr address, const Libraries::VideoOut::BufferAttribute2&) -> u64 {
+            EXPECT_EQ(address, 0u) << "a black flip";
+            started = true;
+            std::this_thread::sleep_for(200ms);
+            finished = true;
+            return 1;
+        });
+    std::thread flipper([] { EXPECT_EQ(CallSysv(OpenPortOrFlip, true), 0); });
+    EXPECT_TRUE(WaitFor([&] { return started.load(); }));
+    Libraries::VideoOut::SetFlipCallback(nullptr);
+    EXPECT_TRUE(finished);
+    flipper.join();
+    Libraries::VideoOut::Reset();
+}
+
+namespace {
+
+// A pair of tiled 1920 by 1080 display buffers of 8_8_8_8 sRGB in memory, as buffers 0 and 1.
+s32 PS5_SYSV_ABI RegisterBuffers(s32 handle, u32* memory, size_t size) {
+    Libraries::VideoOut::BufferAttribute2 attribute{};
+    Libraries::VideoOut::sceVideoOutSetBufferAttribute2(&attribute, 0x8000000022000000ULL,
+                                                        Libraries::VideoOut::TilingModeTile, 1920,
+                                                        1080, 0, 0, 0);
+    const Libraries::VideoOut::Buffers buffers[2] = {{memory, nullptr, {}},
+                                                     {memory + size / 2, nullptr, {}}};
+    return Libraries::VideoOut::sceVideoOutRegisterBuffers2(handle, 0, 0, buffers, 2, &attribute, 0,
+                                                            nullptr);
+}
+
+// The flips still queued.
+s32 PS5_SYSV_ABI FlipsPending(s32 handle) {
+    Libraries::VideoOut::FlipStatus status{};
+    EXPECT_EQ(Libraries::VideoOut::sceVideoOutGetFlipStatus(handle, &status), 0);
+    return status.flip_pending_num;
+}
+
+s32 PS5_SYSV_ABI Flip(s32 handle, s32 index) {
+    return Libraries::VideoOut::sceVideoOutSubmitFlip(handle, index,
+                                                      Libraries::VideoOut::FlipModeVsync, 0);
+}
+
+[[gnu::noinline]] s32 CallSysv(s32(PS5_SYSV_ABI* fn)(s32, s32), s32 a, s32 b) {
+    return fn(a, b);
+}
+
+[[gnu::noinline]] s32 CallSysv(s32(PS5_SYSV_ABI* fn)(s32, u32*, size_t), s32 a, u32* b, size_t c) {
+    return fn(a, b, c);
+}
+
+[[gnu::noinline]] s32 CallSysv(s32(PS5_SYSV_ABI* fn)(s32), s32 a) {
+    return fn(a);
+}
+
+[[gnu::noinline]] ProsperoKernelEqueue CallSysv(ProsperoKernelEqueue(PS5_SYSV_ABI* fn)(s32),
+                                                s32 a) {
+    return fn(a);
+}
+
+[[gnu::noinline]] s32 CallSysv(s32(PS5_SYSV_ABI* fn)(ProsperoKernelEqueue),
+                               ProsperoKernelEqueue eq) {
+    return fn(eq);
+}
+
+} // namespace
+
+TEST_F(PresenterTest, FlipsShowTheGamesFrames) {
+    const s32 handle = CallSysv(OpenPortOrFlip, false);
+    ASSERT_EQ(handle, 1);
+    std::vector<u32> memory(2 * 15 * 9 * 128 * 128, 0xFF0080FFu);
+    ASSERT_EQ(CallSysv(RegisterBuffers, handle, memory.data(), memory.size()), 0);
+    const auto eq = CallSysv(FlipQueue, handle);
+    EXPECT_EQ(presenter->GameFramesPrepared(), 0u);
+    EXPECT_EQ(CallSysv(Flip, handle, 1), 0);
+    EXPECT_EQ(CallSysv(WaitForFlip, eq), 0);
+    EXPECT_EQ(presenter->GameFramesPrepared(), 1u) << "prepared before the flip was queued";
+    EXPECT_TRUE(WaitFor([&] { return presenter->GameFramesPresented() >= 1; }));
+
+    // Flips faster than the frames are shown reuse the frames that are free.
+    for (int i = 0; i < 12; i++) {
+        EXPECT_EQ(CallSysv(Flip, handle, i % 2), 0);
+    }
+    EXPECT_TRUE(WaitFor([&] { return CallSysv(FlipsPending, handle) == 0; }));
+    EXPECT_EQ(presenter->GameFramesPrepared(), 13u);
+
+    EXPECT_EQ(CallSysv(FlipBlack, handle), 0);
+    EXPECT_EQ(CallSysv(WaitForFlip, eq), 0);
+    EXPECT_EQ(presenter->GameFramesPrepared(), 13u) << "no frame for a black flip";
+    std::this_thread::sleep_for(50ms);
+    const u64 shown = presenter->GameFramesPresented();
+    const u64 frames = Frames();
+    EXPECT_TRUE(WaitFor([&] { return Frames() > frames + 3; }));
+    EXPECT_EQ(presenter->GameFramesPresented(), shown) << "black";
+    EXPECT_EQ(CallSysv(DeleteQueue, eq), 0);
+}
+
+namespace {
+
+// The window's pixels, read back after each frame through the overlay hook.
+class Readback {
+public:
+    Readback(const Vulkan::Presenter& presenter_, u32 width_, u32 height_)
+        : presenter{presenter_}, width{width_}, height{height_} {
+        const vk::Device device = presenter.GetInstance().GetDevice();
+        buffer = device
+                     .createBuffer(vk::BufferCreateInfo{
+                         .size = Size(),
+                         .usage = vk::BufferUsageFlagBits::eTransferDst,
+                     })
+                     .value;
+        const auto needs = device.getBufferMemoryRequirements(buffer);
+        const auto properties = presenter.GetInstance().GetPhysicalDevice().getMemoryProperties();
+        u32 type = 0;
+        while (!(needs.memoryTypeBits & (1u << type)) ||
+               !(properties.memoryTypes[type].propertyFlags &
+                 vk::MemoryPropertyFlagBits::eHostVisible) ||
+               !(properties.memoryTypes[type].propertyFlags &
+                 vk::MemoryPropertyFlagBits::eHostCoherent)) {
+            type++;
+        }
+        memory = device
+                     .allocateMemory(vk::MemoryAllocateInfo{
+                         .allocationSize = needs.size,
+                         .memoryTypeIndex = type,
+                     })
+                     .value;
+        EXPECT_EQ(device.bindBufferMemory(buffer, memory, 0), vk::Result::eSuccess);
+        void* mapped = nullptr;
+        EXPECT_EQ(device.mapMemory(memory, 0, Size(), {}, &mapped), vk::Result::eSuccess);
+        pixels = static_cast<const u32*>(mapped);
+    }
+
+    // Once the frames that copied into it are done: the present thread still uses the queue.
+    ~Readback() {
+        const vk::Device device = presenter.GetInstance().GetDevice();
+        device.unmapMemory(memory);
+        device.destroyBuffer(buffer);
+        device.freeMemory(memory);
+    }
+
+    // Copies the frame's image, a color attachment, into the buffer, and leaves it one.
+    void Record(vk::CommandBuffer cmdbuf) {
+        const vk::Image image = presenter.GetSwapchain().Image();
+        const vk::ImageSubresourceRange range = {
+            .aspectMask = vk::ImageAspectFlagBits::eColor,
+            .levelCount = 1,
+            .layerCount = 1,
+        };
+        const auto barrier = [&](vk::ImageLayout from, vk::ImageLayout to) {
+            const vk::ImageMemoryBarrier2 b = {
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .dstAccessMask =
+                    vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+                .oldLayout = from,
+                .newLayout = to,
+                .image = image,
+                .subresourceRange = range,
+            };
+            cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+                .imageMemoryBarrierCount = 1,
+                .pImageMemoryBarriers = &b,
+            });
+        };
+        barrier(vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eTransferSrcOptimal);
+        cmdbuf.copyImageToBuffer(image, vk::ImageLayout::eTransferSrcOptimal, buffer,
+                                 vk::BufferImageCopy{
+                                     .imageSubresource =
+                                         {
+                                             .aspectMask = vk::ImageAspectFlagBits::eColor,
+                                             .layerCount = 1,
+                                         },
+                                     .imageExtent = {width, height, 1},
+                                 });
+        barrier(vk::ImageLayout::eTransferSrcOptimal, vk::ImageLayout::eColorAttachmentOptimal);
+    }
+
+    // A pixel as R, G, B, whatever order the swapchain has them in.
+    std::array<u32, 3> Rgb(u32 x, u32 y) const {
+        const u32 pixel = pixels[y * width + x];
+        const std::array<u32, 3> as_is = {pixel & 0xFF, (pixel >> 8) & 0xFF, (pixel >> 16) & 0xFF};
+        if (presenter.GetSwapchain().GetSurfaceFormat().format == vk::Format::eB8G8R8A8Unorm) {
+            return {as_is[2], as_is[1], as_is[0]};
+        }
+        return as_is;
+    }
+
+private:
+    vk::DeviceSize Size() const {
+        return static_cast<vk::DeviceSize>(width) * height * sizeof(u32);
+    }
+
+    const Vulkan::Presenter& presenter;
+    u32 width;
+    u32 height;
+    vk::Buffer buffer;
+    vk::DeviceMemory memory;
+    const u32* pixels = nullptr;
+};
+
+// The SharpEmu demo's tiled offset of a pixel of a 1920 by 1080 buffer.
+u32 DemoOffset(u32 x, u32 y) {
+    const auto bit = [](u32 v, u32 n) { return (v >> n) & 1u; };
+    const u32 tx = x % 512;
+    const u32 ty = y % 128;
+    const u32 in_tile = bit(tx, 0) | bit(tx, 1) << 1 | bit(ty, 0) << 2 | bit(ty, 1) << 3 |
+                        bit(ty, 2) << 4 | bit(tx, 2) << 5 | (bit(tx, 3) ^ bit(ty, 3)) << 6 |
+                        (bit(tx, 4) ^ bit(ty, 4)) << 7 | (bit(tx, 6) ^ bit(ty, 5)) << 8 |
+                        (bit(tx, 5) ^ bit(ty, 6)) << 9 | bit(ty, 3) << 10 | bit(tx, 4) << 11 |
+                        bit(ty, 6) << 12 | bit(tx, 6) << 13 | bit(tx, 7) << 14 | bit(tx, 8) << 15;
+    return (y / 128) * (128 * 1920) + (x / 512) * (512 * 128) + in_tile;
+}
+
+} // namespace
+
+// What the window shows: the flipped buffer, detiled, fitted and with its sRGB values kept.
+TEST_F(PresenterTest, FlipsShowTheBuffersPixels) {
+    const s32 handle = CallSysv(OpenPortOrFlip, false);
+    ASSERT_EQ(handle, 1);
+    // The left half red, the right half a mid grey, as R, G, B, A bytes.
+    std::vector<u32> memory(2 * 15 * 9 * 128 * 128, 0);
+    for (u32 y = 0; y < 1080; y++) {
+        for (u32 x = 0; x < 1920; x++) {
+            memory[DemoOffset(x, y)] = x < 960 ? 0xFF0000FFu : 0xFF808080u;
+        }
+    }
+    ASSERT_EQ(CallSysv(RegisterBuffers, handle, memory.data(), memory.size()), 0);
+    const auto eq = CallSysv(FlipQueue, handle);
+    // The window is 640 by 360: 16:9, as the buffer.
+    Readback readback{*presenter, 640, 360};
+    std::atomic<u64> read_frames{0};
+    presenter->SetOverlay([&](vk::CommandBuffer cmdbuf, vk::ImageView, vk::Extent2D extent) {
+        if (extent.width == 640 && extent.height == 360) {
+            readback.Record(cmdbuf);
+            read_frames++;
+        }
+    });
+    EXPECT_EQ(CallSysv(Flip, handle, 0), 0);
+    EXPECT_EQ(CallSysv(WaitForFlip, eq), 0);
+    const u64 shown = presenter->GameFramesPresented();
+    ASSERT_TRUE(WaitFor([&] { return presenter->GameFramesPresented() >= shown + 2; }));
+    const u64 after = read_frames;
+    ASSERT_TRUE(WaitFor([&] { return read_frames > after; }));
+    presenter->SetOverlay(nullptr);
+    // Each frame waits for the one drawn two frames before it: those that copied are done.
+    const u64 frames = Frames();
+    ASSERT_TRUE(WaitFor([&] { return Frames() >= frames + 3; }));
+
+    for (const u32 y : {5u, 180u, 354u}) {
+        for (const u32 x : {5u, 160u, 310u}) {
+            EXPECT_EQ(readback.Rgb(x, y), (std::array<u32, 3>{255, 0, 0})) << x << ", " << y;
+        }
+        for (const u32 x : {330u, 480u, 634u}) {
+            const auto rgb = readback.Rgb(x, y);
+            for (const u32 channel : rgb) {
+                EXPECT_NEAR(channel, 0x80u, 2u) << x << ", " << y << ": sRGB kept";
+            }
+        }
+    }
+    EXPECT_EQ(CallSysv(DeleteQueue, eq), 0);
 }
 
 TEST_F(PresenterTest, OverlayDrawsOnEachFrame) {

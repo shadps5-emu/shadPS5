@@ -41,3 +41,6 @@
 [submodule "externals/imgui"]
 	path = externals/imgui
 	url = https://github.com/shadexternals/imgui.git
+[submodule "externals/glslang"]
+	path = externals/glslang
+	url = https://github.com/shadexternals/glslang.git

@@ -7,6 +7,8 @@
 //               swapchain extension, and Vulkan 1.3's dynamic rendering and synchronization2. No
 //               allocator, format table, feature list, tooling info or profiler yet. Failures
 //               return false instead of stopping.
+//   2026-12-08  Push descriptors and timeline semaphores, required, for the post-process pass
+//               and the game frames
 
 #include <algorithm>
 #include <tuple>
@@ -205,10 +207,12 @@ bool Instance::CreateDevice() {
     };
 
     // Required
-    if (!add_extension(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
-        LOG_ERROR(Render_Vulkan, "Required Vulkan extension unavailable: {}",
-                  VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-        return false;
+    for (const char* extension :
+         {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME}) {
+        if (!add_extension(extension)) {
+            LOG_ERROR(Render_Vulkan, "Required Vulkan extension unavailable: {}", extension);
+            return false;
+        }
     }
 
     const auto family_properties = physical_device.getQueueFamilyProperties();
@@ -240,10 +244,14 @@ bool Instance::CreateDevice() {
 
     const vk::StructureChain feature_chain =
         physical_device
-            .getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan13Features>();
+            .getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan12Features,
+                          vk::PhysicalDeviceVulkan13Features>();
+    const auto vk12_features = feature_chain.get<vk::PhysicalDeviceVulkan12Features>();
     const auto vk13_features = feature_chain.get<vk::PhysicalDeviceVulkan13Features>();
-    if (!vk13_features.dynamicRendering || !vk13_features.synchronization2) {
-        LOG_ERROR(Render_Vulkan, "The device lacks dynamic rendering or synchronization2");
+    if (!vk12_features.timelineSemaphore || !vk13_features.dynamicRendering ||
+        !vk13_features.synchronization2) {
+        LOG_ERROR(Render_Vulkan,
+                  "The device lacks timeline semaphores, dynamic rendering or synchronization2");
         return false;
     }
 
@@ -255,6 +263,9 @@ bool Instance::CreateDevice() {
             .ppEnabledExtensionNames = enabled_extensions.data(),
         },
         vk::PhysicalDeviceFeatures2{},
+        vk::PhysicalDeviceVulkan12Features{
+            .timelineSemaphore = true,
+        },
         vk::PhysicalDeviceVulkan13Features{
             .synchronization2 = true,
             .dynamicRendering = true,

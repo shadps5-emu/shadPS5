@@ -142,6 +142,7 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/decoder.h
            src/common/elf_info.h
            src/common/enum.h
+           src/common/string_literal.h
            src/common/error.cpp
            src/common/error.h
            src/common/hash.h
@@ -256,7 +257,11 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/tls.h
 )
 
-set(VIDEO_CORE src/video_core/renderer_vulkan/vk_common.cpp
+set(VIDEO_CORE src/video_core/display_buffer.cpp
+               src/video_core/display_buffer.h
+               src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
+               src/video_core/renderer_vulkan/host_passes/pp_pass.h
+               src/video_core/renderer_vulkan/vk_common.cpp
                src/video_core/renderer_vulkan/vk_common.h
                src/video_core/renderer_vulkan/vk_instance.cpp
                src/video_core/renderer_vulkan/vk_instance.h
@@ -264,6 +269,8 @@ set(VIDEO_CORE src/video_core/renderer_vulkan/vk_common.cpp
                src/video_core/renderer_vulkan/vk_platform.h
                src/video_core/renderer_vulkan/vk_presenter.cpp
                src/video_core/renderer_vulkan/vk_presenter.h
+               src/video_core/renderer_vulkan/vk_shader_util.cpp
+               src/video_core/renderer_vulkan/vk_shader_util.h
                src/video_core/renderer_vulkan/vk_swapchain.cpp
                src/video_core/renderer_vulkan/vk_swapchain.h
 )
@@ -295,6 +302,7 @@ if (WIN32)
 endif()
 
 add_subdirectory(externals)
+add_subdirectory(src/video_core/host_shaders)
 
 # The guest's address ranges are reserved at the same addresses on the host, so the executable
 # must load above them, as in shadPS4. Linux loads it around 0x550000000000 already. For every
@@ -342,6 +350,8 @@ target_link_libraries(shadPS5 PRIVATE Zydis::Zydis)
 target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 Vulkan::Headers)
 target_compile_options(shadPS5 PRIVATE ${SHADPS5_WARNINGS})
 shadps5_guest_address_space(shadPS5)
+add_dependencies(shadPS5 host_shaders)
+target_include_directories(shadPS5 PRIVATE ${HOST_SHADERS_INCLUDE})
 
 
 if (WIN32)
