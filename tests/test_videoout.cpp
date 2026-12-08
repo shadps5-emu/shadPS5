@@ -15,6 +15,7 @@
 #include "core/libraries/videoout/video_out.h"
 #include "core/libraries/videoout/videoout_error.h"
 #include "guest_test.h"
+#include "video_core/display_buffer.h"
 
 using namespace Guest;
 using namespace Libraries::VideoOut;
@@ -536,7 +537,103 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
     return nullptr;
 }
 
+// The SharpEmu demo's writer of a tiled 1920 by 1080 buffer: 512 by 128 pixel columns of four
+// 64 KiB blocks, in 128-row stripes.
+u32 DemoTileOffset(u32 x, u32 y) {
+    const auto bit = [](u32 v, u32 n) { return (v >> n) & 1u; };
+    return bit(x, 0) | bit(x, 1) << 1 | bit(y, 0) << 2 | bit(y, 1) << 3 | bit(y, 2) << 4 |
+           bit(x, 2) << 5 | (bit(x, 3) ^ bit(y, 3)) << 6 | (bit(x, 4) ^ bit(y, 4)) << 7 |
+           (bit(x, 6) ^ bit(y, 5)) << 8 | (bit(x, 5) ^ bit(y, 6)) << 9 | bit(y, 3) << 10 |
+           bit(x, 4) << 11 | bit(y, 6) << 12 | bit(x, 6) << 13 | bit(x, 7) << 14 | bit(x, 8) << 15;
+}
+
+u32 DemoOffset(u32 x, u32 y) {
+    return (y / 128) * (128 * 1920) + (x / 512) * (512 * 128) + DemoTileOffset(x % 512, y % 128);
+}
+
+u32 Pixel(u32 x, u32 y) {
+    return x | (y << 16);
+}
+
 } // namespace
+
+TEST(DisplayBufferTest, Formats) {
+    using VideoCore::DisplayFormat;
+    using VideoCore::GetDisplayFormat;
+    EXPECT_EQ(GetDisplayFormat(0x8000000022000000ULL), DisplayFormat::R8G8B8A8);
+    EXPECT_EQ(GetDisplayFormat(0x8000000000000000ULL), DisplayFormat::B8G8R8A8);
+    EXPECT_EQ(GetDisplayFormat(0x8100000022000000ULL), DisplayFormat::A2B10G10R10);
+    EXPECT_EQ(GetDisplayFormat(0x8100000600000000ULL), DisplayFormat::A2R10G10B10);
+    EXPECT_EQ(GetDisplayFormat(0xc001000622000000ULL), DisplayFormat::Unsupported) << "64 bits";
+}
+
+TEST(DisplayBufferTest, RenderTargetBlocks) {
+    // Each pixel of a block has its own element.
+    std::vector<bool> seen(128 * 128);
+    for (u32 y = 0; y < 128; y++) {
+        for (u32 x = 0; x < 128; x++) {
+            const u32 element = VideoCore::RenderTargetElement(x, y);
+            ASSERT_LT(element, seen.size());
+            EXPECT_FALSE(seen[element]) << x << ", " << y;
+            seen[element] = true;
+            EXPECT_EQ(element, DemoTileOffset(x, y)) << x << ", " << y;
+        }
+    }
+}
+
+TEST(DisplayBufferTest, ReadsTheDemosTiledBuffer) {
+    // 15 blocks a row, 9 rows of them.
+    std::vector<u32> tiled(15 * 9 * 128 * 128, 0xDEADBEEF);
+    for (u32 y = 0; y < 1080; y++) {
+        for (u32 x = 0; x < 1920; x++) {
+            tiled[DemoOffset(x, y)] = Pixel(x, y);
+        }
+    }
+    const VideoCore::DisplayBuffer buffer{
+        tiled.data(), 0x8000000022000000ULL, TilingModeTile, 1920, 1080, 1920};
+    std::vector<u32> linear(1920 * 1080);
+    ASSERT_TRUE(VideoCore::ReadDisplayBuffer(buffer, linear));
+    u32 wrong = 0;
+    for (u32 y = 0; y < 1080; y++) {
+        for (u32 x = 0; x < 1920; x++) {
+            wrong += linear[y * 1920 + x] != Pixel(x, y) ? 1 : 0;
+        }
+    }
+    EXPECT_EQ(wrong, 0u);
+}
+
+TEST(DisplayBufferTest, ReadsLinearBuffersWithAPitch) {
+    std::vector<u32> rows(4 * 3, 0xDEADBEEF);
+    for (u32 y = 0; y < 3; y++) {
+        for (u32 x = 0; x < 2; x++) {
+            rows[y * 4 + x] = Pixel(x, y);
+        }
+    }
+    const VideoCore::DisplayBuffer buffer{
+        rows.data(), 0x8000000000000000ULL, TilingModeLinear, 2, 3, 4};
+    std::vector<u32> linear(6);
+    ASSERT_TRUE(VideoCore::ReadDisplayBuffer(buffer, linear));
+    EXPECT_EQ(linear, (std::vector<u32>{Pixel(0, 0), Pixel(1, 0), Pixel(0, 1), Pixel(1, 1),
+                                        Pixel(0, 2), Pixel(1, 2)}));
+}
+
+TEST(DisplayBufferTest, WhatItCantRead) {
+    std::vector<u32> pixels(4);
+    std::vector<u32> out(4);
+    VideoCore::DisplayBuffer buffer{
+        pixels.data(), 0xc001000622000000ULL, TilingModeLinear, 2, 2, 2};
+    EXPECT_FALSE(VideoCore::ReadDisplayBuffer(buffer, out)) << "64 bits";
+    buffer.pixel_format = 0x8000000022000000ULL;
+    buffer.tiling_mode = 4;
+    EXPECT_FALSE(VideoCore::ReadDisplayBuffer(buffer, out)) << "tiling mode";
+    buffer.tiling_mode = TilingModeLinear;
+    EXPECT_FALSE(VideoCore::ReadDisplayBuffer(buffer, std::span<u32>{out}.first(3))) << "too small";
+    buffer.pitch = 1;
+    EXPECT_FALSE(VideoCore::ReadDisplayBuffer(buffer, out)) << "pitch under the width";
+    buffer.pitch = 2;
+    buffer.data = nullptr;
+    EXPECT_FALSE(VideoCore::ReadDisplayBuffer(buffer, out));
+}
 
 TEST_F(VideoOutTest, Ports) {
     RunMain(VideoOutPorts);
