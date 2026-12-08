@@ -158,9 +158,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(DebugSettings, config_version)
 struct GPUSettings {
     Setting<u32> window_width{1280};
     Setting<u32> window_height{720};
-    // The game's GPU commands aren't run; only its flips are shown, as black frames. On until
-    // there's a rasterizer.
-    Setting<bool> null_gpu{true};
+    Setting<bool> null_gpu{false};
     Setting<bool> full_screen{false};
     // "Windowed" for a borderless window over the display, "Fullscreen" for exclusive.
     Setting<std::string> full_screen_mode{"Windowed"};
