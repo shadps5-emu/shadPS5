@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project
-//   2026-12-08  From the playground: .pkg game roots, opened with the package backend.
+//   2026-12-08  .pkg game roots, opened with the package backend.
 
 #include <fstream>
 #include <mutex>

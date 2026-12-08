@@ -9,7 +9,7 @@
 //               the emulator. Without a window, or one that can't be made, Run waits as before.
 //   2026-12-08  The window's title is shadPS4's: version, branch and git description (or the
 //               fork's owner), then "<id> - <title> <<app version>>".
-//   2026-12-08  From the playground: a .pkg, like a .zar, is a game root to boot from.
+//   2026-12-08  a .pkg, like a .zar, is a game root to boot from.
 
 #include <algorithm>
 #include <array>

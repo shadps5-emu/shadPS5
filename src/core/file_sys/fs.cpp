@@ -6,7 +6,7 @@
 //               file handle table and devices.
 //   2026-11-25  The file handle table, from shadPS4's fs.cpp, without duplicated descriptors,
 //               their flags and sockets. Reset closes every descriptor.
-//   2026-12-08  From the playground: .pkg games are mounted with the package backend, as .zar
+//   2026-12-08  .pkg games are mounted with the package backend, as .zar
 //               ones are with theirs.
 
 #include <algorithm>

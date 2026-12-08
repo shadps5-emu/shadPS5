@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-07  --headless: the game runs without a window.
-//   2026-12-08  From the playground: a .pkg, like a .zar, is a game file to run.
+//   2026-12-08  a .pkg, like a .zar, is a game file to run.
 
 #include <iostream>
 #include <CLI/CLI.hpp>
