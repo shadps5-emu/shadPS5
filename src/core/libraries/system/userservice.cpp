@@ -12,8 +12,16 @@
 //               callbacks are NOT_INITIALIZED before Initialize, Terminate empties the events
 //               and callbacks, Initialize queues a login event for each logged in user, a null
 //               event is INVALID_ARGUMENT, and unregistering a callback takes its exact userdata.
+//   2026-12-10  As libSceUserService does: IsLoggedIn gives 1 or 0 for a user, and
+//               NOT_INITIALIZED before Initialize. GetUserNumber, GetGamePresets, GetAgeLevel
+//               and the ChatTranscription, PressAndHoldDelay, TriggerEffect, Vibration,
+//               ZoomEnabled and ZoomFollowFocus accessibility getters are NOT_INITIALIZED,
+//               NOT_LOGGED_IN for a user that isn't logged in, and INVALID_ARGUMENT for a null
+//               out value; they give the defaults, with no system settings. GetUserName is
+//               NOT_INITIALIZED before Initialize and INVALID_ARGUMENT for an unknown user.
 
 #include <algorithm>
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <vector>
@@ -26,6 +34,29 @@
 #include "core/user_settings.h"
 
 namespace Libraries::UserService {
+
+namespace {
+
+// As the module's getters check a user: the service is initialized and the user is logged in.
+s32 CheckLoggedIn(s32 user_id);
+
+// An accessibility setting of a logged in user. The system's settings aren't there, so each
+// gives its default.
+s32 GetAccessibilitySetting(const char* setting, s32 user_id, s32* value, s32 default_value) {
+    const s32 result = CheckLoggedIn(user_id);
+    if (result != PROSPERO_OK) {
+        return result;
+    }
+    if (value == nullptr) {
+        LOG_ERROR(Lib_UserService, "{}: value is null", setting);
+        return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
+    }
+    LOG_DEBUG(Lib_UserService, "{}: user_id = {}, value = {}", setting, user_id, default_value);
+    *value = default_value;
+    return PROSPERO_OK;
+}
+
+} // namespace
 
 int PS5_SYSV_ABI sceUserServiceInitializeForShellCore() {
     LOG_ERROR(Lib_UserService, "(STUBBED) called");
@@ -42,6 +73,10 @@ int PS5_SYSV_ABI sceUserServiceDestroyUser() {
     return PROSPERO_OK;
 }
 
+s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityChatTranscription(s32 user_id, s32* value) {
+    return GetAccessibilitySetting("ChatTranscription", user_id, value, 0);
+}
+
 int PS5_SYSV_ABI sceUserServiceGetAccessibilityKeyremapData() {
     LOG_ERROR(Lib_UserService, "(STUBBED) called");
     return PROSPERO_OK;
@@ -52,14 +87,18 @@ int PS5_SYSV_ABI sceUserServiceGetAccessibilityKeyremapEnable() {
     return PROSPERO_OK;
 }
 
-int PS5_SYSV_ABI sceUserServiceGetAccessibilityPressAndHoldDelay() {
-    LOG_ERROR(Lib_UserService, "(STUBBED) called");
-    return PROSPERO_OK;
+s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityPressAndHoldDelay(s32 user_id, s32* value) {
+    return GetAccessibilitySetting("PressAndHoldDelay", user_id, value, 0);
 }
 
-int PS5_SYSV_ABI sceUserServiceGetAccessibilityVibration() {
-    LOG_ERROR(Lib_UserService, "(STUBBED) called");
-    return PROSPERO_OK;
+s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityTriggerEffect(s32 user_id, s32* value) {
+    return GetAccessibilitySetting("TriggerEffect", user_id, value,
+                                   PROSPERO_USER_SERVICE_INTENSITY_STRONG);
+}
+
+s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityVibration(s32 user_id, s32* value) {
+    return GetAccessibilitySetting("Vibration", user_id, value,
+                                   PROSPERO_USER_SERVICE_INTENSITY_STRONG);
 }
 
 int PS5_SYSV_ABI sceUserServiceGetAccessibilityZoom() {
@@ -67,13 +106,29 @@ int PS5_SYSV_ABI sceUserServiceGetAccessibilityZoom() {
     return PROSPERO_OK;
 }
 
-int PS5_SYSV_ABI sceUserServiceGetAccessibilityZoomEnabled() {
-    LOG_ERROR(Lib_UserService, "(STUBBED) called");
-    return PROSPERO_OK;
+s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityZoomEnabled(s32 user_id, s32* value) {
+    return GetAccessibilitySetting("ZoomEnabled", user_id, value, 0);
+}
+
+s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityZoomFollowFocus(s32 user_id, s32* value) {
+    return GetAccessibilitySetting("ZoomFollowFocus", user_id, value, 0);
 }
 
 int PS5_SYSV_ABI sceUserServiceGetAccountRemarks() {
     LOG_ERROR(Lib_UserService, "(STUBBED) called");
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceUserServiceGetAgeLevel(s32 user_id, u32* age_level) {
+    const s32 result = CheckLoggedIn(user_id);
+    if (result != PROSPERO_OK) {
+        return result;
+    }
+    if (age_level == nullptr) {
+        LOG_ERROR(Lib_UserService, "age_level is null");
+        return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
+    }
+    *age_level = PROSPERO_USER_SERVICE_AGE_LEVEL_ANY;
     return PROSPERO_OK;
 }
 
@@ -141,6 +196,31 @@ constexpr s32 MaxPriority = Libraries::Kernel::PROSPERO_KERNEL_PRIO_FIFO_HIGHEST
 bool IsInitialized() {
     std::scoped_lock lock{g_mutex};
     return g_initialized;
+}
+
+// 1 when the user is logged in, 0 when not.
+s32 IsLoggedIn(s32 user_id) {
+    if (!IsInitialized()) {
+        return PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED;
+    }
+    for (const auto* user : UserManagement.GetLoggedInUsers()) {
+        if (user != nullptr && user->user_id == user_id) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+s32 CheckLoggedIn(s32 user_id) {
+    const s32 logged_in = IsLoggedIn(user_id);
+    if (logged_in == PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED) {
+        return logged_in;
+    }
+    if (logged_in != 1) {
+        LOG_ERROR(Lib_UserService, "user_id {} isn't logged in", user_id);
+        return PROSPERO_USER_SERVICE_ERROR_NOT_LOGGED_IN;
+    }
+    return PROSPERO_OK;
 }
 
 s32 InitializeService(s32 priority) {
@@ -263,6 +343,23 @@ int PS5_SYSV_ABI sceUserServiceGetFriendCustomListLastFocus() {
 
 int PS5_SYSV_ABI sceUserServiceGetFriendFlag() {
     LOG_ERROR(Lib_UserService, "(STUBBED) called");
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceUserServiceGetGamePresets(s32 user_id,
+                                              ProsperoUserServiceGamePresets* presets) {
+    const s32 result = CheckLoggedIn(user_id);
+    if (result != PROSPERO_OK) {
+        return result;
+    }
+    if (presets == nullptr || presets->thisSize < sizeof(presets->thisSize)) {
+        LOG_ERROR(Lib_UserService, "invalid presets");
+        return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
+    }
+    // No preset is set. Only the size the game gives is written, for a smaller struct.
+    const std::size_t size = std::min(presets->thisSize, sizeof(*presets));
+    std::memset(reinterpret_cast<u8*>(presets) + sizeof(presets->thisSize),
+                PROSPERO_USER_SERVICE_GAME_PRESETS_NOT_SET, size - sizeof(presets->thisSize));
     return PROSPERO_OK;
 }
 
@@ -1077,6 +1174,9 @@ int PS5_SYSV_ABI sceUserServiceGetUserGroupNum() {
 
 s32 PS5_SYSV_ABI sceUserServiceGetUserName(int user_id, char* user_name, std::size_t size) {
     LOG_DEBUG(Lib_UserService, "called user_id = {}, size = {} ", user_id, size);
+    if (!IsInitialized()) {
+        return PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED;
+    }
     if (user_id == PROSPERO_USER_SERVICE_USER_ID_INVALID) {
         LOG_ERROR(Lib_UserService, "invalid user_id");
         return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
@@ -1086,19 +1186,32 @@ s32 PS5_SYSV_ABI sceUserServiceGetUserName(int user_id, char* user_name, std::si
         return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
     }
 
-    std::string name = "shadPS5";
     auto const* u = UserManagement.GetUserByID(user_id);
-    if (u != nullptr) {
-        name = u->user_name;
-    } else {
-        LOG_ERROR(Lib_UserService, "No user found");
+    if (u == nullptr) {
+        LOG_ERROR(Lib_UserService, "No user found for user_id = {}", user_id);
+        return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
     }
+    const std::string& name = u->user_name;
 
     if (size < name.length() + 1) {
         LOG_ERROR(Lib_UserService, "buffer is too short");
         return PROSPERO_USER_SERVICE_ERROR_BUFFER_TOO_SHORT;
     }
     snprintf(user_name, size, "%s", name.c_str());
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceUserServiceGetUserNumber(s32 user_id, s32* number) {
+    const s32 result = CheckLoggedIn(user_id);
+    if (result != PROSPERO_OK) {
+        return result;
+    }
+    if (number == nullptr) {
+        LOG_ERROR(Lib_UserService, "number is null");
+        return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
+    }
+    // The user's player number, 1 to 4.
+    *number = UserManagement.GetUserByID(user_id)->player_index;
     return PROSPERO_OK;
 }
 
@@ -1177,14 +1290,12 @@ int PS5_SYSV_ABI sceUserServiceIsKratosUser() {
     return PROSPERO_OK;
 }
 
-int PS5_SYSV_ABI sceUserServiceIsLoggedIn() {
-    LOG_ERROR(Lib_UserService, "(STUBBED) called");
-    return PROSPERO_OK;
+s32 PS5_SYSV_ABI sceUserServiceIsLoggedIn(s32 user_id) {
+    return IsLoggedIn(user_id);
 }
 
-int PS5_SYSV_ABI sceUserServiceIsLoggedInWithoutLock() {
-    LOG_ERROR(Lib_UserService, "(STUBBED) called");
-    return PROSPERO_OK;
+s32 PS5_SYSV_ABI sceUserServiceIsLoggedInWithoutLock(s32 user_id) {
+    return IsLoggedIn(user_id);
 }
 
 int PS5_SYSV_ABI sceUserServiceIsSharePlayClientUser() {
@@ -2142,20 +2253,28 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
                  sceUserServiceTerminateForShellCore);
     LIB_FUNCTION("GC18r56Bp7Y", "libSceUserService", 1, "libSceUserService",
                  sceUserServiceDestroyUser);
+    LIB_FUNCTION("rnEhHqG-4xo", "libSceUserService", 1, "libSceUserService",
+                 sceUserServiceGetAccessibilityChatTranscription);
     LIB_FUNCTION("g6ojqW3c8Z4", "libSceUserService", 1, "libSceUserService",
                  sceUserServiceGetAccessibilityKeyremapData);
     LIB_FUNCTION("xrtki9sUopg", "libSceUserService", 1, "libSceUserService",
                  sceUserServiceGetAccessibilityKeyremapEnable);
     LIB_FUNCTION("ZKJtxdgvzwg", "libSceUserService", 1, "libSceUserService",
                  sceUserServiceGetAccessibilityPressAndHoldDelay);
+    LIB_FUNCTION("-3Y5GO+-i78", "libSceUserService", 1, "libSceUserService",
+                 sceUserServiceGetAccessibilityTriggerEffect);
     LIB_FUNCTION("qWYHOFwqCxY", "libSceUserService", 1, "libSceUserService",
                  sceUserServiceGetAccessibilityVibration);
     LIB_FUNCTION("1zDEFUmBdoo", "libSceUserService", 1, "libSceUserService",
                  sceUserServiceGetAccessibilityZoom);
     LIB_FUNCTION("hD-H81EN9Vg", "libSceUserService", 1, "libSceUserService",
                  sceUserServiceGetAccessibilityZoomEnabled);
+    LIB_FUNCTION("O6IW1-Dwm-w", "libSceUserService", 1, "libSceUserService",
+                 sceUserServiceGetAccessibilityZoomFollowFocus);
     LIB_FUNCTION("7zu3F7ykVeo", "libSceUserService", 1, "libSceUserService",
                  sceUserServiceGetAccountRemarks);
+    LIB_FUNCTION("woNpu+45RLk", "libSceUserService", 1, "libSceUserService",
+                 sceUserServiceGetAgeLevel);
     LIB_FUNCTION("oJzfZxZchX4", "libSceUserService", 1, "libSceUserService",
                  sceUserServiceGetAgeVerified);
     LIB_FUNCTION("6r4hDyrRUGg", "libSceUserService", 1, "libSceUserService",
@@ -2198,6 +2317,8 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
                  sceUserServiceGetFriendCustomListLastFocus);
     LIB_FUNCTION("wBGmrRTUC14", "libSceUserService", 1, "libSceUserService",
                  sceUserServiceGetFriendFlag);
+    LIB_FUNCTION("-sD02mFDBh4", "libSceUserService", 1, "libSceUserService",
+                 sceUserServiceGetGamePresets);
     LIB_FUNCTION("64PEUYPuK98", "libSceUserService", 1, "libSceUserService",
                  sceUserServiceGetGlsAccessTokenNiconicoLive);
     LIB_FUNCTION("8Y+aDvVGLiw", "libSceUserService", 1, "libSceUserService",
@@ -2506,6 +2627,8 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
                  sceUserServiceGetUserGroupNum);
     LIB_FUNCTION("1xxcMiGu2fo", "libSceUserService", 1, "libSceUserService",
                  sceUserServiceGetUserName);
+    LIB_FUNCTION("qbwy0Ub8b3M", "libSceUserService", 1, "libSceUserService",
+                 sceUserServiceGetUserNumber);
     LIB_FUNCTION("RJX7T4sjNgI", "libSceUserService", 1, "libSceUserService",
                  sceUserServiceGetUserStatus);
     LIB_FUNCTION("O0mtfoE5Cek", "libSceUserService", 1, "libSceUserService",

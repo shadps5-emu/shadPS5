@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <cstring>
 #include <vector>
 
 #include "common/path_util.h"
@@ -28,6 +30,10 @@ using GetLoginUserIdListFn = s32(PS5_SYSV_ABI*)(ProsperoUserServiceLoginUserIdLi
 using GetEventFn = s32(PS5_SYSV_ABI*)(ProsperoUserServiceEvent*);
 using CallbackFn = s32(PS5_SYSV_ABI*)(ProsperoUserServiceEventCallback, void*);
 using GetUserNameFn = s32(PS5_SYSV_ABI*)(s32, char*, std::size_t);
+using IsLoggedInFn = s32(PS5_SYSV_ABI*)(s32);
+using GetS32Fn = s32(PS5_SYSV_ABI*)(s32, s32*);
+using GetAgeLevelFn = s32(PS5_SYSV_ABI*)(s32, u32*);
+using GetGamePresetsFn = s32(PS5_SYSV_ABI*)(s32, ProsperoUserServiceGamePresets*);
 
 InitializeFn Initialize() {
     return UserService<InitializeFn>("j3YMu1MVNNo");
@@ -56,6 +62,32 @@ CallbackFn UnregisterEventCallback() {
 GetUserNameFn GetUserName() {
     return UserService<GetUserNameFn>("1xxcMiGu2fo");
 }
+IsLoggedInFn IsLoggedIn() {
+    return UserService<IsLoggedInFn>("MZxH8029+Wg");
+}
+GetS32Fn GetUserNumber() {
+    return UserService<GetS32Fn>("qbwy0Ub8b3M");
+}
+GetAgeLevelFn GetAgeLevel() {
+    return UserService<GetAgeLevelFn>("woNpu+45RLk");
+}
+GetGamePresetsFn GetGamePresets() {
+    return UserService<GetGamePresetsFn>("-sD02mFDBh4");
+}
+
+// The accessibility getters and the value each gives.
+struct Setting {
+    const char* nid;
+    s32 value;
+};
+constexpr Setting AccessibilitySettings[] = {
+    {"rnEhHqG-4xo", 0},                                      // ChatTranscription
+    {"ZKJtxdgvzwg", 0},                                      // PressAndHoldDelay
+    {"-3Y5GO+-i78", PROSPERO_USER_SERVICE_INTENSITY_STRONG}, // TriggerEffect
+    {"qWYHOFwqCxY", PROSPERO_USER_SERVICE_INTENSITY_STRONG}, // Vibration
+    {"hD-H81EN9Vg", 0},                                      // ZoomEnabled
+    {"O6IW1-Dwm-w", 0},                                      // ZoomFollowFocus
+};
 
 std::vector<ProsperoUserServiceEvent> g_seen;
 
@@ -206,6 +238,69 @@ TEST_F(UserServiceTest, CallbacksGetTheEvents) {
     UserManagement.LogoutUser(Player1());
     EXPECT_TRUE(g_seen.empty());
     UserManagement.LoginUser(Player1(), 1);
+}
+
+TEST_F(UserServiceTest, GettersCheckTheUser) {
+    s32 value = -1;
+    u32 age_level = 0;
+    ProsperoUserServiceGamePresets presets{.thisSize = sizeof(presets)};
+    char name[32]{};
+    EXPECT_EQ(IsLoggedIn()(1000), PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED);
+    EXPECT_EQ(GetUserNumber()(1000, &value), PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED);
+    EXPECT_EQ(GetAgeLevel()(1000, &age_level), PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED);
+    EXPECT_EQ(GetGamePresets()(1000, &presets), PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED);
+    EXPECT_EQ(GetUserName()(1000, name, sizeof(name)), PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED);
+    for (const auto& setting : AccessibilitySettings) {
+        EXPECT_EQ(UserService<GetS32Fn>(setting.nid)(1000, &value),
+                  PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED)
+            << setting.nid;
+    }
+
+    ASSERT_EQ(Initialize()(nullptr), PROSPERO_OK);
+    EXPECT_EQ(IsLoggedIn()(1000), 1);
+    EXPECT_EQ(IsLoggedIn()(1001), 0);
+    EXPECT_EQ(GetUserNumber()(1001, &value), PROSPERO_USER_SERVICE_ERROR_NOT_LOGGED_IN);
+    EXPECT_EQ(GetAgeLevel()(1001, &age_level), PROSPERO_USER_SERVICE_ERROR_NOT_LOGGED_IN);
+    EXPECT_EQ(GetGamePresets()(1001, &presets), PROSPERO_USER_SERVICE_ERROR_NOT_LOGGED_IN);
+    EXPECT_EQ(GetUserNumber()(1000, nullptr), PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(GetAgeLevel()(1000, nullptr), PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(GetGamePresets()(1000, nullptr), PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(GetUserName()(12345, name, sizeof(name)),
+              PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT);
+    for (const auto& setting : AccessibilitySettings) {
+        const auto get = UserService<GetS32Fn>(setting.nid);
+        EXPECT_EQ(get(1001, &value), PROSPERO_USER_SERVICE_ERROR_NOT_LOGGED_IN) << setting.nid;
+        EXPECT_EQ(get(1000, nullptr), PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT) << setting.nid;
+        value = -1;
+        EXPECT_EQ(get(1000, &value), PROSPERO_OK) << setting.nid;
+        EXPECT_EQ(value, setting.value) << setting.nid;
+    }
+
+    EXPECT_EQ(GetUserNumber()(1000, &value), PROSPERO_OK);
+    EXPECT_EQ(value, 1);
+    EXPECT_EQ(GetAgeLevel()(1000, &age_level), PROSPERO_OK);
+    EXPECT_EQ(age_level, PROSPERO_USER_SERVICE_AGE_LEVEL_ANY);
+}
+
+TEST_F(UserServiceTest, GamePresetsAreNotSet) {
+    ASSERT_EQ(Initialize()(nullptr), PROSPERO_OK);
+    ProsperoUserServiceGamePresets presets;
+    std::memset(&presets, 0xAA, sizeof(presets));
+    presets.thisSize = sizeof(presets);
+    EXPECT_EQ(GetGamePresets()(1000, &presets), PROSPERO_OK);
+    EXPECT_EQ(presets.thisSize, sizeof(presets));
+    EXPECT_EQ(presets.difficulty, PROSPERO_USER_SERVICE_GAME_PRESETS_NOT_SET);
+    EXPECT_EQ(presets.invitable_user_type, PROSPERO_USER_SERVICE_GAME_PRESETS_NOT_SET);
+
+    // A smaller struct only gets its own size written.
+    std::memset(&presets, 0xAA, sizeof(presets));
+    presets.thisSize = offsetof(ProsperoUserServiceGamePresets, invert_flags);
+    EXPECT_EQ(GetGamePresets()(1000, &presets), PROSPERO_OK);
+    EXPECT_EQ(presets.priority, PROSPERO_USER_SERVICE_GAME_PRESETS_NOT_SET);
+    EXPECT_EQ(presets.invert_flags[0], 0xAAAAAAAAu);
+
+    presets.thisSize = 0;
+    EXPECT_EQ(GetGamePresets()(1000, &presets), PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT);
 }
 
 } // namespace

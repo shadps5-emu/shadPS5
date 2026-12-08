@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-10
+
+* libSceUserService now matches the PS5 module more closely. IsLoggedIn returns 1 or 0 for a
+  user, and `NOT_INITIALIZED` before Initialize. Added GetUserNumber (the user's player
+  number), GetGamePresets (no preset set, only the struct size the game gives is written),
+  GetAgeLevel (no age restriction) and the ChatTranscription, TriggerEffect and ZoomFollowFocus
+  accessibility getters. The PressAndHoldDelay, Vibration and ZoomEnabled getters now take a
+  user and an out value. All of these return `NOT_INITIALIZED` before Initialize,
+  `NOT_LOGGED_IN` for a user that isn't logged in and `INVALID_ARGUMENT` for a null pointer.
+  Vibration and the trigger effect are strong, and the other settings are off. GetUserName
+  returns `NOT_INITIALIZED` before Initialize and `INVALID_ARGUMENT` for an unknown user,
+  instead of the name shadPS5.
+
 ## 2026-12-09
 
 * Added libSceUserService with the PS5 module's functions. Initialize takes NULL params (priority

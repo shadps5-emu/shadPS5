@@ -5,6 +5,10 @@
 //   2026-12-09  From shadPS4's userservice. Functions use PS5_SYSV_ABI, and only the ones
 //               libSceUserService has. Initialize2 takes its priority and affinity; the
 //               priorities are the kernel's. Reset, for a game that ends.
+//   2026-12-10  As libSceUserService has them: USER_ID_EVERYONE, the age level, intensity and
+//               game preset values, the GamePresets struct, and GetUserNumber, GetGamePresets,
+//               GetAgeLevel and the accessibility getters taking a user and an out value.
+//               IsLoggedIn takes a user.
 
 #pragma once
 
@@ -24,9 +28,34 @@ constexpr int PROSPERO_USER_SERVICE_MAX_REGISTER_USERS = 16;
 constexpr int PROSPERO_USER_SERVICE_MAX_USER_NAME_LENGTH = 16;
 
 constexpr int PROSPERO_USER_SERVICE_USER_ID_SYSTEM = 0xFF;
+constexpr int PROSPERO_USER_SERVICE_USER_ID_EVERYONE = 0xFE;
 constexpr int PROSPERO_USER_SERVICE_USER_ID_INVALID = -1;
 
+// An age level with no restriction
+constexpr u32 PROSPERO_USER_SERVICE_AGE_LEVEL_ANY = 0xFFFFFFFF;
+
+// The intensities the vibration and trigger effect settings give
+constexpr s32 PROSPERO_USER_SERVICE_INTENSITY_OFF = 0;
+constexpr s32 PROSPERO_USER_SERVICE_INTENSITY_STRONG = 1;
+constexpr s32 PROSPERO_USER_SERVICE_INTENSITY_MEDIUM = 2;
+constexpr s32 PROSPERO_USER_SERVICE_INTENSITY_WEAK = 3;
+
+// A game preset the user hasn't set
+constexpr u32 PROSPERO_USER_SERVICE_GAME_PRESETS_NOT_SET = 0;
+
 using ProsperoUserServiceUserId = s32;
+
+struct ProsperoUserServiceGamePresets {
+    std::size_t thisSize;
+    u32 difficulty;
+    u32 priority;
+    u32 invert_flags[4];
+    u32 display_subtitles;
+    u32 audio_language;
+    u32 joinable_user_type;
+    u32 invitable_user_type;
+};
+static_assert(sizeof(ProsperoUserServiceGamePresets) == 48);
 
 struct ProsperoUserServiceInitializeParams {
     s32 priority;
@@ -67,13 +96,17 @@ void Reset();
 int PS5_SYSV_ABI sceUserServiceInitializeForShellCore();
 int PS5_SYSV_ABI sceUserServiceTerminateForShellCore();
 int PS5_SYSV_ABI sceUserServiceDestroyUser();
+s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityChatTranscription(s32 user_id, s32* value);
 int PS5_SYSV_ABI sceUserServiceGetAccessibilityKeyremapData();
 int PS5_SYSV_ABI sceUserServiceGetAccessibilityKeyremapEnable();
-int PS5_SYSV_ABI sceUserServiceGetAccessibilityPressAndHoldDelay();
-int PS5_SYSV_ABI sceUserServiceGetAccessibilityVibration();
+s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityPressAndHoldDelay(s32 user_id, s32* value);
+s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityTriggerEffect(s32 user_id, s32* value);
+s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityVibration(s32 user_id, s32* value);
 int PS5_SYSV_ABI sceUserServiceGetAccessibilityZoom();
-int PS5_SYSV_ABI sceUserServiceGetAccessibilityZoomEnabled();
+s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityZoomEnabled(s32 user_id, s32* value);
+s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityZoomFollowFocus(s32 user_id, s32* value);
 int PS5_SYSV_ABI sceUserServiceGetAccountRemarks();
+s32 PS5_SYSV_ABI sceUserServiceGetAgeLevel(s32 user_id, u32* age_level);
 int PS5_SYSV_ABI sceUserServiceGetAgeVerified();
 int PS5_SYSV_ABI sceUserServiceGetAppearOfflineSetting();
 int PS5_SYSV_ABI sceUserServiceGetAppSortOrder();
@@ -95,6 +128,7 @@ int PS5_SYSV_ABI sceUserServiceGetFaceRecognitionRegisterCount();
 int PS5_SYSV_ABI sceUserServiceGetForegroundUser();
 int PS5_SYSV_ABI sceUserServiceGetFriendCustomListLastFocus();
 int PS5_SYSV_ABI sceUserServiceGetFriendFlag();
+s32 PS5_SYSV_ABI sceUserServiceGetGamePresets(s32 user_id, ProsperoUserServiceGamePresets* presets);
 int PS5_SYSV_ABI sceUserServiceGetGlsAccessTokenNiconicoLive();
 int PS5_SYSV_ABI sceUserServiceGetGlsAccessTokenTwitch();
 int PS5_SYSV_ABI sceUserServiceGetGlsAccessTokenUstream();
@@ -249,6 +283,7 @@ int PS5_SYSV_ABI sceUserServiceGetUserGroupName();
 int PS5_SYSV_ABI sceUserServiceGetUserGroupNameList();
 int PS5_SYSV_ABI sceUserServiceGetUserGroupNum();
 s32 PS5_SYSV_ABI sceUserServiceGetUserName(int user_id, char* user_name, std::size_t size);
+s32 PS5_SYSV_ABI sceUserServiceGetUserNumber(s32 user_id, s32* number);
 int PS5_SYSV_ABI sceUserServiceGetUserStatus();
 int PS5_SYSV_ABI sceUserServiceGetVibrationEnabled();
 int PS5_SYSV_ABI sceUserServiceGetVoiceRecognitionLastUsedOsk();
@@ -262,8 +297,8 @@ s32 PS5_SYSV_ABI sceUserServiceInitialize2(s32 priority, u64 affinity);
 int PS5_SYSV_ABI sceUserServiceIsGuestUser();
 int PS5_SYSV_ABI sceUserServiceIsKratosPrimaryUser();
 int PS5_SYSV_ABI sceUserServiceIsKratosUser();
-int PS5_SYSV_ABI sceUserServiceIsLoggedIn();
-int PS5_SYSV_ABI sceUserServiceIsLoggedInWithoutLock();
+s32 PS5_SYSV_ABI sceUserServiceIsLoggedIn(s32 user_id);
+s32 PS5_SYSV_ABI sceUserServiceIsLoggedInWithoutLock(s32 user_id);
 int PS5_SYSV_ABI sceUserServiceIsSharePlayClientUser();
 int PS5_SYSV_ABI sceUserServiceIsUserStorageAccountBound();
 int PS5_SYSV_ABI sceUserServiceLogin();
