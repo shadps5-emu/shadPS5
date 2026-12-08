@@ -55,7 +55,8 @@ protected:
         }
         // Then free all direct memory.
         ProsperoQueryInfo query{};
-        for (int i = 0; i < 1000 && memory->DirectMemoryQuery(0, true, &query) == PROSPERO_OK; ++i) {
+        for (int i = 0; i < 1000 && memory->DirectMemoryQuery(0, true, &query) == PROSPERO_OK;
+             ++i) {
             memory->Free(query.start, query.end - query.start, false);
         }
         EXPECT_TRUE(memory->SetupMemoryRegions({})) << "the test left memory in use";
@@ -156,7 +157,8 @@ TEST_F(MemoryTest, AllocateDirectMemory) {
     ASSERT_EQ(memory->DirectMemoryQuery(1_MB, true, &query), PROSPERO_OK);
     EXPECT_EQ(query.start, 2_MB);
     EXPECT_EQ(memory->DirectMemoryQuery(1_MB, false, &query), PROSPERO_KERNEL_ERROR_EACCES);
-    EXPECT_EQ(memory->DirectMemoryQuery(DEFAULT_DIRECT, false, &query), PROSPERO_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(memory->DirectMemoryQuery(DEFAULT_DIRECT, false, &query),
+              PROSPERO_KERNEL_ERROR_EACCES);
 
     s32 type = 0;
     void* start = nullptr;
@@ -381,6 +383,48 @@ TEST_F(MemoryTest, ReadOnlyMemoryCrashesOnWrite) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     const VAddr addr = MapDirect(64_KB);
     ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::CpuRead), PROSPERO_OK);
+    EXPECT_DEATH({ *reinterpret_cast<volatile u8*>(addr) = 1; }, "");
+}
+
+// The PS5's AMPR and ACP access is done by the host CPU,their prot bits give the
+// host read and write, as GPU access does.
+TEST_F(MemoryTest, AmprAndAcpAccess) {
+    // A game's direct mapping: CPU and GPU read/write and AMPR read/write.
+    constexpr auto GAME_PROT =
+        MemoryProt::CpuReadWrite | MemoryProt::GpuReadWrite | MemoryProt::AmprReadWrite;
+    const VAddr addr = MapDirect(3 * 64_KB, nullptr, GAME_PROT);
+    void* start = nullptr;
+    void* end = nullptr;
+    u32 prot = 0;
+    ASSERT_EQ(memory->QueryProtection(addr, &start, &end, &prot), PROSPERO_OK);
+    EXPECT_EQ(prot, 0xF3u) << "kept as the game gave it";
+    Ptr(addr)[0] = 1;
+
+    // With only AMPR or ACP access, the host can still read and write.
+    ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::AmprReadWrite), PROSPERO_OK);
+    ASSERT_EQ(memory->Protect(addr + 64_KB, 64_KB, MemoryProt::AcpReadWrite), PROSPERO_OK);
+    ASSERT_EQ(memory->QueryProtection(addr, &start, &end, &prot), PROSPERO_OK);
+    EXPECT_EQ(prot, static_cast<u32>(MemoryProt::AmprReadWrite));
+    ASSERT_EQ(memory->QueryProtection(addr + 64_KB, &start, &end, &prot), PROSPERO_OK);
+    EXPECT_EQ(prot, static_cast<u32>(MemoryProt::AcpReadWrite));
+    Ptr(addr)[1] = 2;
+    Ptr(addr + 64_KB)[0] = 3;
+    EXPECT_EQ(Ptr(addr)[0], 1);
+    EXPECT_EQ(Ptr(addr)[1], 2);
+    EXPECT_EQ(Ptr(addr + 64_KB)[0], 3);
+
+    // Read alone reads.
+    Ptr(addr + 2 * 64_KB)[0] = 4;
+    ASSERT_EQ(memory->Protect(addr + 2 * 64_KB, 64_KB, MemoryProt::AcpRead), PROSPERO_OK);
+    EXPECT_EQ(*reinterpret_cast<volatile u8*>(addr + 2 * 64_KB), 4);
+}
+
+TEST_F(MemoryTest, AmprReadOnlyCrashesOnWrite) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    const VAddr addr = MapDirect(64_KB);
+    Ptr(addr)[0] = 5;
+    ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::AmprRead), PROSPERO_OK);
+    EXPECT_EQ(*reinterpret_cast<volatile u8*>(addr), 5) << "readable";
     EXPECT_DEATH({ *reinterpret_cast<volatile u8*>(addr) = 1; }, "");
 }
 
