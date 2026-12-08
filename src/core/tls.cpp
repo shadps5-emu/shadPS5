@@ -6,6 +6,8 @@
 //               that aren't x86-64, instead of an LDT entry: guest fs reads are patched there as
 //               on Windows. Linux reads the TCB through gs, where shadPS4 uses the guest
 //               thread's pointer.
+//   2026-12-08  Linux's SetTcbBase and GetTcbBase are noinline, so that a ThinLTO Release build
+//               links with GNU ld.
 
 #include <mutex>
 #include "common/arch.h"
@@ -61,20 +63,25 @@ Tcb* GetTcbBase() {
 // Whether this thread's gs points at a TCB. Reading gs:[0] without one would fault.
 static thread_local bool tcb_set = false;
 
+// SetTcbBase and GetTcbBase are noinline so that ThinLTO doesn't import them into other files:
+// tcb_set would then be exported, and where the imported copy is optimized away its object can
+// keep an undefined non-TLS tcb_set, which GNU ld refuses next to the TLS one ("TLS reference ...
+// mismatches non-TLS reference").
+
 #if defined(__FreeBSD__)
-void SetTcbBase(void* image_address) {
+[[gnu::noinline]] void SetTcbBase(void* image_address) {
     amd64_set_gsbase(image_address);
     tcb_set = image_address != nullptr;
 }
 #else
-void SetTcbBase(void* image_address) {
+[[gnu::noinline]] void SetTcbBase(void* image_address) {
     const int ret = syscall(SYS_arch_prctl, ARCH_SET_GS, (unsigned long)image_address);
     ASSERT_MSG(ret == 0, "Failed to set GS base: errno {}", errno);
     tcb_set = image_address != nullptr;
 }
 #endif
 
-Tcb* GetTcbBase() {
+[[gnu::noinline]] Tcb* GetTcbBase() {
     // The TCB's first field points to itself.
     if (!tcb_set) {
         return nullptr;
