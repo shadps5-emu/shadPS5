@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project
+//   2026-12-08  From the playground: .pkg game roots, beside .zar ones.
 
 #pragma once
 
@@ -230,12 +231,26 @@ public:
 // True if path is a regular file with a ".zar" extension
 [[nodiscard]] bool IsZArchiveFile(const std::filesystem::path& path);
 
+// True if path is a regular file with a ".pkg" extension (any case) that starts with a PS5
+// package header
+[[nodiscard]] bool IsPkgFile(const std::filesystem::path& path);
+
+// True if path is a single-file game root (.zar or .pkg) rather than a folder
+[[nodiscard]] bool IsGameArchiveFile(const std::filesystem::path& path);
+
+// True if the last part of path is named like a single-file game root: ".zar", or ".pkg" in any
+// case. Nothing is checked on disk.
+[[nodiscard]] bool HasGameArchiveExtension(const std::filesystem::path& path);
+
 // Strips a trailing ".zar" extension so overlay suffixes ("-UPDATE", "-patch")
 // can be appended to the game's stem regardless of the container type.
 [[nodiscard]] std::filesystem::path StripZArchiveExtension(const std::filesystem::path& path);
 
-// Resolves a candidate game/overlay root to an existing directory or .zar
-// archive file
+// The same for ".zar" and ".pkg" (any case). Other paths are returned unchanged.
+[[nodiscard]] std::filesystem::path StripGameArchiveExtension(const std::filesystem::path& path);
+
+// Resolves a candidate game/overlay root to an existing directory, .zar archive or .pkg package.
+// A bare root also matches "<root>.zar", then "<root>.pkg".
 [[nodiscard]] std::optional<std::filesystem::path> ResolveGameRoot(
     const std::filesystem::path& root);
 
@@ -252,7 +267,7 @@ public:
 [[nodiscard]] std::optional<std::filesystem::path> ResolveGameFilePath(
     const std::filesystem::path& game_root, std::string_view rel_path);
 
-// Total size in bytes of a game root: the archive's own file size for .zar,
+// Total size in bytes of a game root: the file's own size for .zar and .pkg,
 // otherwise the recursive size of the directory.
 [[nodiscard]] u64 GetGameRootSize(const std::filesystem::path& game_root);
 

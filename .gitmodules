@@ -44,3 +44,9 @@
 [submodule "externals/glslang"]
 	path = externals/glslang
 	url = https://github.com/shadexternals/glslang.git
+[submodule "external/libdeflate"]
+	path = external/libdeflate
+	url = https://github.com/shadexternals/libdeflate.git
+[submodule "externals/libdeflate"]
+	path = externals/libdeflate
+	url = https://github.com/shadexternals/libdeflate.git

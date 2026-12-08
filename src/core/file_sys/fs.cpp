@@ -6,6 +6,8 @@
 //               file handle table and devices.
 //   2026-11-25  The file handle table, from shadPS4's fs.cpp, without duplicated descriptors,
 //               their flags and sockets. Reset closes every descriptor.
+//   2026-12-08  From the playground: .pkg games are mounted with the package backend, as .zar
+//               ones are with theirs.
 
 #include <algorithm>
 #include <array>
@@ -14,6 +16,7 @@
 #include "common/logging/log.h"
 #include "common/string_util.h"
 #include "core/file_sys/backends/host_fs.h"
+#include "core/file_sys/backends/pkg_fs.h"
 #include "core/file_sys/backends/zarchive_fs.h"
 #include "core/file_sys/devices/logger.h"
 #include "core/file_sys/fs.h"
@@ -55,13 +58,20 @@ std::optional<std::filesystem::path> ResolveGameRoot(const std::filesystem::path
     if (std::filesystem::is_directory(root)) {
         return root;
     }
-    if (root.extension() == ".zar" && std::filesystem::is_regular_file(root)) {
+    if (IsGameArchiveFile(root)) {
         return root;
     }
-    std::filesystem::path with_ext = root;
-    with_ext += ".zar";
-    if (std::filesystem::is_regular_file(with_ext)) {
-        return with_ext;
+    std::filesystem::path with_zar = root;
+    with_zar += ".zar";
+    if (IsZArchiveFile(with_zar)) {
+        return with_zar;
+    }
+    for (const char* ext : {".pkg", ".PKG"}) {
+        std::filesystem::path with_pkg = root;
+        with_pkg += ext;
+        if (IsPkgFile(with_pkg)) {
+            return with_pkg;
+        }
     }
     return std::nullopt;
 }
@@ -71,21 +81,23 @@ std::shared_ptr<IBackend> MntPoints::CreateBackend(const std::filesystem::path& 
     if (std::filesystem::is_directory(host_path)) {
         return std::make_shared<HostFsBackend>(host_path, read_only);
     }
-    const auto try_zar = [](const std::filesystem::path& zar) -> std::shared_ptr<IBackend> {
-        if (std::filesystem::is_regular_file(zar) && zar.extension() == ".zar") {
-            auto backend = std::make_shared<ZArchiveBackend>(zar);
-            if (backend->IsOpen()) {
-                return backend;
-            }
-        }
+    // A single-file game: "game.zar" or "game.pkg", also when asked for as "game".
+    const auto resolved = ResolveGameRoot(host_path);
+    if (!resolved || std::filesystem::is_directory(*resolved)) {
         return nullptr;
-    };
-    if (auto b = try_zar(host_path)) {
-        return b;
     }
-    std::filesystem::path with_ext = host_path;
-    with_ext += ".zar";
-    return try_zar(with_ext);
+    if (IsZArchiveFile(*resolved)) {
+        auto backend = std::make_shared<ZArchiveBackend>(*resolved);
+        if (backend->IsOpen()) {
+            return backend;
+        }
+    } else if (IsPkgFile(*resolved)) {
+        auto backend = std::make_shared<PkgBackend>(*resolved);
+        if (backend->IsOpen()) {
+            return backend;
+        }
+    }
+    return nullptr;
 }
 
 void MntPoints::Mount(const std::filesystem::path& host_folder, const std::string& guest_folder,

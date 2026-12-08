@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-07  --headless: the game runs without a window.
+//   2026-12-08  From the playground: a .pkg, like a .zar, is a game file to run.
 
 #include <iostream>
 #include <CLI/CLI.hpp>
@@ -16,6 +17,7 @@
 #include "command_line.h"
 #include "common/path_util.h"
 #include "common/scm_rev.h"
+#include "core/file_sys/ifile.h"
 
 namespace Core {
 
@@ -128,12 +130,12 @@ std::optional<fs::path> ResolveGamePath(const std::string& game,
                                         const std::vector<fs::path>& install_dirs) {
     const auto path = PathFromUTF8(game);
 
-    // True if a folder in the path is really a .zar archive file, e.g. game.zar/eboot.bin.
+    // True if a folder in the path is really a .zar or .pkg file, e.g. game.zar/eboot.bin.
     const auto archive_component_exists = [](const fs::path& p) {
         fs::path accum;
         for (const auto& comp : p) {
             accum /= comp;
-            if (comp.extension() == ".zar") {
+            if (Core::FileSys::HasGameArchiveExtension(comp)) {
                 std::error_code ec;
                 return fs::is_regular_file(accum, ec);
             }

@@ -27,6 +27,9 @@ set(TEST_TARGETS
 
 # Every test program needs the log, and the log reads the emulator settings. path_util finds
 # games through the file system, which needs the file helpers.
+# The game backends read .pkg files, whose install metadata is zipped.
+link_libraries(libdeflate::libdeflate_static)
+
 set(SETTINGS_AND_LOG_SOURCES
     ${CMAKE_BINARY_DIR}/src/common/scm_rev.cpp
     ${CMAKE_SOURCE_DIR}/src/common/assert.cpp
@@ -39,11 +42,22 @@ set(SETTINGS_AND_LOG_SOURCES
     ${CMAKE_SOURCE_DIR}/src/common/string_util.cpp
     ${CMAKE_SOURCE_DIR}/src/core/emulator_settings.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/backends/host_fs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/backends/pkg_fs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/backends/zarchive_fs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/base_device.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/logger.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/fs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/ifile.cpp
+
+    # The game backends read .pkg files too
+    ${CMAKE_SOURCE_DIR}/src/common/crypto.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/kraken.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/npbind.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/param.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/ps5_pkg.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/ps5_pkg_extract.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/ps5_pkg_image.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/ps5_pkg_keys.cpp
 )
 
 

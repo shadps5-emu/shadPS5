@@ -122,6 +122,18 @@ if (NOT TARGET glslang::glslang)
     target_include_directories(glslang INTERFACE "${CMAKE_CURRENT_BINARY_DIR}/glslang")
 endif()
 
+# libdeflate
+if (NOT TARGET libdeflate::libdeflate_static)
+    set(LIBDEFLATE_BUILD_STATIC_LIB ON CACHE BOOL "" FORCE)
+    set(LIBDEFLATE_BUILD_SHARED_LIB OFF CACHE BOOL "" FORCE)
+    set(LIBDEFLATE_COMPRESSION_SUPPORT OFF CACHE BOOL "" FORCE)
+    set(LIBDEFLATE_ZLIB_SUPPORT OFF CACHE BOOL "" FORCE)
+    set(LIBDEFLATE_GZIP_SUPPORT OFF CACHE BOOL "" FORCE)
+    set(LIBDEFLATE_BUILD_GZIP OFF CACHE BOOL "" FORCE)
+    set(LIBDEFLATE_INSTALL OFF CACHE BOOL "" FORCE)
+    add_subdirectory(libdeflate)
+endif()
+
 # Dear ImGui
 add_library(Dear_ImGui
         imgui/imgui.cpp
