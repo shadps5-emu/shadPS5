@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -20,6 +21,7 @@
 
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "core/address_space.h"
 #include "core/debug_state.h"
 #include "core/devtools/widget/module_list.h"
 #include "core/emulator_settings.h"
@@ -699,9 +701,9 @@ TEST_F(PresenterTest, FollowsTheWindow) {
     EXPECT_EQ(imgui_size.x, 800.0f) << "ImGui's too";
     EXPECT_EQ(imgui_size.y, 450.0f);
 
-    // Nothing while minimized.
+    // Nothing while minimized, once a frame already being drawn is done.
     Send(*window, Event(SDL_EVENT_WINDOW_MINIMIZED));
-    std::this_thread::sleep_for(50ms);
+    ASSERT_TRUE(WaitFor([&] { return FramesDuring(300ms) == 0; }));
     before = Frames();
     presenter->RequestFrame();
     EXPECT_EQ(FramesDuring(450ms), 0u);
@@ -810,6 +812,60 @@ TEST_F(PresenterTest, DevtoolsWithCtrlF10) {
     EXPECT_FALSE(Drawn("Video debug info"));
     std::this_thread::sleep_for(50ms);
     EXPECT_LE(FramesDuring(500ms), 4u) << "every 200 ms again";
+}
+
+TEST_F(PresenterTest, TextInputDoesntWaitForTheMainThread) {
+    // ImGui starts SDL's text input when a text field is active, from the presenter's thread.
+    // The main thread may be waiting for ImGui's frame lock then, so it mustn't be waited for.
+    const auto ime = [&](bool visible) {
+        AfterFrame([visible] {
+            ImGuiPlatformImeData data{};
+            data.WantVisible = visible;
+            data.InputPos = ImVec2{10.0f, 10.0f};
+            data.InputLineHeight = 16.0f;
+            ImGui::GetPlatformIO().Platform_SetImeDataFn(ImGui::GetCurrentContext(),
+                                                         ImGui::GetMainViewport(), &data);
+        });
+        HandleEvents(*window); // which runs what was left for the main thread
+    };
+    SDL_StopTextInput(window->GetSDLWindow());
+    ime(true);
+    EXPECT_TRUE(SDL_TextInputActive(window->GetSDLWindow()));
+    ime(false);
+    EXPECT_FALSE(SDL_TextInputActive(window->GetSDLWindow()));
+}
+
+TEST_F(PresenterTest, DevtoolsWindowsFromTheLayout) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "the memory windows need the guest's ranges, where this sanitizer's "
+                        "shadow memory is";
+    }
+    const auto layout = [&](int shown) {
+        presenter.reset();
+        std::ofstream{IniPath()} << "[DevtoolsLayer][Data]\n"
+                                 << "show_advanced_debug=" << shown << "\n"
+                                 << "show_memory_map=" << shown << "\n"
+                                 << "show_disassembler=" << shown << "\n"
+                                 << "show_memory_viewer=" << shown << "\n";
+        presenter = Vulkan::Presenter::Create(*window);
+        ASSERT_NE(presenter, nullptr);
+    };
+    layout(1);
+    EXPECT_TRUE(Drawn("Memory map"));
+    EXPECT_TRUE(Drawn("Disassembler"));
+    EXPECT_TRUE(Drawn("Memory viewer"));
+    presenter.reset();
+    std::ifstream saved{IniPath()};
+    const std::string ini{std::istreambuf_iterator<char>(saved), {}};
+    EXPECT_NE(ini.find("show_memory_map=1"), std::string::npos) << ini;
+    EXPECT_NE(ini.find("show_disassembler=1"), std::string::npos) << ini;
+    EXPECT_NE(ini.find("show_memory_viewer=1"), std::string::npos) << ini;
+
+    layout(0);
+    EXPECT_FALSE(Drawn("Memory map"));
+    EXPECT_FALSE(Drawn("Disassembler"));
+    EXPECT_FALSE(Drawn("Memory viewer"));
+    EXPECT_FALSE(DebugState.IsShowingDebugMenuBar());
 }
 
 TEST(ModuleListTest, Modules) {

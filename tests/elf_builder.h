@@ -288,7 +288,7 @@ constexpr u64 UNTOUCHED = 0xAAAAAAAAAAAAAAAA;
 
 // A module with TLS, data at 0x4000 full of UNTOUCHED, and these relocations. As on the PS4,
 // its tables are in PT_SCE_DYNLIBDATA; as on the PS5, in a no-access segment at 0xC000.
-std::vector<u8> RelocModule(const std::vector<Rela>& relas, const std::vector<Rela>& jmprels,
+inline std::vector<u8> RelocModule(const std::vector<Rela>& relas, const std::vector<Rela>& jmprels,
                             bool ps5 = false, u64 data_at = 0x4000,
                             const std::vector<u8>& code = {0xC3}) {
     Blob t;
@@ -383,7 +383,8 @@ inline std::vector<u8> LinkModule(const std::vector<LinkLib>& libs,
                                   const std::vector<LinkSymbol>& symbols,
                                   const std::vector<Rela>& relas, const std::vector<Rela>& jmprels,
                                   const Options& options = {},
-                                  const std::vector<const char*>& needed = {}) {
+                                  const std::vector<const char*>& needed = {},
+                                  const std::vector<u8>& code = {0xC3}, u64 init = 0) {
     Blob t;
     t.AddString("");
     std::vector<u64> lib_names, mod_names, symbol_names, needed_names;
@@ -440,6 +441,9 @@ inline std::vector<u8> LinkModule(const std::vector<LinkLib>& libs,
     for (const u64 name : needed_names) {
         dynamic.Tag(1 /*DT_NEEDED*/, name);
     }
+    if (init != 0) {
+        dynamic.Tag(12 /*DT_INIT*/, init);
+    }
     for (size_t i = 0; i < mods.size(); ++i) {
         dynamic.Tag(mods[i].exported ? 0x6100000d : 0x6100000f, // DT_SCE_MODULE_INFO/NEEDED
                     ModuleValue(mod_names[i], 1, 1, mods[i].id));
@@ -447,7 +451,7 @@ inline std::vector<u8> LinkModule(const std::vector<LinkLib>& libs,
 
     return MakeModule(
         {
-            {1, 5, 0, {0xC3}},
+            {1, 5, 0, code},
             {1, 6, 0x4000, std::vector<u8>(0x40, 0xAA), 0x6000},
             {2 /*PT_DYNAMIC*/, 4, 0, dynamic.Bytes()},
             {0x61000000 /*PT_SCE_DYNLIBDATA*/, 4, 0, t.bytes},

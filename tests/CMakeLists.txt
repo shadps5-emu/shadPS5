@@ -188,6 +188,16 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
 )
 
+# The devtools' windows over the game's code and memory, and the module list. Link Dear_ImGui.
+set(DEVTOOLS_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/guest_code.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/disassembler.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_map.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_search.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_viewer.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/module_list.cpp
+)
+
 # ImGui's fonts, built once for the tests that draw it.
 add_library(shadps5_imgui_fonts STATIC ${CMAKE_SOURCE_DIR}/src/imgui/renderer/font_data.cpp)
 add_dependencies(shadps5_imgui_fonts ImGui_Resources)
@@ -200,7 +210,7 @@ set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer_extra.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/frame_graph.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/module_list.cpp
+    ${DEVTOOLS_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/imgui/renderer/font_stack.cpp
     ${CMAKE_SOURCE_DIR}/src/imgui/renderer/imgui_core.cpp
     ${CMAKE_SOURCE_DIR}/src/imgui/renderer/imgui_impl_sdl3.cpp
@@ -325,11 +335,12 @@ set(LINKER_TEST_SOURCES
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
 
-    # The module list, drawn by its test
-    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/module_list.cpp
+    # The devtools, drawn by their tests
+    ${DEVTOOLS_SOURCES}
 
     # Tests
     test_linker.cpp
+    test_guest_code.cpp
 )
 
 add_executable(shadps5_linker_test ${LINKER_TEST_SOURCES})
@@ -475,7 +486,7 @@ foreach(target IN LISTS TEST_TARGETS)
         ${CMAKE_SOURCE_DIR}/stubs/include
     )
     target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json tsl::robin_map
-                          ZArchive::zarchive xbyak::xbyak Zydis::Zydis)
+                          ZArchive::zarchive xbyak::xbyak Zydis::Zydis magic_enum::magic_enum)
     if (WIN32)
         target_link_libraries(${target} PRIVATE mincore)
     endif()

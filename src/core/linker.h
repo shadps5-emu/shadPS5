@@ -8,6 +8,7 @@
 //               Relocations are checked before they're written.
 //   2026-11-24  shadPS4's TLS: static TLS, the DTV and TLS blocks. The linker is a singleton
 //               again, with Reset for each game.
+//   2026-12-08  WithModules, for the devtools.
 
 #pragma once
 
@@ -73,6 +74,14 @@ public:
             return m_modules.at(index).get();
         }
         return nullptr;
+    }
+
+    // Calls func with the loaded modules, holding the linker's lock so none is loaded or unloaded
+    // meanwhile. func mustn't call what takes the lock.
+    template <typename Func>
+    decltype(auto) WithModules(Func&& func) {
+        std::scoped_lock lk{mutex};
+        return func(static_cast<const std::vector<std::unique_ptr<Module>>&>(m_modules));
     }
 
     u32 FindByName(const std::filesystem::path& name) const {

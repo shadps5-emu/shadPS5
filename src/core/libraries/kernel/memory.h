@@ -7,6 +7,7 @@
 //               yet.
 //   2026-12-01  Added the memory types, batch map and memory pool batch entries, PRT aperture
 //               range and query flags.
+//   2026-12-08  shadPS4's memory types, for the memory map.
 
 #pragma once
 
@@ -19,6 +20,12 @@ class SymbolsResolver;
 }
 
 namespace Libraries::Kernel {
+
+enum MemoryTypes : u32 {
+    PROSPERO_KERNEL_WB_ONION = 0,  // write - back mode (Onion bus)
+    PROSPERO_KERNEL_WC_GARLIC = 3, // write - combining mode (Garlic bus)
+    PROSPERO_KERNEL_WB_GARLIC = 10 // write - back mode (Garlic bus)
+};
 
 constexpr u32 PROSPERO_KERNEL_MAXIMUM_NAME_LENGTH = 32;
 

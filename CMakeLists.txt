@@ -190,12 +190,23 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/cpu_patches.h
          src/core/debug_state.cpp
          src/core/debug_state.h
+         src/core/devtools/guest_code.cpp
+         src/core/devtools/guest_code.h
          src/core/devtools/help.txt
          src/core/devtools/layer.cpp
          src/core/devtools/layer.h
          src/core/devtools/layer_extra.cpp
+         src/core/devtools/widget/disassembler.cpp
+         src/core/devtools/widget/disassembler.h
          src/core/devtools/widget/frame_graph.cpp
          src/core/devtools/widget/frame_graph.h
+         src/core/devtools/widget/imgui_memory_editor.h
+         src/core/devtools/widget/memory_map.cpp
+         src/core/devtools/widget/memory_map.h
+         src/core/devtools/widget/memory_search.cpp
+         src/core/devtools/widget/memory_search.h
+         src/core/devtools/widget/memory_viewer.cpp
+         src/core/devtools/widget/memory_viewer.h
          src/core/devtools/widget/module_list.cpp
          src/core/devtools/widget/module_list.h
          src/core/emulator_settings.cpp
@@ -396,6 +407,7 @@ target_link_libraries(shadPS5 PRIVATE tsl::robin_map ZArchive::zarchive)
 target_link_libraries(shadPS5 PRIVATE Boost::headers)
 target_link_libraries(shadPS5 PRIVATE xbyak::xbyak)
 target_link_libraries(shadPS5 PRIVATE Zydis::Zydis)
+target_link_libraries(shadPS5 PRIVATE magic_enum::magic_enum)
 target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 Vulkan::Headers Dear_ImGui)
 add_dependencies(shadPS5 ImGui_Resources)
 target_include_directories(shadPS5 PRIVATE ${IMGUI_RESOURCES_INCLUDE})

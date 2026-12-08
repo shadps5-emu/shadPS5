@@ -10,6 +10,8 @@
 //               first, as the PS5 struct has fields it doesn't set. Read-only protection stays
 //               read-only.
 //   2026-12-08  AMPR and ACP access gets host read and write when protecting, as GPU access does
+//   2026-12-08  ReadMapped and ForEachArea, for the devtools. ReadMapped reads execute-only
+//               code too, making it readable while it copies.
 
 #include <algorithm>
 #include <bit>
@@ -1563,6 +1565,56 @@ MemoryManager::PhysHandle MemoryManager::Split(PhysMap& map, PhysHandle phys_han
     new_area.size -= offset_in_area;
 
     return map.emplace_hint(std::next(phys_handle), new_area.base, new_area);
+}
+
+u64 MemoryManager::ReadMapped(VAddr addr, void* dst, u64 size) {
+    // Execute-only code, as a PS5 game's usually is, is made readable on the host while it's
+    // copied: nothing may change protections meanwhile, so the lock is held alone.
+    std::scoped_lock lk{mutex};
+    u64 done = 0;
+    while (done < size) {
+        const VAddr at = addr + done;
+        if (at < addr || vma_map.empty() || at < vma_map.begin()->first) {
+            break;
+        }
+        const auto& vma = FindVMA(at)->second;
+        if (!vma.Contains(at, 1) || !vma.IsMapped()) {
+            break;
+        }
+        // As ProtectBytes gives the host's permissions.
+        const bool readable =
+            True(vma.prot & (MemoryProt::CpuRead | MemoryProt::GpuRead | MemoryProt::AmprReadWrite |
+                             MemoryProt::AcpReadWrite));
+        const bool exec_only = !readable && True(vma.prot & MemoryProt::CpuExec);
+        if (!readable && !exec_only) {
+            break;
+        }
+        const u64 count = std::min(size - done, vma.base + vma.size - at);
+        auto* const out = static_cast<u8*>(dst) + done;
+        if (readable) {
+            std::memcpy(out, reinterpret_cast<const void*>(at), count);
+        } else {
+            constexpr u64 HostPage = 4_KB;
+            const VAddr start = Common::AlignDown(at, HostPage);
+            const u64 length = Common::AlignUp(at + count, HostPage) - start;
+            const auto exec = MemoryPermission::Execute;
+            const bool writable = True(vma.prot & (MemoryProt::CpuWrite | MemoryProt::GpuWrite));
+            impl.Protect(start, length, exec | MemoryPermission::Read);
+            std::memcpy(out, reinterpret_cast<const void*>(at), count);
+            impl.Protect(start, length, writable ? exec | MemoryPermission::Write : exec);
+        }
+        done += count;
+    }
+    return done;
+}
+
+void MemoryManager::ForEachArea(const std::function<void(const VirtualMemoryArea&)>& func) {
+    std::shared_lock lk{mutex};
+    for (const auto& [base, vma] : vma_map) {
+        if (!vma.IsFree()) {
+            func(vma);
+        }
+    }
 }
 
 } // namespace Core
