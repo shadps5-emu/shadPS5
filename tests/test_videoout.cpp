@@ -537,8 +537,6 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
     return nullptr;
 }
 
-// The SharpEmu demo's writer of a tiled 1920 by 1080 buffer: 512 by 128 pixel columns of four
-// 64 KiB blocks, in 128-row stripes.
 u32 DemoTileOffset(u32 x, u32 y) {
     const auto bit = [](u32 v, u32 n) { return (v >> n) & 1u; };
     return bit(x, 0) | bit(x, 1) << 1 | bit(y, 0) << 2 | bit(y, 1) << 3 | bit(y, 2) << 4 |

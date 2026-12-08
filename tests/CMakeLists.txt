@@ -177,12 +177,21 @@ set(GAME_CODE_SOURCES
 # The window and the presenter.
 set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/sdl_window.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/display_buffer.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_platform.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_presenter.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_shader_util.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_swapchain.cpp
 )
+
+# The presenter's targets build the host shaders first.
+function(shadps5_host_shaders target)
+    add_dependencies(${target} host_shaders)
+    target_include_directories(${target} PRIVATE ${HOST_SHADERS_INCLUDE})
+endfunction()
 
 set(FILE_SYS_TEST_SOURCES
     # Under test: the file system (in SETTINGS_AND_LOG_SOURCES) and Emulator::Run
@@ -203,6 +212,7 @@ add_executable(shadps5_file_sys_test ${FILE_SYS_TEST_SOURCES})
 target_link_libraries(shadps5_file_sys_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
     SDL3::SDL3 Vulkan::Headers)
 shadps5_guest_address_space(shadps5_file_sys_test)
+shadps5_host_shaders(shadps5_file_sys_test)
 
 
 set(ADDRESS_SPACE_TEST_SOURCES
@@ -394,6 +404,7 @@ set(VIDEOOUT_TEST_SOURCES
     ${GAME_CODE_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/video_core/display_buffer.cpp
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
@@ -424,6 +435,7 @@ add_executable(shadps5_presenter_test ${PRESENTER_TEST_SOURCES})
 target_link_libraries(shadps5_presenter_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
     SDL3::SDL3 Vulkan::Headers)
 shadps5_guest_address_space(shadps5_presenter_test)
+shadps5_host_shaders(shadps5_presenter_test)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE

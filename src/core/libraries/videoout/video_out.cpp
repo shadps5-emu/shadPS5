@@ -16,6 +16,11 @@
 //   2026-12-07  A set's tiling mode, aspect ratio, option bits and DCC control are checked too,
 //               a compressed set's DCC control against the pixel size and width.
 //   2026-12-07  A callback at each vblank, for the presenter.
+//   2026-12-08  each flip calls the flip callback, for the presenter, with
+//               the buffer it shows before it's queued, outside the lock, the vblank callback
+//               gets the tag the callback returned for the flip it shows. Setting the callback
+//               waits for the calls of the old one that are running, as the presenter that goes
+//               may be preparing a frame.
 
 #include <algorithm>
 #include <array>
@@ -106,6 +111,8 @@ struct FlipRequest {
     s32 index;
     s64 flip_arg;
     bool from_gpu;
+    // What the flip callback returned for it.
+    u64 frame_tag;
 };
 
 struct Port {
@@ -130,7 +137,11 @@ struct Port {
 std::mutex g_mutex;
 std::array<Port, NumPorts> g_ports;
 std::jthread g_vblank_thread;
-std::function<void(bool)> g_vblank_callback;
+std::function<void(bool, u64)> g_vblank_callback;
+FlipCallback g_flip_callback;
+// The flip callback's calls that are running, and their end.
+u32 g_flip_callbacks_running = 0;
+std::condition_variable g_flip_callbacks_done;
 
 size_t EventSlot(EventId id) {
     switch (id) {
@@ -253,6 +264,7 @@ bool IsFlipDue(const Port& port) {
 void Vblank() {
     std::scoped_lock lock{g_mutex};
     bool flipped = false;
+    u64 frame_tag = 0;
     for (auto& port : g_ports) {
         if (!port.opened) {
             continue;
@@ -271,6 +283,7 @@ void Vblank() {
             status.gc_queue_num -= flip.from_gpu ? 1 : 0;
             TriggerEvents(port, EventId::Flip, static_cast<u64>(flip.flip_arg));
             flipped = true;
+            frame_tag = flip.frame_tag;
         }
         port.vblank_status.count++;
         port.vblank_status.process_time = Kernel::sceKernelGetProcessTime();
@@ -278,7 +291,7 @@ void Vblank() {
         port.vblank_cond.notify_all();
     }
     if (g_vblank_callback) {
-        g_vblank_callback(flipped);
+        g_vblank_callback(flipped, frame_tag);
     }
 }
 
@@ -313,9 +326,8 @@ bool IsValidFlipMode(s32 mode) {
            mode == FlipModeMaster;
 }
 
-s32 ReserveFlip(s32 handle, s32 index, s32 flip_mode, s64 flip_arg, bool from_gpu) {
-    std::scoped_lock lock{g_mutex};
-    Port* port = GetPort(handle);
+// The flip's checks; on success, the buffer it shows, none for a special index. g_mutex is held.
+s32 CheckFlip(Port* port, s32 index, s32 flip_mode, VAddr* address, BufferAttribute2* attribute) {
     if (port == nullptr) {
         return PROSPERO_VIDEO_OUT_ERROR_INVALID_HANDLE;
     }
@@ -330,7 +342,44 @@ s32 ReserveFlip(s32 handle, s32 index, s32 flip_mode, s64 flip_arg, bool from_gp
     if (static_cast<u32>(port->flip_status.flip_pending_num) >= FlipQueueCapacity) {
         return PROSPERO_VIDEO_OUT_ERROR_FLIP_QUEUE_FULL;
     }
-    port->flips.push_back({index, flip_arg, from_gpu});
+    *address = 0;
+    *attribute = {};
+    if (!IsSpecialBufferIndex(index)) {
+        const Buffer& buffer = port->buffers[index];
+        *address = buffer.data_address;
+        *attribute = port->groups[buffer.group_index].attribute;
+    }
+    return PROSPERO_OK;
+}
+
+s32 ReserveFlip(s32 handle, s32 index, s32 flip_mode, s64 flip_arg, bool from_gpu) {
+    VAddr address{};
+    BufferAttribute2 attribute{};
+    FlipCallback callback;
+    {
+        std::scoped_lock lock{g_mutex};
+        const s32 result = CheckFlip(GetPort(handle), index, flip_mode, &address, &attribute);
+        if (result != PROSPERO_OK) {
+            return result;
+        }
+        callback = g_flip_callback;
+        g_flip_callbacks_running += callback ? 1 : 0;
+    }
+    // The presenter prepares the frame before the flip is queued, outside the lock, as the
+    // vblank thread takes it.
+    const u64 frame_tag = callback ? callback(address, attribute) : 0;
+
+    std::scoped_lock lock{g_mutex};
+    if (callback) {
+        --g_flip_callbacks_running;
+        g_flip_callbacks_done.notify_all();
+    }
+    Port* port = GetPort(handle);
+    const s32 result = CheckFlip(port, index, flip_mode, &address, &attribute);
+    if (result != PROSPERO_OK) {
+        return result;
+    }
+    port->flips.push_back({index, flip_arg, from_gpu, frame_tag});
     port->flip_status.flip_pending_num++;
     port->flip_status.gc_queue_num += from_gpu ? 1 : 0;
     return PROSPERO_OK;
@@ -732,9 +781,15 @@ s32 PS5_SYSV_ABI sceVideoOutGetEventCount(const ProsperoKernelEvent* ev) {
     return static_cast<s32>((ev->data >> 12) & 0xf);
 }
 
-void SetVblankCallback(std::function<void(bool flipped)> callback) {
+void SetVblankCallback(std::function<void(bool flipped, u64 frame_tag)> callback) {
     std::scoped_lock lock{g_mutex};
     g_vblank_callback = std::move(callback);
+}
+
+void SetFlipCallback(FlipCallback callback) {
+    std::unique_lock lock{g_mutex};
+    g_flip_callback = std::move(callback);
+    g_flip_callbacks_done.wait(lock, [] { return g_flip_callbacks_running == 0; });
 }
 
 void Reset() {
