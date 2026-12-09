@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-09  From shadPS4's user settings: the users, in the user directory's users.json.
+//   2026-12-10  Load removes the users whose ID isn't in the range of a user's ID.
 
 #include <algorithm>
 #include <fstream>
@@ -102,7 +103,8 @@ bool UserSettingsImpl::Load() {
             m_userManager.GetUsers() = default_users;
         }
 
-        if (m_userManager.GetUsers().commit_hash != Common::g_scm_rev)
+        if (m_userManager.RemoveInvalidUsers() ||
+            m_userManager.GetUsers().commit_hash != Common::g_scm_rev)
             Save();
 
         return true;

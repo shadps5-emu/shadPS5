@@ -2,6 +2,11 @@
 
 ## 2026-12-10
 
+* A user's ID is now from 0x10000000 to 0x3FFFFFFF, the range the system libraries check, and
+  the default user is 0x10000000 instead of 1000. Some functions also take 0, 0xFE (everyone),
+  0xFF (system) and -1 (invalid) for no particular user; `IsValidUserId` checks both. Loading
+  `users.json` removes the users whose ID is out of the range, and makes the default user when
+  no user is left; adding such a user fails. A user 1000's `home` folder is left as it is.
 * libSceUserService now matches the PS5 module more closely. IsLoggedIn returns 1 or 0 for a
   user, and `NOT_INITIALIZED` before Initialize. Added GetUserNumber (the user's player
   number), GetGamePresets (no preset set, only the struct size the game gives is written),

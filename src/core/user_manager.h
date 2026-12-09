@@ -5,6 +5,7 @@
 //   2026-12-09  From shadPS4's user manager. GetDefaultUser is the user at player index 1, or no
 //               user (an invalid ID) when there isn't one. SetDefaultUser and
 //               SetControllerPort take an s32 user ID.
+//   2026-12-10  RemoveInvalidUsers, for users whose ID isn't in the range of a user's ID.
 
 #pragma once
 #include <array>
@@ -56,6 +57,8 @@ public:
     User* GetUserByPlayerIndex(s32 index);
     const std::vector<User>& GetAllUsers() const;
     Users CreateDefaultUsers();
+    // Removes the users whose ID isn't in the range of a user's ID. Returns whether it did.
+    bool RemoveInvalidUsers();
     bool SetDefaultUser(s32 user_id);
     User GetDefaultUser();
     void SetControllerPort(s32 user_id, int port);

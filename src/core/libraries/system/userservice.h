@@ -9,6 +9,7 @@
 //               game preset values, the GamePresets struct, and GetUserNumber, GetGamePresets,
 //               GetAgeLevel and the accessibility getters taking a user and an out value.
 //               IsLoggedIn takes a user.
+//   2026-12-10  The range of a user's ID, 0x10000000 to 0x3FFFFFFF, and IsValidUserId.
 
 #pragma once
 
@@ -30,6 +31,22 @@ constexpr int PROSPERO_USER_SERVICE_MAX_USER_NAME_LENGTH = 16;
 constexpr int PROSPERO_USER_SERVICE_USER_ID_SYSTEM = 0xFF;
 constexpr int PROSPERO_USER_SERVICE_USER_ID_EVERYONE = 0xFE;
 constexpr int PROSPERO_USER_SERVICE_USER_ID_INVALID = -1;
+
+// The range of a user's ID, which the system libraries check
+constexpr s32 PROSPERO_USER_SERVICE_USER_ID_FIRST = 0x10000000;
+constexpr s32 PROSPERO_USER_SERVICE_USER_ID_LAST = 0x3FFFFFFF;
+
+// Whether user_id is a user's ID. With allow_global, also the IDs some functions take for no
+// particular user: 0, SYSTEM, EVERYONE and INVALID.
+constexpr bool IsValidUserId(s32 user_id, bool allow_global = false) {
+    if (user_id >= PROSPERO_USER_SERVICE_USER_ID_FIRST &&
+        user_id <= PROSPERO_USER_SERVICE_USER_ID_LAST) {
+        return true;
+    }
+    return allow_global && (user_id == 0 || user_id == PROSPERO_USER_SERVICE_USER_ID_SYSTEM ||
+                            user_id == PROSPERO_USER_SERVICE_USER_ID_EVERYONE ||
+                            user_id == PROSPERO_USER_SERVICE_USER_ID_INVALID);
+}
 
 // An age level with no restriction
 constexpr u32 PROSPERO_USER_SERVICE_AGE_LEVEL_ANY = 0xFFFFFFFF;

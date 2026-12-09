@@ -7,12 +7,16 @@
 //               shadPS4's when no home directory is set. GetDefaultUser is no user when no
 //               user is at player index 1. SetDefaultUser and SetControllerPort take
 //               an s32 user ID, as the other functions do.
+//   2026-12-10  The default user is 0x10000000, in the range of a user's ID. AddUser refuses an
+//               ID out of the range. RemoveInvalidUsers removes those users, and makes the
+//               default user when no user is left.
 
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <common/assert.h>
 #include <common/path_util.h>
+#include "common/logging/log.h"
 #include "libraries/system/userservice.h"
 #include "user_manager.h"
 #include "user_settings.h"
@@ -20,6 +24,10 @@
 namespace fs = std::filesystem;
 
 bool UserManager::AddUser(const User& user) {
+    if (!Libraries::UserService::IsValidUserId(user.user_id)) {
+        LOG_ERROR(Config, "User ID {:#x} isn't in the range of a user's ID", user.user_id);
+        return false;
+    }
     for (const auto& u : m_users.user) {
         if (u.user_id == user.user_id)
             return false; // already exists
@@ -101,7 +109,7 @@ Users UserManager::CreateDefaultUsers() {
     Users default_users;
     default_users.user = {
         {
-            .user_id = 1000,
+            .user_id = Libraries::UserService::PROSPERO_USER_SERVICE_USER_ID_FIRST,
             .user_name = "shadPS5",
             .user_color = 1,
             .player_index = 1,
@@ -136,6 +144,30 @@ bool UserManager::SetDefaultUser(s32 user_id) {
 
     SetControllerPort(user_id, 1); // Set default user to port 1
     return Save();
+}
+
+bool UserManager::RemoveInvalidUsers() {
+    const auto invalid =
+        std::remove_if(m_users.user.begin(), m_users.user.end(), [](const User& u) {
+            if (Libraries::UserService::IsValidUserId(u.user_id)) {
+                return false;
+            }
+            LOG_WARNING(Config,
+                        "Removing user {} ({:#x}), its ID isn't in the range of a user's ID",
+                        u.user_name, u.user_id);
+            return true;
+        });
+    if (invalid == m_users.user.end()) {
+        return false;
+    }
+    m_users.user.erase(invalid, m_users.user.end());
+
+    if (m_users.user.empty()) {
+        m_users.user = CreateDefaultUsers().user;
+    } else if (GetUserByPlayerIndex(1) == nullptr) {
+        m_users.user.front().player_index = 1;
+    }
+    return true;
 }
 
 User UserManager::GetDefaultUser() {
