@@ -2,6 +2,10 @@
 
 ## 2026-12-10
 
+* The pad: `scePadInit`, `scePadOpen`, `scePadReadState` and `scePadSetLightBar`, from the shadPS4, for player 1. The keyboard and SDL gamepads drive it with the playground's default
+  bindings, fixed: N is cross, Enter options, the arrows the d-pad, WASD the left stick and IJKL the
+  right one; a gamepad's controls are its own. The light bar shows on gamepads that have one. The
+  SharpEmu demo can be played.
 * Games whose `libc.prx` traces its heap no longer crash as they start,
   writing to address 0: `sceLibcHeapGetTraceInfo` now gives libc the tables it writes to,instead of a stub that left them null. It matches libSceLibcInternal.sprx: the info's size isn't checked and heap tracing is reported off. A game's release clears them.
 * `PresenterTest.NullGpuNotice` turns null GPU on itself, as it is off by default now, and puts it back after.

@@ -276,6 +276,9 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/libc_internal/libc_internal.h
          src/core/libraries/libs.cpp
          src/core/libraries/libs.h
+         src/core/libraries/pad/pad.cpp
+         src/core/libraries/pad/pad.h
+         src/core/libraries/pad/pad_errors.h
          src/core/libraries/videoout/video_out.cpp
          src/core/libraries/videoout/video_out.h
          src/core/libraries/videoout/videoout_error.h
@@ -335,6 +338,12 @@ set(IMGUI src/imgui/imgui_config.h
           src/imgui/renderer/imgui_impl_sdl3.h
           src/imgui/renderer/imgui_impl_vulkan.cpp
           src/imgui/renderer/imgui_impl_vulkan.h
+)
+
+set(INPUT src/input/controller.cpp
+          src/input/controller.h
+          src/input/default_bindings.cpp
+          src/input/default_bindings.h
 )
 
 set(EMULATOR src/command_line.cpp
@@ -402,6 +411,7 @@ add_executable(shadPS5
     ${CORE}
     ${VIDEO_CORE}
     ${IMGUI}
+    ${INPUT}
     ${EMULATOR}
     ${STUBS}
 )

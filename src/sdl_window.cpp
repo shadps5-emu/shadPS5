@@ -10,9 +10,13 @@
 //               with no graphics flag, which on macOS is an OpenGL window.
 //   2026-12-08  Events go to ImGui first, and the window's size too, as in shadPS4. F10 toggles
 //               the FPS counter, which shadPS4's input config binds.
+//   2026-12-10  The shadPS4 pad input, with its default bindings fixed: keys and
+//               SDL gamepads drive the pad, gamepads connect as they're added, and losing the
+//               focus lets go of every key. SDL's gamepads are started with the window.
 
 #include <string>
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_properties.h>
@@ -22,6 +26,7 @@
 #include "core/devtools/layer.h"
 #include "core/emulator_settings.h"
 #include "imgui/renderer/imgui_core.h"
+#include "input/controller.h"
 #include "sdl_window.h"
 
 namespace Frontend {
@@ -46,6 +51,11 @@ bool WindowSDL::Init(std::string_view window_title) {
         return false;
     }
     sdl_started = true;
+    // Without it the keyboard is the only pad.
+    gamepads_started = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (!gamepads_started) {
+        LOG_ERROR(Frontend, "Failed to initialize SDL gamepad subsystem: {}", SDL_GetError());
+    }
 
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING,
@@ -102,6 +112,9 @@ WindowSDL::~WindowSDL() {
     if (window != nullptr) {
         SDL_DestroyWindow(window);
     }
+    if (gamepads_started) {
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    }
     if (sdl_started) {
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     }
@@ -125,6 +138,9 @@ void WindowSDL::RequestClose() {
 }
 
 void WindowSDL::HandleEvent(const SDL_Event& event) {
+    if (HandleInputEvent(event)) {
+        Input::SetPadState(bindings.GetPadState());
+    }
     switch (event.type) {
     case SDL_EVENT_WINDOW_RESIZED:
     case SDL_EVENT_WINDOW_MAXIMIZED:
@@ -154,6 +170,44 @@ void WindowSDL::HandleEvent(const SDL_Event& event) {
         break;
     default:
         break;
+    }
+}
+
+// Keys and gamepads go to the bindings; true when the pad changed.
+bool WindowSDL::HandleInputEvent(const SDL_Event& event) {
+    switch (event.type) {
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP:
+        return !event.key.repeat &&
+               bindings.KeyEvent(static_cast<int>(event.key.key), event.type == SDL_EVENT_KEY_DOWN);
+    case SDL_EVENT_GAMEPAD_ADDED:
+        if (SDL_OpenGamepad(event.gdevice.which) == nullptr) {
+            LOG_ERROR(Frontend, "Can't open gamepad {}: {}", event.gdevice.which, SDL_GetError());
+            return false;
+        }
+        LOG_INFO(Frontend, "Gamepad {} connected: {}", event.gdevice.which,
+                 SDL_GetGamepadNameForID(event.gdevice.which));
+        Input::Connect(static_cast<int>(event.gdevice.which));
+        return true;
+    case SDL_EVENT_GAMEPAD_REMOVED:
+        LOG_INFO(Frontend, "Gamepad {} disconnected", event.gdevice.which);
+        Input::Disconnect(static_cast<int>(event.gdevice.which));
+        if (auto* pad = SDL_GetGamepadFromID(event.gdevice.which); pad != nullptr) {
+            SDL_CloseGamepad(pad);
+        }
+        return true;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        return bindings.PadButtonEvent(event.gbutton.button,
+                                       event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        return bindings.PadAxisEvent(event.gaxis.axis, event.gaxis.value);
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        // A key whose release the window won't see would stay down.
+        bindings.ReleaseAll();
+        return true;
+    default:
+        return false;
     }
 }
 

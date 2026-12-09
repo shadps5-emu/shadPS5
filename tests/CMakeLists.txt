@@ -25,6 +25,7 @@ set(TEST_TARGETS
     shadps5_presenter_test
     shadps5_userservice_test
     shadps5_libc_internal_test
+    shadps5_pad_test
 )
 
 # Every test program needs the log, and the log reads the emulator settings. path_util finds
@@ -180,6 +181,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/thread_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libc_internal/libc_internal.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/pad/pad.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/system/userservice.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/videoout/video_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
@@ -192,6 +194,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
     ${CMAKE_SOURCE_DIR}/src/core/user_manager.cpp
     ${CMAKE_SOURCE_DIR}/src/core/user_settings.cpp
+    ${CMAKE_SOURCE_DIR}/src/input/controller.cpp
 )
 
 # The devtools' windows over the game's code and memory, and the module list. Link Dear_ImGui.
@@ -221,6 +224,7 @@ set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/imgui/renderer/imgui_core.cpp
     ${CMAKE_SOURCE_DIR}/src/imgui/renderer/imgui_impl_sdl3.cpp
     ${CMAKE_SOURCE_DIR}/src/imgui/renderer/imgui_impl_vulkan.cpp
+    ${CMAKE_SOURCE_DIR}/src/input/default_bindings.cpp
     ${CMAKE_SOURCE_DIR}/src/sdl_window.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/display_buffer.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
@@ -520,11 +524,32 @@ add_executable(shadps5_libc_internal_test ${LIBC_INTERNAL_TEST_SOURCES})
 target_link_libraries(shadps5_libc_internal_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 shadps5_guest_address_space(shadps5_libc_internal_test)
 
+set(PAD_TEST_SOURCES
+    # Under test, with what it needs: the pad library (in GAME_CODE_SOURCES) and the window's
+    # bindings
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/input/default_bindings.cpp
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_pad.cpp
+)
+
+add_executable(shadps5_pad_test ${PAD_TEST_SOURCES})
+target_link_libraries(shadps5_pad_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+shadps5_guest_address_space(shadps5_pad_test)
+
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE
         ${CMAKE_SOURCE_DIR}/src
         ${CMAKE_SOURCE_DIR}/stubs/include
     )
+    # The pad's controller lights and closes SDL's gamepads.
+    target_link_libraries(${target} PRIVATE SDL3::SDL3)
     target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json tsl::robin_map
                           ZArchive::zarchive xbyak::xbyak Zydis::Zydis magic_enum::magic_enum)
     if (WIN32)

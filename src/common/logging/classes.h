@@ -8,6 +8,7 @@
 //   2026-12-08  shadPS4's ImGui, for the overlay.
 //   2026-12-09  shadPS4's Lib_UserService, for libSceUserService.
 //   2026-12-10  shadPS4's Lib_LibcInternal, for libSceLibcInternal.
+//   2026-12-10  shadPS4's Lib_Pad, for libScePad.
 
 #pragma once
 
@@ -36,6 +37,7 @@ enum class Class {
     Lib_Agc,           ///< The LibSceAgc implementation.
     Lib_Kernel,        ///< The LibKernel implementation.
     Lib_LibcInternal,  ///< The LibSceLibcInternal implementation.
+    Lib_Pad,           ///< The LibScePad implementation.
     Lib_UserService,   ///< The LibSceUserService implementation.
     Lib_VideoOut,      ///< The LibSceVideoOut implementation.
     Loader,            ///< ROM loader
