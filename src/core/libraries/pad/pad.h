@@ -1,0 +1,129 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-10  scePadInit, scePadOpen, scePadReadState
+//               and scePadSetLightBar, with the structs they take, named Prospero.
+
+#pragma once
+
+#include "common/enum.h"
+#include "common/types.h"
+#include "core/libraries/system/userservice.h"
+
+namespace Core::Loader {
+class SymbolsResolver;
+}
+
+namespace Libraries::Pad {
+
+constexpr int PROSPERO_PAD_MAX_TOUCH_NUM = 2;
+constexpr int PROSPERO_PAD_MAX_DEVICE_UNIQUE_DATA_SIZE = 12;
+
+constexpr int PROSPERO_PAD_PORT_TYPE_STANDARD = 0;
+constexpr int PROSPERO_PAD_PORT_TYPE_SPECIAL = 2;
+constexpr int PROSPERO_PAD_PORT_TYPE_REMOTE_CONTROL = 16;
+
+struct ProsperoPadAnalogButtons {
+    u8 l2;
+    u8 r2;
+    u8 padding[2];
+};
+
+struct ProsperoPadAnalogStick {
+    u8 x;
+    u8 y;
+};
+
+enum class ProsperoPadButtonDataOffset : u32 {
+    None = 0,
+    L3 = 0x2,
+    R3 = 0x4,
+    Options = 0x8,
+    Up = 0x10,
+    Right = 0x20,
+    Down = 0x40,
+    Left = 0x80,
+    L2 = 0x100,
+    R2 = 0x200,
+    L1 = 0x400,
+    R1 = 0x800,
+    Triangle = 0x1000,
+    Circle = 0x2000,
+    Cross = 0x4000,
+    Square = 0x8000,
+    TouchPad = 0x100000,
+    Intercepted = 0x80000000,
+};
+DECLARE_ENUM_FLAG_OPERATORS(ProsperoPadButtonDataOffset)
+
+struct ProsperoFQuaternion {
+    float x, y, z, w;
+};
+
+struct ProsperoFVector3 {
+    float x, y, z;
+};
+
+struct ProsperoPadTouch {
+    u16 x;
+    u16 y;
+    u8 id;
+    u8 reserve[3];
+};
+
+struct ProsperoPadTouchData {
+    u8 touchNum;
+    u8 reserve[3];
+    u32 time_since_touch_held_down;
+    ProsperoPadTouch touch[PROSPERO_PAD_MAX_TOUCH_NUM];
+};
+
+struct ProsperoPadExtensionUnitData {
+    u32 extensionUnitId;
+    u8 reserve[1];
+    u8 dataLength;
+    u8 data[10];
+};
+
+struct ProsperoPadData {
+    ProsperoPadButtonDataOffset buttons;
+    ProsperoPadAnalogStick leftStick;
+    ProsperoPadAnalogStick rightStick;
+    ProsperoPadAnalogButtons analogButtons;
+    ProsperoFQuaternion orientation;
+    ProsperoFVector3 acceleration;
+    ProsperoFVector3 angularVelocity;
+    ProsperoPadTouchData touchData;
+    bool connected;
+    u64 timestamp;
+    ProsperoPadExtensionUnitData extensionUnitData;
+    u8 connectedCount;
+    u8 reserve[2];
+    u8 deviceUniqueDataLen;
+    u8 deviceUniqueData[PROSPERO_PAD_MAX_DEVICE_UNIQUE_DATA_SIZE];
+};
+
+struct ProsperoPadOpenParam {
+    u8 reserve[8];
+};
+
+struct ProsperoPadLightBarParam {
+    u8 r;
+    u8 g;
+    u8 b;
+    u8 reserve[1];
+};
+
+int PS5_SYSV_ABI scePadInit();
+int PS5_SYSV_ABI scePadOpen(UserService::ProsperoUserServiceUserId userId, s32 type, s32 index,
+                            const ProsperoPadOpenParam* pParam);
+int PS5_SYSV_ABI scePadReadState(s32 handle, ProsperoPadData* pData);
+int PS5_SYSV_ABI scePadSetLightBar(s32 handle, const ProsperoPadLightBarParam* pParam);
+
+/// Forgets the open handles and the initialisation, for a game that ends.
+void Reset();
+
+void RegisterLib(Core::Loader::SymbolsResolver* sym);
+
+} // namespace Libraries::Pad

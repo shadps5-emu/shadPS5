@@ -1,0 +1,212 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <gtest/gtest.h>
+
+#include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_keycode.h>
+
+#include "common/path_util.h"
+#include "core/libraries/pad/pad.h"
+#include "core/libraries/pad/pad_errors.h"
+#include "core/user_settings.h"
+#include "guest_test.h"
+#include "input/controller.h"
+#include "input/default_bindings.h"
+
+using namespace Libraries::Pad;
+using Libraries::UserService::PROSPERO_USER_SERVICE_USER_ID_SYSTEM;
+
+namespace {
+
+template <typename F>
+F Pad(const char* nid) {
+    return Guest::Hle<F>(nid, "libScePad", "libScePad");
+}
+
+using InitFn = int(PS5_SYSV_ABI*)();
+using OpenFn = int(PS5_SYSV_ABI*)(s32, s32, s32, const ProsperoPadOpenParam*);
+using ReadStateFn = int(PS5_SYSV_ABI*)(s32, ProsperoPadData*);
+using SetLightBarFn = int(PS5_SYSV_ABI*)(s32, const ProsperoPadLightBarParam*);
+
+InitFn Init() {
+    return Pad<InitFn>("hv1luiJrqQM");
+}
+OpenFn Open() {
+    return Pad<OpenFn>("xk0AcarP3V4");
+}
+ReadStateFn ReadState() {
+    return Pad<ReadStateFn>("YndgXqQVV7c");
+}
+SetLightBarFn SetLightBar() {
+    return Pad<SetLightBarFn>("RR4novUEENY");
+}
+
+u32 Bit(ProsperoPadButtonDataOffset button) {
+    return static_cast<u32>(button);
+}
+
+// Player 1 logged in with their pad, as the emulator does when a game loads.
+class PadTest : public Guest::GameTest {
+protected:
+    void SetUp() override {
+        GameTest::SetUp();
+        if (IsSkipped() || HasFatalFailure()) {
+            return;
+        }
+        Common::FS::CreatePs5Folders(root / "ps5");
+        Common::FS::SetUserPath(Common::FS::PathType::Ps5Dir, root / "ps5");
+        Common::FS::SetUserPath(Common::FS::PathType::HomeDir, root / "ps5" / "user" / "home");
+        UserManagement.GetUsers() = UserManagement.CreateDefaultUsers();
+        UserManagement.LoginUser(Player1(), 1);
+        Input::Initialize();
+    }
+
+    void TearDown() override {
+        if (memory != nullptr) {
+            Input::Shutdown();
+            UserManagement.LogoutUser(Player1());
+            Libraries::Pad::Reset();
+        }
+        GameTest::TearDown();
+    }
+
+    static User* Player1() {
+        return UserManagement.GetUserByPlayerIndex(1);
+    }
+};
+
+} // namespace
+
+// As the SharpEmu demo does: open player 1's pad, light it and read it.
+TEST_F(PadTest, OpensReadsAndLightsPlayer1sPad) {
+    const s32 user = Player1()->user_id;
+    EXPECT_EQ(Open()(user, 0, 0, nullptr), PROSPERO_PAD_ERROR_NOT_INITIALIZED);
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    const int handle = Open()(user, 0, 0, nullptr);
+    ASSERT_GT(handle, 0);
+    EXPECT_EQ(Open()(user, 0, 0, nullptr), PROSPERO_PAD_ERROR_ALREADY_OPENED);
+
+    // The user's colour, until the game sets its own.
+    const auto colour = Input::GetController()->GetLightBar();
+    const auto user_colour = Input::g_user_colours[Player1()->user_color - 1];
+    EXPECT_EQ(colour.r, user_colour.r);
+    EXPECT_EQ(colour.g, user_colour.g);
+    EXPECT_EQ(colour.b, user_colour.b);
+    const ProsperoPadLightBarParam orange{0x00, 0x47, 0xEF, {}};
+    EXPECT_EQ(SetLightBar()(handle, &orange), PROSPERO_OK);
+    EXPECT_EQ(Input::GetController()->GetLightBar().g, 0x47);
+    const ProsperoPadLightBarParam dark{1, 2, 3, {}};
+    EXPECT_EQ(SetLightBar()(handle, &dark), PROSPERO_PAD_ERROR_INVALID_LIGHTBAR_SETTING);
+    EXPECT_EQ(SetLightBar()(handle, nullptr), PROSPERO_PAD_ERROR_INVALID_ARG);
+    EXPECT_EQ(SetLightBar()(handle + 1, &orange), PROSPERO_PAD_ERROR_INVALID_HANDLE);
+
+    // The keyboard is connected; nothing is held.
+    ProsperoPadData data{};
+    ASSERT_EQ(ReadState()(handle, &data), PROSPERO_OK);
+    EXPECT_TRUE(data.connected);
+    EXPECT_EQ(data.connectedCount, 1);
+    EXPECT_EQ(Bit(data.buttons), 0u);
+    EXPECT_EQ(data.leftStick.x, 128);
+    EXPECT_FLOAT_EQ(data.orientation.w, 1.0f);
+
+    Input::PadInputState held;
+    held.buttons = Bit(ProsperoPadButtonDataOffset::Cross);
+    held.axes[0] = 0;
+    held.axes[4] = 255;
+    Input::SetPadState(held);
+    ASSERT_EQ(ReadState()(handle, &data), PROSPERO_OK);
+    EXPECT_EQ(Bit(data.buttons), Bit(ProsperoPadButtonDataOffset::Cross));
+    EXPECT_EQ(data.leftStick.x, 0);
+    EXPECT_EQ(data.analogButtons.l2, 255);
+    EXPECT_NE(data.timestamp, 0u);
+
+    EXPECT_EQ(ReadState()(handle, nullptr), PROSPERO_PAD_ERROR_INVALID_ARG);
+    EXPECT_EQ(ReadState()(handle + 1, &data), PROSPERO_PAD_ERROR_INVALID_HANDLE);
+}
+
+// Only player 1's standard port is the controller: other ports read as disconnected.
+TEST_F(PadTest, OtherPortsAreUnconnected) {
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    const s32 user = Player1()->user_id;
+    const int special = Open()(user, PROSPERO_PAD_PORT_TYPE_SPECIAL, 0, nullptr);
+    ASSERT_GT(special, 0);
+    ProsperoPadData data{};
+    ASSERT_EQ(ReadState()(special, &data), PROSPERO_OK);
+    EXPECT_FALSE(data.connected);
+    EXPECT_EQ(data.leftStick.x, 128);
+
+    EXPECT_EQ(Open()(user, PROSPERO_PAD_PORT_TYPE_REMOTE_CONTROL, 0, nullptr),
+              PROSPERO_PAD_ERROR_INVALID_ARG);
+    EXPECT_GT(Open()(PROSPERO_USER_SERVICE_USER_ID_SYSTEM, PROSPERO_PAD_PORT_TYPE_REMOTE_CONTROL, 0,
+                     nullptr),
+              0);
+    EXPECT_EQ(Open()(PROSPERO_USER_SERVICE_USER_ID_SYSTEM, 0, 0, nullptr),
+              PROSPERO_DEVICE_SERVICE_ERROR_INVALID_USER);
+    EXPECT_EQ(Open()(-1, 0, 0, nullptr), PROSPERO_DEVICE_SERVICE_ERROR_INVALID_USER);
+    EXPECT_EQ(Open()(12345, 0, 0, nullptr), PROSPERO_DEVICE_SERVICE_ERROR_USER_NOT_LOGIN);
+}
+
+// A game's release lets go of the handles and the initialisation.
+TEST_F(PadTest, ResetForgetsTheHandles) {
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    const int handle = Open()(Player1()->user_id, 0, 0, nullptr);
+    ASSERT_GT(handle, 0);
+    Libraries::Pad::Reset();
+    ProsperoPadData data{};
+    EXPECT_EQ(ReadState()(handle, &data), PROSPERO_PAD_ERROR_INVALID_HANDLE);
+    EXPECT_EQ(Open()(Player1()->user_id, 0, 0, nullptr), PROSPERO_PAD_ERROR_NOT_INITIALIZED);
+}
+
+TEST(DefaultBindingsTest, KeysPressButtonsAndSticks) {
+    Input::DefaultBindings bindings;
+    EXPECT_TRUE(bindings.KeyEvent(SDLK_N, true));
+    EXPECT_FALSE(bindings.KeyEvent(SDLK_N, true));
+    EXPECT_TRUE(bindings.KeyEvent(SDLK_RETURN, true));
+    EXPECT_TRUE(bindings.KeyEvent(SDLK_LEFT, true));
+    EXPECT_TRUE(bindings.KeyEvent(SDLK_A, true));
+    EXPECT_TRUE(bindings.KeyEvent(SDLK_E, true));
+    EXPECT_FALSE(bindings.KeyEvent(SDLK_F12, true));
+    auto state = bindings.GetPadState();
+    EXPECT_EQ(state.buttons,
+              Bit(ProsperoPadButtonDataOffset::Cross) | Bit(ProsperoPadButtonDataOffset::Options) |
+                  Bit(ProsperoPadButtonDataOffset::Left) | Bit(ProsperoPadButtonDataOffset::L2));
+    EXPECT_EQ(state.axes[0], 0);
+    EXPECT_EQ(state.axes[1], 128);
+    EXPECT_EQ(state.axes[4], 255);
+
+    // Both directions centre the stick.
+    EXPECT_TRUE(bindings.KeyEvent(SDLK_D, true));
+    EXPECT_EQ(bindings.GetPadState().axes[0], 128);
+    EXPECT_TRUE(bindings.KeyEvent(SDLK_A, false));
+    EXPECT_EQ(bindings.GetPadState().axes[0], 255);
+
+    bindings.ReleaseAll();
+    state = bindings.GetPadState();
+    EXPECT_EQ(state.buttons, 0u);
+    EXPECT_EQ(state.axes[0], 128);
+    EXPECT_EQ(state.axes[4], 0);
+}
+
+TEST(DefaultBindingsTest, GamepadsPressButtonsSticksAndTriggers) {
+    Input::DefaultBindings bindings;
+    EXPECT_TRUE(bindings.PadButtonEvent(SDL_GAMEPAD_BUTTON_SOUTH, true));
+    EXPECT_TRUE(bindings.PadButtonEvent(SDL_GAMEPAD_BUTTON_START, true));
+    EXPECT_TRUE(bindings.PadAxisEvent(SDL_GAMEPAD_AXIS_LEFTX, -32768));
+    EXPECT_TRUE(bindings.PadAxisEvent(SDL_GAMEPAD_AXIS_RIGHTY, 32767));
+    EXPECT_TRUE(bindings.PadAxisEvent(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 32767));
+    auto state = bindings.GetPadState();
+    EXPECT_EQ(state.buttons, Bit(ProsperoPadButtonDataOffset::Cross) |
+                                 Bit(ProsperoPadButtonDataOffset::Options) |
+                                 Bit(ProsperoPadButtonDataOffset::R2));
+    EXPECT_EQ(state.axes[0], 0);
+    EXPECT_EQ(state.axes[3], 255);
+    EXPECT_EQ(state.axes[5], 255);
+
+    // A stick key wins over the gamepad's stick.
+    bindings.KeyEvent(SDLK_D, true);
+    EXPECT_EQ(bindings.GetPadState().axes[0], 255);
+
+    EXPECT_TRUE(bindings.PadAxisEvent(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0));
+    EXPECT_EQ(bindings.GetPadState().buttons & Bit(ProsperoPadButtonDataOffset::R2), 0u);
+}

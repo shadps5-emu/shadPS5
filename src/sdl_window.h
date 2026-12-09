@@ -5,6 +5,7 @@
 //   2026-12-07  From shadPS4's sdl_window.h, without input, the icon or the window system info:
 //               the presenter makes its surface through SDL. Create fails instead of stopping,
 //               so the emulator can run without a window.
+//   2026-12-10  The pad's input: the window's keys and gamepads, through the default bindings.
 
 #pragma once
 
@@ -13,6 +14,7 @@
 #include <string_view>
 
 #include "common/types.h"
+#include "input/default_bindings.h"
 
 struct SDL_Window;
 union SDL_Event;
@@ -60,12 +62,15 @@ private:
     bool Init(std::string_view window_title);
     void OnResize();
     void HandleEvent(const SDL_Event& event);
+    bool HandleInputEvent(const SDL_Event& event);
 
     // Read by the presenter's thread.
     std::atomic<s32> width;
     std::atomic<s32> height;
     SDL_Window* window{};
     bool sdl_started{};
+    bool gamepads_started{};
+    Input::DefaultBindings bindings;
     std::atomic<bool> is_shown{true};
     bool is_open{true};
 };

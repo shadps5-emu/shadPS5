@@ -14,6 +14,8 @@
 //               is terminated on release.
 //   2026-12-10  The game's /download0 and /temp0 are its folders in the PS5's /user.
 //   2026-12-10  A game's release clears libSceLibcInternal's heap tracing.
+//   2026-12-10  Player 1's pad is made when a game loads, and libScePad's handles are let go
+//               on release. Closing the window lets go of the gamepads.
 
 #include <algorithm>
 #include <array>
@@ -40,6 +42,7 @@
 #include "core/libraries/kernel/threads/thread_state.h"
 #include "core/libraries/libc_internal/libc_internal.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/pad/pad.h"
 #include "core/libraries/system/userservice.h"
 #include "core/libraries/videoout/video_out.h"
 #include "core/linker.h"
@@ -48,6 +51,7 @@
 #include "core/signals.h"
 #include "core/user_settings.h"
 #include "emulator.h"
+#include "input/controller.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 
@@ -84,6 +88,7 @@ void Emulator::ReleaseGame() {
         // The vblanks stop, and what waits on a port or a queue wakes.
         Libraries::VideoOut::Reset();
         Libraries::UserService::Reset();
+        Libraries::Pad::Reset();
         Libraries::Kernel::ResetEqueues();
         Libraries::Kernel::ThrState::Instance()->Reset();
         // Once no game thread is left to write to libc's heap tracing.
@@ -198,6 +203,8 @@ bool Emulator::OpenWindow() {
 }
 
 void Emulator::CloseWindow() {
+    // The gamepads' light bars go out, and SDL lets go of them before its gamepads stop.
+    Input::Shutdown();
     m_presenter.reset();
     m_window.reset();
 }
@@ -504,6 +511,8 @@ bool Emulator::Load(fs::path file, std::vector<std::string> args,
         };
         // The first user is logged in, as on a console with one controller.
         UserManagement.LoginUser(UserManagement.GetUserByPlayerIndex(1), 1);
+        // Their pad: the keyboard, and the window's gamepads.
+        Input::Initialize();
         Libraries::InitHLELibs(&linker->GetHLESymbols());
         if (linker->LoadModule(guest_eboot_path) != 0) {
             LOG_CRITICAL(Loader, "Can't load {}", guest_eboot_path);
