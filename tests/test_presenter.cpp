@@ -761,11 +761,13 @@ TEST_F(PresenterTest, NullGpuNotice) {
         });
         return vertices;
     };
-    ASSERT_TRUE(EmulatorSettings.IsNullGPU());
+    // Off by default, so turned on for the notice, and put back after.
+    const bool null_gpu = EmulatorSettings.IsNullGPU();
+    EmulatorSettings.SetNullGPU(true);
     const int with_notice = display_vertices();
     EmulatorSettings.SetNullGPU(false);
     const int without = display_vertices();
-    EmulatorSettings.SetNullGPU(true);
+    EmulatorSettings.SetNullGPU(null_gpu);
     EXPECT_GE(without, 0);
     EXPECT_GT(with_notice, without + 100) << "its letters";
 }

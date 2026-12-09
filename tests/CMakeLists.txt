@@ -23,6 +23,7 @@ set(TEST_TARGETS
     shadps5_time_test
     shadps5_videoout_test
     shadps5_presenter_test
+    shadps5_userservice_test
 )
 
 # Every test program needs the log, and the log reads the emulator settings. path_util finds
@@ -177,6 +178,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/thread_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/system/userservice.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/videoout/video_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
@@ -186,6 +188,8 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/signals.cpp
     ${CMAKE_SOURCE_DIR}/src/core/thread.cpp
     ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/user_manager.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/user_settings.cpp
 )
 
 # The devtools' windows over the game's code and memory, and the module list. Link Dear_ImGui.
@@ -479,6 +483,23 @@ target_link_libraries(shadps5_presenter_test PRIVATE GTest::gtest_main spdlog::s
     SDL3::SDL3 Vulkan::Headers Dear_ImGui shadps5_imgui_fonts)
 shadps5_guest_address_space(shadps5_presenter_test)
 shadps5_host_shaders(shadps5_presenter_test)
+
+set(USERSERVICE_TEST_SOURCES
+    # Under test, with what it needs
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_userservice.cpp
+)
+
+add_executable(shadps5_userservice_test ${USERSERVICE_TEST_SOURCES})
+target_link_libraries(shadps5_userservice_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+shadps5_guest_address_space(shadps5_userservice_test)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE

@@ -7,6 +7,7 @@
 //   2026-12-07  shadPS4's Kernel_Event and Lib_VideoOut, for the event queues and libSceVideoOut.
 //   2026-12-07  shadPS4's Frontend, Render and Render_Vulkan, for the window and the presenter.
 //   2026-12-08  shadPS4's ImGui, for the overlay.
+//   2026-12-09  shadPS4's Lib_UserService, for libSceUserService.
 
 #include "common/logging/classes.h"
 
@@ -44,6 +45,8 @@ std::string_view NameOf(Class log_class) {
         return "Lib.Agc";
     case Class::Lib_Kernel:
         return "Lib.Kernel";
+    case Class::Lib_UserService:
+        return "Lib.UserService";
     case Class::Lib_VideoOut:
         return "Lib.VideoOut";
     case Class::Loader:

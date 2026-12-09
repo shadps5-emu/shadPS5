@@ -1,5 +1,56 @@
 # Changelog
 
+## 2026-12-10
+
+* `PresenterTest.NullGpuNotice` turns null GPU on itself, as it is off by default now, and puts
+  it back after.
+* `GuestCodeTest.ReadsMappedMemory` no longer crashes on macOS: its pages are mapped executable
+  from the start, as a game's code is, since macOS can't make flexible memory's shared memory
+  executable afterwards.
+* A user's settings in `users.json` now give what the user service gives the game:
+  `accessibility` (`vibration` and `trigger_effect`: 0 off, 1 strong, 2 medium, 3 weak;
+  `chat_transcription`, `press_and_hold_delay`, `zoom_enabled` and `zoom_follow_focus`: 0 off,
+  1 on), `age_level` (4294967295 for no age restriction) and `game_presets` (`difficulty`,
+  `priority`, `invert_flags`, `display_subtitles`, `audio_language`, `joinable_user_type` and
+  `invitable_user_type`, 0 when not set). The defaults are the values from before, and they are
+  written to `users.json` when it is saved.
+* The user directory's `ps5/` folder now has the PS5's folders: `dev`, `mnt`, `preinst`,
+  `system`, `system_data`, `system_ex`, `system_tmp`, `update` and `user`. A user's home folder
+  is `ps5/user/home/<id>` with the ID in 8 hex digits (`10000000`), and has
+  `savedata_prospero`, `savedata_prospero_meta/user` and `trophy2/nobackup/data`; the user
+  also gets `ps5/system_data/priv/home/<id>` and
+  `ps5/system_data/savedata_prospero/<id>/db/user`. Only the PS5's folders are in `ps5/`: the
+  emulator's files stay in the user directory, and a user's inputs are in `inputs/<id>`. A game
+  gets `/download0` (`ps5/user/download/<title id>`) and `/temp0`
+  (`ps5/user/temp/fsroot_temp/<title id>_000`), and its `ps5/user/appmeta/<title id>`.
+* A user's ID is now from 0x10000000 to 0x3FFFFFFF, the range the system libraries check, and
+  the default user is 0x10000000 instead of 1000. Some functions also take 0, 0xFE (everyone),
+  0xFF (system) and -1 (invalid) for no particular user; `IsValidUserId` checks both. Loading
+  `users.json` removes the users whose ID is out of the range, and makes the default user when
+  no user is left; adding such a user fails. A user 1000's `home` folder is left as it is.
+* libSceUserService now matches the PS5 module more closely. IsLoggedIn returns 1 or 0 for a
+  user, and `NOT_INITIALIZED` before Initialize. Added GetUserNumber (the user's player
+  number), GetGamePresets (no preset set, only the struct size the game gives is written),
+  GetAgeLevel (no age restriction) and the ChatTranscription, TriggerEffect and ZoomFollowFocus
+  accessibility getters. The PressAndHoldDelay, Vibration and ZoomEnabled getters now take a
+  user and an out value. All of these return `NOT_INITIALIZED` before Initialize,
+  `NOT_LOGGED_IN` for a user that isn't logged in and `INVALID_ARGUMENT` for a null pointer.
+  Vibration and the trigger effect are strong, and the other settings are off. GetUserName
+  returns `NOT_INITIALIZED` before Initialize and `INVALID_ARGUMENT` for an unknown user,
+  instead of the name shadPS5.
+
+## 2026-12-09
+
+* Added libSceUserService with the PS5 module's functions. Initialize takes NULL params (priority
+  700) or a priority from 256 to 767, Initialize2 the same range; both return
+  `ALREADY_INITIALIZED` when called twice. The other functions return `NOT_INITIALIZED` before
+  Initialize, GetEvent and UnregisterEventCallback `INVALID_ARGUMENT` for a null pointer, and
+  GetEvent gives only login and logout events. Initialize queues a login event for every user
+  already logged in, and Terminate clears the events and callbacks. Added the users
+  (`users.json` in the user folder, with a default user 1000 named shadPS5) and their settings,
+  and a `home` folder with a folder for each user. The user at player index 1 is logged in when a game loads, and the service is reset
+  when the game is released. The tests are in `shadps5_userservice_test`.
+
 ## 2026-12-08
 
 * Added a memory map, a disassembler and a memory viewer to the devtools' "Debug" menu. The
