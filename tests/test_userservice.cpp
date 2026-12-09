@@ -415,31 +415,4 @@ TEST(UserDirTest, UsersHaveThePs5Folders) {
     EXPECT_TRUE(std::filesystem::is_directory(UserManager::GetHomeDir(Player1Id)));
 }
 
-// The users' directories from before, in the user directory's home/ with the decimal ID.
-TEST(UserDirTest, OldHomeDirsAreMoved) {
-    const TempUserDir temp{"shadps5_old_home_test"};
-    const auto old_home = temp.dir / "home";
-    std::filesystem::create_directories(old_home / "268435456" / "savedata");
-    std::filesystem::create_directories(old_home / "268435456" / "inputs");
-    std::ofstream(old_home / "268435456" / "inputs" / "pad.ini") << "pad";
-    std::filesystem::create_directories(old_home / "1000" / "inputs");
-
-    EXPECT_EQ(UserManager::MoveOldHomeDirs(), 1);
-    const auto home = UserManager::GetHomeDir(Player1Id);
-    EXPECT_EQ(home.filename(), "10000000");
-    EXPECT_EQ(UserManager::GetInputsDir(Player1Id), temp.dir / "inputs" / "10000000");
-    EXPECT_TRUE(std::filesystem::is_regular_file(temp.dir / "inputs" / "10000000" / "pad.ini"));
-    EXPECT_FALSE(std::filesystem::exists(home / "inputs"));
-    EXPECT_TRUE(std::filesystem::is_directory(home / "savedata_prospero"));
-    EXPECT_FALSE(std::filesystem::exists(home / "savedata"));
-    EXPECT_FALSE(std::filesystem::exists(old_home / "268435456"));
-    // Not a user's ID: left where it is.
-    EXPECT_TRUE(std::filesystem::is_directory(old_home / "1000"));
-
-    EXPECT_EQ(UserManager::MoveOldHomeDirs(), 0);
-    std::filesystem::remove_all(old_home / "1000");
-    EXPECT_EQ(UserManager::MoveOldHomeDirs(), 0);
-    EXPECT_FALSE(std::filesystem::exists(old_home));
-}
-
 } // namespace

@@ -14,11 +14,8 @@
 //               savedata_prospero, savedata_prospero_meta/user and trophy2/nobackup/data, and
 //               /system_data's priv/home/<ID> and savedata_prospero/<ID>/db/user. shadPS5's
 //               inputs are in the user directory's inputs/<ID in hex>, not in the PS5's folders.
-//               MoveOldHomeDirs moves the ones named with the decimal ID in the user
-//               directory's home/.
 
 #include <algorithm>
-#include <charconv>
 #include <filesystem>
 #include <iostream>
 #include <common/assert.h>
@@ -73,68 +70,6 @@ void UserManager::RemoveUserDirs(s32 user_id) {
     for (const auto& dir : SystemDataDirs(user_id)) {
         fs::remove_all(dir, ec);
     }
-}
-
-int UserManager::MoveOldHomeDirs() {
-    const auto old_home = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "home";
-    std::error_code ec;
-    if (!fs::is_directory(old_home, ec) ||
-        fs::equivalent(old_home, Common::FS::GetUserPath(Common::FS::PathType::HomeDir), ec)) {
-        return 0;
-    }
-
-    std::vector<fs::path> old_dirs;
-    for (const auto& entry : fs::directory_iterator(old_home, ec)) {
-        old_dirs.push_back(entry.path());
-    }
-
-    int moved = 0;
-    for (const auto& old_dir : old_dirs) {
-        const auto name = old_dir.filename().string();
-        s32 user_id{};
-        const auto [end, error] = std::from_chars(name.data(), name.data() + name.size(), user_id);
-        if (error != std::errc{} || end != name.data() + name.size() ||
-            !fs::is_directory(old_dir, ec) || !Libraries::UserService::IsValidUserId(user_id)) {
-            continue;
-        }
-        const auto home_dir = GetHomeDir(user_id);
-        if (fs::exists(home_dir, ec)) {
-            LOG_WARNING(Config, "Not moving {}, {} is already there", old_dir.string(),
-                        home_dir.string());
-            continue;
-        }
-        // The inputs are shadPS5's, they don't go in the PS5's folders.
-        const auto inputs_dir = GetInputsDir(user_id);
-        if (fs::is_directory(old_dir / "inputs", ec) && !fs::exists(inputs_dir, ec)) {
-            fs::create_directories(inputs_dir.parent_path(), ec);
-            fs::rename(old_dir / "inputs", inputs_dir, ec);
-            if (ec) {
-                LOG_ERROR(Config, "Can't move {} to {}: {}", (old_dir / "inputs").string(),
-                          inputs_dir.string(), ec.message());
-            }
-        }
-        fs::create_directories(home_dir.parent_path(), ec);
-        fs::rename(old_dir, home_dir, ec);
-        if (ec) {
-            LOG_ERROR(Config, "Can't move {} to {}: {}", old_dir.string(), home_dir.string(),
-                      ec.message());
-            continue;
-        }
-        // The old folders, when nothing is in them; the PS5's are made instead.
-        for (const char* folder : {"savedata", "trophy"}) {
-            fs::remove(home_dir / folder, ec);
-        }
-        CreateUserDirs(user_id);
-        LOG_INFO(Config, "Moved {} to {}", old_dir.string(), home_dir.string());
-        ++moved;
-    }
-
-    if (!fs::remove(old_home, ec)) {
-        LOG_WARNING(Config, "{} isn't used anymore, the users' directories are in {}",
-                    old_home.string(),
-                    Common::FS::GetUserPath(Common::FS::PathType::HomeDir).string());
-    }
-    return moved;
 }
 
 bool UserManager::AddUser(const User& user) {
