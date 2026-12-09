@@ -2,6 +2,8 @@
 
 ## 2026-12-10
 
+* `PresenterTest.NullGpuNotice` turns null GPU on itself, as it is off by default now, and puts
+  it back after.
 * `GuestCodeTest.ReadsMappedMemory` no longer crashes on macOS: its pages are mapped executable
   from the start, as a game's code is, since macOS can't make flexible memory's shared memory
   executable afterwards.
