@@ -12,6 +12,7 @@
 //   2026-12-07  The kernel semaphores.
 //   2026-12-07  open, close, read, write and lseek.
 //   2026-12-07  The event queues.
+//   2026-12-10  Thread-specific data.
 
 #include <cerrno>
 #include "common/assert.h"
@@ -121,6 +122,7 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     Libraries::Kernel::RegisterThread(sym);
     Libraries::Kernel::RegisterMutex(sym);
     Libraries::Kernel::RegisterCond(sym);
+    Libraries::Kernel::RegisterSpec(sym);
     Libraries::Kernel::RegisterTime(sym);
     Libraries::Kernel::RegisterSemaphore(sym);
     Libraries::Kernel::RegisterFileSystem(sym);

@@ -2550,3 +2550,141 @@ TEST_F(PthreadTest, DirectMemoryFunctionErrors) {
 
     EXPECT_EQ(CheckedRelease(phys, 64_KB), PROSPERO_OK);
 }
+
+namespace {
+
+using KeyCreateFn = s32(PS5_SYSV_ABI*)(PthreadKeyT*, PthreadKeyDestructor);
+using KeyDeleteFn = s32(PS5_SYSV_ABI*)(PthreadKeyT);
+using GetSpecificFn = void*(PS5_SYSV_ABI*)(PthreadKeyT);
+using SetSpecificFn = s32(PS5_SYSV_ABI*)(PthreadKeyT, const void*);
+
+KeyCreateFn KeyCreate() {
+    return Libkernel<KeyCreateFn>("geDaqgH9lTg");
+}
+KeyDeleteFn KeyDelete() {
+    return Libkernel<KeyDeleteFn>("PrdHuuDekhY");
+}
+GetSpecificFn GetSpecific() {
+    return Libkernel<GetSpecificFn>("eoht7mQOCmo");
+}
+SetSpecificFn SetSpecific() {
+    return Libkernel<SetSpecificFn>("+BzXYkqYeLE");
+}
+
+struct Keys {
+    PthreadKeyT key = 0;
+    std::vector<void*> destroyed;
+    // How many more times the destructor sets the value again.
+    int resets = 0;
+};
+Keys* g_keys = nullptr;
+
+void PS5_SYSV_ABI RecordDestroyed(void* value) {
+    g_keys->destroyed.push_back(value);
+    if (g_keys->resets > 0) {
+        g_keys->resets--;
+        EXPECT_EQ(SetSpecific()(g_keys->key, value), PROSPERO_OK);
+    }
+}
+
+void* PS5_SYSV_ABI SetsItsOwnValue(void* value) {
+    EXPECT_EQ(GetSpecific()(g_keys->key), nullptr) << "a new thread has no value";
+    EXPECT_EQ(SetSpecific()(g_keys->key, value), PROSPERO_OK);
+    EXPECT_EQ(GetSpecific()(g_keys->key), value);
+    return nullptr;
+}
+
+void* PS5_SYSV_ABI KeysPerThread(void*) {
+    int mine = 0, theirs = 0;
+    EXPECT_EQ(GetSpecific()(g_keys->key), nullptr);
+    EXPECT_EQ(SetSpecific()(g_keys->key, &mine), PROSPERO_OK);
+    PthreadT child = nullptr;
+    EXPECT_EQ(Create()(&child, nullptr, SetsItsOwnValue, &theirs, "child"), PROSPERO_OK);
+    EXPECT_EQ(Join()(child, nullptr), PROSPERO_OK);
+    EXPECT_EQ(g_keys->destroyed, std::vector<void*>{&theirs}) << "the child's, at its exit";
+    EXPECT_EQ(GetSpecific()(g_keys->key), &mine);
+    EXPECT_EQ(SetSpecific()(g_keys->key, nullptr), PROSPERO_OK);
+    return nullptr;
+}
+
+void* PS5_SYSV_ABI SetsAValue(void* value) {
+    EXPECT_EQ(SetSpecific()(g_keys->key, value), PROSPERO_OK);
+    return nullptr;
+}
+
+void* PS5_SYSV_ABI KeyErrors(void*) {
+    EXPECT_EQ(KeyDelete()(256), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(SetSpecific()(256, g_keys), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(GetSpecific()(256), nullptr);
+
+    int value = 0;
+    EXPECT_EQ(KeyCreate()(&g_keys->key, RecordDestroyed), PROSPERO_OK);
+    const PthreadKeyT key = g_keys->key;
+    EXPECT_EQ(SetSpecific()(key, &value), PROSPERO_OK);
+    EXPECT_EQ(KeyDelete()(key), PROSPERO_OK);
+    EXPECT_EQ(GetSpecific()(key), nullptr) << "a deleted key";
+    EXPECT_EQ(SetSpecific()(key, &value), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(KeyDelete()(key), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Libkernel<KeyDeleteFn>("6BpEZuDT7YI")(key), POSIX_EINVAL);
+    EXPECT_EQ(Libkernel<KeyDeleteFn>("6BpEZuDT7YI", "libScePosix")(key), POSIX_EINVAL);
+
+    PthreadKeyT again = 0;
+    EXPECT_EQ(KeyCreate()(&again, nullptr), PROSPERO_OK);
+    EXPECT_EQ(again, key) << "the first free key";
+    EXPECT_EQ(GetSpecific()(again), nullptr) << "the value was the deleted key's";
+    EXPECT_EQ(KeyDelete()(again), PROSPERO_OK);
+    return nullptr;
+}
+
+void* PS5_SYSV_ABI FillsTheKeyTable(void*) {
+    std::vector<PthreadKeyT> keys;
+    PthreadKeyT key = 0;
+    while (keys.size() <= 256 && KeyCreate()(&key, nullptr) == PROSPERO_OK) {
+        keys.push_back(key);
+    }
+    EXPECT_EQ(keys.size(), 256u);
+    EXPECT_EQ(KeyCreate()(&key, nullptr), PROSPERO_KERNEL_ERROR_EAGAIN);
+    EXPECT_EQ(Libkernel<KeyCreateFn>("mqULNdimTn0", "libScePosix")(&key, nullptr), POSIX_EAGAIN);
+    EXPECT_EQ(keys.front(), 0u);
+    EXPECT_EQ(keys.back(), 255u);
+    for (const PthreadKeyT k : keys) {
+        EXPECT_EQ(KeyDelete()(k), PROSPERO_OK);
+    }
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, KeysHoldEachThreadsValue) {
+    Keys keys;
+    g_keys = &keys;
+    ASSERT_EQ(KeyCreate()(&keys.key, RecordDestroyed), PROSPERO_OK);
+    RunMain(KeysPerThread);
+    EXPECT_EQ(keys.destroyed.size(), 1u) << "none for a value set back to null";
+    EXPECT_EQ(KeyDelete()(keys.key), PROSPERO_OK);
+    g_keys = nullptr;
+}
+
+TEST_F(PthreadTest, ExitRunsKeyDestructorsFourRounds) {
+    Keys keys;
+    g_keys = &keys;
+    keys.resets = 10;
+    int value = 0;
+    ASSERT_EQ(KeyCreate()(&keys.key, RecordDestroyed), PROSPERO_OK);
+    RunMain(SetsAValue, &value);
+    EXPECT_EQ(keys.destroyed, (std::vector<void*>(4, &value)));
+    EXPECT_EQ(KeyDelete()(keys.key), PROSPERO_OK);
+    g_keys = nullptr;
+}
+
+TEST_F(PthreadTest, KeyErrorsAndDeletedKeys) {
+    Keys keys;
+    g_keys = &keys;
+    RunMain(KeyErrors);
+    EXPECT_TRUE(keys.destroyed.empty()) << "a deleted key's value has no destructor";
+    g_keys = nullptr;
+}
+
+TEST_F(PthreadTest, AtMost256Keys) {
+    RunMain(FillsTheKeyTable);
+}

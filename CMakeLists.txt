@@ -263,6 +263,7 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/threads/pthread.cpp
          src/core/libraries/kernel/threads/pthread.h
          src/core/libraries/kernel/threads/pthread_attr.cpp
+         src/core/libraries/kernel/threads/pthread_spec.cpp
          src/core/libraries/kernel/threads/semaphore.cpp
          src/core/libraries/kernel/threads/sleepq.cpp
          src/core/libraries/kernel/threads/sleepq.h

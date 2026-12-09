@@ -13,6 +13,7 @@
 //   2026-12-06  Thread IDs start after 100001, as in shadPS4.
 //   2026-12-06  The guest's cleanup push and pop; pthread_once and pthread_exit use them. POSIX
 //               sched_yield returns 0. No stack unwinding on exit.
+//   2026-12-10  An exiting thread's thread-specific data is cleaned up first, as in libkernel.
 
 #include <algorithm>
 #include <bit>
@@ -73,7 +74,9 @@ void PS5_SYSV_ABI posix_pthread_cleanup_pop_imp(int execute) {
 static void ExitThread() {
     Pthread* curthread = g_curthread;
 
-    // TODO: the thread-specific data's destructors, with the keys.
+    if (curthread->specific != nullptr) {
+        CleanupSpecific();
+    }
 
     auto* thread_state = ThrState::Instance();
     if (thread_state->active_threads.fetch_sub(1) == 1) {
