@@ -7,10 +7,12 @@
 //   2026-12-06  libSceAgc's initialisation and register defaults.
 //   2026-12-07  libSceVideoOut.
 //   2026-12-09  libSceUserService.
+//   2026-12-10  libSceLibcInternal's sceLibcHeapGetTraceInfo.
 
 #include "common/logging/log.h"
 #include "core/libraries/agc/agc.h"
 #include "core/libraries/kernel/kernel.h"
+#include "core/libraries/libc_internal/libc_internal.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/system/userservice.h"
 #include "core/libraries/videoout/video_out.h"
@@ -35,6 +37,7 @@ void InitHLELibs(Core::Loader::SymbolsResolver* sym) {
     Libraries::Agc::RegisterLib(sym);
     Libraries::VideoOut::RegisterLib(sym);
     Libraries::UserService::RegisterLib(sym);
+    Libraries::LibcInternal::RegisterLib(sym);
 
     // TODO: the other libraries' RegisterLib, as they're ported.
 }

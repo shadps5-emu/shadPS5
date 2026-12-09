@@ -7,6 +7,7 @@
 //   2026-12-07  shadPS4's Kernel_Event and Lib_VideoOut, for the event queues and libSceVideoOut.
 //   2026-12-08  shadPS4's ImGui, for the overlay.
 //   2026-12-09  shadPS4's Lib_UserService, for libSceUserService.
+//   2026-12-10  shadPS4's Lib_LibcInternal, for libSceLibcInternal.
 
 #pragma once
 
@@ -34,6 +35,7 @@ enum class Class {
     Kernel_Vmm,        ///< The virtual memory implementation of the kernel.
     Lib_Agc,           ///< The LibSceAgc implementation.
     Lib_Kernel,        ///< The LibKernel implementation.
+    Lib_LibcInternal,  ///< The LibSceLibcInternal implementation.
     Lib_UserService,   ///< The LibSceUserService implementation.
     Lib_VideoOut,      ///< The LibSceVideoOut implementation.
     Loader,            ///< ROM loader
