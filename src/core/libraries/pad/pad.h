@@ -4,6 +4,7 @@
 // History:
 //   2026-12-10  scePadInit, scePadOpen, scePadReadState
 //               and scePadSetLightBar, with the structs they take, named Prospero.
+//   2026-12-10  scePadResetLightBar.
 
 #pragma once
 
@@ -120,6 +121,7 @@ int PS5_SYSV_ABI scePadOpen(UserService::ProsperoUserServiceUserId userId, s32 t
                             const ProsperoPadOpenParam* pParam);
 int PS5_SYSV_ABI scePadReadState(s32 handle, ProsperoPadData* pData);
 int PS5_SYSV_ABI scePadSetLightBar(s32 handle, const ProsperoPadLightBarParam* pParam);
+int PS5_SYSV_ABI scePadResetLightBar(s32 handle);
 
 /// Forgets the open handles and the initialisation, for a game that ends.
 void Reset();

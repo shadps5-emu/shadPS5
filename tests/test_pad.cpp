@@ -28,6 +28,7 @@ using InitFn = int(PS5_SYSV_ABI*)();
 using OpenFn = int(PS5_SYSV_ABI*)(s32, s32, s32, const ProsperoPadOpenParam*);
 using ReadStateFn = int(PS5_SYSV_ABI*)(s32, ProsperoPadData*);
 using SetLightBarFn = int(PS5_SYSV_ABI*)(s32, const ProsperoPadLightBarParam*);
+using ResetLightBarFn = int(PS5_SYSV_ABI*)(s32);
 
 InitFn Init() {
     return Pad<InitFn>("hv1luiJrqQM");
@@ -40,6 +41,9 @@ ReadStateFn ReadState() {
 }
 SetLightBarFn SetLightBar() {
     return Pad<SetLightBarFn>("RR4novUEENY");
+}
+ResetLightBarFn ResetLightBar() {
+    return Pad<ResetLightBarFn>("DscD1i9HX1w");
 }
 
 u32 Bit(ProsperoPadButtonDataOffset button) {
@@ -81,7 +85,12 @@ protected:
 // As the SharpEmu demo does: open player 1's pad, light it and read it.
 TEST_F(PadTest, OpensReadsAndLightsPlayer1sPad) {
     const s32 user = Player1()->user_id;
+    const ProsperoPadLightBarParam orange{0x00, 0x47, 0xEF, {}};
+    ProsperoPadData data{};
     EXPECT_EQ(Open()(user, 0, 0, nullptr), PROSPERO_PAD_ERROR_NOT_INITIALIZED);
+    EXPECT_EQ(ReadState()(1, &data), PROSPERO_PAD_ERROR_NOT_INITIALIZED);
+    EXPECT_EQ(SetLightBar()(1, &orange), PROSPERO_PAD_ERROR_NOT_INITIALIZED);
+    EXPECT_EQ(ResetLightBar()(1), PROSPERO_PAD_ERROR_NOT_INITIALIZED);
     ASSERT_EQ(Init()(), PROSPERO_OK);
     const int handle = Open()(user, 0, 0, nullptr);
     ASSERT_GT(handle, 0);
@@ -93,16 +102,20 @@ TEST_F(PadTest, OpensReadsAndLightsPlayer1sPad) {
     EXPECT_EQ(colour.r, user_colour.r);
     EXPECT_EQ(colour.g, user_colour.g);
     EXPECT_EQ(colour.b, user_colour.b);
-    const ProsperoPadLightBarParam orange{0x00, 0x47, 0xEF, {}};
     EXPECT_EQ(SetLightBar()(handle, &orange), PROSPERO_OK);
     EXPECT_EQ(Input::GetController()->GetLightBar().g, 0x47);
+    // Only a PS4 process is refused a dark colour.
     const ProsperoPadLightBarParam dark{1, 2, 3, {}};
-    EXPECT_EQ(SetLightBar()(handle, &dark), PROSPERO_PAD_ERROR_INVALID_LIGHTBAR_SETTING);
-    EXPECT_EQ(SetLightBar()(handle, nullptr), PROSPERO_PAD_ERROR_INVALID_ARG);
+    EXPECT_EQ(SetLightBar()(handle, &dark), PROSPERO_OK);
+    EXPECT_EQ(Input::GetController()->GetLightBar().b, 3);
+    EXPECT_EQ(SetLightBar()(handle + 1, nullptr), PROSPERO_PAD_ERROR_INVALID_ARG)
+        << "the pointer first";
     EXPECT_EQ(SetLightBar()(handle + 1, &orange), PROSPERO_PAD_ERROR_INVALID_HANDLE);
+    EXPECT_EQ(ResetLightBar()(handle), PROSPERO_OK);
+    EXPECT_EQ(Input::GetController()->GetLightBar().b, user_colour.b);
+    EXPECT_EQ(ResetLightBar()(handle + 1), PROSPERO_PAD_ERROR_INVALID_HANDLE);
 
     // The keyboard is connected; nothing is held.
-    ProsperoPadData data{};
     ASSERT_EQ(ReadState()(handle, &data), PROSPERO_OK);
     EXPECT_TRUE(data.connected);
     EXPECT_EQ(data.connectedCount, 1);
@@ -135,7 +148,13 @@ TEST_F(PadTest, OtherPortsAreUnconnected) {
     ASSERT_EQ(ReadState()(special, &data), PROSPERO_OK);
     EXPECT_FALSE(data.connected);
     EXPECT_EQ(data.leftStick.x, 128);
+    EXPECT_FLOAT_EQ(data.orientation.w, 1.0f);
+    EXPECT_FLOAT_EQ(data.acceleration.y, 1.0f) << "lying still";
+    EXPECT_GT(Open()(user, 3, 0, nullptr), 0);
+    EXPECT_GT(Open()(user, 4, 0, nullptr), 0);
 
+    EXPECT_EQ(Open()(user, 1, 0, nullptr), PROSPERO_PAD_ERROR_INVALID_ARG);
+    EXPECT_EQ(Open()(user, 17, 0, nullptr), PROSPERO_PAD_ERROR_INVALID_ARG);
     EXPECT_EQ(Open()(user, PROSPERO_PAD_PORT_TYPE_REMOTE_CONTROL, 0, nullptr),
               PROSPERO_PAD_ERROR_INVALID_ARG);
     EXPECT_GT(Open()(PROSPERO_USER_SERVICE_USER_ID_SYSTEM, PROSPERO_PAD_PORT_TYPE_REMOTE_CONTROL, 0,
@@ -144,7 +163,22 @@ TEST_F(PadTest, OtherPortsAreUnconnected) {
     EXPECT_EQ(Open()(PROSPERO_USER_SERVICE_USER_ID_SYSTEM, 0, 0, nullptr),
               PROSPERO_DEVICE_SERVICE_ERROR_INVALID_USER);
     EXPECT_EQ(Open()(-1, 0, 0, nullptr), PROSPERO_DEVICE_SERVICE_ERROR_INVALID_USER);
-    EXPECT_EQ(Open()(12345, 0, 0, nullptr), PROSPERO_DEVICE_SERVICE_ERROR_USER_NOT_LOGIN);
+    EXPECT_EQ(Open()(12345, 0, 0, nullptr), PROSPERO_DEVICE_SERVICE_ERROR_INVALID_USER)
+        << "not a user's ID";
+    EXPECT_EQ(Open()(0x10000005, 0, 0, nullptr), PROSPERO_DEVICE_SERVICE_ERROR_USER_NOT_LOGIN);
+    UserManagement.LogoutUser(Player1());
+    EXPECT_EQ(Open()(user, 0, 1, nullptr), PROSPERO_DEVICE_SERVICE_ERROR_USER_NOT_LOGIN)
+        << "logged out";
+}
+
+// libScePad has room for 24 pads.
+TEST_F(PadTest, OpensAtMost24Pads) {
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    const s32 user = Player1()->user_id;
+    for (s32 index = 0; index < 24; ++index) {
+        ASSERT_GT(Open()(user, PROSPERO_PAD_PORT_TYPE_SPECIAL, index, nullptr), 0) << index;
+    }
+    EXPECT_EQ(Open()(user, 0, 0, nullptr), PROSPERO_PAD_ERROR_ALREADY_OPENED);
 }
 
 // A game's release lets go of the handles and the initialisation.
@@ -154,8 +188,10 @@ TEST_F(PadTest, ResetForgetsTheHandles) {
     ASSERT_GT(handle, 0);
     Libraries::Pad::Reset();
     ProsperoPadData data{};
-    EXPECT_EQ(ReadState()(handle, &data), PROSPERO_PAD_ERROR_INVALID_HANDLE);
+    EXPECT_EQ(ReadState()(handle, &data), PROSPERO_PAD_ERROR_NOT_INITIALIZED);
     EXPECT_EQ(Open()(Player1()->user_id, 0, 0, nullptr), PROSPERO_PAD_ERROR_NOT_INITIALIZED);
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    EXPECT_EQ(ReadState()(handle + 1, &data), PROSPERO_PAD_ERROR_INVALID_HANDLE) << "forgotten";
 }
 
 TEST(DefaultBindingsTest, KeysPressButtonsAndSticks) {

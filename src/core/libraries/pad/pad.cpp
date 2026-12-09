@@ -8,8 +8,16 @@
 //               gives it the user's colour, as scePadResetLightBar does. The pad doesn't read as
 //               intercepted while ImGui has the gamepad: the window keeps ImGui's events from
 //               the pad instead. No motion or touch: the pad lies still and isn't touched.
+//   2026-12-10  As libScePad.sprx: one lock over the pads, and the checks in its order.
+//               scePadOpen takes the port types 0, 2, 3, 4 and 16 (16 for SYSTEM only), at
+//               most 24 handles, and a logged in user with a user's ID. scePadReadState and
+//               scePadSetLightBar check their pointer first; a pad no device drives reads its
+//               sticks centred and lies still. Any colour lights the bar: only a PS4 process
+//               gets INVALID_LIGHTBAR_SETTING for a dark one. scePadResetLightBar, and the
+//               colour is the handle's user's.
 
 #include <algorithm>
+#include <mutex>
 #include <unordered_map>
 
 #include "common/logging/log.h"
@@ -43,18 +51,27 @@ struct HandleKeyHash {
     }
 };
 
+struct OpenPad {
+    ProsperoUserServiceUserId user_id;
+    GameController* controller;
+};
+
+// The pads libScePad has room for.
+constexpr std::size_t MaxHandles = 24;
+
+std::mutex g_mutex;
 bool g_initialized = false;
 s32 g_next_handle = 1;
 std::unordered_map<HandleKey, s32, HandleKeyHash> g_handles;
-std::unordered_map<s32, GameController*> g_controllers;
+std::unordered_map<s32, OpenPad> g_pads;
 
 // The pad behind the special and remote control ports and other players' handles: no device
 // drives it, so it reads as disconnected.
 GameController g_unconnected_controller;
 
-// The colour of player 1's user, as scePadResetLightBar gives it.
-void ResetLightBar(GameController& controller) {
-    const auto* u = UserManagement.GetUserByPlayerIndex(1);
+// The colour of the handle's user, as scePadResetLightBar gives it.
+void ResetLightBar(const OpenPad& pad) {
+    const auto* u = UserManagement.GetUserByID(pad.user_id);
     const s32 colour_index = u ? static_cast<s32>(u->user_color) - 1 : 0;
     Input::Colour colour{255, 0, 0};
     if (colour_index >= 0 && colour_index <= 3) {
@@ -62,20 +79,31 @@ void ResetLightBar(GameController& controller) {
     } else {
         LOG_ERROR(Lib_Pad, "Invalid user colour value {}", colour_index);
     }
-    controller.SetLightBar(colour.r, colour.g, colour.b);
+    pad.controller->SetLightBar(colour.r, colour.g, colour.b);
+}
+
+// The port types libScePad opens: standard, special, 3, 4 and remote control.
+bool IsPortType(s32 type) {
+    return type == PROSPERO_PAD_PORT_TYPE_STANDARD || type == PROSPERO_PAD_PORT_TYPE_SPECIAL ||
+           type == 3 || type == 4 || type == PROSPERO_PAD_PORT_TYPE_REMOTE_CONTROL;
+}
+
+// What libScePad gives before reading: no buttons, the sticks centred and the pad lying still,
+// face up with one G along Y.
+void ClearData(ProsperoPadData* data) {
+    *data = {};
+    data->leftStick = {128, 128};
+    data->rightStick = {128, 128};
+    data->orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+    data->acceleration = {0.0f, 1.0f, 0.0f};
 }
 
 void FillData(ProsperoPadData* data, const Input::ControllerState& state, bool connected,
               int connected_count) {
-    *data = {};
     data->connected = connected;
     data->timestamp = state.time;
     data->connectedCount = static_cast<u8>(std::min(connected_count, 255));
-    data->deviceUniqueDataLen = 0;
-    data->orientation = {0.0f, 0.0f, 0.0f, 1.0f};
     if (!connected) {
-        data->leftStick = {128, 128};
-        data->rightStick = {128, 128};
         return;
     }
 
@@ -88,104 +116,121 @@ void FillData(ProsperoPadData* data, const Input::ControllerState& state, bool c
         static_cast<u8>(state.axes[static_cast<int>(Input::Axis::TriggerLeft)]);
     data->analogButtons.r2 =
         static_cast<u8>(state.axes[static_cast<int>(Input::Axis::TriggerRight)]);
-    // Lying face up: one G along Y.
-    data->acceleration = {0.0f, 1.0f, 0.0f};
 }
 
 } // namespace
 
 int PS5_SYSV_ABI scePadInit() {
     LOG_INFO(Lib_Pad, "called");
+    std::scoped_lock lock{g_mutex};
     g_initialized = true;
     return PROSPERO_OK;
 }
 
 int PS5_SYSV_ABI scePadOpen(ProsperoUserServiceUserId userId, s32 type, s32 index,
                             [[maybe_unused]] const ProsperoPadOpenParam* pParam) {
+    std::scoped_lock lock{g_mutex};
     if (!g_initialized) {
         return PROSPERO_PAD_ERROR_NOT_INITIALIZED;
     }
-    if (userId < 0) {
-        return PROSPERO_DEVICE_SERVICE_ERROR_INVALID_USER;
-    }
-    if (g_handles.contains({userId, type, index})) {
-        return PROSPERO_PAD_ERROR_ALREADY_OPENED;
-    }
-    if (userId == PROSPERO_USER_SERVICE_USER_ID_SYSTEM) {
-        if (type == PROSPERO_PAD_PORT_TYPE_REMOTE_CONTROL) {
-            const s32 new_handle = g_next_handle++;
-            g_handles[{userId, type, index}] = new_handle;
-            g_controllers[new_handle] = &g_unconnected_controller;
-            LOG_INFO(Lib_Pad, "Opened a TV remote device, out handle: {}", new_handle);
-            return new_handle;
-        }
-        return PROSPERO_DEVICE_SERVICE_ERROR_INVALID_USER;
-    }
-    if (type == PROSPERO_PAD_PORT_TYPE_REMOTE_CONTROL) {
+    if (!IsPortType(type) || (type == PROSPERO_PAD_PORT_TYPE_REMOTE_CONTROL &&
+                              userId != PROSPERO_USER_SERVICE_USER_ID_SYSTEM)) {
         return PROSPERO_PAD_ERROR_INVALID_ARG;
     }
-    const auto* u = UserManagement.GetUserByID(userId);
-    if (u == nullptr) {
-        return PROSPERO_DEVICE_SERVICE_ERROR_USER_NOT_LOGIN;
+    if (g_handles.contains({userId, type, index}) || g_handles.size() >= MaxHandles) {
+        return PROSPERO_PAD_ERROR_ALREADY_OPENED;
+    }
+
+    // The TV remote has no user; every other port belongs to a logged in user.
+    const User* u = nullptr;
+    if (type != PROSPERO_PAD_PORT_TYPE_REMOTE_CONTROL) {
+        if (!IsValidUserId(userId)) {
+            return PROSPERO_DEVICE_SERVICE_ERROR_INVALID_USER;
+        }
+        u = UserManagement.GetUserByID(userId);
+        if (u == nullptr || !u->logged_in) {
+            return PROSPERO_DEVICE_SERVICE_ERROR_USER_NOT_LOGIN;
+        }
     }
     const s32 new_handle = g_next_handle++;
     g_handles[{userId, type, index}] = new_handle;
 
     // One player: the standard port of the user on player 1's seat.
     auto* controller = Input::GetController();
-    auto& pad =
-        type == PROSPERO_PAD_PORT_TYPE_STANDARD && u->player_index == 1 && controller != nullptr
-            ? *controller
-            : g_unconnected_controller;
-    g_controllers[new_handle] = &pad;
+    auto& pad = g_pads[new_handle];
+    pad.user_id = userId;
+    pad.controller = u != nullptr && type == PROSPERO_PAD_PORT_TYPE_STANDARD &&
+                             u->player_index == 1 && controller != nullptr
+                         ? controller
+                         : &g_unconnected_controller;
     LOG_INFO(Lib_Pad,
              "called user_id = {}, type = {}, index = {}, player index = {}, out handle = {}",
-             userId, type, index, u->player_index, new_handle);
+             userId, type, index, u != nullptr ? u->player_index : 0, new_handle);
     ResetLightBar(pad);
     return new_handle;
 }
 
 int PS5_SYSV_ABI scePadReadState(s32 handle, ProsperoPadData* pData) {
     LOG_TRACE(Lib_Pad, "handle: {}", handle);
-    // The pad as it is now. (KytyPS5's PadReadState)
-    const auto it = g_controllers.find(handle);
-    if (it == g_controllers.end()) {
-        return PROSPERO_PAD_ERROR_INVALID_HANDLE;
-    }
     if (pData == nullptr) {
         return PROSPERO_PAD_ERROR_INVALID_ARG;
+    }
+    ClearData(pData);
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_PAD_ERROR_NOT_INITIALIZED;
+    }
+    // The pad as it is now.
+    const auto it = g_pads.find(handle);
+    if (it == g_pads.end()) {
+        return PROSPERO_PAD_ERROR_INVALID_HANDLE;
     }
     Input::ControllerState state;
     bool connected = false;
     int connected_count = 0;
-    it->second->ReadState(&state, &connected, &connected_count);
+    it->second.controller->ReadState(&state, &connected, &connected_count);
     FillData(pData, state, connected, connected_count);
     return PROSPERO_OK;
 }
 
 int PS5_SYSV_ABI scePadSetLightBar(s32 handle, const ProsperoPadLightBarParam* pParam) {
-    const auto it = g_controllers.find(handle);
-    if (it == g_controllers.end()) {
-        return PROSPERO_PAD_ERROR_INVALID_HANDLE;
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_PAD_ERROR_NOT_INITIALIZED;
     }
     if (pParam == nullptr) {
         return PROSPERO_PAD_ERROR_INVALID_ARG;
     }
+    const auto it = g_pads.find(handle);
+    if (it == g_pads.end()) {
+        return PROSPERO_PAD_ERROR_INVALID_HANDLE;
+    }
     LOG_DEBUG(Lib_Pad, "called handle = {} rgb = {} {} {}", handle, pParam->r, pParam->g,
               pParam->b);
-    if (pParam->r < 0xD && pParam->g < 0xD && pParam->b < 0xD) {
-        LOG_TRACE(Lib_Pad, "Invalid lightbar setting");
-        return PROSPERO_PAD_ERROR_INVALID_LIGHTBAR_SETTING;
+    it->second.controller->SetLightBar(pParam->r, pParam->g, pParam->b);
+    return PROSPERO_OK;
+}
+
+int PS5_SYSV_ABI scePadResetLightBar(s32 handle) {
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_PAD_ERROR_NOT_INITIALIZED;
     }
-    it->second->SetLightBar(pParam->r, pParam->g, pParam->b);
+    const auto it = g_pads.find(handle);
+    if (it == g_pads.end()) {
+        return PROSPERO_PAD_ERROR_INVALID_HANDLE;
+    }
+    LOG_DEBUG(Lib_Pad, "called handle = {}", handle);
+    ResetLightBar(it->second);
     return PROSPERO_OK;
 }
 
 void Reset() {
+    std::scoped_lock lock{g_mutex};
     g_initialized = false;
     g_next_handle = 1;
     g_handles.clear();
-    g_controllers.clear();
+    g_pads.clear();
 }
 
 void RegisterLib(Core::Loader::SymbolsResolver* sym) {
@@ -193,6 +238,7 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("xk0AcarP3V4", "libScePad", 1, "libScePad", scePadOpen);
     LIB_FUNCTION("YndgXqQVV7c", "libScePad", 1, "libScePad", scePadReadState);
     LIB_FUNCTION("RR4novUEENY", "libScePad", 1, "libScePad", scePadSetLightBar);
+    LIB_FUNCTION("DscD1i9HX1w", "libScePad", 1, "libScePad", scePadResetLightBar);
 }
 
 } // namespace Libraries::Pad
