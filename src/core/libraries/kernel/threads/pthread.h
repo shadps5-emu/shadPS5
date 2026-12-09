@@ -17,6 +17,7 @@
 //   2026-12-06  A timed sleep reads its clock through clock_gettime.
 //   2026-12-07  Semaphore registration.
 //   2026-12-10  shadPS4's thread-specific data: keys, and a thread's values.
+//   2026-12-10  Event flag registration.
 
 #pragma once
 
@@ -428,5 +429,6 @@ void RegisterMutex(Core::Loader::SymbolsResolver* sym);
 void RegisterCond(Core::Loader::SymbolsResolver* sym);
 void RegisterSemaphore(Core::Loader::SymbolsResolver* sym);
 void RegisterSpec(Core::Loader::SymbolsResolver* sym);
+void RegisterEventFlag(Core::Loader::SymbolsResolver* sym);
 
 } // namespace Libraries::Kernel

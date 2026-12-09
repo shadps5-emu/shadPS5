@@ -2688,3 +2688,236 @@ TEST_F(PthreadTest, KeyErrorsAndDeletedKeys) {
 TEST_F(PthreadTest, AtMost256Keys) {
     RunMain(FillsTheKeyTable);
 }
+
+// --- Kernel event flags ------------------------------------------------------------
+
+namespace {
+
+using CreateEventFlagFn = s32(PS5_SYSV_ABI*)(u64*, const char*, u32, u64, const void*);
+using WaitEventFlagFn = s32(PS5_SYSV_ABI*)(u64, u64, u32, u64*, u32*);
+using PollEventFlagFn = s32(PS5_SYSV_ABI*)(u64, u64, u32, u64*);
+using EventFlagBitsFn = s32(PS5_SYSV_ABI*)(u64, u64);
+using CancelEventFlagFn = s32(PS5_SYSV_ABI*)(u64, u64, s32*);
+using DeleteEventFlagFn = s32(PS5_SYSV_ABI*)(u64);
+
+constexpr u32 EVF_FIFO = 0x01, EVF_PRIO = 0x02, EVF_SINGLE = 0x10, EVF_MULTI = 0x20;
+constexpr u32 EVF_AND = 0x01, EVF_OR = 0x02, EVF_CLEAR_ALL = 0x10, EVF_CLEAR_PAT = 0x20;
+
+CreateEventFlagFn CreateEventFlag() {
+    return Libkernel<CreateEventFlagFn>("BpFoboUJoZU");
+}
+WaitEventFlagFn WaitEventFlag() {
+    return Libkernel<WaitEventFlagFn>("JTvBflhYazQ");
+}
+PollEventFlagFn PollEventFlag() {
+    return Libkernel<PollEventFlagFn>("9lvj5DjHZiA");
+}
+EventFlagBitsFn SetEventFlag() {
+    return Libkernel<EventFlagBitsFn>("IOnSvHzqu6A");
+}
+EventFlagBitsFn ClearEventFlag() {
+    return Libkernel<EventFlagBitsFn>("7uhBFWRAS60");
+}
+CancelEventFlagFn CancelEventFlag() {
+    return Libkernel<CancelEventFlagFn>("PZku4ZrXJqg");
+}
+DeleteEventFlagFn DeleteEventFlag() {
+    return Libkernel<DeleteEventFlagFn>("8mql9OcQnd4");
+}
+
+void* PS5_SYSV_ABI EventFlagBits(void*) {
+    u64 flag = 0;
+    // Creation errors.
+    const u64 option = 0;
+    EXPECT_EQ(CreateEventFlag()(&flag, "f", 0, 0, &option), PROSPERO_KERNEL_ERROR_EINVAL)
+        << "an option parameter";
+    for (const u32 attr : {EVF_FIFO | EVF_PRIO, EVF_SINGLE | EVF_MULTI, 0x4u, 0x100u}) {
+        EXPECT_EQ(CreateEventFlag()(&flag, "f", attr, 0, nullptr), PROSPERO_KERNEL_ERROR_EINVAL)
+            << attr;
+    }
+    EXPECT_EQ(CreateEventFlag()(&flag, nullptr, 0, 0, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(CreateEventFlag()(nullptr, "f", 0, 0, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(CreateEventFlag()(&flag, std::string(32, 'n').c_str(), 0, 0, nullptr),
+              PROSPERO_KERNEL_ERROR_ENAMETOOLONG);
+    EXPECT_EQ(CreateEventFlag()(&flag, std::string(31, 'n').c_str(), 0, 0, nullptr), PROSPERO_OK);
+    EXPECT_EQ(DeleteEventFlag()(flag), PROSPERO_OK);
+
+    EXPECT_EQ(CreateEventFlag()(&flag, "bits", EVF_PRIO | EVF_MULTI, 0b1010, nullptr), PROSPERO_OK);
+    EXPECT_NE(flag, 0u);
+
+    // AND needs every bit, OR any of them, and either gives the bits as they were.
+    u64 result = 0;
+    EXPECT_EQ(PollEventFlag()(flag, 0b1010, EVF_AND, &result), PROSPERO_OK);
+    EXPECT_EQ(result, 0b1010u);
+    result = 0;
+    EXPECT_EQ(PollEventFlag()(flag, 0b1110, EVF_AND, &result), PROSPERO_KERNEL_ERROR_EBUSY);
+    EXPECT_EQ(result, 0b1010u);
+    EXPECT_EQ(PollEventFlag()(flag, 0b0110, EVF_OR, nullptr), PROSPERO_OK);
+
+    // Clearing what was waited for, or everything.
+    EXPECT_EQ(PollEventFlag()(flag, 0b0010, EVF_OR | EVF_CLEAR_PAT, &result), PROSPERO_OK);
+    EXPECT_EQ(result, 0b1010u);
+    EXPECT_EQ(PollEventFlag()(flag, 0b0010, EVF_OR, &result), PROSPERO_KERNEL_ERROR_EBUSY);
+    EXPECT_EQ(result, 0b1000u);
+
+    // Set adds bits, and Clear keeps only those in its pattern.
+    EXPECT_EQ(SetEventFlag()(flag, 0b0101), PROSPERO_OK);
+    EXPECT_EQ(ClearEventFlag()(flag, 0b0111), PROSPERO_OK);
+    EXPECT_EQ(PollEventFlag()(flag, ~u64{0}, EVF_OR | EVF_CLEAR_ALL, &result), PROSPERO_OK);
+    EXPECT_EQ(result, 0b0101u);
+    EXPECT_EQ(PollEventFlag()(flag, ~u64{0}, EVF_OR, &result), PROSPERO_KERNEL_ERROR_EBUSY);
+    EXPECT_EQ(result, 0u);
+
+    // Timeouts: none left after one runs out.
+    u32 timeout = 0;
+    EXPECT_EQ(WaitEventFlag()(flag, 1, EVF_OR, nullptr, &timeout), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    timeout = 10'000;
+    EXPECT_EQ(WaitEventFlag()(flag, 1, EVF_OR, &result, &timeout), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    EXPECT_EQ(timeout, 0u);
+
+    // Bad patterns and wait modes.
+    EXPECT_EQ(PollEventFlag()(flag, 0, EVF_OR, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    for (const u32 mode :
+         {0u, EVF_AND | EVF_OR, EVF_OR | EVF_CLEAR_ALL | EVF_CLEAR_PAT, 0x40u, EVF_OR | 0x100u}) {
+        EXPECT_EQ(PollEventFlag()(flag, 1, mode, nullptr), PROSPERO_KERNEL_ERROR_EINVAL) << mode;
+        EXPECT_EQ(WaitEventFlag()(flag, 1, mode, nullptr, nullptr), PROSPERO_KERNEL_ERROR_EINVAL)
+            << mode;
+    }
+
+    // Only a handle's low 32 bits count.
+    EXPECT_EQ(SetEventFlag()(flag | (u64{1} << 32), 1), PROSPERO_OK);
+    EXPECT_EQ(PollEventFlag()(flag, 1, EVF_OR, nullptr), PROSPERO_OK);
+
+    // A deleted flag's handle goes, and is used again.
+    EXPECT_EQ(DeleteEventFlag()(flag), PROSPERO_OK);
+    for (const u64 bad : {flag, u64{0}, u64{999}}) {
+        EXPECT_EQ(WaitEventFlag()(bad, 1, EVF_OR, nullptr, nullptr), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(PollEventFlag()(bad, 1, EVF_OR, nullptr), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(SetEventFlag()(bad, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(ClearEventFlag()(bad, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(CancelEventFlag()(bad, 1, nullptr), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(DeleteEventFlag()(bad), PROSPERO_KERNEL_ERROR_ESRCH);
+    }
+    u64 again = 0;
+    EXPECT_EQ(CreateEventFlag()(&again, "again", 0, 0, nullptr), PROSPERO_OK);
+    EXPECT_EQ(again, flag) << "the handle is used again";
+    EXPECT_EQ(DeleteEventFlag()(again), PROSPERO_OK);
+    return nullptr;
+}
+
+// What the waiting threads share.
+struct FlagWaiters {
+    u64 flag = 0;
+    std::atomic<int> started = 0;
+    std::vector<s32> results = std::vector<s32>(4, 1);
+    std::vector<u64> patterns = std::vector<u64>(4, 0);
+    std::vector<int> order;
+    std::mutex order_mutex;
+};
+FlagWaiters* g_flag = nullptr;
+
+// Waits for its own bit, clearing it, or with number 3, for both bits 0 and 1.
+void* PS5_SYSV_ABI FlagWaiter(void* arg) {
+    const auto index = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+    g_flag->started++;
+    u64 pattern = 0;
+    const s32 result = index == 3 ? WaitEventFlag()(g_flag->flag, 0b11, EVF_AND, &pattern, nullptr)
+                                  : WaitEventFlag()(g_flag->flag, u64{1} << index,
+                                                    EVF_OR | EVF_CLEAR_PAT, &pattern, nullptr);
+    g_flag->results[index] = result;
+    g_flag->patterns[index] = pattern;
+    std::scoped_lock lock{g_flag->order_mutex};
+    g_flag->order.push_back(index);
+    return nullptr;
+}
+
+std::vector<PthreadT> StartFlagWaiters(std::initializer_list<int> indexes) {
+    std::vector<PthreadT> threads;
+    for (const int index : indexes) {
+        const int before = g_flag->started;
+        PthreadT thread = nullptr;
+        EXPECT_EQ(Create()(&thread, nullptr, FlagWaiter, reinterpret_cast<void*>(intptr_t{index}),
+                           nullptr),
+                  PROSPERO_OK);
+        threads.push_back(thread);
+        while (g_flag->started == before) {
+            std::this_thread::yield();
+        }
+        // Into its wait.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return threads;
+}
+
+// Sets bit 2 after 50 ms.
+void* PS5_SYSV_ABI SetsTheFlagLater(void* flag) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    SetEventFlag()(reinterpret_cast<uintptr_t>(flag), 0b100);
+    return nullptr;
+}
+
+void* PS5_SYSV_ABI EventFlagWaiters(void*) {
+    auto& w = *g_flag;
+    EXPECT_EQ(CreateEventFlag()(&w.flag, "multi", EVF_FIFO | EVF_MULTI, 0, nullptr), PROSPERO_OK);
+
+    // Setting a bit wakes only who waits for it.
+    auto threads = StartFlagWaiters({0, 1});
+    EXPECT_EQ(SetEventFlag()(w.flag, 0b10), PROSPERO_OK);
+    EXPECT_EQ(Join()(threads[1], nullptr), PROSPERO_OK);
+    EXPECT_EQ(SetEventFlag()(w.flag, 0b01), PROSPERO_OK);
+    EXPECT_EQ(Join()(threads[0], nullptr), PROSPERO_OK);
+    EXPECT_EQ(w.order, (std::vector<int>{1, 0}));
+    EXPECT_EQ(w.results[0], PROSPERO_OK);
+    EXPECT_EQ(w.results[1], PROSPERO_OK);
+    EXPECT_EQ(w.patterns[1], 0b10u);
+    EXPECT_EQ(w.patterns[0], 0b01u) << "bit 1 was cleared by its waiter";
+    EXPECT_EQ(PollEventFlag()(w.flag, 0b11, EVF_OR, nullptr), PROSPERO_KERNEL_ERROR_EBUSY);
+
+    // A wait with time left gets the rest back.
+    PthreadT setter = nullptr;
+    EXPECT_EQ(Create()(&setter, nullptr, SetsTheFlagLater,
+                       reinterpret_cast<void*>(static_cast<uintptr_t>(w.flag)), nullptr),
+              PROSPERO_OK);
+    u32 timeout = 5'000'000;
+    EXPECT_EQ(WaitEventFlag()(w.flag, 0b100, EVF_OR | EVF_CLEAR_ALL, nullptr, &timeout),
+              PROSPERO_OK);
+    EXPECT_GT(timeout, 0u);
+    EXPECT_LT(timeout, 5'000'000u - 40'000);
+    EXPECT_EQ(Join()(setter, nullptr), PROSPERO_OK);
+    EXPECT_EQ(DeleteEventFlag()(w.flag), PROSPERO_OK);
+
+    // A single-waiter flag turns a second waiter away.
+    EXPECT_EQ(CreateEventFlag()(&w.flag, "single", EVF_SINGLE, 0, nullptr), PROSPERO_OK);
+    threads = StartFlagWaiters({2});
+    EXPECT_EQ(WaitEventFlag()(w.flag, 1, EVF_OR, nullptr, nullptr), PROSPERO_KERNEL_ERROR_EPERM);
+    EXPECT_EQ(PollEventFlag()(w.flag, 1, EVF_OR, nullptr), PROSPERO_KERNEL_ERROR_EPERM);
+
+    // Cancelling wakes the waiter with the bits it sets.
+    s32 waiting = -1;
+    EXPECT_EQ(CancelEventFlag()(w.flag, 0b1000, &waiting), PROSPERO_OK);
+    EXPECT_EQ(waiting, 1);
+    EXPECT_EQ(Join()(threads[0], nullptr), PROSPERO_OK);
+    EXPECT_EQ(w.results[2], PROSPERO_KERNEL_ERROR_ECANCELED);
+    EXPECT_EQ(w.patterns[2], 0b1000u);
+    EXPECT_EQ(PollEventFlag()(w.flag, 0b1000, EVF_AND, nullptr), PROSPERO_OK) << "the bits set";
+
+    // Deleting wakes the waiter too.
+    threads = StartFlagWaiters({3});
+    EXPECT_EQ(DeleteEventFlag()(w.flag), PROSPERO_OK);
+    EXPECT_EQ(Join()(threads[0], nullptr), PROSPERO_OK);
+    EXPECT_EQ(w.results[3], PROSPERO_KERNEL_ERROR_EACCES);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, EventFlagBits) {
+    RunMain(EventFlagBits);
+}
+
+TEST_F(PthreadTest, EventFlagWaiters) {
+    FlagWaiters waiters;
+    g_flag = &waiters;
+    RunMain(EventFlagWaiters);
+    g_flag = nullptr;
+}

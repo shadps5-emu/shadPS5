@@ -175,6 +175,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/pthread_attr.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/pthread_spec.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/semaphore.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/event_flag.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/sleepq.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/stack.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/stack_asm.cpp

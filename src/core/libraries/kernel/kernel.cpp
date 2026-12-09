@@ -13,6 +13,7 @@
 //   2026-12-07  open, close, read, write and lseek.
 //   2026-12-07  The event queues.
 //   2026-12-10  Thread-specific data.
+//   2026-12-10  The kernel event flags.
 
 #include <cerrno>
 #include "common/assert.h"
@@ -125,6 +126,7 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     Libraries::Kernel::RegisterSpec(sym);
     Libraries::Kernel::RegisterTime(sym);
     Libraries::Kernel::RegisterSemaphore(sym);
+    Libraries::Kernel::RegisterEventFlag(sym);
     Libraries::Kernel::RegisterFileSystem(sym);
     Libraries::Kernel::RegisterEventQueue(sym);
 

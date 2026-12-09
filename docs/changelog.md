@@ -2,6 +2,13 @@
 
 ## 2026-12-10
 
+* Kernel event flags: `sceKernelCreateEventFlag`, `sceKernelDeleteEventFlag`,
+  `sceKernelWaitEventFlag`, `sceKernelPollEventFlag`, `sceKernelSetEventFlag`,
+  `sceKernelClearEventFlag` and `sceKernelCancelEventFlag`, from shadPS4 and as libkernel uses
+  them. A flag is a 32-bit handle; waiters wait for all (AND) or any (OR) of their bits, in FIFO
+  or priority order, and may clear the bits they woke on. A single-waiter flag refuses a second
+  waiter, a timed-out wait returns the bits it saw, and a successful one the time left. Cancel and
+  delete wake every waiter. Games that sync their threads on flags no longer run past them.
 * Thread-specific data: `scePthreadKeyCreate`, `scePthreadKeyDelete`, `scePthreadSetspecific`
   and `scePthreadGetspecific`, and their POSIX names, from shadPS4 and as libkernel keeps it. There
   are 256 keys from 0; a thread's value is read only while its key hasn't been deleted and
