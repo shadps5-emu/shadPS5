@@ -2,11 +2,10 @@
 
 ## 2026-12-10
 
-* `PresenterTest.NullGpuNotice` turns null GPU on itself, as it is off by default now, and puts
-  it back after.
-* `GuestCodeTest.ReadsMappedMemory` no longer crashes on macOS: its pages are mapped executable
-  from the start, as a game's code is, since macOS can't make flexible memory's shared memory
-  executable afterwards.
+* Games whose `libc.prx` traces its heap no longer crash as they start,
+  writing to address 0: `sceLibcHeapGetTraceInfo` now gives libc the tables it writes to,instead of a stub that left them null. It matches libSceLibcInternal.sprx: the info's size isn't checked and heap tracing is reported off. A game's release clears them.
+* `PresenterTest.NullGpuNotice` turns null GPU on itself, as it is off by default now, and puts it back after.
+* `GuestCodeTest.ReadsMappedMemory` no longer crashes on macOS: its pages are mapped executable from the start, as a game's code is, since macOS can't make flexible memory's shared memory executable afterwards.
 * A user's settings in `users.json` now give what the user service gives the game:
   `accessibility` (`vibration` and `trigger_effect`: 0 off, 1 strong, 2 medium, 3 weak;
   `chat_transcription`, `press_and_hold_delay`, `zoom_enabled` and `zoom_follow_focus`: 0 off,
@@ -41,11 +40,7 @@
 
 ## 2026-12-09
 
-* Added libSceUserService with the PS5 module's functions. Initialize takes NULL params (priority
-  700) or a priority from 256 to 767, Initialize2 the same range; both return
-  `ALREADY_INITIALIZED` when called twice. The other functions return `NOT_INITIALIZED` before
-  Initialize, GetEvent and UnregisterEventCallback `INVALID_ARGUMENT` for a null pointer, and
-  GetEvent gives only login and logout events. Initialize queues a login event for every user
+* Added libSceUserService with the PS5 module's functions. Initialize takes NULL params (priority 700 or a priority from 256 to 767, Initialize2 the same range; both return`ALREADY_INITIALIZED` when called twice. The other functions return `NOT_INITIALIZED` before Initialize, GetEvent and UnregisterEventCallback `INVALID_ARGUMENT` for a null pointer, and GetEvent gives only login and logout events. Initialize queues a login event for every user
   already logged in, and Terminate clears the events and callbacks. Added the users
   (`users.json` in the user folder, with a default user 1000 named shadPS5) and their settings,
   and a `home` folder with a folder for each user. The user at player index 1 is logged in when a game loads, and the service is reset

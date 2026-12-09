@@ -24,6 +24,7 @@ set(TEST_TARGETS
     shadps5_videoout_test
     shadps5_presenter_test
     shadps5_userservice_test
+    shadps5_libc_internal_test
 )
 
 # Every test program needs the log, and the log reads the emulator settings. path_util finds
@@ -177,6 +178,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/stack_asm.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/thread_state.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/libc_internal/libc_internal.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/system/userservice.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/videoout/video_out.cpp
@@ -500,6 +502,23 @@ set(USERSERVICE_TEST_SOURCES
 add_executable(shadps5_userservice_test ${USERSERVICE_TEST_SOURCES})
 target_link_libraries(shadps5_userservice_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 shadps5_guest_address_space(shadps5_userservice_test)
+
+set(LIBC_INTERNAL_TEST_SOURCES
+    # Under test, with what it needs
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_libc_internal.cpp
+)
+
+add_executable(shadps5_libc_internal_test ${LIBC_INTERNAL_TEST_SOURCES})
+target_link_libraries(shadps5_libc_internal_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+shadps5_guest_address_space(shadps5_libc_internal_test)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE
