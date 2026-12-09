@@ -344,6 +344,55 @@ TEST_F(UserServiceTest, GamePresetsAreNotSet) {
     EXPECT_EQ(GetGamePresets()(Player1Id, &presets), PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT);
 }
 
+// The settings are the user's, from users.json.
+TEST_F(UserServiceTest, GettersGiveTheUsersSettings) {
+    ASSERT_EQ(Initialize()(nullptr), PROSPERO_OK);
+    Player1()->age_level = 12;
+    Player1()->accessibility.vibration = PROSPERO_USER_SERVICE_INTENSITY_WEAK;
+    Player1()->accessibility.zoom_enabled = 1;
+    Player1()->game_presets.difficulty = 3;
+    Player1()->game_presets.invert_flags[1] = 1;
+    Player1()->game_presets.invitable_user_type = 2;
+
+    u32 age_level = 0;
+    EXPECT_EQ(GetAgeLevel()(Player1Id, &age_level), PROSPERO_OK);
+    EXPECT_EQ(age_level, 12u);
+    s32 value = -1;
+    EXPECT_EQ(UserService<GetS32Fn>("qWYHOFwqCxY")(Player1Id, &value), PROSPERO_OK);
+    EXPECT_EQ(value, PROSPERO_USER_SERVICE_INTENSITY_WEAK);
+    EXPECT_EQ(UserService<GetS32Fn>("hD-H81EN9Vg")(Player1Id, &value), PROSPERO_OK);
+    EXPECT_EQ(value, 1);
+
+    ProsperoUserServiceGamePresets presets{};
+    presets.thisSize = sizeof(presets);
+    EXPECT_EQ(GetGamePresets()(Player1Id, &presets), PROSPERO_OK);
+    EXPECT_EQ(presets.difficulty, 3u);
+    EXPECT_EQ(presets.invert_flags[0], PROSPERO_USER_SERVICE_GAME_PRESETS_NOT_SET);
+    EXPECT_EQ(presets.invert_flags[1], 1u);
+    EXPECT_EQ(presets.invitable_user_type, 2u);
+}
+
+// users.json without the settings gives their defaults, and saving writes them.
+TEST(UserSettingsTest, SettingsHaveDefaults) {
+    const auto user = nlohmann::json::parse(R"({"user_id": 268435456})").get<User>();
+    EXPECT_EQ(user.age_level, PROSPERO_USER_SERVICE_AGE_LEVEL_ANY);
+    EXPECT_EQ(user.accessibility.vibration, PROSPERO_USER_SERVICE_INTENSITY_STRONG);
+    EXPECT_EQ(user.accessibility.trigger_effect, PROSPERO_USER_SERVICE_INTENSITY_STRONG);
+    EXPECT_EQ(user.accessibility.zoom_enabled, 0);
+    EXPECT_EQ(user.game_presets.difficulty, PROSPERO_USER_SERVICE_GAME_PRESETS_NOT_SET);
+
+    const auto j = nlohmann::json::parse(
+        R"({"user_id": 268435456, "accessibility": {"vibration": 3},
+            "game_presets": {"invert_flags": [0, 1, 0, 0]}})");
+    const auto set = j.get<User>();
+    EXPECT_EQ(set.accessibility.vibration, PROSPERO_USER_SERVICE_INTENSITY_WEAK);
+    EXPECT_EQ(set.accessibility.trigger_effect, PROSPERO_USER_SERVICE_INTENSITY_STRONG);
+    EXPECT_EQ(set.game_presets.invert_flags[1], 1u);
+    const nlohmann::json saved = set;
+    EXPECT_EQ(saved["accessibility"]["vibration"], 3);
+    EXPECT_EQ(saved["age_level"], PROSPERO_USER_SERVICE_AGE_LEVEL_ANY);
+}
+
 TEST(UserIdTest, IsInTheRange) {
     EXPECT_TRUE(IsValidUserId(PROSPERO_USER_SERVICE_USER_ID_FIRST));
     EXPECT_TRUE(IsValidUserId(PROSPERO_USER_SERVICE_USER_ID_LAST));

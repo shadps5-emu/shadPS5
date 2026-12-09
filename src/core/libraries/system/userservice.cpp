@@ -19,6 +19,8 @@
 //               NOT_LOGGED_IN for a user that isn't logged in, and INVALID_ARGUMENT for a null
 //               out value; they give the defaults, with no system settings. GetUserName is
 //               NOT_INITIALIZED before Initialize and INVALID_ARGUMENT for an unknown user.
+//   2026-12-10  The accessibility settings, age level and game presets are the user's, from
+//               users.json.
 
 #include <algorithm>
 #include <cstring>
@@ -40,9 +42,9 @@ namespace {
 // As the module's getters check a user: the service is initialized and the user is logged in.
 s32 CheckLoggedIn(s32 user_id);
 
-// An accessibility setting of a logged in user. The system's settings aren't there, so each
-// gives its default.
-s32 GetAccessibilitySetting(const char* setting, s32 user_id, s32* value, s32 default_value) {
+// An accessibility setting of a logged in user.
+s32 GetAccessibilitySetting(const char* setting, s32 user_id, s32* value,
+                            s32 UserAccessibility::* member) {
     const s32 result = CheckLoggedIn(user_id);
     if (result != PROSPERO_OK) {
         return result;
@@ -51,8 +53,8 @@ s32 GetAccessibilitySetting(const char* setting, s32 user_id, s32* value, s32 de
         LOG_ERROR(Lib_UserService, "{}: value is null", setting);
         return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
     }
-    LOG_DEBUG(Lib_UserService, "{}: user_id = {}, value = {}", setting, user_id, default_value);
-    *value = default_value;
+    *value = UserManagement.GetUserByID(user_id)->accessibility.*member;
+    LOG_DEBUG(Lib_UserService, "{}: user_id = {}, value = {}", setting, user_id, *value);
     return PROSPERO_OK;
 }
 
@@ -74,7 +76,8 @@ int PS5_SYSV_ABI sceUserServiceDestroyUser() {
 }
 
 s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityChatTranscription(s32 user_id, s32* value) {
-    return GetAccessibilitySetting("ChatTranscription", user_id, value, 0);
+    return GetAccessibilitySetting("ChatTranscription", user_id, value,
+                                   &UserAccessibility::chat_transcription);
 }
 
 int PS5_SYSV_ABI sceUserServiceGetAccessibilityKeyremapData() {
@@ -88,17 +91,17 @@ int PS5_SYSV_ABI sceUserServiceGetAccessibilityKeyremapEnable() {
 }
 
 s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityPressAndHoldDelay(s32 user_id, s32* value) {
-    return GetAccessibilitySetting("PressAndHoldDelay", user_id, value, 0);
+    return GetAccessibilitySetting("PressAndHoldDelay", user_id, value,
+                                   &UserAccessibility::press_and_hold_delay);
 }
 
 s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityTriggerEffect(s32 user_id, s32* value) {
     return GetAccessibilitySetting("TriggerEffect", user_id, value,
-                                   PROSPERO_USER_SERVICE_INTENSITY_STRONG);
+                                   &UserAccessibility::trigger_effect);
 }
 
 s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityVibration(s32 user_id, s32* value) {
-    return GetAccessibilitySetting("Vibration", user_id, value,
-                                   PROSPERO_USER_SERVICE_INTENSITY_STRONG);
+    return GetAccessibilitySetting("Vibration", user_id, value, &UserAccessibility::vibration);
 }
 
 int PS5_SYSV_ABI sceUserServiceGetAccessibilityZoom() {
@@ -107,11 +110,12 @@ int PS5_SYSV_ABI sceUserServiceGetAccessibilityZoom() {
 }
 
 s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityZoomEnabled(s32 user_id, s32* value) {
-    return GetAccessibilitySetting("ZoomEnabled", user_id, value, 0);
+    return GetAccessibilitySetting("ZoomEnabled", user_id, value, &UserAccessibility::zoom_enabled);
 }
 
 s32 PS5_SYSV_ABI sceUserServiceGetAccessibilityZoomFollowFocus(s32 user_id, s32* value) {
-    return GetAccessibilitySetting("ZoomFollowFocus", user_id, value, 0);
+    return GetAccessibilitySetting("ZoomFollowFocus", user_id, value,
+                                   &UserAccessibility::zoom_follow_focus);
 }
 
 int PS5_SYSV_ABI sceUserServiceGetAccountRemarks() {
@@ -128,7 +132,7 @@ s32 PS5_SYSV_ABI sceUserServiceGetAgeLevel(s32 user_id, u32* age_level) {
         LOG_ERROR(Lib_UserService, "age_level is null");
         return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
     }
-    *age_level = PROSPERO_USER_SERVICE_AGE_LEVEL_ANY;
+    *age_level = UserManagement.GetUserByID(user_id)->age_level;
     return PROSPERO_OK;
 }
 
@@ -356,10 +360,21 @@ s32 PS5_SYSV_ABI sceUserServiceGetGamePresets(s32 user_id,
         LOG_ERROR(Lib_UserService, "invalid presets");
         return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
     }
-    // No preset is set. Only the size the game gives is written, for a smaller struct.
+    const auto& user_presets = UserManagement.GetUserByID(user_id)->game_presets;
+    ProsperoUserServiceGamePresets user{};
+    user.difficulty = user_presets.difficulty;
+    user.priority = user_presets.priority;
+    std::copy(user_presets.invert_flags.begin(), user_presets.invert_flags.end(),
+              user.invert_flags);
+    user.display_subtitles = user_presets.display_subtitles;
+    user.audio_language = user_presets.audio_language;
+    user.joinable_user_type = user_presets.joinable_user_type;
+    user.invitable_user_type = user_presets.invitable_user_type;
+    // Only the size the game gives is written, for a smaller struct.
     const std::size_t size = std::min(presets->thisSize, sizeof(*presets));
-    std::memset(reinterpret_cast<u8*>(presets) + sizeof(presets->thisSize),
-                PROSPERO_USER_SERVICE_GAME_PRESETS_NOT_SET, size - sizeof(presets->thisSize));
+    std::memcpy(reinterpret_cast<u8*>(presets) + sizeof(presets->thisSize),
+                reinterpret_cast<const u8*>(&user) + sizeof(user.thisSize),
+                size - sizeof(presets->thisSize));
     return PROSPERO_OK;
 }
 

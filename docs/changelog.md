@@ -2,6 +2,13 @@
 
 ## 2026-12-10
 
+* A user's settings in `users.json` now give what the user service gives the game:
+  `accessibility` (`vibration` and `trigger_effect`: 0 off, 1 strong, 2 medium, 3 weak;
+  `chat_transcription`, `press_and_hold_delay`, `zoom_enabled` and `zoom_follow_focus`: 0 off,
+  1 on), `age_level` (4294967295 for no age restriction) and `game_presets` (`difficulty`,
+  `priority`, `invert_flags`, `display_subtitles`, `audio_language`, `joinable_user_type` and
+  `invitable_user_type`, 0 when not set). The defaults are the values from before, and they are
+  written to `users.json` when it is saved.
 * The user directory's `ps5/` folder now has the PS5's folders: `dev`, `mnt`, `preinst`,
   `system`, `system_data`, `system_ex`, `system_tmp`, `update` and `user`. A user's home folder
   is `ps5/user/home/<id>` with the ID in 8 hex digits (`10000000`), and has

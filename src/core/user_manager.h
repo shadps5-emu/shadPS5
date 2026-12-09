@@ -7,6 +7,8 @@
 //               SetControllerPort take an s32 user ID.
 //   2026-12-10  RemoveInvalidUsers, for users whose ID isn't in the range of a user's ID.
 //   2026-12-10  GetHomeDir, the PS5's /user/home/<ID in hex>, and GetInputsDir.
+//   2026-12-10  A user's accessibility settings, age level and game presets, which the user
+//               service gives.
 
 #pragma once
 #include <array>
@@ -15,6 +17,34 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 #include "common/types.h"
+
+// A user's accessibility settings. The vibration and trigger effect are an intensity: 0 off,
+// 1 strong, 2 medium, 3 weak. The others are 0 off or 1 on.
+struct UserAccessibility {
+    s32 chat_transcription = 0;
+    s32 press_and_hold_delay = 0;
+    s32 trigger_effect = 1;
+    s32 vibration = 1;
+    s32 zoom_enabled = 0;
+    s32 zoom_follow_focus = 0;
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(UserAccessibility, chat_transcription,
+                                                press_and_hold_delay, trigger_effect, vibration,
+                                                zoom_enabled, zoom_follow_focus)
+
+// A user's game presets, as a game gets them. 0 is a preset the user hasn't set.
+struct UserGamePresets {
+    u32 difficulty = 0;
+    u32 priority = 0;
+    std::array<u32, 4> invert_flags{};
+    u32 display_subtitles = 0;
+    u32 audio_language = 0;
+    u32 joinable_user_type = 0;
+    u32 invitable_user_type = 0;
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(UserGamePresets, difficulty, priority, invert_flags,
+                                                display_subtitles, audio_language,
+                                                joinable_user_type, invitable_user_type)
 
 struct User {
     s32 user_id = -1;
@@ -33,6 +63,10 @@ struct User {
     std::string np_language = "en";              // ISO 639-1, e.g. "en", "ja", "fr"
     u8 np_age = 30;                              // 0..127
     std::string np_date_of_birth = "1994-01-01"; // ISO 8601 date "YYYY-MM-DD"
+    // The settings the user service gives
+    u32 age_level = 0xFFFFFFFF; // no age restriction
+    UserAccessibility accessibility{};
+    UserGamePresets game_presets{};
 };
 
 struct Users {
@@ -42,7 +76,8 @@ struct Users {
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(User, user_id, user_color, user_name, player_index,
                                                 shadnet_npid, shadnet_password, shadnet_token,
                                                 shadnet_email, shadnet_enabled, np_country,
-                                                np_language, np_age, np_date_of_birth)
+                                                np_language, np_age, np_date_of_birth, age_level,
+                                                accessibility, game_presets)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Users, user, commit_hash)
 
 using LoggedInUsers = std::array<User*, 4>;
