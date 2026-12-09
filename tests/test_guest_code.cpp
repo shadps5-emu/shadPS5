@@ -290,9 +290,11 @@ TEST_F(GuestCodeTest, PatchedCode) {
 }
 
 TEST_F(GuestCodeTest, ReadsMappedMemory) {
-    // Three pages, the middle one not readable.
+    // Three pages, the middle one not readable. Executable from the start, as a game's code is:
+    // flexible memory is otherwise shared memory, which macOS can't make executable later.
     void* addr = nullptr;
-    ASSERT_EQ(memory->MapMemory(&addr, 0, 3 * GUEST_PAGE_SIZE, MemoryProt::CpuReadWrite,
+    ASSERT_EQ(memory->MapMemory(&addr, 0, 3 * GUEST_PAGE_SIZE,
+                                MemoryProt::CpuReadWrite | MemoryProt::CpuExec,
                                 MemoryMapFlags::NoFlags, VMAType::Flexible, "three pages"),
               0);
     const u64 at = reinterpret_cast<u64>(addr);

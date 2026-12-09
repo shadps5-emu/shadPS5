@@ -2,6 +2,9 @@
 
 ## 2026-12-10
 
+* `GuestCodeTest.ReadsMappedMemory` no longer crashes on macOS: its pages are mapped executable
+  from the start, as a game's code is, since macOS can't make flexible memory's shared memory
+  executable afterwards.
 * A user's settings in `users.json` now give what the user service gives the game:
   `accessibility` (`vibration` and `trigger_effect`: 0 off, 1 strong, 2 medium, 3 weak;
   `chat_transcription`, `press_and_hold_delay`, `zoom_enabled` and `zoom_follow_focus`: 0 off,
