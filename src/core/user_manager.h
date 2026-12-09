@@ -6,6 +6,7 @@
 //               user (an invalid ID) when there isn't one. SetDefaultUser and
 //               SetControllerPort take an s32 user ID.
 //   2026-12-10  RemoveInvalidUsers, for users whose ID isn't in the range of a user's ID.
+//   2026-12-10  GetHomeDir, the PS5's /user/home/<ID in hex>, GetInputsDir and MoveOldHomeDirs.
 
 #pragma once
 #include <array>
@@ -56,6 +57,14 @@ public:
     User* GetUserByID(s32 user_id);
     User* GetUserByPlayerIndex(s32 index);
     const std::vector<User>& GetAllUsers() const;
+    // The user's home directory, the PS5's /user/home/<the user's ID in 8 hex digits>.
+    static std::filesystem::path GetHomeDir(s32 user_id);
+    // The user's shadPS5 inputs, in the user directory's inputs/<the user's ID in 8 hex digits>,
+    // outside of the PS5's folders.
+    static std::filesystem::path GetInputsDir(s32 user_id);
+    // Moves the users' directories from the user directory's home/, where they were named with
+    // the decimal user ID, to their home directories. Returns how many it moved.
+    static int MoveOldHomeDirs();
     Users CreateDefaultUsers();
     // Removes the users whose ID isn't in the range of a user's ID. Returns whether it did.
     bool RemoveInvalidUsers();
@@ -77,6 +86,9 @@ public:
     bool Save() const;
 
 private:
+    static void CreateUserDirs(s32 user_id);
+    static void RemoveUserDirs(s32 user_id);
+
     Users m_users;
     LoggedInUsers logged_in_users{};
 };

@@ -5,11 +5,14 @@
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project
 //   2026-12-09  shadPS4's HomeDir, where the users' directories are.
+//   2026-12-10  Ps5Dir, the PS5's folders under the user directory's ps5/. HomeDir is its
+//               user/home.
 
 #pragma once
 
 #include <filesystem>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace Common::FS {
@@ -18,7 +21,8 @@ enum class PathType {
     UserDir,  // Where shadPS5 stores its data.
     LogDir,   // Where log files are stored.
     CacheDir, // Where pipeline,shader cache,zar meta is stored.
-    HomeDir,  // Where the users' directories are.
+    Ps5Dir,   // The PS5's root folder, "/".
+    HomeDir,  // Where the users' directories are, the PS5's /user/home.
 };
 
 constexpr auto PORTABLE_DIR = "user";
@@ -26,7 +30,13 @@ constexpr auto PORTABLE_DIR = "user";
 // Sub-directories contained within a user data directory
 constexpr auto LOG_DIR = "log";
 constexpr auto CACHE_DIR = "cache";
-constexpr auto HOME_DIR = "home";
+constexpr auto PS5_DIR = "ps5";
+
+// Sub-directories of the PS5's root folder
+constexpr auto HOME_DIR = "user/home";
+constexpr auto DOWNLOAD_DIR = "user/download";
+constexpr auto APPMETA_DIR = "user/appmeta";
+constexpr auto APP_TEMP_DIR = "user/temp/fsroot_temp";
 
 // Filenames
 constexpr auto LOG_FILE = "shad_log.txt";
@@ -79,6 +89,23 @@ constexpr auto LOG_FILE = "shad_log.txt";
  * @param new_path New filesystem path
  */
 void SetUserPath(PathType user_path, const std::filesystem::path& new_path);
+
+/**
+ * Creates the PS5's folders that are there before any game or user is: /system, /system_data,
+ * /user and the others.
+ *
+ * @param root The PS5's root folder
+ */
+void CreatePs5Folders(const std::filesystem::path& root);
+
+/**
+ * Gets the host path of a PS5 path, in the PS5's root folder.
+ *
+ * @param ps5_path A PS5 path, such as /user/download
+ *
+ * @returns The host path, under the Ps5Dir path.
+ */
+[[nodiscard]] std::filesystem::path GetPs5Path(std::string_view ps5_path);
 
 /**
  * Recursively searches for an installed game by its ID.

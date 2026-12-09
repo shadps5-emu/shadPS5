@@ -10,18 +10,132 @@
 //   2026-12-10  The default user is 0x10000000, in the range of a user's ID. AddUser refuses an
 //               ID out of the range. RemoveInvalidUsers removes those users, and makes the
 //               default user when no user is left.
+//   2026-12-10  The users' directories are the PS5's: /user/home/<ID in hex> with
+//               savedata_prospero, savedata_prospero_meta/user and trophy2/nobackup/data, and
+//               /system_data's priv/home/<ID> and savedata_prospero/<ID>/db/user. shadPS5's
+//               inputs are in the user directory's inputs/<ID in hex>, not in the PS5's folders.
+//               MoveOldHomeDirs moves the ones named with the decimal ID in the user
+//               directory's home/.
 
 #include <algorithm>
+#include <charconv>
 #include <filesystem>
 #include <iostream>
 #include <common/assert.h>
 #include <common/path_util.h>
+#include <fmt/format.h>
 #include "common/logging/log.h"
 #include "libraries/system/userservice.h"
 #include "user_manager.h"
 #include "user_settings.h"
 
 namespace fs = std::filesystem;
+
+namespace {
+
+std::string UserDirName(s32 user_id) {
+    return fmt::format("{:08x}", static_cast<u32>(user_id));
+}
+
+// The user's folders in /system_data.
+std::array<fs::path, 2> SystemDataDirs(s32 user_id) {
+    const auto name = UserDirName(user_id);
+    return {Common::FS::GetPs5Path("/system_data/priv/home") / name,
+            Common::FS::GetPs5Path("/system_data/savedata_prospero") / name};
+}
+
+} // namespace
+
+fs::path UserManager::GetHomeDir(s32 user_id) {
+    return Common::FS::GetUserPath(Common::FS::PathType::HomeDir) / UserDirName(user_id);
+}
+
+fs::path UserManager::GetInputsDir(s32 user_id) {
+    return Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "inputs" / UserDirName(user_id);
+}
+
+void UserManager::CreateUserDirs(s32 user_id) {
+    const auto home_dir = GetHomeDir(user_id);
+    const auto system_data = SystemDataDirs(user_id);
+    std::error_code ec;
+    for (const auto& dir :
+         {home_dir / "savedata_prospero", home_dir / "savedata_prospero_meta" / "user",
+          home_dir / "trophy2" / "nobackup" / "data", system_data[0],
+          system_data[1] / "db" / "user", GetInputsDir(user_id)}) {
+        fs::create_directories(dir, ec);
+    }
+}
+
+void UserManager::RemoveUserDirs(s32 user_id) {
+    std::error_code ec;
+    fs::remove_all(GetHomeDir(user_id), ec);
+    fs::remove_all(GetInputsDir(user_id), ec);
+    for (const auto& dir : SystemDataDirs(user_id)) {
+        fs::remove_all(dir, ec);
+    }
+}
+
+int UserManager::MoveOldHomeDirs() {
+    const auto old_home = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "home";
+    std::error_code ec;
+    if (!fs::is_directory(old_home, ec) ||
+        fs::equivalent(old_home, Common::FS::GetUserPath(Common::FS::PathType::HomeDir), ec)) {
+        return 0;
+    }
+
+    std::vector<fs::path> old_dirs;
+    for (const auto& entry : fs::directory_iterator(old_home, ec)) {
+        old_dirs.push_back(entry.path());
+    }
+
+    int moved = 0;
+    for (const auto& old_dir : old_dirs) {
+        const auto name = old_dir.filename().string();
+        s32 user_id{};
+        const auto [end, error] = std::from_chars(name.data(), name.data() + name.size(), user_id);
+        if (error != std::errc{} || end != name.data() + name.size() ||
+            !fs::is_directory(old_dir, ec) || !Libraries::UserService::IsValidUserId(user_id)) {
+            continue;
+        }
+        const auto home_dir = GetHomeDir(user_id);
+        if (fs::exists(home_dir, ec)) {
+            LOG_WARNING(Config, "Not moving {}, {} is already there", old_dir.string(),
+                        home_dir.string());
+            continue;
+        }
+        // The inputs are shadPS5's, they don't go in the PS5's folders.
+        const auto inputs_dir = GetInputsDir(user_id);
+        if (fs::is_directory(old_dir / "inputs", ec) && !fs::exists(inputs_dir, ec)) {
+            fs::create_directories(inputs_dir.parent_path(), ec);
+            fs::rename(old_dir / "inputs", inputs_dir, ec);
+            if (ec) {
+                LOG_ERROR(Config, "Can't move {} to {}: {}", (old_dir / "inputs").string(),
+                          inputs_dir.string(), ec.message());
+            }
+        }
+        fs::create_directories(home_dir.parent_path(), ec);
+        fs::rename(old_dir, home_dir, ec);
+        if (ec) {
+            LOG_ERROR(Config, "Can't move {} to {}: {}", old_dir.string(), home_dir.string(),
+                      ec.message());
+            continue;
+        }
+        // The old folders, when nothing is in them; the PS5's are made instead.
+        for (const char* folder : {"savedata", "trophy"}) {
+            fs::remove(home_dir / folder, ec);
+        }
+        CreateUserDirs(user_id);
+        LOG_INFO(Config, "Moved {} to {}", old_dir.string(), home_dir.string());
+        ++moved;
+    }
+
+    if (!fs::remove(old_home, ec)) {
+        LOG_WARNING(Config, "{} isn't used anymore, the users' directories are in {}",
+                    old_home.string(),
+                    Common::FS::GetUserPath(Common::FS::PathType::HomeDir).string());
+    }
+    return moved;
+}
 
 bool UserManager::AddUser(const User& user) {
     if (!Libraries::UserService::IsValidUserId(user.user_id)) {
@@ -35,17 +149,7 @@ bool UserManager::AddUser(const User& user) {
 
     m_users.user.push_back(user);
 
-    // Create user home directory and subfolders
-    const auto user_dir =
-        Common::FS::GetUserPath(Common::FS::PathType::HomeDir) / std::to_string(user.user_id);
-
-    std::error_code ec;
-    if (!std::filesystem::exists(user_dir)) {
-        std::filesystem::create_directory(user_dir, ec);
-        std::filesystem::create_directory(user_dir / "savedata", ec);
-        std::filesystem::create_directory(user_dir / "trophy", ec);
-        std::filesystem::create_directory(user_dir / "inputs", ec);
-    }
+    CreateUserDirs(user.user_id);
 
     Save();
     return true;
@@ -57,13 +161,7 @@ bool UserManager::RemoveUser(s32 user_id) {
     if (it == m_users.user.end())
         return false; // not found
 
-    const auto user_dir =
-        Common::FS::GetUserPath(Common::FS::PathType::HomeDir) / std::to_string(user_id);
-
-    if (std::filesystem::exists(user_dir)) {
-        std::error_code ec;
-        std::filesystem::remove_all(user_dir, ec);
-    }
+    RemoveUserDirs(user_id);
 
     m_users.user.erase(it, m_users.user.end());
     Save();
@@ -121,16 +219,8 @@ Users UserManager::CreateDefaultUsers() {
         },
     };
 
-    for (auto& u : default_users.user) {
-        const auto user_dir =
-            Common::FS::GetUserPath(Common::FS::PathType::HomeDir) / std::to_string(u.user_id);
-
-        if (!std::filesystem::exists(user_dir)) {
-            std::filesystem::create_directory(user_dir);
-            std::filesystem::create_directory(user_dir / "savedata");
-            std::filesystem::create_directory(user_dir / "trophy");
-            std::filesystem::create_directory(user_dir / "inputs");
-        }
+    for (const auto& u : default_users.user) {
+        CreateUserDirs(u.user_id);
     }
 
     return default_users;
@@ -189,11 +279,8 @@ std::vector<User> UserManager::GetValidUsers() const {
     std::vector<User> result;
     result.reserve(m_users.user.size());
 
-    const auto home_dir = Common::FS::GetUserPath(Common::FS::PathType::HomeDir);
-
     for (const auto& user : m_users.user) {
-        const auto user_dir = home_dir / std::to_string(user.user_id);
-        if (std::filesystem::exists(user_dir)) {
+        if (std::filesystem::exists(GetHomeDir(user.user_id))) {
             result.push_back(user);
         }
     }

@@ -12,6 +12,7 @@
 //   2026-12-08  a .pkg, like a .zar, is a game root to boot from.
 //   2026-12-09  The user at player index 1 is logged in when a game loads, and the user service
 //               is terminated on release.
+//   2026-12-10  The game's /download0 and /temp0 are its folders in the PS5's /user.
 
 #include <algorithm>
 #include <array>
@@ -387,6 +388,19 @@ bool Emulator::Load(fs::path file, std::vector<std::string> args,
         LOG_INFO(Loader, "User defined params: {} {} {} {}", user[0], user[1], user[2], user[3]);
     } else {
         LOG_WARNING(Loader, "No usable sce_sys/param.json, the game has no ID");
+    }
+
+    // The game's own folders in the PS5's /user, mounted where the game looks for them.
+    if (!id.empty()) {
+        const auto download_dir = Common::FS::GetPs5Path(Common::FS::DOWNLOAD_DIR) / id;
+        const auto temp_dir = Common::FS::GetPs5Path(Common::FS::APP_TEMP_DIR) / (id + "_000");
+        std::error_code ec;
+        for (const auto& dir :
+             {download_dir, temp_dir, Common::FS::GetPs5Path(Common::FS::APPMETA_DIR) / id}) {
+            std::filesystem::create_directories(dir, ec);
+        }
+        mnt->Mount(download_dir, "/download0");
+        mnt->Mount(temp_dir, "/temp0");
     }
 
     const auto guest_eboot_path = "/app0/" + eboot_name.generic_string();

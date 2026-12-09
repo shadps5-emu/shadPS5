@@ -4,6 +4,7 @@
 // History:
 //   2026-12-09  From shadPS4's user settings: the users, in the user directory's users.json.
 //   2026-12-10  Load removes the users whose ID isn't in the range of a user's ID.
+//   2026-12-10  Load first moves the users' directories to the PS5's /user/home.
 
 #include <algorithm>
 #include <fstream>
@@ -74,6 +75,7 @@ bool UserSettingsImpl::Save() const {
 
 bool UserSettingsImpl::Load() {
     const auto path = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "users.json";
+    UserManager::MoveOldHomeDirs();
     try {
         if (!std::filesystem::exists(path)) {
             if (m_userManager.GetUsers().user.empty())

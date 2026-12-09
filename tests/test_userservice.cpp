@@ -23,6 +23,36 @@ namespace {
 constexpr s32 Player1Id = PROSPERO_USER_SERVICE_USER_ID_FIRST;
 constexpr s32 OtherUserId = PROSPERO_USER_SERVICE_USER_ID_FIRST + 1;
 
+// The user directory, and the PS5's folders in it, in a new temporary folder until destroyed.
+class TempUserDir {
+public:
+    explicit TempUserDir(const char* name) : dir{std::filesystem::temp_directory_path() / name} {
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        for (const auto type : Types) {
+            saved.push_back(Common::FS::GetUserPath(type));
+        }
+        Common::FS::CreatePs5Folders(dir / "ps5");
+        Common::FS::SetUserPath(Common::FS::PathType::UserDir, dir);
+        Common::FS::SetUserPath(Common::FS::PathType::Ps5Dir, dir / "ps5");
+        Common::FS::SetUserPath(Common::FS::PathType::HomeDir, dir / "ps5" / "user" / "home");
+    }
+
+    ~TempUserDir() {
+        for (std::size_t i = 0; i < saved.size(); i++) {
+            Common::FS::SetUserPath(Types[i], saved[i]);
+        }
+        std::filesystem::remove_all(dir);
+    }
+
+    const std::filesystem::path dir;
+
+private:
+    static constexpr Common::FS::PathType Types[] = {
+        Common::FS::PathType::UserDir, Common::FS::PathType::Ps5Dir, Common::FS::PathType::HomeDir};
+    std::vector<std::filesystem::path> saved;
+};
+
 template <typename F>
 F UserService(const char* nid) {
     return Guest::Hle<F>(nid, "libSceUserService", "libSceUserService");
@@ -109,8 +139,9 @@ protected:
         if (IsSkipped() || HasFatalFailure()) {
             return;
         }
-        Common::FS::SetUserPath(Common::FS::PathType::HomeDir, root / "home");
-        std::filesystem::create_directories(root / "home");
+        Common::FS::CreatePs5Folders(root / "ps5");
+        Common::FS::SetUserPath(Common::FS::PathType::Ps5Dir, root / "ps5");
+        Common::FS::SetUserPath(Common::FS::PathType::HomeDir, root / "ps5" / "user" / "home");
         UserManagement.GetUsers() = UserManagement.CreateDefaultUsers();
         UserManagement.LoginUser(Player1(), 1);
         g_seen.clear();
@@ -327,14 +358,8 @@ TEST(UserIdTest, IsInTheRange) {
 
 // A users.json from before the range was checked, with the default user 1000.
 TEST(UserIdTest, LoadRemovesUsersOutOfTheRange) {
-    using Common::FS::PathType;
-    const auto dir = std::filesystem::temp_directory_path() / "shadps5_user_id_test";
-    std::filesystem::remove_all(dir);
-    std::filesystem::create_directories(dir / "home");
-    const auto user_dir = Common::FS::GetUserPath(PathType::UserDir);
-    const auto home_dir = Common::FS::GetUserPath(PathType::HomeDir);
-    Common::FS::SetUserPath(PathType::UserDir, dir);
-    Common::FS::SetUserPath(PathType::HomeDir, dir / "home");
+    const TempUserDir temp{"shadps5_user_id_test"};
+    const auto& dir = temp.dir;
 
     const auto load = [&](const char* users) {
         std::ofstream(dir / "users.json") << R"({"Users": {"user": [)" << users << "]}}";
@@ -362,10 +387,59 @@ TEST(UserIdTest, LoadRemovesUsersOutOfTheRange) {
     old_user.user_id = 1000;
     EXPECT_FALSE(UserManagement.AddUser(old_user));
     EXPECT_EQ(UserManagement.GetAllUsers().size(), 1u);
+}
 
-    Common::FS::SetUserPath(PathType::UserDir, user_dir);
-    Common::FS::SetUserPath(PathType::HomeDir, home_dir);
-    std::filesystem::remove_all(dir);
+// A user's folders are named with the ID in hex, in the PS5's /user/home and /system_data.
+TEST(UserDirTest, UsersHaveThePs5Folders) {
+    const TempUserDir temp{"shadps5_user_dir_test"};
+    const auto ps5 = temp.dir / "ps5";
+    UserManagement.GetUsers() = UserManagement.CreateDefaultUsers();
+
+    User user{};
+    user.user_id = OtherUserId;
+    ASSERT_TRUE(UserManagement.AddUser(user));
+    const auto home = ps5 / "user" / "home" / "10000001";
+    EXPECT_EQ(UserManager::GetHomeDir(OtherUserId), home);
+    for (const auto& dir :
+         {home / "savedata_prospero", home / "savedata_prospero_meta" / "user",
+          home / "trophy2" / "nobackup" / "data", temp.dir / "inputs" / "10000001",
+          ps5 / "system_data" / "priv" / "home" / "10000001",
+          ps5 / "system_data" / "savedata_prospero" / "10000001" / "db" / "user"}) {
+        EXPECT_TRUE(std::filesystem::is_directory(dir)) << dir;
+    }
+
+    EXPECT_TRUE(UserManagement.RemoveUser(OtherUserId));
+    EXPECT_FALSE(std::filesystem::exists(home));
+    EXPECT_FALSE(std::filesystem::exists(temp.dir / "inputs" / "10000001"));
+    EXPECT_FALSE(std::filesystem::exists(ps5 / "system_data" / "priv" / "home" / "10000001"));
+    EXPECT_TRUE(std::filesystem::is_directory(UserManager::GetHomeDir(Player1Id)));
+}
+
+// The users' directories from before, in the user directory's home/ with the decimal ID.
+TEST(UserDirTest, OldHomeDirsAreMoved) {
+    const TempUserDir temp{"shadps5_old_home_test"};
+    const auto old_home = temp.dir / "home";
+    std::filesystem::create_directories(old_home / "268435456" / "savedata");
+    std::filesystem::create_directories(old_home / "268435456" / "inputs");
+    std::ofstream(old_home / "268435456" / "inputs" / "pad.ini") << "pad";
+    std::filesystem::create_directories(old_home / "1000" / "inputs");
+
+    EXPECT_EQ(UserManager::MoveOldHomeDirs(), 1);
+    const auto home = UserManager::GetHomeDir(Player1Id);
+    EXPECT_EQ(home.filename(), "10000000");
+    EXPECT_EQ(UserManager::GetInputsDir(Player1Id), temp.dir / "inputs" / "10000000");
+    EXPECT_TRUE(std::filesystem::is_regular_file(temp.dir / "inputs" / "10000000" / "pad.ini"));
+    EXPECT_FALSE(std::filesystem::exists(home / "inputs"));
+    EXPECT_TRUE(std::filesystem::is_directory(home / "savedata_prospero"));
+    EXPECT_FALSE(std::filesystem::exists(home / "savedata"));
+    EXPECT_FALSE(std::filesystem::exists(old_home / "268435456"));
+    // Not a user's ID: left where it is.
+    EXPECT_TRUE(std::filesystem::is_directory(old_home / "1000"));
+
+    EXPECT_EQ(UserManager::MoveOldHomeDirs(), 0);
+    std::filesystem::remove_all(old_home / "1000");
+    EXPECT_EQ(UserManager::MoveOldHomeDirs(), 0);
+    EXPECT_FALSE(std::filesystem::exists(old_home));
 }
 
 } // namespace

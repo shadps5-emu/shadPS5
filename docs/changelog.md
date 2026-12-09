@@ -2,6 +2,16 @@
 
 ## 2026-12-10
 
+* The user directory's `ps5/` folder now has the PS5's folders: `dev`, `mnt`, `preinst`,
+  `system`, `system_data`, `system_ex`, `system_tmp`, `update` and `user`. A user's home folder
+  is `ps5/user/home/<id>` with the ID in 8 hex digits (`10000000`), and has
+  `savedata_prospero`, `savedata_prospero_meta/user` and `trophy2/nobackup/data`; the user
+  also gets `ps5/system_data/priv/home/<id>` and
+  `ps5/system_data/savedata_prospero/<id>/db/user`. Only the PS5's folders are in `ps5/`: the
+  emulator's files stay in the user directory, and a user's inputs are in `inputs/<id>`. The
+  old `home/<id>` folders are moved there (their `inputs` to `inputs/<id>`) when the users are loaded, and `home/` is removed when nothing is left in it. A game
+  gets `/download0` (`ps5/user/download/<title id>`) and `/temp0`
+  (`ps5/user/temp/fsroot_temp/<title id>_000`), and its `ps5/user/appmeta/<title id>`.
 * A user's ID is now from 0x10000000 to 0x3FFFFFFF, the range the system libraries check, and
   the default user is 0x10000000 instead of 1000. Some functions also take 0, 0xFE (everyone),
   0xFF (system) and -1 (invalid) for no particular user; `IsValidUserId` checks both. Loading
