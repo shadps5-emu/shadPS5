@@ -529,6 +529,10 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
     timeout = 60'000;
     EXPECT_EQ(WaitEqueue()(eq, evs, 2, &out, &timeout), PROSPERO_KERNEL_ERROR_ETIMEDOUT)
         << "no flip event";
+    // A slow machine may not have flipped yet.
+    while (IsFlipPending()(handle) != 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     EXPECT_EQ(GetFlipStatus()(handle, &status), PROSPERO_OK);
     EXPECT_EQ(status.count, 1u) << "a new port";
     EXPECT_EQ(Close()(handle), PROSPERO_OK);

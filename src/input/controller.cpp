@@ -31,7 +31,6 @@ u64 Now() {
 }
 
 // A mono LED can't show the colour, and on Switch pads each write waits for the pad's reply.
-// (KytyPS5 4c890e90)
 void SetHostPadLED(SDL_Gamepad* pad, u8 r, u8 g, u8 b) {
     if (!SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad),
                                 SDL_PROP_GAMEPAD_CAP_MONO_LED_BOOLEAN, false)) {
