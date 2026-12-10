@@ -2,6 +2,16 @@
 
 ## 2026-12-10
 
+* Agc draw packets: `sceAgcSuspendPoint`, and the command buffer writers a game draws with:
+  `sceAgcDcbSetIndexSize`, `sceAgcDcbSetIndexBuffer`, `sceAgcDcbSetNumInstances`,
+  `sceAgcDcbDrawIndexAuto`, `sceAgcDcbDrawIndexOffset`, `sceAgcDcbEventWrite` and
+  `sceAgcDcbAcquireMem`, with their `GetSize` functions. The draws take their initiator from the
+  modifier, events with an address write it 8-byte aligned and cache flushes use event index 4,
+  and a memory acquire gives its range in 256-byte units. A missing or full command buffer, an
+  odd index buffer address or a bad event type stops the emulator; instances and memory
+  acquires return null instead. A submitted command buffer is walked by each packet's length, a
+  NOP of the largest count being one dword, and each packet is logged at Trace with its opcode's
+  name. Dreaming Sarah no longer calls these as stubs.
 * Stub calls are counted by the module that called them. A stub's log line names its caller as
   `module+offset`, and when the game ends, exits, crashes or its window is closed, the log ends
   with a summary: for each calling module, the stubs it called, most called first, with their

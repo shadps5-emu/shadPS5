@@ -6,6 +6,9 @@
 //   2026-12-07  The command buffer, special registers and semantics, and the functions that
 //               write and patch register packets.
 //   2026-12-07  The flip packet and the submitted command buffer's packet.
+//   2026-12-10  The opcodes for draws, event writes and memory acquires, the packet length,
+//               which counts a NOP of the largest count as one dword, and the packet writers for
+//               draws.
 
 #pragma once
 
@@ -153,13 +156,25 @@ constexpr u32 Pm4Header(u32 length_dw, u32 opcode, u32 r) {
            ((opcode & 0xFFu) << 8) | ((r & 0x3Fu) << 2);
 }
 
+// A type 3 packet's length in dwords, from its first. A NOP with the largest count is a single
+// dword of filler.
+constexpr u32 Pm4PacketSizeDw(u32 header) {
+    return (header & 0x3FFFFF00u) == 0x3FFF1000u ? 1u : ((header >> 16) & 0x3FFFu) + 2u;
+}
+
+// A type 3 packet's opcode's name, or "" for one that isn't known.
+const char* Pm4OpcodeName(u32 opcode);
+
 namespace Pm4 {
 constexpr u32 IT_NOP = 0x10;
 constexpr u32 IT_SET_BASE = 0x11;
 constexpr u32 IT_INDEX_BUFFER_SIZE = 0x13;
 constexpr u32 IT_INDEX_BASE = 0x26;
+constexpr u32 IT_DRAW_INDEX_AUTO = 0x2D;
 constexpr u32 IT_NUM_INSTANCES = 0x2F;
+constexpr u32 IT_DRAW_INDEX_OFFSET_2 = 0x35;
 constexpr u32 IT_WRITE_DATA = 0x37;
+constexpr u32 IT_EVENT_WRITE = 0x46;
 constexpr u32 IT_RELEASE_MEM = 0x49;
 constexpr u32 IT_ACQUIRE_MEM = 0x58;
 constexpr u32 IT_SET_SH_REG_INDIRECT = 0x63;
@@ -218,6 +233,22 @@ u32* PS5_SYSV_ABI sceAgcDcbSetFlip(CommandBuffer* buf, u32 video_out_handle,
                                    s32 display_buffer_index, u32 flip_mode, s64 flip_arg);
 s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet);
 s32 PS5_SYSV_ABI sceAgcDriverSubmitMultiDcbs(u32* const* dcbs, const u32* sizes_dw, u32 count);
+s32 PS5_SYSV_ABI sceAgcSuspendPoint();
+u32* PS5_SYSV_ABI sceAgcDcbSetIndexSize(CommandBuffer* buf, u8 index_size, u8 cache_policy);
+u32* PS5_SYSV_ABI sceAgcDcbSetIndexBuffer(CommandBuffer* buf, u64 index_addr);
+u32* PS5_SYSV_ABI sceAgcDcbSetNumInstances(CommandBuffer* buf, u32 num_instances);
+u32 PS5_SYSV_ABI sceAgcDcbSetNumInstancesGetSize();
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndexAuto(CommandBuffer* buf, u32 index_count, u64 modifier);
+u32 PS5_SYSV_ABI sceAgcDcbDrawIndexAutoGetSize();
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndexOffset(CommandBuffer* buf, u32 index_offset, u32 index_count,
+                                           u64 modifier);
+u32 PS5_SYSV_ABI sceAgcDcbDrawIndexOffsetGetSize();
+u32* PS5_SYSV_ABI sceAgcDcbEventWrite(CommandBuffer* buf, u8 event_type,
+                                      const volatile void* address);
+u64 PS5_SYSV_ABI sceAgcDcbEventWriteGetSize(u8 event_type);
+u32* PS5_SYSV_ABI sceAgcDcbAcquireMem(CommandBuffer* buf, u8 engine, u32 cb_db_op, u32 gcr_cntl,
+                                      const volatile void* base, u64 size_bytes, u32 poll_cycles);
+u32 PS5_SYSV_ABI sceAgcDcbAcquireMemGetSize();
 
 void RegisterLib(Core::Loader::SymbolsResolver* sym);
 

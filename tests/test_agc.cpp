@@ -635,6 +635,196 @@ TEST(AgcTest, InterpolantMapping) {
 
 namespace {
 
+using IndexSizeFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u8, u8);
+using IndexBufferFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u64);
+using NumInstancesFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32);
+using DrawAutoFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, u64);
+using DrawOffsetFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, u32, u64);
+using EventWriteFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u8, const volatile void*);
+using EventSizeFn = u64(PS5_SYSV_ABI*)(u8);
+using AcquireMemFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u8, u32, u32, const volatile void*, u64,
+                                         u32);
+using Size32Fn = u32(PS5_SYSV_ABI*)();
+using SuspendFn = s32(PS5_SYSV_ABI*)();
+
+const void* AsAddress(u64 address) {
+    return reinterpret_cast<const void*>(address);
+}
+
+} // namespace
+
+TEST(AgcTest, DrawPackets) {
+    TestCommandBuffer cb{64};
+
+    u32* cmd = Agc<IndexSizeFn>("GIIW2J37e70")(&cb.buf, 0xFE, 0xFF);
+    ASSERT_EQ(cmd, cb.memory.data());
+    EXPECT_EQ(cmd[0], Header(3, 0x7A));
+    EXPECT_EQ(cmd[1], 0x20000243u);
+    EXPECT_EQ(cmd[2], 0x400u | 2 | (3 << 6)) << "two bits of each";
+    cmd = Agc<IndexSizeFn>("GIIW2J37e70")(&cb.buf, 1, 0);
+    EXPECT_EQ(cmd[2], 0x401u);
+
+    cmd = Agc<IndexBufferFn>("l4fM9K-Lyks")(&cb.buf, 0x123456789ABCull);
+    ASSERT_EQ(cmd, cb.memory.data() + 6);
+    EXPECT_EQ(cmd[0], Header(3, 0x26));
+    EXPECT_EQ(cmd[1], 0x56789ABCu);
+    EXPECT_EQ(cmd[2], 0x1234u);
+
+    cmd = Agc<NumInstancesFn>("tSBxhAPyytQ")(&cb.buf, 0xABCDEF);
+    ASSERT_EQ(cmd, cb.memory.data() + 9);
+    EXPECT_EQ(cmd[0], Header(2, 0x2F));
+    EXPECT_EQ(cmd[1], 0xABCDEFu);
+    EXPECT_EQ(Agc<Size32Fn>("6DFuRKT4C9w")(), 8u);
+
+    // The initiator takes bit 8 of the modifier as bit 5, unless bit 32 is set.
+    cmd = Agc<DrawAutoFn>("Yw0jKSqop+E")(&cb.buf, 36, 0x1FF);
+    ASSERT_EQ(cmd, cb.memory.data() + 11);
+    EXPECT_EQ(cmd[0], Header(3, 0x2D));
+    EXPECT_EQ(cmd[1], 36u);
+    EXPECT_EQ(cmd[2], 0x22u);
+    cmd = Agc<DrawAutoFn>("Yw0jKSqop+E")(&cb.buf, 6, 0x1000001FFull);
+    EXPECT_EQ(cmd[2], 0x2u);
+    cmd = Agc<DrawAutoFn>("Yw0jKSqop+E")(&cb.buf, 6, 0xFF);
+    EXPECT_EQ(cmd[2], 0x2u);
+    EXPECT_EQ(Agc<Size32Fn>("WrdP9Zxx3lQ")(), 12u);
+
+    cmd = Agc<DrawOffsetFn>("B+aG9DUnTKA")(&cb.buf, 100, 300, 0x100);
+    ASSERT_EQ(cmd, cb.memory.data() + 20);
+    EXPECT_EQ(cmd[0], Header(5, 0x35));
+    EXPECT_EQ(cmd[1], 300u);
+    EXPECT_EQ(cmd[2], 100u);
+    EXPECT_EQ(cmd[3], 300u);
+    EXPECT_EQ(cmd[4], 0x20u);
+    cmd = Agc<DrawOffsetFn>("B+aG9DUnTKA")(&cb.buf, 7, 0, 0x1'0000'0100ull);
+    EXPECT_EQ(cmd[1], 1u) << "the maximum size is at least 1";
+    EXPECT_EQ(cmd[2], 7u);
+    EXPECT_EQ(cmd[3], 0u);
+    EXPECT_EQ(cmd[4], 0u);
+    EXPECT_EQ(Agc<Size32Fn>("qMlfB1ZhMDc")(), 20u);
+    EXPECT_EQ(cb.Used(), 30u);
+    EXPECT_EQ(cb.memory[30], 0xDEADBEEFu);
+
+    EXPECT_EQ(Agc<SuspendFn>("h9z6+0hEydk")(), PROSPERO_OK);
+
+    // Instances aren't written to no buffer, or to a full one.
+    EXPECT_EQ(Agc<NumInstancesFn>("tSBxhAPyytQ")(nullptr, 1), nullptr);
+    TestCommandBuffer full{1};
+    EXPECT_EQ(Agc<NumInstancesFn>("tSBxhAPyytQ")(&full.buf, 1), nullptr);
+    EXPECT_EQ(full.Used(), 0u);
+}
+
+TEST(AgcTest, EventWritesAndAcquireMem) {
+    TestCommandBuffer cb{64};
+    const auto write = Agc<EventWriteFn>("aJf+j5yntiU");
+    const auto size = Agc<EventSizeFn>("C4l9fB17t8w");
+
+    // The cache flushes have event index 4.
+    for (const u8 type : {7, 15, 16}) {
+        u32* cmd = write(&cb.buf, type, AsAddress(0x1000));
+        ASSERT_NE(cmd, nullptr);
+        EXPECT_EQ(cmd[0], Header(2, 0x46)) << +type;
+        EXPECT_EQ(cmd[1], 0x400u | type);
+        EXPECT_EQ(size(type), 8u);
+    }
+    // ZPASS_DONE and PIXEL_PIPE_STAT_DUMP have an address, 8-byte aligned.
+    for (const u8 type : {0x38, 0x39}) {
+        u32* cmd = write(&cb.buf, type, AsAddress(0x1234'5678'9ABFull));
+        ASSERT_NE(cmd, nullptr);
+        EXPECT_EQ(cmd[0], Header(4, 0x46)) << +type;
+        EXPECT_EQ(cmd[1], 0x100u | type);
+        EXPECT_EQ(cmd[2], 0x56789AB8u);
+        EXPECT_EQ(cmd[3], 0x1234u);
+        EXPECT_EQ(size(type), 16u);
+    }
+    for (const u8 type : {0x00, 0x14, 0x3A, 0x3F}) {
+        u32* cmd = write(&cb.buf, type, nullptr);
+        ASSERT_NE(cmd, nullptr);
+        EXPECT_EQ(cmd[0], Header(2, 0x46)) << +type;
+        EXPECT_EQ(cmd[1], type);
+        EXPECT_EQ(size(type), 8u);
+    }
+    EXPECT_EQ(cb.Used(), 3u * 2 + 2u * 4 + 4u * 2);
+
+    // The range in 256-byte units, from the start of the first.
+    const auto acquire = Agc<AcquireMemFn>("57labkp+rSQ");
+    TestCommandBuffer mem{32};
+    u32* cmd =
+        acquire(&mem.buf, 1, 0xFFFFFFFF, 0xFFFFFFFF, AsAddress(0x1234'5678'9A10ull), 0x1000, 0x100);
+    ASSERT_EQ(cmd, mem.memory.data());
+    EXPECT_EQ(cmd[0], Header(8, 0x58));
+    EXPECT_EQ(cmd[1], 0x86007FC0u);
+    EXPECT_EQ(cmd[2], 0x11u);
+    EXPECT_EQ(cmd[3], 0u);
+    EXPECT_EQ(cmd[4], 0x3456789Au);
+    EXPECT_EQ(cmd[5], 0x12u);
+    EXPECT_EQ(cmd[6], 0x10u);
+    EXPECT_EQ(cmd[7], 0x7FFFFu);
+    // Within the address space, a size past 32 bits, and the longest poll.
+    cmd = acquire(&mem.buf, 0, 0x40, 0x5, AsAddress(0xFFFF'FFFF'F000ull), 0x10000, 0x200000);
+    EXPECT_EQ(cmd[1], 0x40u);
+    EXPECT_EQ(cmd[2], 0xFu) << "up to the last whole unit";
+    EXPECT_EQ(cmd[6], 0xFFFFu);
+    EXPECT_EQ(cmd[7], 0x5u);
+    cmd = acquire(&mem.buf, 0, 0, 0, nullptr, 0x1200'0000'0000ull, 0);
+    EXPECT_EQ(cmd[2], 0u);
+    EXPECT_EQ(cmd[3], 0x12u);
+    EXPECT_EQ(cmd[4], 0u);
+    EXPECT_EQ(Agc<Size32Fn>("-vnlTPPXPrw")(), 32u);
+    EXPECT_EQ(mem.Used(), 24u);
+    TestCommandBuffer full{7};
+    EXPECT_EQ(acquire(&full.buf, 0, 0, 0, nullptr, 0x100, 0), nullptr) << "no room";
+}
+
+TEST(AgcTest, BadDrawPacketsStop) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    TestCommandBuffer cb{16};
+    TestCommandBuffer full{2};
+    const auto index_size = Agc<IndexSizeFn>("GIIW2J37e70");
+    const auto index_buffer = Agc<IndexBufferFn>("l4fM9K-Lyks");
+    const auto draw_auto = Agc<DrawAutoFn>("Yw0jKSqop+E");
+    const auto draw_offset = Agc<DrawOffsetFn>("B+aG9DUnTKA");
+    const auto event_write = Agc<EventWriteFn>("aJf+j5yntiU");
+    const auto acquire = Agc<AcquireMemFn>("57labkp+rSQ");
+    EXPECT_DEATH(index_size(nullptr, 1, 0), "");
+    EXPECT_DEATH(index_size(&full.buf, 1, 0), "");
+    EXPECT_DEATH(index_buffer(nullptr, 0x1000), "");
+    EXPECT_DEATH(index_buffer(&cb.buf, 0x1001), "");
+    EXPECT_DEATH(index_buffer(&full.buf, 0x1000), "");
+    EXPECT_DEATH(draw_auto(nullptr, 3, 0), "");
+    EXPECT_DEATH(draw_auto(&full.buf, 3, 0), "");
+    EXPECT_DEATH(draw_offset(nullptr, 0, 3, 0), "");
+    EXPECT_DEATH(draw_offset(&full.buf, 0, 3, 0), "");
+    EXPECT_DEATH(event_write(nullptr, 7, nullptr), "");
+    EXPECT_DEATH(event_write(&cb.buf, 0x40, nullptr), "");
+    EXPECT_DEATH(event_write(&full.buf, 0x38, nullptr), "");
+    EXPECT_DEATH(acquire(nullptr, 0, 0, 0, nullptr, 0, 0), "");
+    EXPECT_EQ(cb.Used(), 0u) << "nothing written here";
+    ASSERT_NE(event_write(&cb.buf, 0x3F, nullptr), nullptr);
+    ASSERT_NE(index_buffer(&cb.buf, 0x1002), nullptr);
+}
+
+TEST(AgcTest, Pm4PacketSizesAndNames) {
+    EXPECT_EQ(Pm4PacketSizeDw(0xC0001000u), 2u);
+    EXPECT_EQ(Pm4PacketSizeDw(0xC0067900u), 8u);
+    EXPECT_EQ(Pm4PacketSizeDw(0xC3FE1000u), 0x400u);
+    EXPECT_EQ(Pm4PacketSizeDw(0xFFFF7900u), 0x4001u) << "only a NOP is one dword";
+    EXPECT_EQ(Pm4PacketSizeDw(0xFFFF1000u), 1u) << "a NOP of the largest count";
+    EXPECT_EQ(Pm4PacketSizeDw(0xFFFF1006u), 1u) << "whatever its low bits";
+    EXPECT_EQ(Pm4PacketSizeDw(0xBFFF1000u), 1u);
+    EXPECT_EQ(Pm4PacketSizeDw(0xFFFE1000u), 0x4000u);
+    EXPECT_STREQ(Pm4OpcodeName(0x10), "NOP");
+    EXPECT_STREQ(Pm4OpcodeName(0x2D), "DRAW_INDEX_AUTO");
+    EXPECT_STREQ(Pm4OpcodeName(0x35), "DRAW_INDEX_OFFSET_2");
+    EXPECT_STREQ(Pm4OpcodeName(0x46), "EVENT_WRITE");
+    EXPECT_STREQ(Pm4OpcodeName(0x58), "ACQUIRE_MEM");
+    EXPECT_STREQ(Pm4OpcodeName(0x7A), "SET_UCONFIG_REG_INDEX");
+    EXPECT_STREQ(Pm4OpcodeName(0x9F), "SET_CONTEXT_REG_INDIRECT");
+    EXPECT_STREQ(Pm4OpcodeName(0x14), "");
+    EXPECT_STREQ(Pm4OpcodeName(0xFF), "");
+}
+
+namespace {
+
 namespace fs = std::filesystem;
 
 // A shader binary: code, literals after it at a 16-byte boundary, padding, and the
