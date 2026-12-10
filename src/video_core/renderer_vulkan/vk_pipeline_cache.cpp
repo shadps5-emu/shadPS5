@@ -9,6 +9,12 @@
 //               export stage's registers and its user data from s8. A
 //               program's size and hash come from the shader map, as a PS5 program has no
 //               header. No pipelines, shader patches, serialization or shader list SPIR-V yet.
+//   2026-12-10  shadPS4's graphics pipelines: GetGraphicsPipeline, the descriptor heap and Vulkan
+//               pipeline cache, RefreshGraphicsKey's depth, rasterization, blending and sample
+//               state and its second pass over the color targets, which are the PS5's, and the
+//               vertex fetch the pipelines take, with the vertex formats where the device has no
+//               dynamic vertex input. The PS5 has no instance step rates. No compute pipelines or
+//               serialization.
 
 #include <algorithm>
 #include <bit>
@@ -26,9 +32,11 @@
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/amdgpu/oberon.h"
 #include "video_core/amdgpu/shader_map.h"
+#include "video_core/renderer_vulkan/oberon_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
+#include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 
 namespace Vulkan {
@@ -38,6 +46,14 @@ using Shader::Output;
 using Shader::SwStage;
 
 constexpr static auto SpirvVersion1_6 = 0x00010600U;
+
+constexpr static std::array DescriptorHeapSizes = {
+    vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 512},
+    vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, 8192},
+    vk::DescriptorPoolSize{vk::DescriptorType::eSampledImage, 8192},
+    vk::DescriptorPoolSize{vk::DescriptorType::eStorageImage, 1024},
+    vk::DescriptorPoolSize{vk::DescriptorType::eSampler, 1024},
+};
 
 // The PS5's NGG shaders have their first user data in s8.
 constexpr static u32 NggUserDataSgpr = 8;
@@ -91,13 +107,6 @@ static u32 MapOutputs(std::span<Shader::OutputMap, 3> outputs, const AmdGpu::VsO
     }
 
     return num_outputs;
-}
-
-// shadPS4's LiverpoolToVK::IsDualSourceBlendFactor, until the rest of that file comes.
-static bool IsDualSourceBlendFactor(AmdGpu::BlendControl::BlendFactor factor) {
-    using BlendFactor = AmdGpu::BlendControl::BlendFactor;
-    return factor == BlendFactor::Src1Color || factor == BlendFactor::InvSrc1Color ||
-           factor == BlendFactor::Src1Alpha || factor == BlendFactor::InvSrc1Alpha;
 }
 
 // A stage's program and user data, as shadPS4's AmdGpu::GetParams gives them. The program's
@@ -207,12 +216,13 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         }
         const auto& cb0_blend = regs.blend_control[0];
         if (cb0_blend.enable) {
-            info.hw.fs.dual_source_blending = IsDualSourceBlendFactor(cb0_blend.color_dst_factor) ||
-                                              IsDualSourceBlendFactor(cb0_blend.color_src_factor);
+            info.hw.fs.dual_source_blending =
+                OberonToVK::IsDualSourceBlendFactor(cb0_blend.color_dst_factor) ||
+                OberonToVK::IsDualSourceBlendFactor(cb0_blend.color_src_factor);
             if (cb0_blend.separate_alpha_blend) {
                 info.hw.fs.dual_source_blending |=
-                    IsDualSourceBlendFactor(cb0_blend.alpha_dst_factor) ||
-                    IsDualSourceBlendFactor(cb0_blend.alpha_src_factor);
+                    OberonToVK::IsDualSourceBlendFactor(cb0_blend.alpha_dst_factor) ||
+                    OberonToVK::IsDualSourceBlendFactor(cb0_blend.alpha_src_factor);
             }
         } else {
             info.hw.fs.dual_source_blending = false;
@@ -247,6 +257,12 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
     }
     switch (l_stage) {
     case SwStage::Vertex:
+        // The PS5 has no instance step rates: its vertex shaders fetch their own inputs.
+        info.sw.vs.step_rate_0 = 0;
+        info.sw.vs.step_rate_1 = 0;
+        info.sw.vs.vertex_sgpr_offset = draw_indirect_params.vertex_sgpr_offset;
+        info.sw.vs.instance_sgpr_offset = draw_indirect_params.instance_sgpr_offset;
+        info.sw.vs.is_indirect = draw_indirect_params.is_indirect;
         info.sw.vs.tess_emulated_primitive =
             regs.primitive_type == AmdGpu::PrimitiveType::RectList ||
             regs.primitive_type == AmdGpu::PrimitiveType::QuadList;
@@ -257,8 +273,10 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
     return info;
 }
 
-PipelineCache::PipelineCache(const Instance& instance_, AmdGpu::Oberon* oberon_)
-    : instance{instance_}, oberon{oberon_} {
+PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
+                             AmdGpu::Oberon* oberon_, u32 sparse_page_shift)
+    : instance{instance_}, scheduler{scheduler_}, oberon{oberon_},
+      desc_heap{instance, scheduler.GetWorkSemaphore(), DescriptorHeapSizes} {
     const auto& vk12_props = instance.GetVk12Properties();
     profile = Shader::Profile{
         .max_viewport_width = instance.GetMaxViewportWidth(),
@@ -266,6 +284,7 @@ PipelineCache::PipelineCache(const Instance& instance_, AmdGpu::Oberon* oberon_)
         .max_shared_memory_size = instance.MaxComputeSharedMemorySize(),
         .supported_spirv = SpirvVersion1_6,
         .subgroup_size = instance.SubgroupSize(),
+        .sparse_page_shift = sparse_page_shift,
         .support_int8 = instance.IsShaderInt8Supported(),
         .support_int16 = instance.IsShaderInt16Supported(),
         .support_int64 = instance.IsShaderInt64Supported(),
@@ -316,6 +335,11 @@ PipelineCache::PipelineCache(const Instance& instance_, AmdGpu::Oberon* oberon_)
         .supports_shader_stencil_export = instance_.IsShaderStencilExportSupported(),
         .support_bda = instance_.IsBufferDeviceAddressSupported(),
     };
+
+    auto [cache_result, cache] = instance.GetDevice().createPipelineCacheUnique({});
+    ASSERT_MSG(cache_result == vk::Result::eSuccess, "Failed to create pipeline cache: {}",
+               vk::to_string(cache_result));
+    pipeline_cache = std::move(cache);
 }
 
 PipelineCache::~PipelineCache() {
@@ -327,17 +351,59 @@ PipelineCache::~PipelineCache() {
     }
 }
 
+const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params) {
+    draw_indirect_params = params;
+    if (!RefreshGraphicsKey()) {
+        return nullptr;
+    }
+    const auto [it, is_new] = graphics_pipelines.try_emplace(graphics_key);
+    if (is_new) {
+        const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(graphics_key);
+        LOG_INFO(Render_Vulkan, "Compiling graphics pipeline {:#x}", pipeline_hash);
+
+        GraphicsPipeline::SerializationSupport sdata{};
+        it.value() = std::make_unique<GraphicsPipeline>(
+            instance, scheduler, desc_heap, profile, graphics_key, *pipeline_cache, infos,
+            runtime_infos, fetch_shader, modules, sdata, false);
+    }
+    return it->second.get();
+}
+
 bool PipelineCache::RefreshGraphicsKey() {
     std::memset(&graphics_key, 0, sizeof(GraphicsPipelineKey));
     const auto& regs = oberon->regs;
     auto& key = graphics_key;
+
+    const auto depth_buffer = regs.GetDepthBuffer();
+    const bool db_enabled = depth_buffer.DepthValid() || depth_buffer.StencilValid();
+
+    key.z_format = depth_buffer.DepthValid() ? depth_buffer.z_info.format
+                                             : AmdGpu::DepthBuffer::ZFormat::Invalid;
+    key.stencil_format = depth_buffer.StencilValid() ? depth_buffer.stencil_info.format
+                                                     : AmdGpu::DepthBuffer::StencilFormat::Invalid;
+    key.depth_clamp_enable = !regs.depth_render_override.disable_viewport_clamp;
+    key.depth_clip_enable = regs.clipper_control.ZclipEnable();
+    key.clip_space = regs.clipper_control.clip_space;
+    key.provoking_vtx_last = regs.polygon_control.provoking_vtx_last;
+    key.prim_type = regs.primitive_type;
+    key.polygon_mode = regs.polygon_control.PolyMode();
+    key.patch_control_points =
+        regs.stage_enable.hs_en ? regs.ls_hs_config.hs_input_control_points : 0;
+    key.logic_op = regs.color_control.rop3;
+    key.depth_samples = db_enabled ? depth_buffer.NumSamples() : 1;
+    key.num_samples = key.depth_samples;
+    key.sample_mask = 0;
+    for (const u16 pixel_mask : regs.aa_mask.pixel) {
+        key.sample_mask |= pixel_mask;
+    }
+    key.cb_shader_mask = regs.color_shader_mask;
 
     const bool skip_cb_binding =
         regs.color_control.mode == AmdGpu::ColorControl::OperationMode::Disable;
 
     // First pass to fill render target information needed by shader recompiler
     for (s32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS && !skip_cb_binding; ++cb) {
-        const auto& col_buf = regs.color_buffers[cb];
+        const auto col_buf = regs.GetColorBuffer(cb);
         if (!col_buf ||
             !(regs.color_target_mask.GetMask(cb) & regs.color_shader_mask.GetMask(cb))) {
             // No attachment bound or writing to it is disabled.
@@ -362,12 +428,58 @@ bool PipelineCache::RefreshGraphicsKey() {
     }
 
     // Compile and bind shader stages
-    return RefreshGraphicsStages();
+    if (!RefreshGraphicsStages()) {
+        return false;
+    }
+
+    // Second pass to mask out render targets not written by shader and fill remaining info
+    u8 color_samples = 0;
+    bool all_color_samples_same = true;
+    for (s32 cb = 0; cb < key.num_color_attachments && !skip_cb_binding; ++cb) {
+        const auto col_buf = regs.GetColorBuffer(cb);
+        const u32 target_mask =
+            regs.color_target_mask.GetMask(cb) & regs.color_shader_mask.GetMask(cb);
+        if (!col_buf || !target_mask) {
+            continue;
+        }
+        if ((key.mrt_mask & (1u << cb)) == 0) {
+            std::memset(&key.color_buffers[cb], 0, sizeof(Shader::PsColorBuffer));
+            continue;
+        }
+
+        // Fill color blending information
+        if (regs.blend_control[cb].enable && !col_buf.info.blend_bypass) {
+            key.blend_controls[cb] = regs.blend_control[cb];
+        }
+
+        // Apply swizzle to target mask
+        key.write_masks[cb] =
+            vk::ColorComponentFlags{key.color_buffers[cb].swizzle.ApplyMask(target_mask)};
+
+        // Fill color samples
+        const u8 prev_color_samples = std::exchange(color_samples, col_buf.NumSamples());
+        all_color_samples_same &= color_samples == prev_color_samples || prev_color_samples == 0;
+        key.color_samples[cb] = color_samples;
+        key.num_samples = std::max(key.num_samples, color_samples);
+    }
+
+    // Force all color samples to match depth samples to avoid unsupported MSAA configuration
+    if (color_samples != 0) {
+        const bool depth_mismatch = db_enabled && color_samples != key.depth_samples;
+        if (!all_color_samples_same && !instance.IsMixedAnySamplesSupported() ||
+            all_color_samples_same && depth_mismatch && !instance.IsMixedDepthSamplesSupported()) {
+            key.color_samples.fill(key.depth_samples);
+            key.num_samples = key.depth_samples;
+        }
+    }
+
+    return true;
 }
 
 bool PipelineCache::RefreshGraphicsStages() {
     const auto& regs = oberon->regs;
     auto& key = graphics_key;
+    fetch_shader = nullptr;
 
     Shader::Backend::Bindings binding{};
     const auto bind_stage = [&](HwStage stage_in, SwStage stage_out, VAddr address,
@@ -406,8 +518,27 @@ bool PipelineCache::RefreshGraphicsStages() {
                     static_cast<u32>(regs.stage_enable.raw));
         return false;
     }
-    return bind_stage(HwStage::Vertex, SwStage::Vertex, regs.NggVertexProgram().Address<VAddr>(),
-                      regs.gs_program.user_data);
+    if (!bind_stage(HwStage::Vertex, SwStage::Vertex, regs.NggVertexProgram().Address<VAddr>(),
+                    regs.gs_program.user_data)) {
+        return false;
+    }
+
+    const auto* vs_info = infos[static_cast<u32>(SwStage::Vertex)];
+    if (vs_info && fetch_shader && !instance.IsVertexInputDynamicState()) {
+        // Without vertex input dynamic state, the pipeline needs to specialize on format.
+        // Stride will still be handled outside the pipeline using dynamic state.
+        u32 vertex_binding = 0;
+        for (const auto& attrib : fetch_shader->attributes) {
+            const auto& buffer = attrib.GetSharp(*vs_info);
+            ASSERT_MSG(vertex_binding < MaxVertexBufferCount,
+                       "Vertex attribute binding count exceeded limit: {} >= {}", vertex_binding,
+                       MaxVertexBufferCount);
+            key.vertex_buffer_formats[vertex_binding++] =
+                Vulkan::OberonToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
+        }
+    }
+
+    return true;
 }
 
 vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
@@ -447,6 +578,9 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         auto spec = Shader::StageSpecialization(program->info, runtime_info, profile, start);
         const auto perm_hash = HashCombine(params.hash, 0);
         program->AddPermut(module, std::move(spec));
+        if (auto& fetch = program->modules[0].spec.fetch_shader_data; !fetch.Empty()) {
+            fetch_shader = &fetch;
+        }
         return std::make_tuple(&program->info, module, perm_hash);
     }
 
@@ -472,6 +606,9 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         module = it->module;
         perm_idx = std::distance(program->modules.begin(), it);
         perm_hash = HashCombine(params.hash, perm_idx);
+    }
+    if (auto& fetch = program->modules[perm_idx].spec.fetch_shader_data; !fetch.Empty()) {
+        fetch_shader = &fetch;
     }
     return std::make_tuple(&program->info, module, perm_hash);
 }

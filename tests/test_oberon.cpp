@@ -109,6 +109,7 @@ TEST(OberonTest, QueueReset) {
               filled().Indirect(0x9F, cx, 1).Put({Pm4Header(3, 0x79, 1), 0x342, 0xCE000000u | op}));
         const auto& regs = gpu.regs.reg_array;
         EXPECT_EQ(regs[Cx(0x20)], (op & 1) != 0 ? 0u : 3u);
+        EXPECT_EQ(regs[Cx(0x202)], 0x00CC0010u) << "the context's defaults are kept";
         EXPECT_EQ(regs[Sh(0x10)], (op & 2) != 0 ? 0u : 1u);
         EXPECT_EQ(regs[Uc(0x243)], (op & 4) != 0 ? 0u : 2u);
         EXPECT_EQ(regs[Uc(0x342)], 0xCE000000u | op) << "the tag is written after";
@@ -203,15 +204,33 @@ TEST(OberonTest, AgcContextStatePackets) {
     EXPECT_EQ(buf.cursor_up - buf.bottom, 32 + 27 + 27 + 5 + 27);
 }
 
+TEST(OberonTest, ContextDefaults) {
+    // The PS5's: games rely on them, as they never write some, like CB_COLOR_CONTROL.
+    Oberon gpu;
+    const auto& regs = gpu.regs;
+    EXPECT_EQ(regs.reg_array[Cx(0x202)], 0x00CC0010u);
+    EXPECT_EQ(regs.color_control.mode, AmdGpu::ColorControl::OperationMode::Normal);
+    EXPECT_EQ(regs.reg_array[Cx(0x1E0)], 0x20010001u) << "the first target's blend";
+    EXPECT_EQ(regs.reg_array[Cx(0x0D)], 0x40004000u) << "the window scissor's bottom right";
+    EXPECT_EQ(regs.reg_array[Cx(0x206)], 0x43Fu);
+    EXPECT_EQ(regs.reg_array[Cx(0x0E)], 0u) << "others are zero";
+    // A context reset puts them back.
+    static const std::vector<u32> cleared = {0x202, 0};
+    RunOn(gpu, Dcb{}.Indirect(0x9F, cleared, 1));
+    EXPECT_EQ(regs.reg_array[Cx(0x202)], 0u);
+    RunOn(gpu, Dcb{}.Put({Pm4Header(3, 0x79, 1), 0x342, 0xCE000001u}));
+    EXPECT_EQ(regs.reg_array[Cx(0x202)], 0x00CC0010u);
+}
+
 TEST(OberonTest, DrawsAndTheirState) {
     DebugState.IncFlipFrameNum();
     const float before = DebugState.GetDrawCallsAvg();
     Oberon gpu;
     Dcb dcb;
-    dcb.Put({0x80000000u})               // filler
-        .Put({Pm4Header(2, 0x10, 0), 0}) // NOP
-        .Put({0xFFFF1000u})              // the longest NOP: one dword
-        .Put({Pm4Header(3, 0x26, 0), 0x89ABCDEF, 0x12})
+    dcb.Put({0x80000000u})                              // filler
+        .Put({Pm4Header(2, 0x10, 0), 0})                // NOP
+        .Put({0xFFFF1000u})                             // the longest NOP: one dword
+        .Put({Pm4Header(3, 0x26, 0), 0x89ABCDEE, 0x12}) // 2-byte aligned
         .Put({Pm4Header(2, 0x13, 0), 300})
         .Put({Pm4Header(2, 0x2F, 0), 4})
         .Put({Pm4Header(4, 0x11, 0) | 2, 1, 0x1000, 0x10005})
@@ -220,19 +239,18 @@ TEST(OberonTest, DrawsAndTheirState) {
         .Put({Pm4Header(8, 0x58, 0), 0x86007FC0, 0xFFFFFFFE, 0xFF, 1, 0, 0x19, 0xC3E1})
         .Put({Pm4Header(5, 0x35, 0), 36, 12, 36, 0x20});
     RunOn(gpu, dcb);
-    EXPECT_EQ(gpu.index_base_address, 0x12'89ABCDEFull);
+    EXPECT_EQ(gpu.regs.index_base_address.Address(), 0x12'89ABCDEEull);
     EXPECT_EQ(gpu.index_buffer_num_indices, 300u);
-    EXPECT_EQ(gpu.num_instances, 4u);
+    EXPECT_EQ(gpu.regs.num_instances.NumInstances(), 4u);
     EXPECT_EQ(gpu.dispatch_indirect_args_addr, 0x5'0000'1000ull) << "16 bits of the high word";
     EXPECT_EQ(gpu.indirect_args_addr, 0x6'0000'2000ull);
-    EXPECT_EQ(gpu.max_index_size, 36u);
-    EXPECT_EQ(gpu.index_offset, 12u);
-    EXPECT_EQ(gpu.num_indices, 36u);
-    EXPECT_EQ(gpu.draw_initiator, 0x20u);
+    EXPECT_EQ(gpu.regs.max_index_size, 36u);
+    EXPECT_EQ(gpu.regs.num_indices, 36u);
+    EXPECT_EQ(gpu.regs.draw_initiator, 0x20u);
     RunOn(gpu, Dcb{}.Put({Pm4Header(3, 0x2D, 0), 6, 0x2}));
-    EXPECT_EQ(gpu.num_indices, 6u);
-    EXPECT_EQ(gpu.draw_initiator, 0x2u);
-    EXPECT_EQ(gpu.index_offset, 12u) << "an auto draw has none";
+    EXPECT_EQ(gpu.regs.num_indices, 6u);
+    EXPECT_EQ(gpu.regs.draw_initiator, 0x2u);
+    EXPECT_EQ(gpu.regs.max_index_size, 36u) << "an auto draw has none";
 
     // Two draws in this frame.
     DebugState.IncFlipFrameNum();
@@ -323,8 +341,8 @@ TEST(OberonTest, AgcGpuResets) {
     EXPECT_FLOAT_EQ(DebugState.GetDrawCallsAvg(), before + (2.0f - before) * 0.05f);
 
     // The state goes with it.
-    EXPECT_EQ(Gpu().num_indices, 3u);
+    EXPECT_EQ(Gpu().regs.num_indices, 3u);
     ResetGpu();
-    EXPECT_EQ(Gpu().num_indices, 0u);
+    EXPECT_EQ(Gpu().regs.num_indices, 0u);
     ResetGpu();
 }

@@ -139,6 +139,17 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/assert.h
            src/common/bit_field.h
            src/common/div_ceil.h
+           src/common/adaptive_mutex.h
+           src/common/incremental_id.h
+           src/common/interval_set.h
+           src/common/lru_cache.h
+           src/common/number_utils.cpp
+           src/common/number_utils.h
+           src/common/recursive_lock.cpp
+           src/common/recursive_lock.h
+           src/common/slot_vector.cpp
+           src/common/slot_vector.h
+           src/common/unique_function.h
            src/common/func_traits.h
            src/common/concepts.h
            src/common/decoder.cpp
@@ -448,7 +459,8 @@ set(SHADER_RECOMPILER src/shader_recompiler/backend/bindings.h
                       src/shader_recompiler/specialization.h
 )
 
-set(VIDEO_CORE src/video_core/amdgpu/oberon.cpp
+set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
+               src/video_core/amdgpu/oberon.cpp
                src/video_core/amdgpu/oberon.h
                src/video_core/amdgpu/pm4_cmds.h
                src/video_core/amdgpu/pm4_opcodes.h
@@ -459,31 +471,75 @@ set(VIDEO_CORE src/video_core/amdgpu/oberon.cpp
                src/video_core/amdgpu/regs_depth.h
                src/video_core/amdgpu/regs_primitive.h
                src/video_core/amdgpu/regs_shader.h
+               src/video_core/amdgpu/regs_texture.h
                src/video_core/amdgpu/regs_vertex.h
                src/video_core/amdgpu/resource.h
                src/video_core/amdgpu/shader_map.cpp
                src/video_core/amdgpu/shader_map.h
                src/video_core/amdgpu/tiling.h
+               src/video_core/amdgpu/tiling_ps5.cpp
+               src/video_core/amdgpu/tiling_ps5.h
+               src/video_core/buffer_cache/buffer.cpp
+               src/video_core/buffer_cache/buffer.h
+               src/video_core/buffer_cache/buffer_cache.cpp
+               src/video_core/buffer_cache/buffer_cache.h
+               src/video_core/buffer_cache/memory_tracker.h
+               src/video_core/buffer_cache/range_set.h
+               src/video_core/buffer_cache/region_definitions.h
+               src/video_core/buffer_cache/region_manager.h
                src/video_core/display_buffer.cpp
                src/video_core/display_buffer.h
+               src/video_core/page_manager.cpp
+               src/video_core/page_manager.h
                src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
                src/video_core/renderer_vulkan/host_passes/pp_pass.h
+               src/video_core/renderer_vulkan/oberon_to_vk.cpp
+               src/video_core/renderer_vulkan/oberon_to_vk.h
                src/video_core/renderer_vulkan/vk_common.cpp
                src/video_core/renderer_vulkan/vk_common.h
                src/video_core/renderer_vulkan/vk_instance.cpp
+               src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+               src/video_core/renderer_vulkan/vk_graphics_pipeline.h
                src/video_core/renderer_vulkan/vk_instance.h
                src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
                src/video_core/renderer_vulkan/vk_pipeline_cache.h
+               src/video_core/renderer_vulkan/vk_pipeline_common.cpp
+               src/video_core/renderer_vulkan/vk_pipeline_common.h
                src/video_core/renderer_vulkan/vk_platform.cpp
                src/video_core/renderer_vulkan/vk_platform.h
                src/video_core/renderer_vulkan/vk_presenter.cpp
                src/video_core/renderer_vulkan/vk_presenter.h
                src/video_core/renderer_vulkan/vk_rasterizer.cpp
                src/video_core/renderer_vulkan/vk_rasterizer.h
+               src/video_core/renderer_vulkan/vk_resource_pool.cpp
+               src/video_core/renderer_vulkan/vk_resource_pool.h
+               src/video_core/renderer_vulkan/vk_runtime.cpp
+               src/video_core/renderer_vulkan/vk_runtime.h
+               src/video_core/renderer_vulkan/vk_scheduler.cpp
+               src/video_core/renderer_vulkan/vk_scheduler.h
+               src/video_core/renderer_vulkan/vk_semaphore.cpp
+               src/video_core/renderer_vulkan/vk_semaphore.h
                src/video_core/renderer_vulkan/vk_shader_util.cpp
                src/video_core/renderer_vulkan/vk_shader_util.h
+               src/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
+               src/video_core/renderer_vulkan/vk_staging_buffer_pool.h
                src/video_core/renderer_vulkan/vk_swapchain.cpp
                src/video_core/renderer_vulkan/vk_swapchain.h
+               src/video_core/texture_cache/blit_helper.cpp
+               src/video_core/texture_cache/blit_helper.h
+               src/video_core/texture_cache/host_compatibility.cpp
+               src/video_core/texture_cache/host_compatibility.h
+               src/video_core/texture_cache/image.cpp
+               src/video_core/texture_cache/image.h
+               src/video_core/texture_cache/image_info.cpp
+               src/video_core/texture_cache/image_info.h
+               src/video_core/texture_cache/image_view.cpp
+               src/video_core/texture_cache/image_view.h
+               src/video_core/texture_cache/sampler.cpp
+               src/video_core/texture_cache/sampler.h
+               src/video_core/texture_cache/texture_cache.cpp
+               src/video_core/texture_cache/texture_cache.h
+               src/video_core/texture_cache/types.h
 )
 
 set(IMGUI src/imgui/imgui_config.h
@@ -532,13 +588,40 @@ else()
         -Wno-unused-lambda-capture -Wno-unneeded-internal-declaration -Wno-reorder
         -Wno-reorder-ctor -Wno-sign-compare -Wno-missing-field-initializers -Wno-missing-braces
         -Wno-logical-op-parentheses -Wno-parentheses -Wno-deprecated-copy -Wno-class-memaccess
-        -Wno-type-limits -Wno-implicit-fallthrough -Wno-extra -Wno-unknown-warning-option)
+        -Wno-type-limits -Wno-implicit-fallthrough -Wno-extra -Wno-unknown-warning-option
+        -Wno-range-loop-construct -Wno-unknown-pragmas)
 endif()
 set_source_files_properties(${SHADER_RECOMPILER} PROPERTIES COMPILE_OPTIONS
                             "${SHADPS4_CODE_WARNINGS}")
-# So are shadPS4's pipeline cache and rasterizer, which include the recompiler's headers.
-set(SHADPS4_RENDERER_SOURCES src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
-                             src/video_core/renderer_vulkan/vk_rasterizer.cpp)
+# So is shadPS4's renderer, which includes the recompiler's headers, the files that call its
+# rasterizer, and shadPS4's number conversions.
+set(SHADPS4_RENDERER_SOURCES src/common/number_utils.cpp
+                             src/core/memory.cpp
+                             src/video_core/amdgpu/oberon.cpp
+                             src/video_core/buffer_cache/buffer.cpp
+                             src/video_core/buffer_cache/buffer_cache.cpp
+                             src/video_core/page_manager.cpp
+                             src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
+                             src/video_core/renderer_vulkan/oberon_to_vk.cpp
+                             src/video_core/renderer_vulkan/vk_common.cpp
+                             src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+                             src/video_core/renderer_vulkan/vk_instance.cpp
+                             src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+                             src/video_core/renderer_vulkan/vk_pipeline_common.cpp
+                             src/video_core/renderer_vulkan/vk_presenter.cpp
+                             src/video_core/renderer_vulkan/vk_rasterizer.cpp
+                             src/video_core/renderer_vulkan/vk_resource_pool.cpp
+                             src/video_core/renderer_vulkan/vk_runtime.cpp
+                             src/video_core/renderer_vulkan/vk_scheduler.cpp
+                             src/video_core/renderer_vulkan/vk_semaphore.cpp
+                             src/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
+                             src/video_core/texture_cache/blit_helper.cpp
+                             src/video_core/texture_cache/host_compatibility.cpp
+                             src/video_core/texture_cache/image.cpp
+                             src/video_core/texture_cache/image_info.cpp
+                             src/video_core/texture_cache/image_view.cpp
+                             src/video_core/texture_cache/sampler.cpp
+                             src/video_core/texture_cache/texture_cache.cpp)
 set_source_files_properties(${SHADPS4_RENDERER_SOURCES} PROPERTIES COMPILE_OPTIONS
                             "${SHADPS4_CODE_WARNINGS}")
 
@@ -610,6 +693,7 @@ target_link_libraries(shadPS5 PRIVATE xbyak::xbyak)
 target_link_libraries(shadPS5 PRIVATE Zydis::Zydis)
 target_link_libraries(shadPS5 PRIVATE magic_enum::magic_enum xxHash::xxhash sirit)
 target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 Vulkan::Headers Dear_ImGui)
+target_link_libraries(shadPS5 PRIVATE GPUOpen::VulkanMemoryAllocator)
 add_dependencies(shadPS5 ImGui_Resources)
 target_include_directories(shadPS5 PRIVATE ${IMGUI_RESOURCES_INCLUDE})
 target_compile_options(shadPS5 PRIVATE ${SHADPS5_WARNINGS})

@@ -3,11 +3,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  ColorBuffer has the PS5's (gfx10) registers: the
+//               block of CB_COLORn_* registers without the pitch, slice and tile mode, and the
+//               address's high bits, the size and the swizzle mode from the arrays after the
+//               blocks, which Regs::GetColorBuffer gathers. Width and SwizzleMode take the place
+//               of Pitch, GetTileMode and GetColorSliceSize, whose sizes the PS5's tiling gives.
 
 #pragma once
 
 #include "video_core/amdgpu/pixel_format.h"
-#include "video_core/amdgpu/tiling.h"
 
 namespace AmdGpu {
 
@@ -117,7 +121,10 @@ struct ColorBufferMask {
     }
 };
 
-struct ColorBuffer {
+// The registers of one of the eight color targets, CB_COLORn_BASE to CB_COLORn_DCC_BASE. The PS5
+// (gfx10) dropped the pitch, slice and tile mode words, and keeps the size, the swizzle mode and
+// the address's high bits in the CB_COLORn_BASE_EXT, ATTRIB2 and ATTRIB3 arrays after them.
+struct ColorBufferRegs {
     enum class EndianSwap : u32 {
         None = 0,
         Swap8In16 = 1,
@@ -138,25 +145,18 @@ struct ColorBuffer {
     };
 
     u32 base_address;
+    std::array<u32, 2> pad0;
     struct {
-        u32 tile_max : 11;
-        u32 : 9;
-        u32 fmask_tile_max : 11;
-    } pitch;
-    struct {
-        u32 tile_max : 22;
-    } slice;
-    struct {
-        u32 slice_start : 11;
-        u32 : 2;
-        u32 slice_max : 11;
+        u32 slice_start : 13;
+        u32 slice_max : 13;
+        u32 mip_level : 4;
     } view;
     union Color0Info {
         u32 raw;
         struct {
             EndianSwap endian : 2;
             u32 format : 5;
-            u32 linear_general : 1;
+            u32 : 1;
             u32 number_type : 3;
             SwapMode comp_swap : 2;
             u32 fast_clear : 1;
@@ -165,62 +165,87 @@ struct ColorBuffer {
             u32 blend_bypass : 1;
             u32 simple_float : 1;
             RoundMode round_mode : 1;
-            u32 cmask_is_linear : 1;
+            u32 : 1;
             u32 blend_opt_dont_rd_dst : 3;
             u32 blend_opt_discard_pixel : 3;
             u32 fmask_compression_disable_ci : 1;
             u32 fmask_compress_1frag_only : 1;
             u32 dcc_enable : 1;
             u32 cmask_addr_type : 2;
-            u32 alt_tile_mode : 1;
         };
     } info;
     union Color0Attrib {
         u32 raw;
         struct {
-            TileMode tile_mode_index : 5;
-            u32 fmask_tile_mode_index : 5;
-            u32 fmask_bank_height : 2;
+            u32 : 12;
             u32 num_samples_log2 : 3;
             u32 num_fragments_log2 : 2;
             u32 force_dst_alpha_1 : 1;
         };
     } attrib;
-    u32 pad0;
+    u32 dcc_control;
     u32 cmask_base_address;
-    struct {
-        u32 tile_max : 14;
-    } cmask_slice;
+    std::array<u32, 1> pad1;
     u32 fmask_base_address;
-    struct {
-        u32 tile_max : 14;
-    } fmask_slice;
+    std::array<u32, 1> pad2;
     u32 clear_word0;
     u32 clear_word1;
-    std::array<u32, 2> pad1;
+    u32 dcc_base_address;
+    std::array<u32, 1> pad3;
+};
+static_assert(sizeof(ColorBufferRegs) == 15 * sizeof(u32));
+
+// CB_COLORn_ATTRIB2: the size of mip 0, less one.
+struct ColorBufferAttrib2 {
+    u32 mip0_height : 14;
+    u32 mip0_width : 14;
+    u32 max_mip : 4;
+};
+
+// CB_COLORn_ATTRIB3.
+struct ColorBufferAttrib3 {
+    u32 mip0_depth : 13;
+    u32 meta_linear : 1;
+    u32 color_sw_mode : 5;
+    u32 fmask_sw_mode : 5;
+    u32 resource_type : 2;
+    u32 cmask_pipe_aligned : 1;
+    u32 : 3;
+    u32 dcc_pipe_aligned : 1;
+};
+
+// A color target: its block of registers and the ones in the arrays after them, which
+// Regs::GetColorBuffer gathers.
+struct ColorBuffer : ColorBufferRegs {
+    u32 base_address_ext;
+    u32 cmask_base_address_ext;
+    u32 fmask_base_address_ext;
+    u32 dcc_base_address_ext;
+    ColorBufferAttrib2 attrib2;
+    ColorBufferAttrib3 attrib3;
 
     operator bool() const {
         return base_address && info.format;
     }
 
-    u32 Pitch() const {
-        return (pitch.tile_max + 1) << 3;
+    u32 Width() const {
+        return attrib2.mip0_width + 1;
     }
 
     u32 Height() const {
-        return (slice.tile_max + 1) * 64 / Pitch();
+        return attrib2.mip0_height + 1;
     }
 
     u64 Address() const {
-        return u64(base_address) << 8 | (info.linear_general ? (view.slice_start & 0xff) : 0);
+        return u64(base_address_ext & 0xff) << 40 | u64(base_address) << 8;
     }
 
     VAddr CmaskAddress() const {
-        return VAddr(cmask_base_address) << 8;
+        return VAddr(cmask_base_address_ext & 0xff) << 40 | VAddr(cmask_base_address) << 8;
     }
 
     VAddr FmaskAddress() const {
-        return VAddr(fmask_base_address) << 8;
+        return VAddr(fmask_base_address_ext & 0xff) << 40 | VAddr(fmask_base_address) << 8;
     }
 
     u32 NumSamples() const {
@@ -228,26 +253,20 @@ struct ColorBuffer {
     }
 
     u32 BaseSlice() const {
-        return info.linear_general ? 0 : view.slice_start;
+        return view.slice_start;
     }
 
     u32 NumSlices() const {
         return view.slice_max + 1;
     }
 
-    u32 GetColorSliceSize() const {
-        const auto num_bytes_per_element = NumBitsPerBlock(DataFormat(info.format)) / 8u;
-        const auto slice_size = num_bytes_per_element * (slice.tile_max + 1) * 64u * NumSamples();
-        return slice_size;
-    }
-
-    TileMode GetTileMode() const {
-        return info.linear_general ? TileMode::DisplayLinearGeneral : attrib.tile_mode_index;
+    // The swizzle mode, ADDR_SW_*: 0 is linear.
+    u32 SwizzleMode() const {
+        return attrib3.color_sw_mode;
     }
 
     bool IsTiled() const {
-        return GetTileMode() != TileMode::DisplayLinearAligned &&
-               GetTileMode() != TileMode::DisplayLinearGeneral;
+        return SwizzleMode() != 0;
     }
 
     DataFormat GetDataFmt() const {

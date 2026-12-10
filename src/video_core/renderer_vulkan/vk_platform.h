@@ -9,6 +9,7 @@
 //   2026-12-08  shadPS4's Check helpers, which stop on a failed Vulkan call,
 //               for the post-process pass.
 //   2026-12-10  ValidationErrorCount.
+//   2026-12-10  shadPS4's Check helpers, which stop on a failed Vulkan call, for the caches.
 
 #pragma once
 

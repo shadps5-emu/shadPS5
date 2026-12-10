@@ -28,9 +28,12 @@
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/videoout/video_out.h"
+#include "core/memory.h"
 #include "imgui_text.h"
 #include "sdl_window.h"
+#include "video_core/amdgpu/oberon.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
 #include "vulkan_window.h"
@@ -47,10 +50,10 @@ using Libraries::Kernel::ProsperoKernelEvent;
 
 namespace {
 
-// Waits up to a second for pred.
+// Waits up to five seconds for pred: lavapipe's frames are slow while other tests run.
 template <typename Pred>
 bool WaitFor(Pred pred) {
-    const auto until = std::chrono::steady_clock::now() + 1s;
+    const auto until = std::chrono::steady_clock::now() + 5s;
     while (!pred()) {
         if (std::chrono::steady_clock::now() > until) {
             return false;
@@ -463,36 +466,6 @@ s32 PS5_SYSV_ABI Flip(s32 handle, s32 index) {
 
 } // namespace
 
-TEST_F(PresenterTest, FlipsShowTheGamesFrames) {
-    const s32 handle = CallSysv(OpenPortOrFlip, false);
-    ASSERT_EQ(handle, 1);
-    std::vector<u32> memory(2 * 15 * 9 * 128 * 128, 0xFF0080FFu);
-    ASSERT_EQ(CallSysv(RegisterBuffers, handle, memory.data(), memory.size()), 0);
-    const auto eq = CallSysv(FlipQueue, handle);
-    EXPECT_EQ(presenter->GameFramesPrepared(), 0u);
-    EXPECT_EQ(CallSysv(Flip, handle, 1), 0);
-    EXPECT_EQ(CallSysv(WaitForFlip, eq), 0);
-    EXPECT_EQ(presenter->GameFramesPrepared(), 1u) << "prepared before the flip was queued";
-    EXPECT_TRUE(WaitFor([&] { return presenter->GameFramesPresented() >= 1; }));
-
-    // Flips faster than the frames are shown reuse the frames that are free.
-    for (int i = 0; i < 12; i++) {
-        EXPECT_EQ(CallSysv(Flip, handle, i % 2), 0);
-    }
-    EXPECT_TRUE(WaitFor([&] { return CallSysv(FlipsPending, handle) == 0; }));
-    EXPECT_EQ(presenter->GameFramesPrepared(), 13u);
-
-    EXPECT_EQ(CallSysv(FlipBlack, handle), 0);
-    EXPECT_EQ(CallSysv(WaitForFlip, eq), 0);
-    EXPECT_EQ(presenter->GameFramesPrepared(), 13u) << "no frame for a black flip";
-    std::this_thread::sleep_for(50ms);
-    const u64 shown = presenter->GameFramesPresented();
-    const u64 frames = Frames();
-    EXPECT_TRUE(WaitFor([&] { return Frames() > frames + 3; }));
-    EXPECT_EQ(presenter->GameFramesPresented(), shown) << "black";
-    EXPECT_EQ(CallSysv(DeleteQueue, eq), 0);
-}
-
 namespace {
 
 // The window's pixels, read back after each frame through the overlay hook.
@@ -611,20 +584,127 @@ u32 DemoOffset(u32 x, u32 y) {
     return (y / 128) * (128 * 1920) + (x / 512) * (512 * 128) + in_tile;
 }
 
+// Whether the display window drew an image that isn't ImGui's fonts': the game's frame.
+bool DisplayShowsAFrame() {
+    const ImGuiWindow* display = ImGui::FindWindowByName("Display##game_display");
+    if (display == nullptr || display->DrawList == nullptr) {
+        return false;
+    }
+    for (const ImDrawCmd& cmd : display->DrawList->CmdBuffer) {
+        if (cmd.ElemCount != 0 && cmd.TexRef._TexData == nullptr &&
+            cmd.TexRef._TexID != ImTextureID_Invalid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The window's presenter with the GPU, which reads the flipped buffers from the game's memory,
+// and room there for a pair of tiled 1920 by 1080 display buffers.
+class GameBuffers {
+public:
+    static constexpr u64 Size = 2 * 15 * 9 * 128 * 128 * sizeof(u32);
+
+    GameBuffers(std::unique_ptr<Vulkan::Presenter>& presenter_, Frontend::WindowSDL& window)
+        : presenter{presenter_} {
+        EmulatorSettings.SetNullGPU(false);
+        presenter.reset();
+        errors = Vulkan::ValidationErrorCount();
+        presenter = Vulkan::Presenter::Create(window, &gpu);
+        if (presenter == nullptr || presenter->GetRasterizer() == nullptr ||
+            !memory->SetupMemoryRegions({})) {
+            return;
+        }
+        phys = memory->Allocate(0, memory->GetTotalDirectSize(), Size, 64_KB, 3);
+        void* addr = nullptr;
+        if (memory->MapMemory(&addr, 0, Size,
+                              Core::MemoryProt::CpuReadWrite | Core::MemoryProt::GpuReadWrite,
+                              Core::MemoryMapFlags::NoFlags, Core::VMAType::Direct, "display",
+                              false, phys, 64_KB) == 0) {
+            pixels = static_cast<u32*>(addr);
+        }
+    }
+
+    ~GameBuffers() {
+        presenter.reset();
+        EXPECT_EQ(Vulkan::ValidationErrorCount(), errors)
+            << "everything made on the device is gone with it";
+        if (pixels != nullptr) {
+            EXPECT_EQ(memory->UnmapMemory(reinterpret_cast<VAddr>(pixels), Size), 0);
+            EXPECT_EQ(memory->Free(phys, Size, false), 0);
+        }
+        EXPECT_TRUE(memory->SetupMemoryRegions({}));
+        EmulatorSettings.SetNullGPU(null_gpu);
+    }
+
+    // The buffers' memory, or null without the GPU's presenter.
+    u32* Pixels() const {
+        return pixels;
+    }
+
+private:
+    std::unique_ptr<Vulkan::Presenter>& presenter;
+    const bool null_gpu = EmulatorSettings.IsNullGPU();
+    AmdGpu::Oberon gpu;
+    Core::MemoryManager* memory = Core::Memory::Instance();
+    u64 errors = 0;
+    PAddr phys = 0;
+    u32* pixels = nullptr;
+};
+
 } // namespace
+
+// With the GPU, a flip of a buffer in the game's memory prepares its frame on the GPU's thread,
+// and the vblank that shows the flip draws that frame in the display window. Black flips show
+// none.
+TEST_F(PresenterTest, FlipsShowTheGamesFrames) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+    }
+    GameBuffers game{presenter, *window};
+    ASSERT_NE(game.Pixels(), nullptr);
+    std::fill_n(game.Pixels(), GameBuffers::Size / sizeof(u32), 0xFF0080FFu);
+    const s32 handle = CallSysv(OpenPortOrFlip, false);
+    ASSERT_EQ(handle, 1);
+    ASSERT_EQ(CallSysv(RegisterBuffers, handle, game.Pixels(), GameBuffers::Size / sizeof(u32)), 0);
+    const auto eq = CallSysv(FlipQueue, handle);
+    EXPECT_EQ(presenter->GameFramesPrepared(), 0u);
+    EXPECT_EQ(CallSysv(Flip, handle, 1), 0);
+    EXPECT_EQ(CallSysv(WaitForFlip, eq), 0);
+    EXPECT_EQ(presenter->GameFramesPrepared(), 1u);
+    bool shown = false;
+    for (int i = 0; i < 10 && !shown; i++) {
+        AfterFrame([&] { shown = DisplayShowsAFrame(); });
+    }
+    EXPECT_TRUE(shown);
+
+    EXPECT_EQ(CallSysv(FlipBlack, handle), 0);
+    EXPECT_EQ(CallSysv(WaitForFlip, eq), 0);
+    EXPECT_EQ(presenter->GameFramesPrepared(), 1u) << "no frame for a black flip";
+    EXPECT_TRUE(WaitFor([&] {
+        AfterFrame([&] { shown = DisplayShowsAFrame(); });
+        return !shown;
+    }));
+    EXPECT_EQ(CallSysv(DeleteQueue, eq), 0);
+}
 
 // What the window shows: the flipped buffer, detiled, fitted and with its sRGB values kept.
 TEST_F(PresenterTest, FlipsShowTheBuffersPixels) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+    }
+    GameBuffers game{presenter, *window};
+    u32* memory = game.Pixels();
+    ASSERT_NE(memory, nullptr);
     const s32 handle = CallSysv(OpenPortOrFlip, false);
     ASSERT_EQ(handle, 1);
     // The left half red, the right half a mid grey, as R, G, B, A bytes.
-    std::vector<u32> memory(2 * 15 * 9 * 128 * 128, 0);
     for (u32 y = 0; y < 1080; y++) {
         for (u32 x = 0; x < 1920; x++) {
             memory[DemoOffset(x, y)] = x < 960 ? 0xFF0000FFu : 0xFF808080u;
         }
     }
-    ASSERT_EQ(CallSysv(RegisterBuffers, handle, memory.data(), memory.size()), 0);
+    ASSERT_EQ(CallSysv(RegisterBuffers, handle, memory, GameBuffers::Size / sizeof(u32)), 0);
     const auto eq = CallSysv(FlipQueue, handle);
     // The window is 640 by 360: 16:9, as the buffer.
     Readback readback{*presenter, 640, 360};

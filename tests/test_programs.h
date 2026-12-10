@@ -1,0 +1,212 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// The shader programs and descriptors the shader and rasterizer tests give the GPU.
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <span>
+
+#include "common/types.h"
+#include "shader_recompiler/info.h"
+#include "video_core/amdgpu/resource.h"
+
+namespace TestPrograms {
+
+// The test programs, as llvm-mc assembles them for gfx1013 in wave64 mode, the PS5's: each
+// is aligned as the GPU needs a program's address to be.
+
+// A pixel shader exporting a constant color.
+alignas(256) constexpr std::array<u32, 8> PsConstant = {
+    0x7E0002F2,             // v_mov_b32 v0, 1.0
+    0x7E0202F0,             // v_mov_b32 v1, 0.5
+    0x7E040280,             // v_mov_b32 v2, 0
+    0x7E0602F2,             // v_mov_b32 v3, 1.0
+    0xF800180F, 0x03020100, // exp mrt0 v0, v1, v2, v3 done vm
+    0xBF810000,             // s_endpgm
+    0xBF810000,             // (padding)
+};
+
+// A pixel shader sampling a texture at its interpolated input, its T# in s[0:7], its S# in
+// s[8:11], and scaling the sample with a constant buffer whose V# is in s[12:15], as the
+// game's do.
+alignas(256) constexpr std::array<u32, 27> PsTexture = {
+    0xBEFC0310,             // s_mov_b32 m0, s16
+    0xF42C0406, 0xFA000000, // s_buffer_load_dwordx8 s[16:23], s[12:15], 0x0
+    0xBEEA047E,             // s_mov_b64 vcc, exec
+    0xBEFE0A7E,             // s_wqm_b64 exec, exec
+    0xC8100000,             // v_interp_p1_f32 v4, v0, attr0.x
+    0xC8140100,             // v_interp_p1_f32 v5, v0, attr0.y
+    0xC8110001,             // v_interp_p2_f32 v4, v1, attr0.x
+    0xC8150101,             // v_interp_p2_f32 v5, v1, attr0.y
+    0xF0800F08, 0x00400004, // image_sample v[0:3], v[4:5], s[0:7], s[8:11] dmask:0xf dim:2D
+    0xBF8C0070,             // s_waitcnt vmcnt(0) lgkmcnt(0)
+    0xD5410000, 0x00520010, // v_mad_f32 v0, s16, v0, s20
+    0xD5410001, 0x00542301, // v_mad_f32 v1, v1, s17, s21
+    0xD5410003, 0x005C2703, // v_mad_f32 v3, v3, s19, s23
+    0xD5410002, 0x00582502, // v_mad_f32 v2, v2, s18, s22
+    0x5E000300,             // v_cvt_pkrtz_f16_f32 v0, v0, v1
+    0x5E020702,             // v_cvt_pkrtz_f16_f32 v1, v2, v3
+    0xBEFE046A,             // s_mov_b64 exec, vcc
+    0xF8001C0F, 0x00000100, // exp mrt0 v0, v0, v1, v1 done compr vm
+    0xBF810000,             // s_endpgm
+};
+
+// The PS5's instructions the PS4 doesn't have, and V_CMPX, in a pixel shader.
+alignas(256) constexpr std::array<u32, 24> PsAlu = {
+    0xBFA00003,             // s_inst_prefetch 0x3
+    0x98940100,             // s_lshl4_add_u32 s20, s0, s1
+    0x9496FF02, 0x00080004, // s_bfe_u64 s[22:23], s[2:3], 0x80004
+    0xBE983704,             // s_andn1_saveexec_b64 s[24:25], s[4:5]
+    0xD7450002, 0x00520300, // v_xad_u32 v2, v0, v1, s20
+    0x4A060300,             // v_add_nc_u32 v3, v0, v1
+    0xD5260004, 0x00002D00, // v_sub_nc_u32 v4, v0, s22
+    0xD5270005, 0x00002F00, // v_subrev_nc_u32 v5, v0, s23
+    0xD5780006, 0x04120702, // v_xor3_b32 v6, v2, v3, v4
+    0x7E000D06,             // v_cvt_f32_u32 v0, v6
+    0x7E020D05,             // v_cvt_f32_u32 v1, v5
+    0x7E0E0280,             // v_mov_b32 v7, 0
+    0x040E0300,             // v_dot2c_f32_f16 v7, v0, v1
+    0x7C280E80,             // v_cmpx_gt_f32 0, v7
+    0x7E040280,             // v_mov_b32 v2, 0
+    0xF800180F, 0x07020100, // exp mrt0 v0, v1, v2, v7 done vm
+    0xBF810000,             // s_endpgm
+};
+
+// An NGG vertex shader fetching its attribute itself, as the game's do: semantic 0's dword
+// of the attribute table (s[14:15], user data 6) names the buffer whose V# it loads from the
+// buffer table (s[12:13], user data 4). It adds a constant buffer (s[8:11], user data 0) to
+// the position and exports it, a parameter and a primitive.
+alignas(256) constexpr std::array<u32, 39> VsFetch = {
+    0xF40001C7, 0xFA000000, // s_load_dword s7, s[14:15], 0x0
+    0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
+    0x8F6B8407,             // s_lshl_b32 vcc_hi, s7, 4
+    0x876AFF6B, 0x000001F0, // s_and_b32 vcc_lo, vcc_hi, 0x1f0
+    0xF4080006, 0xD4000000, // s_load_dwordx4 s[0:3], s[12:13], vcc_lo
+    0x9394FF07, 0x000C000E, // s_bfe_u32 s20, s7, 0xc000e
+    0xF4280604, 0xFA000000, // s_buffer_load_dwordx4 s[24:27], s[8:11], 0x0
+    0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
+    0xE0082000, 0x14000A05, // buffer_load_format_xyz v[10:12], v5, s[0:3], s20 idxen
+    0x93EBFF03, 0x00080008, // s_bfe_u32 vcc_hi, s3, 0x80008
+    0x8F6A8C6B,             // s_lshl_b32 vcc_lo, vcc_hi, 12
+    0x8704FF03, 0x000000FF, // s_and_b32 s4, s3, 0xff
+    0x887C6A04,             // s_or_b32 m0, s4, vcc_lo
+    0xBF900009,             // s_sendmsg sendmsg(MSG_GS_ALLOC_REQ)
+    0xBF8C3F70,             // s_waitcnt vmcnt(0)
+    0x06141418,             // v_add_f32 v10, s24, v10
+    0x06161619,             // v_add_f32 v11, s25, v11
+    0x7E1A02F2,             // v_mov_b32 v13, 1.0
+    0xF80008CF, 0x0D0C0B0A, // exp pos0 v10, v11, v12, v13 done
+    0xF800020F, 0x0D0C0B0A, // exp param0 v10, v11, v12, v13
+    0xF8000941, 0x00000000, // exp prim v0, off, off, off done
+    0xBF810000,             // s_endpgm
+};
+
+// The same shader loading its V# from user data 0 itself, so it fetches nothing from the
+// tables: the s_load_dwordx4 of the buffer table reads s[8:11]'s V# instead.
+alignas(256) constexpr std::array<u32, 13> VsNoFetch = {
+    0xF4280604, 0xFA000000, // s_buffer_load_dwordx4 s[24:27], s[8:11], 0x0
+    0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
+    0xE0082000, 0x14020A05, // buffer_load_format_xyz v[10:12], v5, s[8:11], s20 idxen
+    0xBF8C3F70,             // s_waitcnt vmcnt(0)
+    0x7E1A02F2,             // v_mov_b32 v13, 1.0
+    0xF80008CF, 0x0D0C0B0A, // exp pos0 v10, v11, v12, v13 done
+    0xF800020F, 0x0D0C0B0A, // exp param0 v10, v11, v12, v13
+    0xBF810000,             // s_endpgm
+};
+
+// A vertex shader drawing a triangle that covers the screen, from the vertex index in v5.
+alignas(256) constexpr std::array<u32, 14> VsTriangle = {
+    0x34020A81,             // v_lshlrev_b32 v1, 1, v5
+    0x36020282,             // v_and_b32 v1, 2, v1
+    0x36040A82,             // v_and_b32 v2, 2, v5
+    0x7E020D01,             // v_cvt_f32_u32 v1, v1
+    0x7E040D02,             // v_cvt_f32_u32 v2, v2
+    0xD5410001, 0x03CDE901, // v_mad_f32 v1, v1, 2.0, -1.0
+    0xD5410002, 0x03CDE902, // v_mad_f32 v2, v2, 2.0, -1.0
+    0x7E060280,             // v_mov_b32 v3, 0
+    0x7E0802F2,             // v_mov_b32 v4, 1.0
+    0xF80008CF, 0x04030201, // exp pos0 v1, v2, v3, v4 done
+    0xBF810000,             // s_endpgm
+};
+
+// The PS5's scalar instructions on user data s0 to s3, exported.
+alignas(256) constexpr std::array<u32, 13> PsScalarAlu = {
+    0x98940100,             // s_lshl4_add_u32 s20, s0, s1
+    0x9496FF02, 0x00280008, // s_bfe_u64 s[22:23], s[2:3], 0x280008
+    0xBE840480,             // s_mov_b64 s[4:5], 0
+    0xBE983704,             // s_andn1_saveexec_b64 s[24:25], s[4:5]
+    0x851A8987,             // s_cselect_b32 s26, 7, 9
+    0x7E000214,             // v_mov_b32 v0, s20
+    0x7E020216,             // v_mov_b32 v1, s22
+    0x7E040217,             // v_mov_b32 v2, s23
+    0x7E06021A,             // v_mov_b32 v3, s26
+    0xF800180F, 0x03020100, // exp mrt0 v0, v1, v2, v3 done vm
+    0xBF810000,             // s_endpgm
+};
+
+// The PS5's vector instructions on user data s0 to s2, exported.
+alignas(256) constexpr std::array<u32, 12> PsVectorAlu = {
+    0x7E080200,             // v_mov_b32 v4, s0
+    0x7E0A0201,             // v_mov_b32 v5, s1
+    0xD7450000, 0x000A0B04, // v_xad_u32 v0, v4, v5, s2
+    0x4A020A00,             // v_add_nc_u32 v1, s0, v5
+    0x4C040801,             // v_sub_nc_u32 v2, s1, v4
+    0x4E0C0801,             // v_subrev_nc_u32 v6, s1, v4
+    0xD5780003, 0x04020506, // v_xor3_b32 v3, v6, v2, v0
+    0xF800180F, 0x03020100, // exp mrt0 v0, v1, v2, v3 done vm
+    0xBF810000,             // s_endpgm
+};
+
+// V_DOT2C_F32_F16 of user data s0 and s1, and V_CMPX, which leaves VCC as it was.
+alignas(256) constexpr std::array<u32, 12> PsDot = {
+    0x7E000200,             // v_mov_b32 v0, s0
+    0x7E020201,             // v_mov_b32 v1, s1
+    0x7E0402F2,             // v_mov_b32 v2, 1.0
+    0x04040300,             // v_dot2c_f32_f16 v2, v0, v1
+    0xBEEA0480,             // s_mov_b64 vcc, 0
+    0x7C220480,             // v_cmpx_lt_f32 0, v2
+    0xD5010003, 0x01A9E8F2, // v_cndmask_b32 v3, 1.0, 2.0, vcc
+    0xBEFE04C1,             // s_mov_b64 exec, -1
+    0xF800180F, 0x00010302, // exp mrt0 v2, v3, v1, v0 done vm
+    0xBF810000,             // s_endpgm
+};
+
+// gfx10's formats the tests use: 32_32_32_FLOAT, 8_8_8_8_UNORM, 32_FLOAT.
+constexpr u32 Format32_32_32Float = 74;
+constexpr u32 Format8_8_8_8Unorm = 56;
+constexpr u32 Format32Float = 22;
+
+inline AmdGpu::Buffer MakeBuffer(const void* data, u32 stride, u32 num_records, u32 format) {
+    AmdGpu::Buffer buffer{};
+    buffer.base_address = reinterpret_cast<VAddr>(data);
+    buffer.stride = stride;
+    buffer.num_records = num_records;
+    buffer.dst_sel_x = u32(AmdGpu::CompSwizzle::Red);
+    buffer.dst_sel_y = u32(AmdGpu::CompSwizzle::Green);
+    buffer.dst_sel_z = u32(AmdGpu::CompSwizzle::Blue);
+    buffer.dst_sel_w = u32(AmdGpu::CompSwizzle::Alpha);
+    buffer.format = format;
+    return buffer;
+}
+
+// The game's buffers a shader reads, and whether it loads formatted data from one.
+inline u32 GuestBuffers(const Shader::Info& info) {
+    return static_cast<u32>(std::ranges::count_if(
+        info.buffers, [](const auto& buffer) { return !buffer.IsSpecial(); }));
+}
+
+inline bool LoadsFormatted(const Shader::Info& info) {
+    return std::ranges::any_of(info.buffers,
+                               [](const auto& buffer) { return buffer.is_formatted; });
+}
+
+template <typename T>
+void Put(std::span<u32> user_data, u32 offset, const T& value) {
+    std::memcpy(user_data.data() + offset, &value, sizeof(T));
+}
+
+} // namespace TestPrograms

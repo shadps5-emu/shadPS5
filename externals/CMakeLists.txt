@@ -126,6 +126,11 @@ if (NOT TARGET Vulkan::Headers)
     add_subdirectory(vulkan-headers)
 endif()
 
+# VMA
+if (NOT TARGET GPUOpen::VulkanMemoryAllocator)
+    add_subdirectory(vma)
+endif()
+
 # glslang
 if (NOT TARGET glslang::glslang)
     set(SKIP_GLSLANG_INSTALL ON CACHE BOOL "")

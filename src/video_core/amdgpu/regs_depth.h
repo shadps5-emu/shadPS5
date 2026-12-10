@@ -3,6 +3,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  DepthBuffer has the PS5's (gfx10) registers: the swizzle modes in the info words,
+//   the addresses'
+//               high bits, and the size from DB_DEPTH_SIZE_XY, which Regs::GetDepthBuffer adds.
+//               Width and SwizzleMode take the place of Pitch, GetTileMode and the slice sizes,
+//               which the PS5's tiling gives. DepthView has gfx10's high slice bits.
 
 #pragma once
 
@@ -10,7 +15,6 @@
 
 #include "common/assert.h"
 #include "common/types.h"
-#include "video_core/amdgpu/tiling.h"
 
 namespace AmdGpu {
 
@@ -119,13 +123,19 @@ struct DepthRenderControl {
 
 struct DepthView {
     u32 slice_start : 11;
-    u32 : 2;
+    u32 slice_start_hi : 2;
     u32 slice_max : 11;
     u32 z_read_only : 1;
     u32 stencil_read_only : 1;
+    u32 mip_id : 4;
+    u32 slice_max_hi : 2;
+
+    u32 SliceStart() const {
+        return slice_start | slice_start_hi << 11;
+    }
 
     u32 NumSlices() const {
-        return slice_max + 1u;
+        return (slice_max | slice_max_hi << 11) + 1u;
     }
 };
 
@@ -203,7 +213,10 @@ struct AlphaToMask {
     }
 };
 
-struct DepthBuffer {
+// The depth target's registers, DB_Z_INFO to DB_HTILE_DATA_BASE_HI. The PS5 (gfx10) has the
+// addresses' high bits after the low ones and the swizzle mode in the info words; the size is
+// DB_DEPTH_SIZE_XY's, which Regs::GetDepthBuffer adds.
+struct DepthBufferRegs {
     enum class ZFormat : u32 {
         Invalid = 0,
         Z16 = 1,
@@ -218,10 +231,12 @@ struct DepthBuffer {
     struct ZInfo {
         ZFormat format : 2;
         u32 num_samples : 2;
-        u32 : 9;
-        u32 tile_split : 3;
-        u32 : 4;
-        u32 tile_mode_index : 3;
+        u32 sw_mode : 5;
+        u32 : 3;
+        u32 partially_resident : 1;
+        u32 : 3;
+        u32 max_mip : 4;
+        u32 : 3;
         u32 decompress_on_n_zplanes : 4;
         u32 allow_expclear : 1;
         u32 read_size : 1;
@@ -231,18 +246,35 @@ struct DepthBuffer {
     } z_info;
     struct {
         StencilFormat format : 1;
+        u32 : 3;
+        u32 sw_mode : 5;
+        u32 : 18;
+        u32 allow_expclear : 1;
+        u32 : 1;
+        u32 tile_stencil_disable : 1;
     } stencil_info;
     u32 z_read_base;
     u32 stencil_read_base;
     u32 z_write_base;
     u32 stencil_write_base;
-    struct {
-        u32 pitch_tile_max : 11;
-        u32 height_tile_max : 11;
-    } depth_size;
-    struct {
-        u32 tile_max : 22;
-    } depth_slice;
+    std::array<u32, 4> pad0;
+    u32 z_read_base_hi;
+    u32 stencil_read_base_hi;
+    u32 z_write_base_hi;
+    u32 stencil_write_base_hi;
+    u32 htile_data_base_hi;
+};
+static_assert(sizeof(DepthBufferRegs) == 15 * sizeof(u32));
+
+// DB_DEPTH_SIZE_XY: the size, less one.
+struct DepthSizeXY {
+    u32 x_max : 14;
+    u32 : 2;
+    u32 y_max : 14;
+};
+
+struct DepthBuffer : DepthBufferRegs {
+    DepthSizeXY depth_size;
 
     bool DepthValid() const {
         return DepthAddress() != 0 && z_info.format != ZFormat::Invalid;
@@ -260,28 +292,28 @@ struct DepthBuffer {
         return StencilWriteAddress() != 0 && stencil_info.format != StencilFormat::Invalid;
     }
 
-    u32 Pitch() const {
-        return (depth_size.pitch_tile_max + 1) << 3;
+    u32 Width() const {
+        return depth_size.x_max + 1;
     }
 
     u32 Height() const {
-        return (depth_size.height_tile_max + 1) << 3;
+        return depth_size.y_max + 1;
     }
 
     u64 DepthAddress() const {
-        return u64(z_read_base) << 8;
+        return u64(z_read_base_hi & 0xff) << 40 | u64(z_read_base) << 8;
     }
 
     u64 StencilAddress() const {
-        return u64(stencil_read_base) << 8;
+        return u64(stencil_read_base_hi & 0xff) << 40 | u64(stencil_read_base) << 8;
     }
 
     u64 DepthWriteAddress() const {
-        return u64(z_write_base) << 8;
+        return u64(z_write_base_hi & 0xff) << 40 | u64(z_write_base) << 8;
     }
 
     u64 StencilWriteAddress() const {
-        return u64(stencil_write_base) << 8;
+        return u64(stencil_write_base_hi & 0xff) << 40 | u64(stencil_write_base) << 8;
     }
 
     u32 NumSamples() const {
@@ -299,28 +331,13 @@ struct DepthBuffer {
         }
     }
 
-    u32 GetDepthSliceSize() const {
-        if (z_info.format == ZFormat::Invalid) {
-            return 0;
-        }
-        const auto bpe = NumBits() >> 3; // in bytes
-        return (depth_slice.tile_max + 1) * 64 * bpe * NumSamples();
-    }
-
-    u32 GetStencilSliceSize() const {
-        if (stencil_info.format == StencilFormat::Invalid) {
-            return 0;
-        }
-        return (depth_slice.tile_max + 1) * 64 * 1 * NumSamples();
-    }
-
-    TileMode GetTileMode() const {
-        return static_cast<TileMode>(z_info.tile_mode_index);
+    // The swizzle mode, ADDR_SW_*: 0 is linear.
+    u32 SwizzleMode() const {
+        return z_info.sw_mode;
     }
 
     bool IsTiled() const {
-        return GetTileMode() != TileMode::DisplayLinearAligned &&
-               GetTileMode() != TileMode::DisplayLinearGeneral;
+        return SwizzleMode() != 0;
     }
 };
 

@@ -4,6 +4,7 @@
 # History:
 #   2026-12-08  copied from shadPS4 Emulator Project, with the presenter's
 #               post-process shaders only: no blit, tiling, FSR or fault buffer ones yet.
+#   2026-12-10  The blit helper's shaders.
 
 if (TARGET glslang-standalone)
     set(GLSLANG_COMPILER glslang-standalone)
@@ -42,6 +43,9 @@ function(add_host_shader FILENAME SHADER_NAME)
     set(SHADER_FILES ${SHADER_FILES} ${FILENAME} PARENT_SCOPE)
 endfunction()
 
+add_host_shader(color_to_ms_depth.frag color_to_ms_depth_frag)
+add_host_shader(ms_image_blit.frag ms_image_blit_frag)
+add_host_shader(ms_image_blit.frag ms_image_blit_msaa_frag SRC_MSAA=1)
 add_host_shader(fs_tri.vert fs_tri_vert)
 add_host_shader(post_process.frag post_process_frag)
 

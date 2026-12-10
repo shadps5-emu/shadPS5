@@ -12,6 +12,8 @@
 //   2026-12-08  SetFlipCallback, which the presenter prepares the flipped
 //               buffer's frame with, and which waits for the old callback's calls, and the flip's
 //               tag at each vblank.
+//   2026-12-10  SetFlipCallback, which the presenter prepares the flipped buffer's frame with, and
+//               which waits for the old callback's calls, and the flip's tag at each vblank.
 
 #pragma once
 

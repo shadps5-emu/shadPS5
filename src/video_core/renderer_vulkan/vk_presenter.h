@@ -18,6 +18,9 @@
 //               Each game frame has an ImGui texture, read by its shader. Frames come every 16 ms
 //               without vblanks while ImGui must keep drawing.
 //   2026-12-10  The rasterizer, made with the GPU Create is given, as shadPS4's presenter makes it.
+//   2026-12-10  The game frames come from the texture cache, drawn on the GPU's thread. The
+//               presenter makes the draw scheduler and runtime the rasterizer uses, as shadPS4's
+//               does, and the frames are allocated with VMA.
 
 #pragma once
 
@@ -28,61 +31,54 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <thread>
-#include <utility>
 #include <vector>
-
-#include <imgui.h>
 
 #include "common/types.h"
 #include "video_core/renderer_vulkan/host_passes/pp_pass.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
+#include <imgui.h>
+
+VK_DEFINE_HANDLE(VmaAllocation)
+
 namespace Frontend {
 class WindowSDL;
 }
 
-namespace Libraries::VideoOut {
-struct BufferAttribute2;
-} // namespace Libraries::VideoOut
-
 namespace AmdGpu {
 struct Oberon;
+}
+
+namespace Libraries::VideoOut {
+struct BufferAttribute2;
 }
 
 namespace Vulkan {
 
 class Instance;
 class Rasterizer;
+class Runtime;
+class Scheduler;
 class Swapchain;
 
-/// A game frame, as shadPS4's: the flipped buffer drawn by the post-process pass.
+/// A game frame, as shadPS4's: the flipped buffer drawn by the post-process pass, which the
+/// "Display" window shows.
 struct Frame {
     u32 width;
     u32 height;
-    vk::DeviceMemory memory;
+    VmaAllocation allocation;
     vk::Image image;
     vk::ImageView image_view;
     vk::Fence present_done;
+    vk::Semaphore ready_semaphore;
     u64 ready_tick;
+    bool is_hdr{false};
     u8 id{};
-    ImTextureID imgui_texture{};
-    // Whether the image is in the layout ImGui's shader reads.
-    bool shader_read{};
 
-    // Until there's a texture cache: the buffer read from the game's memory, and the image it's
-    // copied into, which the post-process pass samples.
-    vk::CommandBuffer cmdbuf;
-    vk::Buffer upload_buffer;
-    vk::DeviceMemory upload_buffer_memory;
-    u32* upload_pixels{};
-    vk::Image upload_image;
-    vk::DeviceMemory upload_image_memory;
-    vk::ImageView upload_view;
-    u32 upload_width{};
-    u32 upload_height{};
-    vk::Format upload_format{};
+    ImTextureID imgui_texture;
+    // Whether the image is in the shader read layout that ImGui samples it in.
+    bool shader_read{};
 };
 
 class Presenter {
@@ -123,13 +119,18 @@ public:
         return *swapchain;
     }
 
+    /// The rasterizer, if the presenter has the GPU.
+    Rasterizer* GetRasterizer() const {
+        return rasterizer.get();
+    }
+
     /// The frames made from flipped buffers so far.
     u64 GameFramesPrepared() const {
         return game_frames_prepared;
     }
 
-    /// As shadPS4's: draws the buffer at address into a frame, and returns the frame's tag for
-    /// its flip.
+    /// As shadPS4's: draws the buffer at address into a frame, on the GPU's thread, and returns
+    /// the frame's tag for its flip.
     u64 PrepareFrame(const Libraries::VideoOut::BufferAttribute2& attribute, VAddr address);
 
 private:
@@ -152,16 +153,11 @@ private:
     explicit Presenter(const Frontend::WindowSDL& window);
     bool Init(AmdGpu::Oberon* oberon);
     void OnVblank(bool flipped, u64 frame_tag);
-    /// The flip callback: prepares the frame on the thread that flips.
+    /// The flip callback: prepares the frame on the GPU's thread.
     u64 OnFlip(VAddr address, const Libraries::VideoOut::BufferAttribute2& attribute);
     Frame* GetRenderFrame();
     void RecreateFrame(Frame* frame, u32 width, u32 height);
     void DestroyFrame(Frame& frame);
-    /// Makes the frame's upload fit the buffer; false if it can't.
-    bool PrepareUpload(Frame& frame, u32 width, u32 height, vk::Format format);
-    void DestroyUpload(Frame& frame);
-    /// A memory type with the properties, of those the bits allow, or none.
-    std::optional<u32> FindMemoryType(u32 type_bits, vk::MemoryPropertyFlags properties) const;
     void SetExpectedGameSize(s32 width, s32 height);
     void PresentThread(std::stop_token token);
     /// Draws and presents a frame, for a flip or not; false if there was nothing to present to.
@@ -170,6 +166,10 @@ private:
     const Frontend::WindowSDL& window;
     std::unique_ptr<Instance> instance;
     std::unique_ptr<Swapchain> swapchain;
+    AmdGpu::Oberon* oberon{};
+    std::unique_ptr<Scheduler> draw_scheduler;
+    std::unique_ptr<Runtime> runtime;
+    std::unique_ptr<Rasterizer> rasterizer;
     HostPasses::PostProcessingPass pp_pass;
     HostPasses::PostProcessingPass::Settings pp_settings{};
     std::array<Frame, NumGameFrames> game_frames{};
@@ -179,26 +179,11 @@ private:
     Frame* shown_frame{};
     u64 next_frame_tag{1};
     std::mutex frames_mutex;
-    // The present thread resets and submits the frames' fences while a flipping thread waits on
-    // them for its game frames.
-    std::mutex fence_mutex;
     std::condition_variable free_cv;
-    // One frame is prepared at a time, with the game frames' command pool.
-    std::mutex prepare_mutex;
-    vk::UniqueCommandPool prepare_pool;
-    // Signaled with each prepared frame's tick, once the post-process pass has drawn it.
-    vk::UniqueSemaphore ready_semaphore;
-    u64 ready_tick{0};
-    // Both threads submit to the graphics queue.
-    std::mutex queue_mutex;
     std::atomic<u64> game_frames_prepared{0};
     std::atomic<float> expected_ratio{1920.0f / 1080.0f};
     std::atomic<u32> expected_frame_width{1920};
     std::atomic<u32> expected_frame_height{1080};
-    // Logs an unsupported buffer once.
-    u64 unsupported_format{};
-    u32 unsupported_tiling{};
-    std::unique_ptr<Rasterizer> rasterizer;
     vk::UniqueCommandPool command_pool;
     std::array<SwapFrame, FramesInFlight> frames{};
     u32 frame_index = 0;

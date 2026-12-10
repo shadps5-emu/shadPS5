@@ -11,6 +11,7 @@
 //   2026-12-10  shadPS4's Lib_LibcInternal, for libSceLibcInternal.
 //   2026-12-10  shadPS4's Lib_Pad, for libScePad.
 //   2026-12-10  shadPS4's Render_Recompiler, for the shader recompiler.
+//   2026-12-10  shadPS4's Common_Memory.
 
 #include "common/logging/classes.h"
 
@@ -24,6 +25,8 @@ std::string_view NameOf(Class log_class) {
         return "Common";
     case Class::Common_Filesystem:
         return "Common.Filesystem";
+    case Class::Common_Memory:
+        return "Common.Memory";
     case Class::Core:
         return "Core";
     case Class::Core_Linker:

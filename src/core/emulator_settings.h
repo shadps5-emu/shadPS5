@@ -12,6 +12,8 @@
 //   2026-12-10  shadPS4's Debug log_exceptions and shader_collect, and GPU dump_shaders.
 //   2026-12-10  shadPS4's GPU direct_memory_access_enabled and inline_fetch_shader, which its
 //               shader recompiler reads.
+//   2026-12-10  shadPS4's GPU readbacks_mode, readback_linear_images_enabled, userfaultfd and
+//               submit_draw_interval, and Vulkan vkguest_markers, which its renderer reads.
 
 #pragma once
 
@@ -199,6 +201,12 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(InputSettings, cursor_state, cursor_hide_time
 // -------------------------------
 // GPU settings
 // -------------------------------
+enum GpuReadbacksMode : int {
+    Disabled,
+    Relaxed,
+    Precise,
+};
+
 struct GPUSettings {
     Setting<u32> window_width{1280};
     Setting<u32> window_height{720};
@@ -214,6 +222,14 @@ struct GPUSettings {
     Setting<bool> direct_memory_access_enabled{false};
     // The PS4's fetch shaders are inlined; read only.
     Setting<bool> inline_fetch_shader{false};
+    // Whether memory the GPU wrote is read back for the CPU: GpuReadbacksMode.
+    Setting<u32> readbacks_mode{GpuReadbacksMode::Disabled};
+    // Linear images the GPU wrote are read back for the CPU.
+    Setting<bool> readback_linear_images_enabled{false};
+    // Linux: the GPU caches track the guest's writes with userfaultfd instead of signals.
+    Setting<bool> userfaultfd{false};
+    // The draws after which the rasterizer submits its work; 0 submits it only at the end.
+    Setting<u32> submit_draw_interval{0};
 
     void ResetGameSpecific() {
         window_width.reset_game_specific();
@@ -225,11 +241,17 @@ struct GPUSettings {
         dump_shaders.reset_game_specific();
         direct_memory_access_enabled.reset_game_specific();
         inline_fetch_shader.reset_game_specific();
+        readbacks_mode.reset_game_specific();
+        readback_linear_images_enabled.reset_game_specific();
+        userfaultfd.reset_game_specific();
+        submit_draw_interval.reset_game_specific();
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GPUSettings, window_width, window_height, null_gpu, full_screen,
                                    full_screen_mode, present_mode, dump_shaders,
-                                   direct_memory_access_enabled, inline_fetch_shader)
+                                   direct_memory_access_enabled, inline_fetch_shader,
+                                   readbacks_mode, readback_linear_images_enabled, userfaultfd,
+                                   submit_draw_interval)
 
 // -------------------------------
 // Vulkan settings
@@ -240,14 +262,18 @@ struct VulkanSettings {
     Setting<bool> vkvalidation_enabled{false};
     // Labels the host's command buffers for graphics debuggers.
     Setting<bool> vkhost_markers{false};
+    // Labels the guest's command buffers for graphics debuggers.
+    Setting<bool> vkguest_markers{false};
 
     void ResetGameSpecific() {
         gpu_id.reset_game_specific();
         vkvalidation_enabled.reset_game_specific();
         vkhost_markers.reset_game_specific();
+        vkguest_markers.reset_game_specific();
     }
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(VulkanSettings, gpu_id, vkvalidation_enabled, vkhost_markers)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(VulkanSettings, gpu_id, vkvalidation_enabled, vkhost_markers,
+                                   vkguest_markers)
 
 // -------------------------------
 // Main manager
@@ -356,11 +382,16 @@ public:
     SETTING_FORWARD_BOOL(m_gpu, DumpShaders, dump_shaders)
     SETTING_FORWARD_BOOL(m_gpu, DirectMemoryAccessEnabled, direct_memory_access_enabled)
     SETTING_FORWARD_BOOL_READONLY(m_gpu, InlineFetchShader, inline_fetch_shader)
+    SETTING_FORWARD(m_gpu, ReadbacksMode, readbacks_mode)
+    SETTING_FORWARD_BOOL(m_gpu, ReadbackLinearImagesEnabled, readback_linear_images_enabled)
+    SETTING_FORWARD_BOOL(m_gpu, UserfaultfdTracking, userfaultfd)
+    SETTING_FORWARD(m_gpu, SubmitDrawInterval, submit_draw_interval)
 
     // Vulkan settings
     SETTING_FORWARD(m_vulkan, GpuId, gpu_id)
     SETTING_FORWARD_BOOL(m_vulkan, VkValidationEnabled, vkvalidation_enabled)
     SETTING_FORWARD_BOOL(m_vulkan, VkHostMarkersEnabled, vkhost_markers)
+    SETTING_FORWARD_BOOL(m_vulkan, VkGuestMarkersEnabled, vkguest_markers)
 
 #undef SETTING_FORWARD
 #undef SETTING_FORWARD_BOOL

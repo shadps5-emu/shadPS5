@@ -7,6 +7,7 @@
 //               partial update's end wasn't a multiple of the non-coherent atom size.
 //   2026-12-08  Textures are added and removed under a lock: the game frames' textures are added
 //               on the threads that flip while the presenter's thread updates the font atlas's.
+//   2026-12-10  A texture update's staging memory is mapped whole, as its whole size is flushed: a
 
 // Based on imgui_impl_vulkan.cpp from Dear ImGui repository
 

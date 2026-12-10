@@ -9,6 +9,9 @@
 //   2026-12-10  The context state operations: one pushed context, cleared, pushed and popped by
 //               a tag.
 //   2026-12-10  BindRasterizer, as shadPS4's, and the draws go to the rasterizer.
+//   2026-12-10  shadPS4's SendCommand, which runs a command on the GPU's thread, and the thread's
+//               ID. The draw state is in the registers again, as shadPS4 keeps it, now that they
+//               have the PS5's offsets. The last color and depth target extents, which stay zero.
 
 #pragma once
 
@@ -19,6 +22,7 @@
 #include <exception>
 #include <mutex>
 #include <optional>
+#include <semaphore>
 #include <span>
 #include <stop_token>
 #include <thread>
@@ -26,6 +30,8 @@
 
 #include "common/assert.h"
 #include "common/types.h"
+#include "common/unique_function.h"
+#include "video_core/amdgpu/cb_db_extent.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/amdgpu/regs.h"
 
@@ -38,14 +44,10 @@ namespace AmdGpu {
 struct Oberon {
     Regs regs{};
     u32 index_buffer_num_indices{};
-
-    // The draw state the PS4 keeps in named registers.
-    u64 index_base_address{};
-    u32 num_instances{1};
-    u32 max_index_size{};
-    u32 index_offset{};
-    u32 num_indices{};
-    u32 draw_initiator{};
+    // The sizes of the color and depth targets that shadPS4 takes from the PS4's NOP markers;
+    // the PS5's have none.
+    std::array<CbDbExtent, NUM_COLOR_BUFFERS> last_cb_extent{};
+    CbDbExtent last_db_extent{};
     u64 indirect_args_addr{};
     u64 dispatch_indirect_args_addr{};
 
@@ -66,6 +68,34 @@ public:
 
     std::thread::id GetGpuCommandProcessorThread() {
         return gpu_id;
+    }
+
+    u32 GetGpuCommandProcessorThreadId() {
+        return gpu_tid;
+    }
+
+    /// As shadPS4's: runs func on the GPU's thread, before the next packet, and waits for it if
+    /// wait_done.
+    template <bool wait_done = false>
+    void SendCommand(auto&& func) {
+        if constexpr (wait_done) {
+            std::binary_semaphore sem{0};
+            {
+                std::scoped_lock lk{submit_mutex};
+                command_queue.emplace([&sem, &func] {
+                    func();
+                    sem.release();
+                });
+                ++num_commands;
+                submit_cv.notify_one();
+            }
+            sem.acquire();
+        } else {
+            std::scoped_lock lk{submit_mutex};
+            command_queue.emplace(std::move(func));
+            ++num_commands;
+            submit_cv.notify_one();
+        }
     }
 
     // As shadPS4's: the rasterizer the draws go to, or null. Unbinding waits for a draw that's
@@ -111,6 +141,7 @@ private:
     Task ProcessGraphics(std::span<const u32> dcb);
 
     void Process(std::stop_token stoken);
+    void ProcessCommands();
 
     // A draw, which the rasterizer draws if there's one.
     void Draw(bool is_indexed, u32 index_offset = 0);
@@ -133,11 +164,14 @@ private:
 
     std::jthread process_thread{};
     std::atomic<u32> num_submits{};
+    std::atomic<u32> num_commands{};
+    std::queue<Common::UniqueFunction<void>> command_queue{};
     std::mutex submit_mutex;
     std::condition_variable_any submit_cv;
     std::thread::id gpu_id;
     // The context registers a push saved, for the pop.
     std::optional<std::array<u32, Regs::NumContextRegs>> saved_context;
+    u32 gpu_tid{};
     std::mutex rasterizer_mutex;
     Vulkan::Rasterizer* rasterizer{};
 };

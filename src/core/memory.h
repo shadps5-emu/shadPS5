@@ -7,6 +7,8 @@
 //               sparse copies, MapFile or devtools yet.
 //   2026-12-08  shadPS4's devtools friend, the memory map. ReadMapped and ForEachArea, for the
 //               devtools' guest code and memory viewer.
+//   2026-12-10  shadPS4's SetRasterizer, ClampRangeSize, CopySparseMemory and InvalidateMemory, for
+//               the GPU caches. No PRT areas yet.
 
 #pragma once
 
@@ -22,6 +24,10 @@
 #include "core/address_space.h"
 #include "core/file_format/param.h"
 #include "core/libraries/kernel/memory.h"
+
+namespace Vulkan {
+class Rasterizer;
+}
 
 namespace Libraries::Kernel {
 struct ProsperoQueryInfo;
@@ -210,7 +216,9 @@ public:
     explicit MemoryManager();
     ~MemoryManager();
 
-    // TODO: SetRasterizer, once there is a GPU.
+    void SetRasterizer(Vulkan::Rasterizer* rasterizer_) {
+        rasterizer = rasterizer_;
+    }
 
     AddressSpace& GetAddressSpace() {
         return impl;
@@ -275,7 +283,9 @@ public:
         return size_to_validate <= 0;
     }
 
-    // TODO: ClampRangeSize, SetPrtArea and CopySparseMemory, for the GPU caches.
+    u64 ClampRangeSize(VAddr virtual_addr, u64 size);
+
+    void CopySparseMemory(VAddr source, u8* dest, u64 size);
 
     bool TryWriteBacking(void* address, const void* data, u64 size);
 
@@ -338,7 +348,7 @@ public:
 
     s32 GetMemoryPoolStats(::Libraries::Kernel::ProsperoKernelMemoryPoolBlockStats* stats);
 
-    // TODO: InvalidateMemory, for the GPU caches.
+    void InvalidateMemory(VAddr addr, u64 size) const;
 
 private:
     VMAHandle FindVMA(VAddr target) {
@@ -390,7 +400,7 @@ private:
     u64 total_flexible_size{};
     u64 flexible_usage{};
     u64 pool_budget{};
-    // TODO: the rasterizer and PRT areas, once there is a GPU.
+    Vulkan::Rasterizer* rasterizer{};
 
     friend class ::Core::Devtools::Widget::MemoryMapViewer;
 };

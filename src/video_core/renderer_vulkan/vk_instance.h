@@ -9,16 +9,22 @@
 //               stopping.
 //   2026-12-10  shadPS4's feature and extension queries, and the device properties and features
 //               they read, for the shader recompiler's profile.
+//   2026-12-10  shadPS4's VMA allocator, format queries, memory budget and usage, and the
+//               device's IDs and memory properties, for the caches.
 
 #pragma once
 
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/renderer_vulkan/vk_platform.h"
+
+VK_DEFINE_HANDLE(VmaAllocator)
 
 namespace Vulkan {
 
@@ -47,6 +53,11 @@ public:
     /// Returns the Vulkan device
     vk::Device GetDevice() const {
         return *device;
+    }
+
+    /// Returns the VMA allocator handle
+    VmaAllocator GetAllocator() const {
+        return allocator;
     }
 
     /// Returns the index of the selected queue family
@@ -287,6 +298,52 @@ public:
         return properties.deviceName;
     }
 
+    /// Gets a compatibility format if the format is not supported.
+    [[nodiscard]] vk::Format GetSupportedFormat(vk::Format format,
+                                                vk::FormatFeatureFlags2 flags) const;
+
+    /// Determines if a format is supported for a set of feature flags.
+    [[nodiscard]] bool IsFormatSupported(vk::Format format, vk::FormatFeatureFlags2 flags) const;
+
+    /// Returns the vendor ID of the physical device
+    u32 GetVendorID() const {
+        return properties.vendorID;
+    }
+
+    /// Returns the device ID of the physical device
+    u32 GetDeviceID() const {
+        return properties.deviceID;
+    }
+
+    /// Returns the current driver version provided in Vulkan-formatted version numbers.
+    u32 GetDriverVersion() const {
+        return properties.driverVersion;
+    }
+
+    /// Returns the memory properties of the physical device.
+    const vk::PhysicalDeviceMemoryProperties& GetMemoryProperties() const noexcept {
+        return memory_properties;
+    }
+
+    /// Returns whether VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT is supported on compressed
+    /// images.
+    bool IsBlockTexelViewSupported() const {
+        return supports_block_texel_view;
+    }
+
+    /// Returns whether the device can report memory usage.
+    bool CanReportMemoryUsage() const {
+        return supports_memory_budget;
+    }
+
+    /// Returns the amount of memory used.
+    [[nodiscard]] u64 GetDeviceMemoryUsage() const;
+
+    /// Returns the total memory budget available to the device.
+    [[nodiscard]] u64 GetTotalMemoryBudget() const {
+        return total_memory_budget;
+    }
+
     /// Returns the API version of the device.
     u32 ApiVersion() const {
         return properties.apiVersion;
@@ -353,6 +410,11 @@ public:
     }
 
     /// Returns the maximim viewport width.
+    /// Returns the size of the address space of all sparse resources.
+    u64 GetSparseAddressSpaceSize() const {
+        return properties.limits.sparseAddressSpaceSize;
+    }
+
     u32 GetMaxViewportWidth() const {
         return properties.limits.maxViewportDimensions[0];
     }
@@ -422,8 +484,16 @@ private:
     /// Creates the logical device opportunistically enabling extensions
     bool CreateDevice();
 
+    /// Creates the VMA allocator handle
+    bool CreateAllocator();
+
     /// Collects telemetry information from the device.
     void CollectDeviceParameters();
+    void CollectPhysicalMemoryInfo();
+    void CollectImageFormatInfo();
+
+    /// Gets the supported feature flags for a format.
+    [[nodiscard]] vk::FormatFeatureFlags2 GetFormatFeatureFlags(vk::Format format) const;
 
     vk::UniqueInstance instance;
     vk::UniqueDebugUtilsMessengerEXT debug_callback{};
@@ -431,8 +501,11 @@ private:
     vk::PhysicalDevice physical_device;
     vk::UniqueDevice device;
     vk::PhysicalDeviceProperties properties;
+    vk::PhysicalDeviceMemoryProperties memory_properties;
     vk::DriverIdKHR driver_id;
     std::string vendor_name;
+    VmaAllocator allocator{};
+    std::unordered_map<vk::Format, vk::FormatProperties3> format_properties;
     std::vector<std::string> available_extensions;
     vk::Queue present_queue;
     vk::Queue graphics_queue;
@@ -478,6 +551,9 @@ private:
     bool image_view_min_lod{};
     bool shader_clock{};
     bool supports_memory_budget{};
+    bool supports_block_texel_view{};
+    u64 total_memory_budget{};
+    std::vector<size_t> valid_heaps;
 };
 
 } // namespace Vulkan

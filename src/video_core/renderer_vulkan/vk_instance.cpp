@@ -13,6 +13,9 @@
 //               extensions, and the features it enables, which the shader recompiler's profile
 //               reads. No profiler or allocator yet; a missing requirement fails instead of
 //               stopping.
+//   2026-12-10  shadPS4's VMA allocator, the format properties of the surface and depth formats
+//               and the format queries on them, and the memory budget and usage. Init fails
+//               instead of stopping if VMA can't start.
 
 #include <algorithm>
 #include <tuple>
@@ -21,8 +24,11 @@
 #include <fmt/ranges.h>
 
 #include "common/logging/log.h"
+#include "video_core/renderer_vulkan/oberon_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
+
+#include <vk_mem_alloc.h>
 
 namespace Vulkan {
 
@@ -41,6 +47,45 @@ std::vector<std::string> GetSupportedExtensions(vk::PhysicalDevice physical) {
         supported_extensions.emplace_back(extension.extensionName.data());
     }
     return supported_extensions;
+}
+
+vk::FormatProperties3 GetFormatProperties(vk::PhysicalDevice physical, vk::Format format) {
+    vk::FormatProperties3 properties3{};
+    vk::FormatProperties2 properties2 = {
+        .pNext = &properties3,
+    };
+    physical.getFormatProperties2(format, &properties2);
+    return properties3;
+}
+
+std::unordered_map<vk::Format, vk::FormatProperties3> GetFormatProperties(
+    vk::PhysicalDevice physical) {
+    std::unordered_map<vk::Format, vk::FormatProperties3> format_properties;
+    for (const auto& format_info : OberonToVK::SurfaceFormats()) {
+        const auto format = format_info.vk_format;
+        if (!format_properties.contains(format)) {
+            format_properties.emplace(format, GetFormatProperties(physical, format));
+        }
+    }
+    for (const auto& format_info : OberonToVK::DepthFormats()) {
+        const auto format = format_info.vk_format;
+        if (!format_properties.contains(format)) {
+            format_properties.emplace(format, GetFormatProperties(physical, format));
+        }
+    }
+    // Other miscellaneous formats, e.g. for color buffers, swizzles, or compatibility
+    static constexpr std::array misc_formats = {
+        vk::Format::eA2R10G10B10UnormPack32,
+        vk::Format::eB8G8R8A8Unorm,
+        vk::Format::eB8G8R8A8Srgb,
+        vk::Format::eD24UnormS8Uint,
+    };
+    for (const auto& format : misc_formats) {
+        if (!format_properties.contains(format)) {
+            format_properties.emplace(format, GetFormatProperties(physical, format));
+        }
+    }
+    return format_properties;
 }
 
 std::string GetReadableVersion(u32 version) {
@@ -140,7 +185,9 @@ bool Instance::Init(s32 physical_device_index, bool enable_validation) {
     }
 
     available_extensions = GetSupportedExtensions(physical_device);
+    format_properties = GetFormatProperties(physical_device);
     properties = physical_device.getProperties();
+    memory_properties = physical_device.getMemoryProperties();
     CollectDeviceParameters();
     if (properties.apiVersion < TargetVulkanApiVersion) {
         LOG_ERROR(Render_Vulkan, "Vulkan {}.{} is required, but only {}.{} is supported by device!",
@@ -150,7 +197,12 @@ bool Instance::Init(s32 physical_device_index, bool enable_validation) {
         return false;
     }
 
-    return CreateDevice();
+    if (!CreateDevice()) {
+        return false;
+    }
+    CollectPhysicalMemoryInfo();
+    CollectImageFormatInfo();
+    return true;
 }
 
 Instance::~Instance() {
@@ -159,6 +211,9 @@ Instance::~Instance() {
         if (result != vk::Result::eSuccess) {
             LOG_WARNING(Render_Vulkan, "Failed to wait for the device: {}", vk::to_string(result));
         }
+    }
+    if (allocator) {
+        vmaDestroyAllocator(allocator);
     }
     device.reset();
     debug_callback.reset();
@@ -594,6 +649,31 @@ bool Instance::CreateDevice() {
 
     graphics_queue = device->getQueue(queue_family_index, 0);
     present_queue = device->getQueue(queue_family_index, 0);
+    return CreateAllocator();
+}
+
+bool Instance::CreateAllocator() {
+    const VmaVulkanFunctions functions = {
+        .vkGetInstanceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr,
+        .vkGetDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr,
+    };
+
+    const VmaAllocatorCreateInfo allocator_info = {
+        .flags = IsBufferDeviceAddressSupported() ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT
+                                                  : VmaAllocatorCreateFlags{},
+        .physicalDevice = physical_device,
+        .device = *device,
+        .pVulkanFunctions = &functions,
+        .instance = *instance,
+        .vulkanApiVersion = TargetVulkanApiVersion,
+    };
+
+    const VkResult result = vmaCreateAllocator(&allocator_info, &allocator);
+    if (result != VK_SUCCESS) {
+        LOG_ERROR(Render_Vulkan, "Failed to initialize VMA with error {}",
+                  vk::to_string(vk::Result{result}));
+        return false;
+    }
     return true;
 }
 
@@ -618,6 +698,148 @@ void Instance::CollectDeviceParameters() {
     LOG_INFO(Render_Vulkan, "GPU_Vulkan_Driver: {}", driver_name);
     LOG_INFO(Render_Vulkan, "GPU_Vulkan_Version: {}", api_version);
     LOG_INFO(Render_Vulkan, "GPU_Vulkan_Extensions: {}", extensions);
+}
+
+void Instance::CollectPhysicalMemoryInfo() {
+    vk::PhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+    vk::PhysicalDeviceMemoryProperties2 props = {
+        .pNext = supports_memory_budget ? &budget : nullptr,
+    };
+    physical_device.getMemoryProperties2(&props);
+    const auto& memory_props = props.memoryProperties;
+    const size_t num_props = memory_props.memoryHeapCount;
+    total_memory_budget = 0;
+    u64 device_initial_usage = 0;
+    u64 local_memory = 0;
+    for (size_t i = 0; i < num_props; ++i) {
+        const bool is_device_local =
+            (memory_props.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal) !=
+            vk::MemoryHeapFlags{};
+        if (!IsIntegrated() && !is_device_local) {
+            // Ignore non-device local memory on discrete GPUs.
+            continue;
+        }
+        valid_heaps.push_back(i);
+        if (is_device_local) {
+            local_memory += memory_props.memoryHeaps[i].size;
+        }
+        if (supports_memory_budget) {
+            device_initial_usage += budget.heapUsage[i];
+            total_memory_budget += budget.heapBudget[i];
+            continue;
+        }
+        // If memory budget is not supported, use the size of the heap as the budget.
+        total_memory_budget += memory_props.memoryHeaps[i].size;
+    }
+    if (!IsIntegrated()) {
+        // We reserve some memory for the system.
+        const u64 system_memory = std::min<u64>(total_memory_budget / 8, 1_GB);
+        total_memory_budget -= system_memory;
+    } else {
+        // Leave at least 8 GB for the system on integrated GPUs.
+        const s64 available_memory = static_cast<s64>(total_memory_budget - device_initial_usage);
+        total_memory_budget =
+            static_cast<u64>(std::max<s64>(available_memory - 8_GB, static_cast<s64>(2_GB)));
+    }
+    LOG_INFO(Render_Vulkan, "GPU memory budget is {} MiB", total_memory_budget / 1_MB);
+}
+
+void Instance::CollectImageFormatInfo() {
+    // Check for block texel view support using basic image format info.
+    const vk::PhysicalDeviceImageFormatInfo2 block_texel_view_info{
+        .format = vk::Format::eBc1RgbaUnormBlock,
+        .type = vk::ImageType::e2D,
+        .tiling = vk::ImageTiling::eOptimal,
+        .usage = vk::ImageUsageFlagBits::eSampled,
+        .flags = vk::ImageCreateFlagBits::eBlockTexelViewCompatible,
+    };
+    const auto block_texel_view_props =
+        physical_device.getImageFormatProperties2(block_texel_view_info);
+    supports_block_texel_view = block_texel_view_props.result == vk::Result::eSuccess;
+    LOG_INFO(Render_Vulkan, "Block Texel View support: {}",
+             supports_block_texel_view ? "Yes" : "No");
+
+    // Check and log format support details.
+    for (const auto& format : OberonToVK::SurfaceFormats()) {
+        if (!IsFormatSupported(format.vk_format, format.flags)) {
+            LOG_WARNING(Render_Vulkan,
+                        "Surface format data_format={}, number_format={} is not fully supported "
+                        "(vk_format={}, missing features={})",
+                        static_cast<u32>(format.data_format),
+                        static_cast<u32>(format.number_format), vk::to_string(format.vk_format),
+                        vk::to_string(format.flags & ~GetFormatFeatureFlags(format.vk_format)));
+        }
+    }
+    for (const auto& format : OberonToVK::DepthFormats()) {
+        if (!IsFormatSupported(format.vk_format, format.flags)) {
+            LOG_WARNING(Render_Vulkan,
+                        "Depth format z_format={}, stencil_format={} is not fully supported "
+                        "(vk_format={}, missing features={})",
+                        static_cast<u32>(format.z_format), static_cast<u32>(format.stencil_format),
+                        vk::to_string(format.vk_format),
+                        vk::to_string(format.flags & ~GetFormatFeatureFlags(format.vk_format)));
+        }
+    }
+}
+
+u64 Instance::GetDeviceMemoryUsage() const {
+    vk::PhysicalDeviceMemoryBudgetPropertiesEXT memory_budget_props{};
+    vk::PhysicalDeviceMemoryProperties2 props = {
+        .pNext = &memory_budget_props,
+    };
+    physical_device.getMemoryProperties2(&props);
+
+    u64 total_usage = 0;
+    for (const size_t heap : valid_heaps) {
+        total_usage += memory_budget_props.heapUsage[heap];
+    }
+    return total_usage;
+}
+
+vk::FormatFeatureFlags2 Instance::GetFormatFeatureFlags(vk::Format format) const {
+    const auto it = format_properties.find(format);
+    if (it == format_properties.end()) {
+        UNIMPLEMENTED_MSG("Properties of format {} have not been queried.", vk::to_string(format));
+    }
+
+    return it->second.optimalTilingFeatures | it->second.bufferFeatures;
+}
+
+bool Instance::IsFormatSupported(const vk::Format format,
+                                 const vk::FormatFeatureFlags2 flags) const {
+    if (format == vk::Format::eUndefined) [[unlikely]] {
+        return true;
+    }
+    return (GetFormatFeatureFlags(format) & flags) == flags;
+}
+
+vk::Format Instance::GetSupportedFormat(const vk::Format format,
+                                        const vk::FormatFeatureFlags2 flags) const {
+    if (!IsFormatSupported(format, flags)) [[unlikely]] {
+        switch (format) {
+        case vk::Format::eD16UnormS8Uint:
+            if (IsFormatSupported(vk::Format::eD24UnormS8Uint, flags)) {
+                return vk::Format::eD24UnormS8Uint;
+            }
+            if (IsFormatSupported(vk::Format::eD32SfloatS8Uint, flags)) {
+                return vk::Format::eD32SfloatS8Uint;
+            }
+            break;
+        case vk::Format::eR8Srgb:
+            if (IsFormatSupported(vk::Format::eR8Unorm, flags)) {
+                return vk::Format::eR8Unorm;
+            }
+            break;
+        case vk::Format::eR8G8Srgb:
+            if (IsFormatSupported(vk::Format::eR8G8Unorm, flags)) {
+                return vk::Format::eR8G8Unorm;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return format;
 }
 
 } // namespace Vulkan

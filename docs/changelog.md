@@ -2,6 +2,16 @@
 
 ## 2026-12-10
 
+* First pixels: the GPU's draws are drawn. The rasterizer, from shadPS4, runs each draw with its
+  graphics pipeline, render targets and depth buffer, through new buffer and texture caches that
+  follow the game's memory with a page manager, and the PS5's surface layouts (its swizzle modes,
+  mip tails, render target and depth sizes). The presenter, now on Vulkan's scheduler with the
+  Vulkan Memory Allocator, prepares each flipped buffer's frame on the GPU's thread from the
+  texture cache, with a post-process pass, and shows it in the "Display" window. Tiled images
+  aren't detiled on the GPU yet: a 32-bit render target, as display buffers are, is detiled on the
+  CPU and uploaded, so frames the CPU writes are still shown; other tiled images are left cleared.
+  A display buffer whose tiling mode is linear is read as linear. Dreaming Sarah shows its title
+  menu. vma is a new submodule (`git submodule update --init --recursive`).
 * Shader translation: a draw compiles its shaders. The GPU's draws go to the rasterizer, which
   the presenter makes with the GPU (not with `null_gpu`): its pipeline cache reads the pixel and
   geometry stages' programs from the registers, at the PS5's offsets, and translates them to

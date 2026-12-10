@@ -12,6 +12,9 @@
 //   2026-12-08  AMPR and ACP access gets host read and write when protecting, as GPU access does
 //   2026-12-08  ReadMapped and ForEachArea, for the devtools. ReadMapped reads execute-only
 //               code too, making it readable while it copies.
+//   2026-12-10  shadPS4's rasterizer calls: mappings are registered with it, and mapped to and
+//               unmapped from the GPU, where there is a rasterizer. shadPS4's ClampRangeSize,
+//               CopySparseMemory and InvalidateMemory, for the GPU caches. No PRT areas yet.
 
 #include <algorithm>
 #include <bit>
@@ -24,6 +27,7 @@
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/memory.h"
+#include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 namespace Core {
 
@@ -85,6 +89,59 @@ bool MemoryManager::SetupMemoryRegions(const Param::MemoryParams& params) {
     LOG_INFO(Kernel_Vmm, "Configured memory regions: flexible size = {:#x}, direct size = {:#x}",
              total_flexible_size, total_direct_size);
     return true;
+}
+
+u64 MemoryManager::ClampRangeSize(VAddr virtual_addr, u64 size) {
+    static constexpr u64 MinSizeToClamp = 1_GB;
+    // Dont bother with clamping if the size is small so we dont pay a map lookup on every buffer.
+    if (size < MinSizeToClamp) {
+        return size;
+    }
+
+    std::shared_lock lk{mutex};
+    ASSERT_MSG(IsValidMapping(virtual_addr), "Attempted to access invalid address {:#x}",
+               virtual_addr);
+
+    // Clamp size to the remaining size of the current VMA.
+    auto vma = FindVMA(virtual_addr);
+    u64 clamped_size = vma->second.base + vma->second.size - virtual_addr;
+    ++vma;
+
+    // Keep adding to the size while there is contigious virtual address space.
+    while (vma != vma_map.end() && vma->second.IsMapped() && clamped_size < size) {
+        clamped_size += vma->second.size;
+        ++vma;
+    }
+    clamped_size = std::min(clamped_size, size);
+
+    if (size != clamped_size) {
+        LOG_DEBUG(Kernel_Vmm, "Clamped requested buffer range addr={:#x}, size={:#x} to {:#x}",
+                  virtual_addr, size, clamped_size);
+    }
+    return clamped_size;
+}
+
+void MemoryManager::CopySparseMemory(VAddr virtual_addr, u8* dest, u64 size) {
+    const auto& backing_pages = impl.BackingPages();
+    while (size) {
+        const u64 page = virtual_addr >> GUEST_PAGE_BITS;
+        const u64 offset_in_page = virtual_addr % GUEST_PAGE_SIZE;
+        const u64 copy_size = std::min<u64>(GUEST_PAGE_SIZE - offset_in_page, size);
+        if (auto* entry = backing_pages.find(page); entry && *entry) {
+            std::memcpy(dest, *entry + offset_in_page, copy_size);
+        } else {
+            std::memset(dest, 0, copy_size);
+        }
+        size -= copy_size;
+        virtual_addr += copy_size;
+        dest += copy_size;
+    }
+}
+
+void MemoryManager::InvalidateMemory(const VAddr addr, const u64 size) const {
+    if (rasterizer) {
+        rasterizer->InvalidateMemory(addr, size);
+    }
 }
 
 bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {
@@ -281,7 +338,11 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
     }
 
     // Early unmap from GPU to avoid deadlocking.
-    // TODO: rasterizer->UnmapMemory(addr, unmap_size) for each IsValidGpuMapping in remove_list.
+    for (auto& [addr, unmap_size] : remove_list) {
+        if (rasterizer && IsValidGpuMapping(addr, unmap_size)) {
+            rasterizer->UnmapMemory(addr, unmap_size);
+        }
+    }
 
     // Acquire writer lock
     std::scoped_lock lk2{mutex};
@@ -380,7 +441,9 @@ s32 MemoryManager::PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32
 
         // Perform an address space mapping for each physical area
         impl.Map(current_addr, size_to_map, new_dmem_area.base);
-        // TODO: rasterizer->RegisterMemory(current_addr, size_to_map);
+        if (rasterizer) {
+            rasterizer->RegisterMemory(current_addr, size_to_map);
+        }
 
         // Tracy memory tracking breaks from merging memory areas. Disabled for now.
         // TRACK_ALLOC(out_addr, size_to_map, "VMEM");
@@ -396,7 +459,9 @@ s32 MemoryManager::PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32
     MergeAdjacent(vma_map, new_vma_handle);
 
     lk2.unlock();
-    // TODO: rasterizer->MapMemory(mapped_addr, size) if IsValidGpuMapping.
+    if (rasterizer && IsValidGpuMapping(mapped_addr, size)) {
+        rasterizer->MapMemory(mapped_addr, size);
+    }
 
     return PROSPERO_OK;
 }
@@ -522,7 +587,9 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
     }
 
     // Perform early GPU unmap to avoid potential deadlocks
-    // TODO: rasterizer->UnmapMemory(virtual_addr, size) if IsValidGpuMapping.
+    if (rasterizer && IsValidGpuMapping(virtual_addr, size)) {
+        rasterizer->UnmapMemory(virtual_addr, size);
+    }
 
     // Acquire writer lock.
     std::unique_lock lk2{mutex};
@@ -561,7 +628,9 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
 
             // Perform an address space mapping for each physical area
             impl.Map(current_addr, size_to_map, new_fmem_area.base, is_exec);
-            // TODO: rasterizer->RegisterMemory(current_addr, size_to_map);
+            if (rasterizer) {
+                rasterizer->RegisterMemory(current_addr, size_to_map);
+            }
 
             // Tracy memory tracking breaks from merging memory areas. Disabled for now.
             // TRACK_ALLOC(out_addr, size_to_map, "VMEM");
@@ -617,7 +686,9 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
         // Flexible address space mappings were performed while finding direct memory areas.
         if (type != VMAType::Flexible) {
             impl.Map(mapped_addr, size, phys_addr, is_exec);
-            // TODO: rasterizer->RegisterMemory(mapped_addr, size);
+            if (rasterizer) {
+                rasterizer->RegisterMemory(mapped_addr, size);
+            }
             // Tracy memory tracking breaks from merging memory areas. Disabled for now.
             // TRACK_ALLOC(mapped_addr, size, "VMEM");
         }
@@ -625,7 +696,9 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
         lk2.unlock();
 
         // If this is not a reservation, then map to GPU and address space
-        // TODO: rasterizer->MapMemory(mapped_addr, size) if IsValidGpuMapping.
+        if (rasterizer && IsValidGpuMapping(mapped_addr, size)) {
+            rasterizer->MapMemory(mapped_addr, size);
+        }
     }
 
     return PROSPERO_OK;
@@ -647,7 +720,9 @@ s32 MemoryManager::PoolDecommit(VAddr virtual_addr, u64 size) {
     }
 
     // Perform early GPU unmap to avoid potential deadlocks
-    // TODO: rasterizer->UnmapMemory(virtual_addr, size) if IsValidGpuMapping.
+    if (rasterizer && IsValidGpuMapping(virtual_addr, size)) {
+        rasterizer->UnmapMemory(virtual_addr, size);
+    }
 
     // Aquire writer mutex
     std::scoped_lock lk2{mutex};
@@ -713,8 +788,10 @@ s32 MemoryManager::PoolDecommit(VAddr virtual_addr, u64 size) {
 
     // Unmap from address space
     u64 size_to_unmap = size;
-    [[maybe_unused]] VAddr unmapped_addr = impl.Unmap(virtual_addr, &size_to_unmap);
-    // TODO: rasterizer->RegisterMemory(unmapped_addr, size_to_unmap);
+    VAddr unmapped_addr = impl.Unmap(virtual_addr, &size_to_unmap);
+    if (rasterizer) {
+        rasterizer->RegisterMemory(unmapped_addr, size_to_unmap);
+    }
 
     // Tracy memory tracking breaks from merging memory areas. Disabled for now.
     // TRACK_FREE(virtual_addr, "VMEM");
@@ -738,7 +815,9 @@ s32 MemoryManager::UnmapMemory(VAddr virtual_addr, u64 size) {
     }
 
     // If the requested range has GPU access, unmap from GPU.
-    // TODO: rasterizer->UnmapMemory(virtual_addr, size) if IsValidGpuMapping.
+    if (rasterizer && IsValidGpuMapping(virtual_addr, size)) {
+        rasterizer->UnmapMemory(virtual_addr, size);
+    }
 
     // Acquire writer lock.
     std::scoped_lock lk2{mutex};
@@ -821,8 +900,10 @@ u64 MemoryManager::UnmapBytesFromEntry(VAddr virtual_addr, VirtualMemoryArea vma
     if (vma_type != VMAType::Reserved && vma_type != VMAType::PoolReserved) {
         // Unmap the memory region.
         u64 size_to_unmap = size_in_vma;
-        [[maybe_unused]] VAddr unmapped_addr = impl.Unmap(virtual_addr, &size_to_unmap);
-        // TODO: rasterizer->RegisterMemory(unmapped_addr, size_to_unmap);
+        VAddr unmapped_addr = impl.Unmap(virtual_addr, &size_to_unmap);
+        if (rasterizer) {
+            rasterizer->RegisterMemory(unmapped_addr, size_to_unmap);
+        }
 
         // Tracy memory tracking breaks from merging memory areas. Disabled for now.
         // TRACK_FREE(virtual_addr, "VMEM");

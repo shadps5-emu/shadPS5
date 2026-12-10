@@ -4,10 +4,12 @@
 // History:
 //   2026-12-08  copied from shadPS4 Emulator Project, without the host
 //               markers, as there's no setting for them yet.
+//   2026-12-10  The host markers, with the vkhost_markers setting.
 
 #include "video_core/renderer_vulkan/host_passes/pp_pass.h"
 
 #include "common/assert.h"
+#include "core/emulator_settings.h"
 #include "video_core/host_shaders/fs_tri_vert.h"
 #include "video_core/host_shaders/post_process_frag.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -187,6 +189,12 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
 void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
                                 [[maybe_unused]] vk::Extent2D input_size, Frame& frame,
                                 Settings settings) {
+    if (EmulatorSettings.IsVkHostMarkersEnabled()) {
+        cmdbuf.beginDebugUtilsLabelEXT(vk::DebugUtilsLabelEXT{
+            .pLabelName = "Host/Post processing",
+        });
+    }
+
     constexpr vk::ImageSubresourceRange simple_subresource = {
         .aspectMask = vk::ImageAspectFlagBits::eColor,
         .levelCount = 1,
@@ -271,6 +279,10 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
         .imageMemoryBarrierCount = 1,
         .pImageMemoryBarriers = &post_barrier,
     });
+
+    if (EmulatorSettings.IsVkHostMarkersEnabled()) {
+        cmdbuf.endDebugUtilsLabelEXT();
+    }
 }
 
 } // namespace Vulkan::HostPasses

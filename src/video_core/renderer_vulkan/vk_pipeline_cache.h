@@ -7,6 +7,9 @@
 //               The PS5's stages are its NGG vertex shader and its pixel shader. The graphics
 //               key holds what the stages read; no pipelines, descriptor heap, serialization or
 //               shader patches yet.
+//   2026-12-10  shadPS4's graphics pipelines: the full graphics key, GetGraphicsPipeline, its
+//               descriptor heap and Vulkan pipeline cache, and the vertex fetch the pipelines read.
+//               No compute pipelines or serialization.
 
 #pragma once
 
@@ -23,6 +26,8 @@
 #include "shader_recompiler/specialization.h"
 #include "video_core/amdgpu/regs.h"
 #include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
+#include "video_core/renderer_vulkan/vk_resource_pool.h"
 
 namespace AmdGpu {
 struct Oberon;
@@ -35,8 +40,7 @@ struct Info;
 namespace Vulkan {
 
 class Instance;
-
-static constexpr u32 MaxShaderStages = static_cast<u32>(Shader::SwStage::NumLogicalStages);
+class Scheduler;
 
 struct Program {
     struct Module {
@@ -58,26 +62,31 @@ struct Program {
     }
 };
 
-// What shadPS4's GraphicsPipelineKey holds for the shader stages: their hashes, and the color
-// buffers the pixel shader exports to. The rest comes with the graphics pipelines.
-struct GraphicsPipelineKey {
-    std::array<size_t, MaxShaderStages> stage_hashes;
-    u32 num_color_attachments;
-    std::array<Shader::PsColorBuffer, AmdGpu::NUM_COLOR_BUFFERS> color_buffers;
-    u32 mrt_mask;
+struct DrawIndirectParams {
+    u16 vertex_sgpr_offset;
+    u32 instance_sgpr_offset;
+    bool is_indirect;
 };
 
 class PipelineCache {
 public:
-    explicit PipelineCache(const Instance& instance, AmdGpu::Oberon* oberon);
+    explicit PipelineCache(const Instance& instance, Scheduler& scheduler, AmdGpu::Oberon* oberon,
+                           u32 sparse_page_shift);
     ~PipelineCache();
 
     PipelineCache(const PipelineCache&) = delete;
     PipelineCache& operator=(const PipelineCache&) = delete;
 
-    /// Compiles the draw's shader stages, as shadPS4's RefreshGraphicsKey does before it makes
-    /// a pipeline. False when a stage can't be compiled.
+    /// The draw's pipeline, made the first time its key is seen; null if it can't be made.
+    const GraphicsPipeline* GetGraphicsPipeline(const DrawIndirectParams params = {});
+
+    /// Compiles the draw's shader stages and fills the pipeline key, as shadPS4's
+    /// RefreshGraphicsKey does. False when a stage can't be compiled.
     bool RefreshGraphicsKey();
+
+    const GraphicsPipelineKey& GetGraphicsKey() const {
+        return graphics_key;
+    }
 
     using Result = std::tuple<const Shader::Info*, vk::ShaderModule, u64>;
     Result GetProgram(Shader::HwStage hw_stage, Shader::SwStage sw_stage,
@@ -116,13 +125,19 @@ private:
 
 private:
     const Instance& instance;
+    Scheduler& scheduler;
     AmdGpu::Oberon* oberon;
+    DescriptorHeap desc_heap;
+    vk::UniquePipelineCache pipeline_cache;
     Shader::Profile profile{};
     Shader::Pools pools;
+    DrawIndirectParams draw_indirect_params{};
     tsl::robin_map<size_t, std::unique_ptr<Program>> program_cache;
+    tsl::robin_map<GraphicsPipelineKey, std::unique_ptr<GraphicsPipeline>> graphics_pipelines;
     std::array<Shader::RuntimeInfo, MaxShaderStages> runtime_infos{};
     std::array<const Shader::Info*, MaxShaderStages> infos{};
     std::array<vk::ShaderModule, MaxShaderStages> modules{};
+    Shader::Gcn::FetchShaderData* fetch_shader{};
     GraphicsPipelineKey graphics_key{};
     u32 num_modules{};
 };

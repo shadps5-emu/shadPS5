@@ -10,6 +10,7 @@
 //   2026-12-10  shadPS4's Lib_LibcInternal, for libSceLibcInternal.
 //   2026-12-10  shadPS4's Lib_Pad, for libScePad.
 //   2026-12-10  shadPS4's Render_Recompiler, for the shader recompiler.
+//   2026-12-10  shadPS4's Common_Memory, for the GPU's page tracking.
 
 #pragma once
 
@@ -25,6 +26,7 @@ enum class Class {
     Log,               ///< Messages about the log system itself
     Common,            ///< Library routines
     Common_Filesystem, ///< FileSystem
+    Common_Memory,     ///< Memory mapping and memory checks
     Core,              ///< LLE emulation core
     Core_Linker,       ///< The module loader
     Config,            ///< Emulator configuration (including commandline)

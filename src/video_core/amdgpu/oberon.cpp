@@ -13,10 +13,18 @@
 //               the context registers, one pushed at a time, and a queue reset pops a pushed
 //               context first.
 //   2026-12-10  The draws go to the rasterizer, if one is bound.
+//   2026-12-10  shadPS4's command queue, run on the GPU's thread before each packet, and its flush:
+//               once the submits are done, the rasterizer sends their work to the host GPU. The
+//               draw state is in the registers, as shadPS4 keeps it.
+//   2026-12-10  The registers start at the PS5's context defaults, and a context
+//               reset goes back to them.
 
 #include <algorithm>
 #include <cstring>
 #include <functional>
+#ifdef __linux__
+#include <unistd.h>
+#endif
 
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -46,6 +54,7 @@ static std::span<const u32> NextPacket(std::span<const u32> span, size_t offset)
 }
 
 Oberon::Oberon() {
+    regs.SetDefaults();
     process_thread = std::jthread{std::bind_front(&Oberon::Process, this)};
 }
 
@@ -58,20 +67,40 @@ Oberon::~Oberon() {
     }
 }
 
+void Oberon::ProcessCommands() {
+    // Process incoming commands with high priority
+    while (num_commands) {
+        Common::UniqueFunction<void> callback{};
+        {
+            std::scoped_lock lk{submit_mutex};
+            callback = std::move(command_queue.front());
+            command_queue.pop();
+            --num_commands;
+        }
+        callback();
+    }
+}
+
 void Oberon::Process(std::stop_token stoken) {
     Common::SetCurrentThreadName("shadPS5:GpuCommandProcessor");
     gpu_id = std::this_thread::get_id();
+#ifdef __linux__
+    gpu_tid = static_cast<u32>(gettid());
+#endif
 
     while (!stoken.stop_requested()) {
         {
             std::unique_lock lk{submit_mutex};
-            submit_cv.wait(lk, stoken, [this] { return num_submits != 0; });
+            submit_cv.wait(lk, stoken, [this] { return num_commands || num_submits; });
         }
         if (stoken.stop_requested()) {
             break;
         }
 
-        while (num_submits && !stoken.stop_requested()) {
+        bool submitted = false;
+        while ((num_submits || num_commands) && !stoken.stop_requested()) {
+            ProcessCommands();
+
             auto& queue = gfx_queue;
 
             Task::Handle task{};
@@ -83,6 +112,7 @@ void Oberon::Process(std::stop_token stoken) {
                 task = queue.submits.front();
             }
             task.resume();
+            submitted = true;
 
             if (task.done()) {
                 task.destroy();
@@ -95,11 +125,22 @@ void Oberon::Process(std::stop_token stoken) {
                 submit_cv.notify_all();
             }
         }
+
+        // The submits are done: their work goes to the host GPU, as shadPS4 sends it at the
+        // PS4's submit done.
+        if (submitted) {
+            std::scoped_lock lock{rasterizer_mutex};
+            if (rasterizer) {
+                rasterizer->OnSubmit();
+                rasterizer->Flush();
+            }
+        }
     }
 }
 
 void Oberon::ResetContext() {
     std::fill_n(regs.reg_array.begin() + Regs::ContextRegWordOffset, Regs::NumContextRegs, 0u);
+    regs.SetDefaults();
 }
 
 void Oberon::ContextState(u32 op) {
@@ -304,25 +345,25 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
             case PM4ItOpcode::DrawIndexOffset2: {
                 const auto* draw_index_off =
                     reinterpret_cast<const PM4CmdDrawIndexOffset2*>(header);
-                max_index_size = draw_index_off->max_size;
-                index_offset = draw_index_off->index_offset;
-                num_indices = draw_index_off->index_count;
-                draw_initiator = draw_index_off->draw_initiator;
+                regs.max_index_size = draw_index_off->max_size;
+                regs.num_indices = draw_index_off->index_count;
+                regs.draw_initiator = draw_index_off->draw_initiator;
                 LOG_DEBUG(Render,
                           "DrawIndexOffset2: {} indices from {} at {:#x}, {} instances, "
                           "initiator {:#x}",
-                          num_indices, index_offset, index_base_address, num_instances,
-                          draw_initiator);
+                          regs.num_indices, draw_index_off->index_offset,
+                          regs.index_base_address.Address(), regs.num_instances.NumInstances(),
+                          regs.draw_initiator);
                 DebugState.IncDrawCall();
-                Draw(true, index_offset);
+                Draw(true, draw_index_off->index_offset);
                 break;
             }
             case PM4ItOpcode::DrawIndexAuto: {
                 const auto* draw_index = reinterpret_cast<const PM4CmdDrawIndexAuto*>(header);
-                num_indices = draw_index->index_count;
-                draw_initiator = draw_index->draw_initiator;
+                regs.num_indices = draw_index->index_count;
+                regs.draw_initiator = draw_index->draw_initiator;
                 LOG_DEBUG(Render, "DrawIndexAuto: {} indices, {} instances, initiator {:#x}",
-                          num_indices, num_instances, draw_initiator);
+                          regs.num_indices, regs.num_instances.NumInstances(), regs.draw_initiator);
                 DebugState.IncDrawCall();
                 Draw(false);
                 break;
@@ -330,12 +371,13 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
             case PM4ItOpcode::NumInstances: {
                 const auto* num_instances_packet =
                     reinterpret_cast<const PM4CmdDrawNumInstances*>(header);
-                num_instances = num_instances_packet->num_instances;
+                regs.num_instances.num_instances = num_instances_packet->num_instances;
                 break;
             }
             case PM4ItOpcode::IndexBase: {
                 const auto* index_base = reinterpret_cast<const PM4CmdDrawIndexBase*>(header);
-                index_base_address = index_base->addr_lo | (u64{index_base->addr_hi} << 32);
+                regs.index_base_address.base_addr_lo = index_base->addr_lo;
+                regs.index_base_address.base_addr_hi = index_base->addr_hi;
                 break;
             }
             case PM4ItOpcode::IndexBufferSize: {
