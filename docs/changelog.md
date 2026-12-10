@@ -2,6 +2,18 @@
 
 ## 2026-12-10
 
+* Kernel event flags: `sceKernelCreateEventFlag`, `sceKernelDeleteEventFlag`,
+  `sceKernelWaitEventFlag`, `sceKernelPollEventFlag`, `sceKernelSetEventFlag`,
+  `sceKernelClearEventFlag` and `sceKernelCancelEventFlag`, from shadPS4 and as libkernel uses
+  them. A flag is a 32-bit handle; waiters wait for all (AND) or any (OR) of their bits, in FIFO
+  or priority order, and may clear the bits they woke on. A single-waiter flag refuses a second
+  waiter, a timed-out wait returns the bits it saw, and a successful one the time left. Cancel and
+  delete wake every waiter. Games that sync their threads on flags no longer run past them.
+* Thread-specific data: `scePthreadKeyCreate`, `scePthreadKeyDelete`, `scePthreadSetspecific`
+  and `scePthreadGetspecific`, and their POSIX names, from shadPS4 and as libkernel keeps it. There
+  are 256 keys from 0; a thread's value is read only while its key hasn't been deleted and
+  recreated, and an exiting thread runs its keys' destructors first, up to 4 rounds. Games that
+  keep their state in a key no longer read null for it and crash.
 * The pad follows libScePad.sprx. One lock covers the pads, and the checks come in its order.
   `scePadOpen` takes the port types 0, 2, 3, 4 and 16 (16 for SYSTEM only) and at most 24 pads,
   and a pad belongs to a logged in user with a user's ID (0x10000000 to 0x3FFFFFFF).
@@ -12,10 +24,10 @@
 * `VideoOutTest.Ports` waits for the flip of a reopened port before reading its flip status, as a
   slow machine may not have flipped yet; it failed on the macOS runner.
 * The pad: `scePadInit`, `scePadOpen`, `scePadReadState` and `scePadSetLightBar`, from shadPS4,
-  for player 1. The keyboard and SDL gamepads drive it with the playground's default bindings,
-  fixed: N is cross, Enter options, the arrows the d-pad, WASD the left stick and IJKL the
-  right one; a gamepad's controls are its own. The light bar shows on gamepads that have one. The
-  SharpEmu demo can be played.
+  for player 1. The keyboard and SDL gamepads drive it with fixed default bindings: N is cross,
+  Enter options, the arrows the d-pad, WASD the left stick and IJKL the right one; a gamepad's
+  controls are its own. The light bar shows on gamepads that have one. The SharpEmu demo can be
+  played.
 * Games whose `libc.prx` traces its heap no longer crash as they start,
   writing to address 0: `sceLibcHeapGetTraceInfo` now gives libc the tables it writes to, instead
   of a stub that left them null. It matches libSceLibcInternal.sprx: the info's size isn't checked

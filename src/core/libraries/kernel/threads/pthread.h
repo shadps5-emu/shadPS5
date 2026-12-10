@@ -16,6 +16,8 @@
 //   2026-12-06  A mutex remembers whether it has been named.
 //   2026-12-06  A timed sleep reads its clock through clock_gettime.
 //   2026-12-07  Semaphore registration.
+//   2026-12-10  shadPS4's thread-specific data: keys, and a thread's values.
+//   2026-12-10  Event flag registration.
 
 #pragma once
 
@@ -270,6 +272,22 @@ enum class ThreadListFlags : u32 {
 
 using PthreadEntryFunc = void* PS5_SYSV_ABI (*)(void*);
 
+using PthreadKeyT = u32;
+using PthreadKeyDestructor = void PS5_SYSV_ABI (*)(void*);
+
+struct PthreadKey {
+    std::atomic<int> allocated;
+    int seqno;
+    PthreadKeyDestructor destructor;
+};
+
+// A thread's value for a key, 16 bytes as in libkernel.
+struct PthreadSpecificElem {
+    void* data;
+    int seqno;
+};
+static_assert(sizeof(PthreadSpecificElem) == 16);
+
 constexpr s32 TidTerminated = 1;
 
 struct SchedParam {
@@ -297,6 +315,8 @@ struct Pthread {
     void* ret;
     Core::Tcb* tcb;
     PthreadCleanup* cleanup = nullptr;
+    PthreadSpecificElem* specific = nullptr;
+    int specific_data_count = 0;
     u32 magic;
     std::string name;
     WakeSemaphore wake_sema{0};
@@ -389,6 +409,9 @@ inline void PthreadCancelInterrupt() noexcept {}
 
 void PS5_SYSV_ABI posix_pthread_exit(void* status);
 
+// Runs the exiting thread's destructors for its thread-specific data, and frees its values.
+void CleanupSpecific();
+
 int PS5_SYSV_ABI posix_pthread_create_name_np(PthreadT* thread, const PthreadAttrT* attr,
                                               PthreadEntryFunc start_routine, void* arg,
                                               const char* name);
@@ -405,5 +428,7 @@ void RegisterThread(Core::Loader::SymbolsResolver* sym);
 void RegisterMutex(Core::Loader::SymbolsResolver* sym);
 void RegisterCond(Core::Loader::SymbolsResolver* sym);
 void RegisterSemaphore(Core::Loader::SymbolsResolver* sym);
+void RegisterSpec(Core::Loader::SymbolsResolver* sym);
+void RegisterEventFlag(Core::Loader::SymbolsResolver* sym);
 
 } // namespace Libraries::Kernel
