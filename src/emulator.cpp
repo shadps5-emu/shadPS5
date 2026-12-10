@@ -16,6 +16,8 @@
 //   2026-12-10  A game's release clears libSceLibcInternal's heap tracing.
 //   2026-12-10  Player 1's pad is made when a game loads, and libScePad's handles are let go
 //               on release. Closing the window lets go of the gamepads.
+//   2026-12-10  The stub calls are logged when the game ends or its window is closed, and
+//               forgotten when it's released.
 
 #include <algorithm>
 #include <array>
@@ -34,6 +36,7 @@
 #include "common/singleton.h"
 #include "common/thread.h"
 #include "core/address_space.h"
+#include "core/aerolib/stubs.h"
 #include "core/emulator_settings.h"
 #include "core/file_format/param.h"
 #include "core/file_sys/fs.h"
@@ -98,6 +101,8 @@ void Emulator::ReleaseGame() {
         Common::ElfInfo::Instance().initialized = false;
     }
     m_args.clear();
+    // Calls counted before the game, too.
+    Core::AeroLib::ResetStubCalls();
     // The files the last game left open, the standard ones too.
     Common::Singleton<FileSys::HandleTable>::Instance()->Reset();
 }
@@ -153,6 +158,7 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
             // TODO: end the game, and not the emulator, once every guest thread can be stopped.
             LOG_INFO(Frontend, "The window was closed");
             CloseWindow();
+            Core::AeroLib::LogStubCalls();
             Common::Log::Flush();
             std::_Exit(0);
         }
@@ -164,6 +170,7 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         return false;
     }
     LOG_INFO(Loader, "The game ended");
+    Core::AeroLib::LogStubCalls();
     return true;
 }
 

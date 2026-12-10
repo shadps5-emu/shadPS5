@@ -1049,3 +1049,49 @@ TEST_F(ModuleTest, PatchedWhenRunAgainAfterLoadingAgain) {
             << "patched again, with a trampoline in the new area";
     }).join();
 }
+
+// --- EH frames --------------------------------------------------------------------
+
+namespace {
+
+constexpr u32 PT_GNU_EH_FRAME_ = 0x6474E550;
+
+// A module whose data segment starts with an EH frame header pointing at frame.
+std::vector<u8> ModuleWithEhFrame(u64 frame, u64 header_vaddr = 0x4000, u8 version = 1) {
+    const s32 rel = static_cast<s32>(static_cast<s64>(frame) - static_cast<s64>(0x4000 + 4));
+    std::vector<u8> header = {version, 0x1B, 0x03, 0x3B, 0, 0, 0, 0, 1, 0, 0, 0};
+    std::memcpy(header.data() + 4, &rel, 4);
+    auto segments = Segments();
+    segments[1].data = header;
+    segments.push_back({PT_GNU_EH_FRAME_, R, header_vaddr, header});
+    return TestElf::MakeModule(segments);
+}
+
+} // namespace
+
+TEST_F(ModuleTest, EhFrame) {
+    // The frame after the header: it runs to the end of the module.
+    auto module = Load(ModuleWithEhFrame(0x4800));
+    ASSERT_TRUE(module->IsValid());
+    EXPECT_EQ(module->eh_frame_hdr_addr, 0x4000u);
+    EXPECT_EQ(module->eh_frame_hdr_size, 12u);
+    EXPECT_EQ(module->eh_frame_addr, 0x4800u);
+    EXPECT_EQ(module->eh_frame_size, module->aligned_base_size - 0x4000);
+    module.reset();
+
+    // Before it: up to the header.
+    module = Load(ModuleWithEhFrame(0x100));
+    ASSERT_TRUE(module->IsValid());
+    EXPECT_EQ(module->eh_frame_addr, 0x100u);
+    EXPECT_EQ(module->eh_frame_size, 0x3F00u);
+    module.reset();
+
+    // A header outside the segments, or of another version, isn't read.
+    module = Load(ModuleWithEhFrame(0x100, 0x20000));
+    ASSERT_TRUE(module->IsValid());
+    EXPECT_EQ(module->eh_frame_size, 0u);
+    module.reset();
+    module = Load(ModuleWithEhFrame(0x100, 0x4000, 2));
+    ASSERT_TRUE(module->IsValid());
+    EXPECT_EQ(module->eh_frame_size, 0u);
+}

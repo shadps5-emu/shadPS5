@@ -9,6 +9,7 @@
 //   2026-12-09  shadPS4's HomeDir, where the users' directories are.
 //   2026-12-10  The PS5's folders, in the user directory's ps5/. The users' directories are in
 //               its user/home.
+//   2026-12-10  shadPS4's ShaderDir, for the shader dumps.
 
 #include <fstream>
 #include <unordered_map>
@@ -91,6 +92,7 @@ static auto UserPaths = [] {
     create_path(PathType::UserDir, user_dir);
     create_path(PathType::LogDir, user_dir / LOG_DIR);
     create_path(PathType::CacheDir, user_dir / CACHE_DIR);
+    create_path(PathType::ShaderDir, user_dir / SHADER_DIR);
     CreatePs5Folders(user_dir / PS5_DIR);
     create_path(PathType::Ps5Dir, user_dir / PS5_DIR);
     create_path(PathType::HomeDir, (user_dir / PS5_DIR / HOME_DIR).make_preferred());

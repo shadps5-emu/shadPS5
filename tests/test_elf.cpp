@@ -9,9 +9,11 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "core/file_sys/fs.h"
+#include "core/loader/dwarf.h"
 #include "core/loader/elf.h"
 #include "elf_builder.h"
 #include "memory_file.h"
@@ -308,4 +310,89 @@ TEST(ElfTest, FromHostFileAndMount) {
         mnt.UnmountAll();
     }
     fs::remove_all(dir);
+}
+
+// --- The EH frame header (Dwarf) --------------------------------------------------
+
+namespace {
+
+// A header: version, the three encodings, then the frame pointer and the FDE count.
+std::vector<u8> EhHeader(u8 version, u8 ptr_enc, u8 count_enc, std::vector<u8> rest) {
+    std::vector<u8> bytes = {version, ptr_enc, count_enc, 0x3B};
+    bytes.insert(bytes.end(), rest.begin(), rest.end());
+    return bytes;
+}
+
+std::optional<Dwarf::EHHeaderInfo> Decode(const std::vector<u8>& bytes) {
+    Dwarf::EHHeaderInfo info;
+    const auto start = reinterpret_cast<uintptr_t>(bytes.data());
+    if (!Dwarf::DecodeEHHdr(start, start + bytes.size(), info)) {
+        return std::nullopt;
+    }
+    return info;
+}
+
+} // namespace
+
+TEST(DwarfTest, EHFrameHeader) {
+    using namespace Dwarf;
+    // The usual one: the frame relative to the pointer, and 4-byte count.
+    auto bytes = EhHeader(1, DW_EH_PE_pcrel | DW_EH_PE_sdata4, DW_EH_PE_udata4,
+                          {0xFC, 0xFF, 0xFF, 0xFF, 2, 0, 0, 0});
+    auto info = Decode(bytes);
+    ASSERT_TRUE(info);
+    const auto start = reinterpret_cast<uintptr_t>(bytes.data());
+    EXPECT_EQ(info->eh_frame_ptr, start + 4 - 4) << "-4 from where the pointer is";
+    EXPECT_EQ(info->fde_count, 2u);
+    EXPECT_EQ(info->table, start + 12);
+    EXPECT_EQ(info->table_enc, 0x3B);
+
+    // Each format, absolute.
+    const struct {
+        u8 format;
+        std::vector<u8> value;
+        uintptr_t expected;
+    } formats[] = {
+        {DW_EH_PE_udata2, {0x34, 0x12}, 0x1234},
+        {DW_EH_PE_sdata2, {0xFE, 0xFF}, ~uintptr_t{1}},
+        {DW_EH_PE_udata4, {0x78, 0x56, 0x34, 0x12}, 0x12345678},
+        {DW_EH_PE_sdata4, {0xFF, 0xFF, 0xFF, 0xFF}, ~uintptr_t{0}},
+        {DW_EH_PE_udata8, {1, 2, 3, 4, 5, 6, 7, 8}, 0x0807060504030201},
+        {DW_EH_PE_sdata8, {1, 2, 3, 4, 5, 6, 7, 0x88}, 0x8807060504030201},
+        {DW_EH_PE_ptr, {1, 2, 3, 4, 5, 6, 7, 8}, 0x0807060504030201},
+    };
+    for (const auto& f : formats) {
+        bytes = EhHeader(1, f.format, DW_EH_PE_omit, f.value);
+        info = Decode(bytes);
+        ASSERT_TRUE(info) << int(f.format);
+        EXPECT_EQ(info->eh_frame_ptr, f.expected) << int(f.format);
+        EXPECT_EQ(info->fde_count, 0u) << "omitted";
+        EXPECT_EQ(info->table, reinterpret_cast<uintptr_t>(bytes.data()) + bytes.size());
+        // One byte short.
+        bytes.pop_back();
+        EXPECT_FALSE(Decode(bytes)) << int(f.format);
+    }
+
+    // Relative to the header.
+    bytes = EhHeader(1, DW_EH_PE_datarel | DW_EH_PE_udata2, DW_EH_PE_udata2, {0x10, 0, 3, 0});
+    info = Decode(bytes);
+    ASSERT_TRUE(info);
+    EXPECT_EQ(info->eh_frame_ptr, reinterpret_cast<uintptr_t>(bytes.data()) + 0x10);
+    EXPECT_EQ(info->fde_count, 3u);
+
+    // What isn't read.
+    EXPECT_FALSE(Decode({})) << "empty";
+    EXPECT_FALSE(Decode({1, 0x1B, 3})) << "short";
+    EXPECT_FALSE(Decode(EhHeader(2, DW_EH_PE_udata4, DW_EH_PE_omit, {0, 0, 0, 0}))) << "version";
+    for (const u8 encoding :
+         {u8(DW_EH_PE_textrel | DW_EH_PE_udata4), u8(DW_EH_PE_funcrel | DW_EH_PE_udata4),
+          u8(DW_EH_PE_aligned | DW_EH_PE_udata4), u8(DW_EH_PE_indirect | DW_EH_PE_udata4),
+          u8(DW_EH_PE_uleb128), u8(0x7F)}) {
+        EXPECT_FALSE(Decode(EhHeader(1, encoding, DW_EH_PE_omit, {0, 0, 0, 0}))) << int(encoding);
+    }
+    EXPECT_FALSE(Decode(EhHeader(1, DW_EH_PE_udata4, DW_EH_PE_udata4, {0, 0, 0, 0, 1, 0})))
+        << "a count past the end";
+    EXPECT_FALSE(Decode(
+        EhHeader(1, DW_EH_PE_udata4, DW_EH_PE_textrel | DW_EH_PE_udata4, {0, 0, 0, 0, 1, 0, 0, 0})))
+        << "a count that can't be read";
 }

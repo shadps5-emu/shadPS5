@@ -17,6 +17,7 @@
 #include "common/path_util.h"
 #include "common/signal_context.h"
 #include "common/singleton.h"
+#include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
 #include "core/linker.h"
 #include "core/memory.h"
@@ -231,6 +232,8 @@ TEST_F(SignalsTest, UnhandledWrite) {
     EXPECT_DEATH(
         {
             LogToFile();
+            // A stub the game called, which the report ends with.
+            reinterpret_cast<u64(PS5_SYSV_ABI*)()>(Core::AeroLib::GetStub("crashStub"))();
             Call(WRITE, 0x20, 7);
         },
         "crash test: logging to crash.txt");
@@ -238,6 +241,8 @@ TEST_F(SignalsTest, UnhandledWrite) {
     EXPECT_TRUE(Has(log, "Unhandled access violation: write to 0x20")) << log;
     EXPECT_TRUE(Has(log, "eboot.bin+0x4: mov [rdi], rsi")) << log;
     EXPECT_TRUE(Has(log, "rsi=0000000000000007")) << log;
+    EXPECT_TRUE(Has(log, "Stub calls: 1 of 1 functions, by caller")) << log;
+    EXPECT_TRUE(Has(log, "  outside the modules: Unknown (crashStub) x1")) << log;
 }
 
 TEST_F(SignalsTest, UnhandledIllegalInstruction) {

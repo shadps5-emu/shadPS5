@@ -53,3 +53,6 @@
 [submodule "externals/magic_enum"]
 	path = externals/magic_enum
 	url = https://github.com/shadexternals/magic_enum.git
+[submodule "externals/xxhash"]
+	path = externals/xxhash
+	url = https://github.com/shadexternals/xxHash.git

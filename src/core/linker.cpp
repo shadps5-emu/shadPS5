@@ -11,6 +11,8 @@
 //               the primary thread's TLS is unmapped, not freed as heap memory. The eboot's
 //               static TLS is set when it loads, where shadPS4 sets it in Execute.
 //   2026-12-08  Loaded modules and HLE libraries are added to the devtools' module list.
+//   2026-12-10  DescribeAddress, and an import from a module can be wrapped to log the game's
+//               exceptions.
 
 #include <algorithm>
 #include <cctype>
@@ -28,6 +30,7 @@
 #include "core/aerolib/aerolib.h"
 #include "core/aerolib/stubs.h"
 #include "core/devtools/widget/module_list.h"
+#include "core/exception_log.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/kernel/threads/pthread.h"
@@ -74,6 +77,7 @@ void Linker::Reset() {
     FreePrimaryTls();
     // Modules give their memory back as they go.
     m_modules.clear();
+    ExceptionLog::Reset();
     started_modules.clear();
     entry_args.clear();
     entry_params = {};
@@ -188,6 +192,14 @@ Module* Linker::FindByAddress(VAddr address) {
         }
     }
     return nullptr;
+}
+
+std::string Linker::DescribeAddress(VAddr address) {
+    const Module* module = FindByAddress(address);
+    if (module == nullptr) {
+        return {};
+    }
+    return fmt::format("{}+{:#x}", module->name, address - module->GetBaseAddress());
 }
 
 bool Linker::RelocateAllImports() {
@@ -478,6 +490,8 @@ bool Linker::Resolve(const std::string& name, Loader::SymbolType sym_type, Modul
         record = mod->export_sym.FindSymbol(sr);
         if (record) {
             *return_info = *record;
+            return_info->virtual_address =
+                ExceptionLog::Hook(sr.name, return_info->virtual_address);
             return true;
         }
     }

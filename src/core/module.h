@@ -6,6 +6,7 @@
 //               module gives its memory back when it goes. PS5 dynamic info.
 //               No trampoline, Start, kernel module info queries or system modules yet.
 //   2026-12-08  GetTrampolineSize, for the devtools.
+//   2026-12-10  A module's EH frames: eh_frame_addr and eh_frame_size, as in shadPS4.
 
 #pragma once
 
@@ -250,7 +251,8 @@ public:
     std::string comment{};
     VAddr eh_frame_hdr_addr{};
     u32 eh_frame_hdr_size{};
-    // TODO: eh_frame_addr and eh_frame_size, from the EH frame header (Dwarf).
+    VAddr eh_frame_addr{};
+    u32 eh_frame_size{};
     DynamicModuleInfo dynamic_info{};
     std::vector<u8> m_dynamic;
     std::vector<u8> m_dynamic_data;

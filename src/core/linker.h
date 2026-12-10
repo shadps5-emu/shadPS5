@@ -9,6 +9,7 @@
 //   2026-11-24  shadPS4's TLS: static TLS, the DTV and TLS blocks. The linker is a singleton
 //               again, with Reset for each game.
 //   2026-12-08  WithModules, for the devtools.
+//   2026-12-10  DescribeAddress, as the playground's crash report had it.
 
 #pragma once
 
@@ -176,6 +177,8 @@ public:
      */
     bool LoadNeededModules();
     Module* FindByAddress(VAddr address);
+    // "eboot.bin+0x1234" for an address in a module, empty otherwise.
+    std::string DescribeAddress(VAddr address);
 
     /**
      * Applies the module's relocations: imports that resolve, and the rest. Each is applied once,
