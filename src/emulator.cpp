@@ -18,6 +18,7 @@
 //               on release. Closing the window lets go of the gamepads.
 //   2026-12-10  The stub calls are logged when the game ends or its window is closed, and
 //               forgotten when it's released.
+//   2026-12-10  The GPU stops on release, before video out.
 
 #include <algorithm>
 #include <array>
@@ -40,6 +41,7 @@
 #include "core/emulator_settings.h"
 #include "core/file_format/param.h"
 #include "core/file_sys/fs.h"
+#include "core/libraries/agc/agc.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/thread_state.h"
@@ -88,7 +90,8 @@ const Module* Emulator::GetEboot() const {
 
 void Emulator::ReleaseGame() {
     if (m_loaded) {
-        // The vblanks stop, and what waits on a port or a queue wakes.
+        // The GPU stops, then the vblanks, and what waits on a port or a queue wakes.
+        Libraries::Agc::ResetGpu();
         Libraries::VideoOut::Reset();
         Libraries::UserService::Reset();
         Libraries::Pad::Reset();

@@ -2,6 +2,15 @@
 
 ## 2026-12-10
 
+* `LinkerTest.ExceptionLog` passes on Windows: it finds the throw's caller after the type's name,
+  which only hosts that can demangle it follow with the demangled name.
+* The GPU's command processor: a submitted command buffer goes to it, made at the first submit,
+  and it runs the buffer on its own thread (`shadPS5:GpuCommandProcessor`), in the order they
+  were submitted. It keeps the context, shader and user config registers the buffer sets, directly
+  or through the indirect register packets, resets them as a queue reset asks, counts the draws,
+  and passes the flips to video out. An unknown packet, or one it can't run, stops the emulator.
+  The frame graph shows the draw calls per frame. When the game is released the GPU stops first,
+  then the vblanks.
 * Agc draw packets: `sceAgcSuspendPoint`, and the command buffer writers a game draws with:
   `sceAgcDcbSetIndexSize`, `sceAgcDcbSetIndexBuffer`, `sceAgcDcbSetNumInstances`,
   `sceAgcDcbDrawIndexAuto`, `sceAgcDcbDrawIndexOffset`, `sceAgcDcbEventWrite` and

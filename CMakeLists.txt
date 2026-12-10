@@ -137,6 +137,7 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/arch.h
            src/common/assert.cpp
            src/common/assert.h
+           src/common/bit_field.h
            src/common/concepts.h
            src/common/decoder.cpp
            src/common/decoder.h
@@ -317,7 +318,12 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/tls.h
 )
 
-set(VIDEO_CORE src/video_core/display_buffer.cpp
+set(VIDEO_CORE src/video_core/amdgpu/oberon.cpp
+               src/video_core/amdgpu/oberon.h
+               src/video_core/amdgpu/pm4_cmds.h
+               src/video_core/amdgpu/pm4_opcodes.h
+               src/video_core/amdgpu/regs.h
+               src/video_core/display_buffer.cpp
                src/video_core/display_buffer.h
                src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
                src/video_core/renderer_vulkan/host_passes/pp_pass.h

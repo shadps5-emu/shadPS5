@@ -19,12 +19,15 @@
 //               instances, DrawIndexAuto and DrawIndexOffset, event writes and memory acquires,
 //               with their sizes. A submitted command buffer is walked by each packet's length,
 //               and each packet is logged at Trace.
+//   2026-12-10  A submitted command buffer goes to the GPU's command processor, made at the first
+//               submit, which runs it on its own thread. Gpu, ResetGpu and WaitGpuIdle.
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
 #include <mutex>
 #include <vector>
 #include <fmt/format.h>
@@ -36,6 +39,7 @@
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/videoout/video_out.h"
+#include "video_core/amdgpu/oberon.h"
 
 namespace Libraries::Agc {
 
@@ -966,52 +970,31 @@ const char* Pm4OpcodeName(u32 opcode) {
 
 namespace {
 
-// What the GPU does with a submitted command buffer: only its flips, for now.
-void RunDcb(const u32* dcb, u32 size_dw) {
-    using namespace Pm4;
-    u32 i = 0;
-    while (i < size_dw) {
-        const u32 header = dcb[i];
-        if ((header >> 30) == 2) {
-            // A type 2 packet: one dword of filler.
-            LOG_TRACE(Lib_Agc, "dcb[{}]: type 2 filler", i);
-            i++;
-            continue;
-        }
-        if ((header >> 30) != 3) {
-            LOG_ERROR(Lib_Agc, "Unknown packet {:#010x} at dword {} of {}", header, i, size_dw);
-            return;
-        }
-        const u32 opcode = (header >> 8) & 0xFF;
-        LOG_TRACE(Lib_Agc, "dcb[{}]: {} ({:#04x}), {} dwords", i, Pm4OpcodeName(opcode), opcode,
-                  Pm4PacketSizeDw(header));
-        const bool is_flip = opcode == IT_SET_UCONFIG_REG && ((header >> 2) & 0x3F) == 1 &&
-                             i + 2 < size_dw && dcb[i + 1] == SQ_THREAD_TRACE_USERDATA_2 &&
-                             (dcb[i + 2] & 0xFF000000u) == USERDATA_TAG_FLIP;
-        if (!is_flip) {
-            i += Pm4PacketSizeDw(header);
-            continue;
-        }
-        if (size_dw - i < FLIP_PACKET_DW || dcb[i + 4] != Pm4Header(6, IT_WRITE_DATA, 1) ||
-            dcb[i + 10] != Pm4Header(8, IT_RELEASE_MEM, 0)) {
-            LOG_ERROR(Lib_Agc, "Bad flip packet at dword {} of {}", i, size_dw);
-            return;
-        }
-        const u32 tag = dcb[i + 2];
-        const auto handle = static_cast<s32>(dcb[i + 17]);
-        const s32 index = static_cast<s32>(tag << 24) >> 27;
-        const auto flip_mode = static_cast<s32>((tag >> 8) & 0xF);
-        const auto flip_arg = static_cast<s64>(dcb[i + 8] | (static_cast<u64>(dcb[i + 9]) << 32));
-        const s32 result = VideoOut::SubmitFlipFromGpu(handle, index, flip_mode, flip_arg);
-        if (result != PROSPERO_OK) {
-            LOG_ERROR(Lib_Agc, "Flip of handle {}, index {} failed: {:#x}", handle, index,
-                      static_cast<u32>(result));
-        }
-        i += FLIP_PACKET_DW;
+// The GPU, made at the first submit.
+std::mutex g_gpu_mutex;
+std::unique_ptr<AmdGpu::Oberon> g_oberon;
+
+} // namespace
+
+AmdGpu::Oberon& Gpu() {
+    std::scoped_lock lock{g_gpu_mutex};
+    if (!g_oberon) {
+        g_oberon = std::make_unique<AmdGpu::Oberon>();
+    }
+    return *g_oberon;
+}
+
+void WaitGpuIdle() {
+    std::scoped_lock lock{g_gpu_mutex};
+    if (g_oberon) {
+        g_oberon->WaitGpuIdle();
     }
 }
 
-} // namespace
+void ResetGpu() {
+    std::scoped_lock lock{g_gpu_mutex};
+    g_oberon.reset();
+}
 
 s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet) {
     if (packet == nullptr) {
@@ -1020,7 +1003,9 @@ s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet) {
     }
     LOG_TRACE(Lib_Agc, "addr = {}, dw_num = {:#x}, flags = {:#x}", fmt::ptr(packet->addr),
               packet->dw_num, packet->flags);
-    RunDcb(packet->addr, packet->dw_num);
+    if (packet->addr != nullptr) {
+        Gpu().SubmitGfx({packet->addr, packet->dw_num});
+    }
     return PROSPERO_OK;
 }
 
@@ -1033,7 +1018,7 @@ s32 PS5_SYSV_ABI sceAgcDriverSubmitMultiDcbs(u32* const* dcbs, const u32* sizes_
     }
     for (u32 i = 0; i < count; i++) {
         if (dcbs[i] != nullptr) {
-            RunDcb(dcbs[i], sizes_dw[i]);
+            Gpu().SubmitGfx({dcbs[i], sizes_dw[i]});
         }
     }
     return PROSPERO_OK;

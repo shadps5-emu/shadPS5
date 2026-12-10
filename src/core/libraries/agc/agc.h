@@ -9,11 +9,17 @@
 //   2026-12-10  The opcodes for draws, event writes and memory acquires, the packet length,
 //               which counts a NOP of the largest count as one dword, and the packet writers for
 //               draws.
+//   2026-12-10  The queue reset bits for the state it clears. Gpu, ResetGpu, which stops the GPU
+//               and drops what's queued, and WaitGpuIdle.
 
 #pragma once
 
 #include <cstddef>
 #include "common/types.h"
+
+namespace AmdGpu {
+struct Oberon;
+}
 
 namespace Core::Loader {
 class SymbolsResolver;
@@ -200,6 +206,9 @@ constexpr u32 FLIP_PACKET_DW = 64;
 
 // What sceAgcDcbResetQueue resets.
 namespace ResetQueueOp {
+constexpr u32 CxState = 1u << 0;
+constexpr u32 ShState = 1u << 1;
+constexpr u32 UcState = 1u << 2;
 constexpr u32 InstanceCount = 1u << 3;
 constexpr u32 IndexAttributes = 1u << 4;
 constexpr u32 BaseIndirectPointers = 1u << 5;
@@ -233,6 +242,13 @@ u32* PS5_SYSV_ABI sceAgcDcbSetFlip(CommandBuffer* buf, u32 video_out_handle,
                                    s32 display_buffer_index, u32 flip_mode, s64 flip_arg);
 s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet);
 s32 PS5_SYSV_ABI sceAgcDriverSubmitMultiDcbs(u32* const* dcbs, const u32* sizes_dw, u32 count);
+// The GPU's command processor, made if there's none.
+AmdGpu::Oberon& Gpu();
+// The GPU stops, and what's queued is dropped: a later submit makes it again.
+void ResetGpu();
+// Returns when the GPU has run every submitted command buffer.
+void WaitGpuIdle();
+
 s32 PS5_SYSV_ABI sceAgcSuspendPoint();
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexSize(CommandBuffer* buf, u8 index_size, u8 cache_policy);
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexBuffer(CommandBuffer* buf, u64 index_addr);

@@ -414,18 +414,20 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
     EXPECT_EQ(GetFlipStatus()(handle, &status), PROSPERO_OK);
     EXPECT_EQ(status.current_buffer, BufferIndexBlank);
 
-    // One cut short, or with a broken block, does nothing.
+    // One cut short, or with a broken block, does nothing. The GPU runs them on its own thread,
+    // so each is done before the buffer changes.
     const Libraries::Agc::Packet short_packet{memory.data(), 66, 0, {}};
     EXPECT_EQ(submit_dcb(&short_packet), PROSPERO_OK);
+    Libraries::Agc::WaitGpuIdle();
     const Libraries::Agc::Packet whole{memory.data(), 67, 0, {}};
     memory[3 + 10] = 0;
     EXPECT_EQ(submit_dcb(&whole), PROSPERO_OK);
+    Libraries::Agc::WaitGpuIdle();
     memory[3 + 10] = 0xC0064900u;
     memory[3 + 4] = 0;
     EXPECT_EQ(submit_dcb(&whole), PROSPERO_OK);
+    Libraries::Agc::WaitGpuIdle();
     memory[3 + 4] = 0xC0043704u;
-    memory[0] = 0x40000000u; // a type 1 packet: unknown
-    EXPECT_EQ(submit_dcb(&whole), PROSPERO_OK);
     EXPECT_EQ(IsFlipPending()(handle), 0);
     EXPECT_EQ(IsFlipPending()(2), PROSPERO_VIDEO_OUT_ERROR_INVALID_HANDLE);
 
@@ -440,11 +442,11 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
     cb.cursor_down = cb.top;
     EXPECT_NE(Hle<DrawAutoFn>("Yw0jKSqop+E", "libSceAgc")(&cb, 3, 0), nullptr);
     *cb.cursor_up++ = 0xFFFF1000u;
-    EXPECT_NE(Hle<EventWriteFn>("aJf+j5yntiU", "libSceAgc")(&cb, 0x38, draws.data()), nullptr);
+    EXPECT_NE(Hle<EventWriteFn>("aJf+j5yntiU", "libSceAgc")(&cb, 0x10, nullptr), nullptr);
     EXPECT_NE(set_flip(&cb, handle, 1, FlipModeVsync, 11), nullptr);
     const Libraries::Agc::Packet drawn{
         draws.data(), static_cast<u32>(cb.cursor_up - cb.bottom), 0, {}};
-    EXPECT_EQ(drawn.dw_num, 3u + 1 + 4 + 64);
+    EXPECT_EQ(drawn.dw_num, 3u + 1 + 2 + 64);
     EXPECT_EQ(submit_dcb(&drawn), PROSPERO_OK);
     EXPECT_EQ(WaitForFlip(eq), 11);
     EXPECT_EQ(GetFlipStatus()(handle, &status), PROSPERO_OK);

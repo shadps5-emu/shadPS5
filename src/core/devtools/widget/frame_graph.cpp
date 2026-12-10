@@ -4,6 +4,7 @@
 // History:
 //   2026-12-08  From shadPS4's frame_graph.cpp. The target frame time is video out's 60 Hz. No
 //               pausing, submit count, draw calls, dispatches, game resolution or FSR yet.
+//   2026-12-10  shadPS4's draw calls, without dispatches.
 
 #include "frame_graph.h"
 
@@ -94,6 +95,7 @@ void FrameGraph::Draw() {
         Text("Frame time: %.3f ms (%.1f FPS)", deltaTime, frameRate);
         Text("Presenter time: %.3f ms (%.1f FPS)", io.DeltaTime * 1000.0f, 1.0f / io.DeltaTime);
         Text("Flip frame: %d", DebugState.flip_frame_count.load());
+        Text("Draw calls: %.0f", DebugState.GetDrawCallsAvg());
         Text("Output Res: %dx%d", DebugState.output_resolution.first,
              DebugState.output_resolution.second);
     }
