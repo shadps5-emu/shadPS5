@@ -138,6 +138,8 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/assert.cpp
            src/common/assert.h
            src/common/bit_field.h
+           src/common/div_ceil.h
+           src/common/func_traits.h
            src/common/concepts.h
            src/common/decoder.cpp
            src/common/decoder.h
@@ -318,11 +320,145 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/tls.h
 )
 
+set(SHADER_RECOMPILER src/shader_recompiler/backend/bindings.h
+                      src/shader_recompiler/backend/spirv/emit_spirv.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv.h
+                      src/shader_recompiler/backend/spirv/emit_spirv_atomic.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_barriers.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_bitwise_conversion.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_composite.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_context_get_set.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_convert.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_discard_frag.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_discard_frag.h
+                      src/shader_recompiler/backend/spirv/emit_spirv_floating_point.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_image.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_instructions.h
+                      src/shader_recompiler/backend/spirv/emit_spirv_integer.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_logical.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_quad_rect.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_quad_rect.h
+                      src/shader_recompiler/backend/spirv/emit_spirv_select.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_shared_memory.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_special.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_undefined.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_warp.cpp
+                      src/shader_recompiler/backend/spirv/spirv_emit_context.cpp
+                      src/shader_recompiler/backend/spirv/spirv_emit_context.h
+                      src/shader_recompiler/frontend/control_flow_graph.cpp
+                      src/shader_recompiler/frontend/control_flow_graph.h
+                      src/shader_recompiler/frontend/copy_shader.cpp
+                      src/shader_recompiler/frontend/copy_shader.h
+                      src/shader_recompiler/frontend/decode.cpp
+                      src/shader_recompiler/frontend/decode.h
+                      src/shader_recompiler/frontend/fetch_shader.cpp
+                      src/shader_recompiler/frontend/fetch_shader.h
+                      src/shader_recompiler/frontend/format.cpp
+                      src/shader_recompiler/frontend/instruction.cpp
+                      src/shader_recompiler/frontend/instruction.h
+                      src/shader_recompiler/frontend/instruction_text.cpp
+                      src/shader_recompiler/frontend/instruction_text.h
+                      src/shader_recompiler/frontend/opcodes.h
+                      src/shader_recompiler/frontend/opcodes_ps5.cpp
+                      src/shader_recompiler/frontend/structured_control_flow.cpp
+                      src/shader_recompiler/frontend/structured_control_flow.h
+                      src/shader_recompiler/frontend/tessellation.h
+                      src/shader_recompiler/frontend/translate/data_share.cpp
+                      src/shader_recompiler/frontend/translate/export.cpp
+                      src/shader_recompiler/frontend/translate/scalar_alu.cpp
+                      src/shader_recompiler/frontend/translate/scalar_flow.cpp
+                      src/shader_recompiler/frontend/translate/scalar_memory.cpp
+                      src/shader_recompiler/frontend/translate/translate.cpp
+                      src/shader_recompiler/frontend/translate/translate.h
+                      src/shader_recompiler/frontend/translate/vector_alu.cpp
+                      src/shader_recompiler/frontend/translate/vector_interpolation.cpp
+                      src/shader_recompiler/frontend/translate/vector_memory.cpp
+                      src/shader_recompiler/info.h
+                      src/shader_recompiler/ir/abstract_syntax_list.cpp
+                      src/shader_recompiler/ir/abstract_syntax_list.h
+                      src/shader_recompiler/ir/attribute.cpp
+                      src/shader_recompiler/ir/attribute.h
+                      src/shader_recompiler/ir/basic_block.cpp
+                      src/shader_recompiler/ir/basic_block.h
+                      src/shader_recompiler/ir/breadth_first_search.h
+                      src/shader_recompiler/ir/condition.h
+                      src/shader_recompiler/ir/debug_print.h
+                      src/shader_recompiler/ir/dominance.cpp
+                      src/shader_recompiler/ir/dominance.h
+                      src/shader_recompiler/ir/ir_emitter.cpp
+                      src/shader_recompiler/ir/ir_emitter.h
+                      src/shader_recompiler/ir/microinstruction.cpp
+                      src/shader_recompiler/ir/microinstruction.h
+                      src/shader_recompiler/ir/opcodes.cpp
+                      src/shader_recompiler/ir/opcodes.h
+                      src/shader_recompiler/ir/opcodes.inc
+                      src/shader_recompiler/ir/operand_helper.h
+                      src/shader_recompiler/ir/passes/constant_propagation_pass.cpp
+                      src/shader_recompiler/ir/passes/constant_propogation.h
+                      src/shader_recompiler/ir/passes/dead_code_elimination_pass.cpp
+                      src/shader_recompiler/ir/passes/expression_elimination.h
+                      src/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp
+                      src/shader_recompiler/ir/passes/hull_shader_transform.cpp
+                      src/shader_recompiler/ir/passes/inject_clip_distance_attributes.cpp
+                      src/shader_recompiler/ir/passes/inverse_ballot_elimination_pass.cpp
+                      src/shader_recompiler/ir/passes/ir_passes.h
+                      src/shader_recompiler/ir/passes/lower_buffer_format_to_raw.cpp
+                      src/shader_recompiler/ir/passes/lower_fp64_to_fp32.cpp
+                      src/shader_recompiler/ir/passes/lower_hardware_intrinsics.cpp
+                      src/shader_recompiler/ir/passes/lower_movrel_pass.cpp
+                      src/shader_recompiler/ir/passes/lower_phis_to_regs_pass.cpp
+                      src/shader_recompiler/ir/passes/lower_user_clip_planes.cpp
+                      src/shader_recompiler/ir/passes/lower_wave64_pass.cpp
+                      src/shader_recompiler/ir/passes/phi_simplification_pass.cpp
+                      src/shader_recompiler/ir/passes/readlane_elimination_pass.cpp
+                      src/shader_recompiler/ir/passes/resource_discover_pass.cpp
+                      src/shader_recompiler/ir/passes/resource_pass.h
+                      src/shader_recompiler/ir/passes/resource_patching_pass.cpp
+                      src/shader_recompiler/ir/passes/ring_access_elimination.cpp
+                      src/shader_recompiler/ir/passes/shader_info_collection_pass.cpp
+                      src/shader_recompiler/ir/passes/shared_memory_barrier_pass.cpp
+                      src/shader_recompiler/ir/passes/shared_memory_simplify_pass.cpp
+                      src/shader_recompiler/ir/passes/shared_memory_to_storage_pass.cpp
+                      src/shader_recompiler/ir/passes/srt.h
+                      src/shader_recompiler/ir/passes/ssa_repair_pass.cpp
+                      src/shader_recompiler/ir/passes/ssa_rewrite_pass.cpp
+                      src/shader_recompiler/ir/patch.cpp
+                      src/shader_recompiler/ir/patch.h
+                      src/shader_recompiler/ir/pattern_matching.h
+                      src/shader_recompiler/ir/position.h
+                      src/shader_recompiler/ir/post_order.cpp
+                      src/shader_recompiler/ir/post_order.h
+                      src/shader_recompiler/ir/program.cpp
+                      src/shader_recompiler/ir/program.h
+                      src/shader_recompiler/ir/reg.h
+                      src/shader_recompiler/ir/reinterpret.h
+                      src/shader_recompiler/ir/shared_memory.h
+                      src/shader_recompiler/ir/srt_gvn_table.h
+                      src/shader_recompiler/ir/ssa.h
+                      src/shader_recompiler/ir/type.cpp
+                      src/shader_recompiler/ir/type.h
+                      src/shader_recompiler/ir/value.cpp
+                      src/shader_recompiler/ir/value.h
+                      src/shader_recompiler/params.h
+                      src/shader_recompiler/profile.h
+                      src/shader_recompiler/recompiler.cpp
+                      src/shader_recompiler/recompiler.h
+                      src/shader_recompiler/resource.h
+                      src/shader_recompiler/runtime_info.h
+                      src/shader_recompiler/specialization.h
+)
+
 set(VIDEO_CORE src/video_core/amdgpu/oberon.cpp
                src/video_core/amdgpu/oberon.h
                src/video_core/amdgpu/pm4_cmds.h
                src/video_core/amdgpu/pm4_opcodes.h
+               src/video_core/amdgpu/pixel_format.cpp
+               src/video_core/amdgpu/pixel_format.h
                src/video_core/amdgpu/regs.h
+               src/video_core/amdgpu/regs_shader.h
+               src/video_core/amdgpu/regs_vertex.h
+               src/video_core/amdgpu/resource.h
+               src/video_core/amdgpu/tiling.h
                src/video_core/display_buffer.cpp
                src/video_core/display_buffer.h
                src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
@@ -377,6 +513,21 @@ else()
     set(SHADPS5_WARNINGS -Wall -Wextra)
 endif()
 
+# shadPS4's shader recompiler is built without the warnings -Wall -Wextra add, as shadPS4 builds
+# it without them.
+if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(SHADPS4_CODE_WARNINGS /W3)
+else()
+    set(SHADPS4_CODE_WARNINGS -Wno-unused-parameter -Wno-unused-variable
+        -Wno-unused-but-set-variable -Wno-unused-function -Wno-unused-private-field
+        -Wno-unused-lambda-capture -Wno-unneeded-internal-declaration -Wno-reorder
+        -Wno-reorder-ctor -Wno-sign-compare -Wno-missing-field-initializers -Wno-missing-braces
+        -Wno-logical-op-parentheses -Wno-parentheses -Wno-deprecated-copy -Wno-class-memaccess
+        -Wno-type-limits -Wno-implicit-fallthrough -Wno-extra -Wno-unknown-warning-option)
+endif()
+set_source_files_properties(${SHADER_RECOMPILER} PROPERTIES COMPILE_OPTIONS
+                            "${SHADPS4_CODE_WARNINGS}")
+
 if (WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
     # Windows 10 1809, as shadPS4 targets: io_file uses CreateFileMapping2.
@@ -425,6 +576,7 @@ if(NOT ENABLE_TESTS)
 add_executable(shadPS5
     ${COMMON}
     ${CORE}
+    ${SHADER_RECOMPILER}
     ${VIDEO_CORE}
     ${IMGUI}
     ${INPUT}
@@ -442,7 +594,7 @@ target_link_libraries(shadPS5 PRIVATE tsl::robin_map ZArchive::zarchive)
 target_link_libraries(shadPS5 PRIVATE Boost::headers)
 target_link_libraries(shadPS5 PRIVATE xbyak::xbyak)
 target_link_libraries(shadPS5 PRIVATE Zydis::Zydis)
-target_link_libraries(shadPS5 PRIVATE magic_enum::magic_enum xxHash::xxhash)
+target_link_libraries(shadPS5 PRIVATE magic_enum::magic_enum xxHash::xxhash sirit)
 target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 Vulkan::Headers Dear_ImGui)
 add_dependencies(shadPS5 ImGui_Resources)
 target_include_directories(shadPS5 PRIVATE ${IMGUI_RESOURCES_INCLUDE})

@@ -39,6 +39,7 @@
 #include "core/tls.h"
 #include "elf_builder.h"
 #include "imgui_text.h"
+#include "shader_recompiler/frontend/instruction_text.h"
 
 namespace fs = std::filesystem;
 using namespace Core;
@@ -1576,13 +1577,6 @@ TEST_F(LinkerTest, ExceptionLog) {
 
 // --- The shader list --------------------------------------------------------------
 
-TEST(ShaderListTest, ProgramText) {
-    using Core::Devtools::Widget::ProgramText;
-    EXPECT_EQ(ProgramText({}), "");
-    const std::vector<u32> isa = {0xBE8003FF, 0x00000001, 0xBF810000, 0x12, 0xABCDEF01};
-    EXPECT_EQ(ProgramText(isa), "000000: be8003ff 00000001 bf810000 00000012\n000010: abcdef01");
-}
-
 TEST(ShaderListTest, Window) {
     struct Reset {
         ~Reset() {
@@ -1630,9 +1624,14 @@ TEST(ShaderListTest, Window) {
     EXPECT_NE(opened.find("Shader " + name), std::string::npos) << opened;
     EXPECT_NE(opened.find("Code at 0000001234567800, 64 bytes"), std::string::npos) << opened;
 
-    // Its program first, as hex dwords.
-    EXPECT_NE(opened.find("000000: be8003ff 00000001 bf810000 00000012"), std::string::npos)
-        << opened;
+    // Its instructions first, decoded once.
+    {
+        std::scoped_lock lock{DebugState.shader_dump_list_mutex};
+        const auto& disasm = DebugState.shader_dump_list[0].cache_isa_disasm;
+        EXPECT_EQ(disasm, Shader::Gcn::DisassembleProgram(dump.isa));
+        EXPECT_EQ(disasm.rfind("0x0000: S_MOV_B32 s0, ", 0), 0u) << disasm;
+        EXPECT_NE(opened.find(disasm.substr(0, disasm.find('\n'))), std::string::npos) << opened;
+    }
     EXPECT_EQ(opened.find("type: ps (1)"), std::string::npos) << "not the header: " << opened;
 
     // Then its header, a click away.

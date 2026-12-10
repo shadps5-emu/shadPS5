@@ -2,6 +2,14 @@
 
 ## 2026-12-10
 
+* The shader recompiler, from shadPS4: the decoder, the translator to IR, the IR passes and the
+  SPIR-V backend, built into the emulator but not run yet. The decoder reads the PS5's instruction
+  set: its opcode tables, VOP3's own layout, SMEM, MIMG's dimension and NSA addresses, FLAT and
+  the instructions the PS4 doesn't have. An instruction no table has is decoded as `UNKNOWN` and
+  logged. The shader list shows a shader's instructions, decoded, instead of its program as hex
+  dwords. New GPU settings `direct_memory_access_enabled` and `inline_fetch_shader` (read only),
+  and the `Render.Recompiler` log class. sirit is a new submodule
+  (`git submodule update --init --recursive`).
 * Agc context state operations: `sceAgcDcbContextStateOp` writes a clear, push, pop or push and
   clear of the context registers, with the PS5's packet sizes (`sceAgcDcbContextStateOpGetSize`
   gives them). The GPU runs them: one context can be pushed, a second push or a pop with nothing

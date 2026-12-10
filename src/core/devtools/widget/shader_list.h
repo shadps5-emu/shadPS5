@@ -6,11 +6,12 @@
 //               by name, each opened in a window of its own. There's no recompiler or decoder
 //               yet, so a shader's window shows its program as hex dwords, or its header, not
 //               its ISA, SPIR-V or GLSL, and has no patching.
+//   2026-12-10  A shader's window shows its instructions, as the PS5 decoder reads them, or its
+//               header.
 
 #pragma once
 
 #include <functional>
-#include <span>
 #include <string>
 #include <vector>
 
@@ -18,9 +19,6 @@
 #include "core/debug_state.h"
 
 namespace Core::Devtools::Widget {
-
-// The program as hex dwords, four to a line after the line's byte offset.
-std::string ProgramText(std::span<const u32> isa);
 
 class ShaderList {
     struct Selection {

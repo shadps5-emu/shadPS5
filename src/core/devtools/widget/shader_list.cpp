@@ -6,10 +6,11 @@
 //               code's address and size, and its program as hex dwords, made once, or its
 //               header, as shadPS4 shows its ISA or patch. The list is read under its lock, as
 //               the game adds to it from its own threads.
+//   2026-12-10  The window shows the shader's instructions, as the PS5 decoder reads them,
+//               decoded once, instead of its program as hex dwords.
 
 #include <algorithm>
 #include <cinttypes>
-#include <iterator>
 #include <mutex>
 #include <fmt/format.h>
 #include <imgui.h>
@@ -19,23 +20,11 @@
 #include "core/emulator_settings.h"
 #include "imgui/imgui_std.h"
 #include "shader_list.h"
+#include "shader_recompiler/frontend/instruction_text.h"
 
 using namespace ImGui;
 
 namespace Core::Devtools::Widget {
-
-// The program as hex dwords, four to a line after the line's byte offset.
-std::string ProgramText(std::span<const u32> isa) {
-    std::string text;
-    auto out = std::back_inserter(text);
-    for (size_t i = 0; i < isa.size(); i++) {
-        if (i % 4 == 0) {
-            fmt::format_to(out, "{}{:06x}:", i == 0 ? "" : "\n", i * sizeof(u32));
-        }
-        fmt::format_to(out, " {:08x}", isa[i]);
-    }
-    return text;
-}
 
 ShaderList::Selection::Selection(int index) : index(index) {}
 
@@ -61,11 +50,11 @@ bool ShaderList::Selection::DrawShader(DebugStateType::ShaderDump& value,
             on_show_memory(value.address, value.size);
         }
     }
-    if (value.cache_isa_text.empty()) {
-        value.cache_isa_text = ProgramText(value.isa);
+    if (value.cache_isa_disasm.empty()) {
+        value.cache_isa_disasm = Shader::Gcn::DisassembleProgram(value.isa);
     }
-    const std::string& text = showing_header ? value.header : value.cache_isa_text;
-    if (Button(showing_header ? "Show program" : "Show header")) {
+    const std::string& text = showing_header ? value.header : value.cache_isa_disasm;
+    if (Button(showing_header ? "Show instructions" : "Show header")) {
         showing_header = !showing_header;
     }
     SameLine();

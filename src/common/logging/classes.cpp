@@ -10,6 +10,7 @@
 //   2026-12-09  shadPS4's Lib_UserService, for libSceUserService.
 //   2026-12-10  shadPS4's Lib_LibcInternal, for libSceLibcInternal.
 //   2026-12-10  shadPS4's Lib_Pad, for libScePad.
+//   2026-12-10  shadPS4's Render_Recompiler, for the shader recompiler.
 
 #include "common/logging/classes.h"
 
@@ -61,6 +62,8 @@ std::string_view NameOf(Class log_class) {
         return "Render";
     case Class::Render_Vulkan:
         return "Render.Vulkan";
+    case Class::Render_Recompiler:
+        return "Render.Recompiler";
     case Class::Tty:
         return "Tty";
     case Class::Count:

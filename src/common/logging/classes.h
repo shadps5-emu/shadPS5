@@ -9,6 +9,7 @@
 //   2026-12-09  shadPS4's Lib_UserService, for libSceUserService.
 //   2026-12-10  shadPS4's Lib_LibcInternal, for libSceLibcInternal.
 //   2026-12-10  shadPS4's Lib_Pad, for libScePad.
+//   2026-12-10  shadPS4's Render_Recompiler, for the shader recompiler.
 
 #pragma once
 
@@ -43,6 +44,7 @@ enum class Class {
     Loader,            ///< ROM loader
     Render,            ///< Video Core
     Render_Vulkan,     ///< Vulkan backend
+    Render_Recompiler, ///< Shader recompiler
     Tty,               ///< Debug output from emu
     Count              ///< Total number of logging classes
 };
