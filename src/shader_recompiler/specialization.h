@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  A T#'s width through Width(), as it is over two dwords on the PS5.
 
 #pragma once
 
@@ -146,7 +147,7 @@ struct StageSpecialization {
                      });
         ForEachSharp(binding, fmasks, info->fmasks,
                      [](auto& spec, const auto& desc, AmdGpu::Image sharp) {
-                         spec.width = sharp.width;
+                         spec.width = sharp.Width();
                          spec.height = sharp.height;
                      });
         ForEachSharp(samplers, info->samplers,

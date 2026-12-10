@@ -455,9 +455,14 @@ set(VIDEO_CORE src/video_core/amdgpu/oberon.cpp
                src/video_core/amdgpu/pixel_format.cpp
                src/video_core/amdgpu/pixel_format.h
                src/video_core/amdgpu/regs.h
+               src/video_core/amdgpu/regs_color.h
+               src/video_core/amdgpu/regs_depth.h
+               src/video_core/amdgpu/regs_primitive.h
                src/video_core/amdgpu/regs_shader.h
                src/video_core/amdgpu/regs_vertex.h
                src/video_core/amdgpu/resource.h
+               src/video_core/amdgpu/shader_map.cpp
+               src/video_core/amdgpu/shader_map.h
                src/video_core/amdgpu/tiling.h
                src/video_core/display_buffer.cpp
                src/video_core/display_buffer.h
@@ -467,10 +472,14 @@ set(VIDEO_CORE src/video_core/amdgpu/oberon.cpp
                src/video_core/renderer_vulkan/vk_common.h
                src/video_core/renderer_vulkan/vk_instance.cpp
                src/video_core/renderer_vulkan/vk_instance.h
+               src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+               src/video_core/renderer_vulkan/vk_pipeline_cache.h
                src/video_core/renderer_vulkan/vk_platform.cpp
                src/video_core/renderer_vulkan/vk_platform.h
                src/video_core/renderer_vulkan/vk_presenter.cpp
                src/video_core/renderer_vulkan/vk_presenter.h
+               src/video_core/renderer_vulkan/vk_rasterizer.cpp
+               src/video_core/renderer_vulkan/vk_rasterizer.h
                src/video_core/renderer_vulkan/vk_shader_util.cpp
                src/video_core/renderer_vulkan/vk_shader_util.h
                src/video_core/renderer_vulkan/vk_swapchain.cpp
@@ -526,6 +535,11 @@ else()
         -Wno-type-limits -Wno-implicit-fallthrough -Wno-extra -Wno-unknown-warning-option)
 endif()
 set_source_files_properties(${SHADER_RECOMPILER} PROPERTIES COMPILE_OPTIONS
+                            "${SHADPS4_CODE_WARNINGS}")
+# So are shadPS4's pipeline cache and rasterizer, which include the recompiler's headers.
+set(SHADPS4_RENDERER_SOURCES src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+                             src/video_core/renderer_vulkan/vk_rasterizer.cpp)
+set_source_files_properties(${SHADPS4_RENDERER_SOURCES} PROPERTIES COMPILE_OPTIONS
                             "${SHADPS4_CODE_WARNINGS}")
 
 if (WIN32)

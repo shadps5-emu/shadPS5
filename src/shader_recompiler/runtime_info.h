@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  Up to 32 user data, the SGPR the first of them is in, and the PS5's NGG vertex
+//               shader.
 
 #pragma once
 
@@ -100,6 +102,8 @@ struct HwVertexRuntimeInfo {
     bool emulate_depth_negative_one_to_one{};
     bool clip_disable{};
     u32 user_clip_plane_mask{};
+    // The PS5's vertex shader, which runs as the geometry stage in NGG mode.
+    bool ngg{};
 
     bool operator==(const HwVertexRuntimeInfo& other) const noexcept = default;
 };
@@ -273,10 +277,11 @@ struct RuntimeInfo {
         AmdGpu::FpRoundMode fp_round_mode32 : 2;
         AmdGpu::FpRoundMode fp_round_mode16_64 : 2;
         u32 num_allocated_vgprs : 8;
-        u32 num_user_data : 5;
+        u32 num_user_data : 6;
         u32 num_input_vgprs : 2;
         u32 dx10_clamp : 1;
-        u32 reserved : 8;
+        u32 user_data_sgpr : 4; // the first user data's SGPR: 8 in the PS5's merged stages
+        u32 reserved : 3;
         bool operator==(const Properties&) const noexcept = default;
     } props;
     union SwInfo {

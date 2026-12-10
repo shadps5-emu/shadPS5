@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  The PS5's S_BFE_U64, S_LSHL4_ADD_U32, S_ANDN1_SAVEEXEC_B64, V_XAD_U32, V_XOR3_B32,
+//               V_ADD_NC_U32, V_SUB_NC_U32, V_SUBREV_NC_U32 and V_DOT2C_F32_F16.
+//   2026-12-10  ScanVertexFetch and EmitVertexFetchLoad, the PS5's vertex fetch.
 
 #pragma once
 
@@ -75,6 +78,9 @@ public:
     // Instruction categories
     void EmitPrologue(IR::Block* first_block);
     void EmitFetch(const GcnInst& inst);
+    // The PS5's vertex fetch: finds the buffer loads of the vertex shader's attributes.
+    void ScanVertexFetch(std::span<const GcnInst> inst_list);
+    void EmitVertexFetchLoad(const GcnInst& inst, u32 attribute);
     void EmitExport(const GcnInst& inst);
     void EmitFlowControl(const GcnInst& inst);
     void EmitScalarAlu(const GcnInst& inst);
@@ -115,6 +121,8 @@ public:
     void S_BFM_B64(const GcnInst& inst);
     void S_MUL_I32(const GcnInst& inst);
     void S_BFE(const GcnInst& inst, bool is_signed);
+    void S_BFE_U64(const GcnInst& inst);
+    void S_LSHL4_ADD_U32(const GcnInst& inst);
     void S_BFE_I32(const GcnInst& inst);
     void S_ABSDIFF_I32(const GcnInst& inst);
     void S_NOT_B32(const GcnInst& inst);
@@ -142,6 +150,7 @@ public:
     void S_GETPC_B64(const GcnInst& inst);
     void S_SAVEEXEC_B64(NegateMode negate, bool is_or, const GcnInst& inst);
     void S_ABS_I32(const GcnInst& inst);
+    void S_ANDN1_SAVEEXEC_B64(const GcnInst& inst);
 
     // SOPC
     void S_CMP(ConditionOp cond, bool is_signed, const GcnInst& inst);
@@ -307,6 +316,11 @@ public:
     void V_MAX3_F16(const GcnInst& inst);
     void V_MED3_F16(const GcnInst& inst);
     void V_ADD3_U32(const GcnInst& inst);
+    void V_XAD_U32(const GcnInst& inst);
+    void V_XOR3_B32(const GcnInst& inst);
+    void V_ADD_NC_U32(const GcnInst& inst);
+    void V_SUB_NC_U32(const GcnInst& inst, bool reverse);
+    void V_DOT2C_F32_F16(const GcnInst& inst);
     void V_LSHL_OR_B32(const GcnInst& inst);
     void V_AND_OR_B32(const GcnInst& inst);
     void V_OR3_B32(const GcnInst& inst);
@@ -409,6 +423,8 @@ private:
     std::unordered_map<u32, IR::VectorReg> vgpr_map;
     std::array<IR::Attribute, MaxInterpVgpr> vgpr_to_interp{};
     FetchShaderData fetch_data{};
+    // The PS5's vertex fetch: the attribute each of its buffer loads reads, by the load's pc.
+    std::unordered_map<u32, u32> vertex_fetch_loads;
     bool opcode_missing = false;
     bool valid_mask_exported = false;
     u32 pc{};

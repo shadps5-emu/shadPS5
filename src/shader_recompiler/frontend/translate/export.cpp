@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  gfx10's primitive export does nothing: Vulkan assembles the primitives.
 
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/position.h"
@@ -272,6 +273,11 @@ void Translator::EmitExport(const GcnInst& inst) {
     }
 
     const IR::Attribute attrib{inst.control.exp.target};
+    // gfx10's primitive export, from an NGG shader: Vulkan assembles the primitives.
+    constexpr u32 ExportPrimitive = 20;
+    if (inst.control.exp.target == ExportPrimitive) {
+        return;
+    }
     if (IR::IsMrt(attrib)) {
         return ExportRenderTarget(inst);
     }

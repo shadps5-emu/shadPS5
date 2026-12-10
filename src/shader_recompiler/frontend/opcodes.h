@@ -6,6 +6,8 @@
 //   2026-12-10  The PS5's: the instructions the PS4 doesn't have, with the PS5's names,
 //               after the PS4's, and UNKNOWN for one no table has. Its VOP3 and SMEM encodings,
 //               which replace the PS4's VOP3 and SMRD, and FLAT. Its NULL operand.
+//   2026-12-10  GS_ALLOC_REQ, gfx10's message 9.
+//   2026-12-10  S_CODE_END, gfx10's SOPP 0x1F, the padding after a program's end.
 
 #pragma once
 
@@ -2529,8 +2531,10 @@ enum class Opcode : u32 {
     FLAT_STORE_DWORDX3 = 147 + (u32)OpcodeMap::OP_MAP_PS5,
     FLAT_LOAD_SHORT_D16 = 148 + (u32)OpcodeMap::OP_MAP_PS5,
     FLAT_LOAD_SHORT_D16_HI = 149 + (u32)OpcodeMap::OP_MAP_PS5,
+    // gfx10's padding after a program's end, which the PS5's tables don't have.
+    S_CODE_END = 150 + (u32)OpcodeMap::OP_MAP_PS5,
     // An instruction no PS5 table has.
-    UNKNOWN = 150 + (u32)OpcodeMap::OP_MAP_PS5,
+    UNKNOWN = 151 + (u32)OpcodeMap::OP_MAP_PS5,
 };
 
 enum class EncodingMask : u32 {
@@ -2850,6 +2854,7 @@ struct SendMsgSimm {
         Interrupt = 1,
         Gs = 2,
         GsDone = 3,
+        GsAllocReq = 9,
         System = 15,
     };
 

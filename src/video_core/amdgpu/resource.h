@@ -3,6 +3,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  The PS5's V# and T#, gfx10's, as the PS5
+//               lays them out, with shadPS4's names and methods: one format
+//               field that Gfx10Format splits, a 48-bit buffer address, a T# width over two dwords
+//               and no PS4 tiling. The S# is the PS4's.
 
 #pragma once
 
@@ -15,10 +19,10 @@
 
 namespace AmdGpu {
 
-// Table 8.5 Buffer Resource Descriptor [Sea Islands Series Instruction Set Architecture]
+// The PS5's buffer resource descriptor, gfx10's: the address takes 48 bits, and the data and
+// number formats are one 7-bit format. The PS5's bits.
 struct Buffer {
-    u64 base_address : 40;
-    u64 _padding0 : 8;
+    u64 base_address : 48;
     u64 stride : 14;
     u64 cache_swizzle : 1;
     u64 swizzle_enable : 1;
@@ -27,14 +31,19 @@ struct Buffer {
     u32 dst_sel_y : 3;
     u32 dst_sel_z : 3;
     u32 dst_sel_w : 3;
-    u32 num_format : 3;
-    u32 data_format : 4;
-    u32 element_size : 2;
+    u32 format : 7;
+    u32 _padding1 : 2;
     u32 index_stride : 2;
     u32 add_tid_enable : 1;
-    u32 _padding1 : 3;
-    u32 mtype : 3;
+    u32 resource_level : 1;
+    u32 _padding2 : 3;
+    u32 oob_select : 2;
     u32 type : 2; // overlaps with T# type, so should be 0 for buffer
+
+    // gfx10 dropped the PS4's element size, swizzled buffers using 4-byte elements, and its
+    // memory type.
+    static constexpr u32 element_size = 1;
+    static constexpr u32 mtype = 0;
 
     static constexpr Buffer Null() {
         Buffer buffer{};
@@ -68,19 +77,27 @@ struct Buffer {
             .b = CompSwizzle(dst_sel_z),
             .a = CompSwizzle(dst_sel_w),
         };
-        return RemapSwizzle(DataFormat(data_format), dst_sel);
+        return RemapSwizzle(RawDataFmt(), dst_sel);
+    }
+
+    DataFormat RawDataFmt() const noexcept {
+        return Gfx10Format(format).data_format;
+    }
+
+    NumberFormat RawNumberFmt() const noexcept {
+        return Gfx10Format(format).num_format;
     }
 
     NumberFormat GetNumberFmt() const noexcept {
-        return RemapNumberFormat(NumberFormat(num_format), DataFormat(data_format));
+        return RemapNumberFormat(RawNumberFmt(), RawDataFmt());
     }
 
     DataFormat GetDataFmt() const noexcept {
-        return RemapDataFormat(DataFormat(data_format));
+        return RemapDataFormat(RawDataFmt());
     }
 
     NumberConversion GetNumberConversion() const noexcept {
-        return MapNumberConversion(NumberFormat(num_format), DataFormat(data_format));
+        return MapNumberConversion(RawNumberFmt(), RawDataFmt());
     }
 
     u32 GetStride() const noexcept {
@@ -144,58 +161,78 @@ constexpr std::string_view NameOf(ImageType type) {
     }
 }
 
+// The PS5's image resource descriptor, gfx10's: one 9-bit format, a swizzle mode for the
+// tiling, the width split over two dwords, and no pitch. The PS5's
+// bits; where a field has the PS4's meaning it has shadPS4's name.
 struct Image {
-    u64 base_address : 38;
-    u64 mtype_l2 : 2;
+    u64 base_address : 40;
     u64 min_lod : 12;
-    u64 data_format : 6;
-    u64 num_format : 4;
-    u64 mtype : 2;
+    u64 format : 9;
+    u64 : 1;
+    u64 width_lo : 2;
 
-    u64 width : 14;
+    u64 width_hi : 12;
+    u64 : 2;
     u64 height : 14;
-    u64 perf_modulation : 3;
-    u64 interlaced : 1;
+    u64 : 3;
+    u64 resource_level : 1;
     u64 dst_sel_x : 3;
     u64 dst_sel_y : 3;
     u64 dst_sel_z : 3;
     u64 dst_sel_w : 3;
     u64 base_level : 4;
     u64 last_level : 4;
-    u64 tiling_index : 5;
-    u64 pow2pad : 1;
-    u64 mtype2 : 1;
-    u64 atc : 1;
+    u64 tiling_index : 5; // gfx10's swizzle mode
+    u64 bc_swizzle : 3;
     u64 type : 4; // overlaps with V# type, so shouldn't be 0 for buffer
 
-    u64 depth : 13;
-    u64 pitch : 14;
-    u64 : 5;
+    u64 depth : 13; // the depth minus one, or the last layer of an array
+    u64 : 3;
     u64 base_array : 13;
-    u64 last_array : 13;
-    u64 : 6;
+    u64 : 3;
+    u64 array_pitch : 4;
+    u64 max_mip : 4;
     u64 min_lod_warn : 12;
-    u64 counter_bank_id : 8;
+    u64 perf_modulation : 3;
+    u64 corner_samples : 1;
+    u64 : 1;
     u64 lod_hw_cnt_en : 1;
-    /// Neo-mode only
+    u64 prt_default : 1;
+    u64 : 5;
+
+    u64 counter_bank_id : 8;
+    u64 : 2;
+    u64 msaa_depth : 1;
+    u64 : 4;
+    u64 max_uncompressed_block_size : 2;
+    u64 max_compressed_block_size : 2;
+    u64 meta_pipe_aligned : 1;
+    u64 write_compress_enable : 1;
     u64 compression_en : 1;
-    /// Neo-mode only
     u64 alpha_is_on_msb : 1;
-    /// Neo-mode only
     u64 color_transform : 1;
-    /// Neo-mode only
-    u64 alt_tile_mode : 1;
-    u64 : 39;
+    u64 meta_address : 40;
+
+    // gfx10 has no pow2 padding of the layers, and its last layer is the depth field.
+    static constexpr u32 pow2pad = 0;
+
+    // The width minus one, as the PS4's width field held it.
+    u32 Width() const noexcept {
+        return static_cast<u32>(width_lo | (width_hi << 2));
+    }
+
+    u32 LastArray() const noexcept {
+        return static_cast<u32>(depth);
+    }
 
     static constexpr Image Null(bool is_depth) {
         Image image{};
-        image.data_format = u64(is_depth ? DataFormat::Format32 : DataFormat::Format8_8_8_8);
-        image.num_format = u64(is_depth ? NumberFormat::Float : NumberFormat::Unorm);
+        // 32_FLOAT, or 8_8_8_8_UNORM.
+        image.format = is_depth ? 22 : 56;
         image.dst_sel_x = u64(CompSwizzle::Red);
         image.dst_sel_y = u64(CompSwizzle::Green);
         image.dst_sel_z = u64(CompSwizzle::Blue);
         image.dst_sel_w = u64(CompSwizzle::Alpha);
-        image.tiling_index = u64(TileMode::Thin1DThin);
         image.type = u64(ImageType::Color2D);
         return image;
     }
@@ -219,11 +256,11 @@ struct Image {
             .b = CompSwizzle(dst_sel_z),
             .a = CompSwizzle(dst_sel_w),
         };
-        return RemapSwizzle(DataFormat(data_format), dst_sel);
+        return RemapSwizzle(RawDataFmt(), dst_sel);
     }
 
     u32 Pitch() const {
-        return pitch + 1;
+        return Width() + 1;
     }
 
     [[nodiscard]] u32 NumLayers() const noexcept {
@@ -249,7 +286,7 @@ struct Image {
         }
         // Guests may declare more levels than the extent's full mip chain has (the extra ones
         // would be 1x1), which Vulkan does not allow and makes uploads run past the image.
-        const u32 mip_width = width + 1;
+        const u32 mip_width = Width() + 1;
         const u32 mip_height = height + 1;
         const u32 mip_depth = GetType() == ImageType::Color3D ? depth + 1 : 1;
         const u32 max_levels = std::bit_width(std::max(std::max(mip_width, mip_height), mip_depth));
@@ -267,38 +304,29 @@ struct Image {
         return static_cast<ImageType>(type);
     }
 
+    DataFormat RawDataFmt() const noexcept {
+        return Gfx10Format(static_cast<u32>(format)).data_format;
+    }
+
+    NumberFormat RawNumberFmt() const noexcept {
+        return Gfx10Format(static_cast<u32>(format)).num_format;
+    }
+
     DataFormat GetDataFmt() const noexcept {
-        return RemapDataFormat(DataFormat(data_format));
+        return RemapDataFormat(RawDataFmt());
     }
 
     NumberFormat GetNumberFmt() const noexcept {
-        return RemapNumberFormat(NumberFormat(num_format), DataFormat(data_format));
+        return RemapNumberFormat(RawNumberFmt(), RawDataFmt());
     }
 
     NumberConversion GetNumberConversion() const noexcept {
-        return MapNumberConversion(NumberFormat(num_format), DataFormat(data_format));
+        return MapNumberConversion(RawNumberFmt(), RawDataFmt());
     }
 
-    TileMode GetTileMode() const {
-        return static_cast<TileMode>(tiling_index);
-    }
-
+    // gfx10's swizzle mode 0 is linear.
     bool IsTiled() const {
-        return GetTileMode() != TileMode::DisplayLinearAligned &&
-               GetTileMode() != TileMode::DisplayLinearGeneral;
-    }
-
-    u8 GetBankSwizzle() const {
-        const auto tile_mode = GetTileMode();
-        const auto array_mode = GetArrayMode(tile_mode);
-        const auto dfmt = GetDataFmt();
-        if (!alt_tile_mode || dfmt == DataFormat::FormatInvalid || !IsMacroTiled(array_mode)) {
-            return 0;
-        }
-        const u32 bpp = NumBitsPerElement(dfmt);
-        const auto macro_tile_mode = CalculateMacrotileMode(tile_mode, bpp, NumSamples());
-        const u32 banks = GetAltNumBanks(macro_tile_mode);
-        return (((banks - 1) << 4) & base_address) >> 4;
+        return tiling_index != 0;
     }
 
     ImageType GetBaseType() const noexcept {
@@ -348,7 +376,7 @@ struct Image {
             return 1;
         default:
             // Constrain to actual number of available layers.
-            const auto max_array = std::min<u32>(last_array + 1, NumLayers());
+            const auto max_array = std::min<u32>(LastArray() + 1, NumLayers());
             return max_array > base_array ? max_array - base_array : 1;
         }
     }

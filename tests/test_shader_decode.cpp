@@ -414,6 +414,16 @@ TEST(ShaderDecodeTest, Fields) {
     EXPECT_EQ(inst.length, 8u);
 }
 
+TEST(ShaderDecodeTest, CodeEnd) {
+	// gfx10's padding after s_endpgm, as the game's programs have it: like S_NOP.
+	const GcnInst inst = DecodeOne({ 0xbf9f0000 });
+	EXPECT_EQ(inst.opcode, Opcode::S_CODE_END);
+	EXPECT_EQ(inst.encoding, InstEncoding::SOPP);
+	EXPECT_EQ(inst.category, InstCategory::FlowControl);
+	EXPECT_EQ(inst.length, 4u);
+	EXPECT_EQ(Shader::Gcn::InstructionText(inst), "S_CODE_END 0x0");
+}
+
 TEST(ShaderDecodeTest, UnknownAndIllegal) {
     // No table has it: UNKNOWN, for the translator to log, in the category of its encoding.
     GcnInst inst = DecodeOne({0xbe807f02}); // SOP1 0x7f

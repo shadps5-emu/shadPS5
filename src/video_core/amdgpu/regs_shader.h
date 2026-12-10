@@ -3,6 +3,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  The PS5's 32 user data, with the top bit of their count, and its geometry stage's
+//               VGPR count.
+//   2026-12-10  No SearchBinaryInfo or GetParams: a PS5 program has no OrbShdr header, and its size
+//               and hash come from the shader map.
 
 #pragma once
 
@@ -12,7 +16,7 @@
 
 namespace AmdGpu {
 
-static constexpr u32 NUM_USER_DATA = 16;
+static constexpr u32 NUM_USER_DATA = 32;
 
 using UserData = std::array<u32, NUM_USER_DATA>;
 
@@ -71,17 +75,26 @@ struct ShaderProgram {
         u32 debug_mode : 1;
         u32 ieee_mode : 1;
         u32 vgpr_comp_cnt : 2;
-        u32 : 6;
+        u32 : 3;
+        u32 gs_vgpr_comp_cnt : 2; // the PS5's geometry stage's
+        u32 : 1;
         u32 scratch_en : 1;
         u32 num_user_regs : 5;
         u32 : 1;
         u32 oc_lds_en : 1;
+        u32 : 19;
+        u32 user_regs_msb : 1; // the PS5's 32nd user data
     } settings;
     UserData user_data;
 
     template <typename T = u8*>
     const T Address() const {
         return std::bit_cast<T>(address << 8);
+    }
+
+    // The PS5's: up to 32 user data, its count's top bit apart from the others.
+    [[nodiscard]] u32 NumUserRegs() const {
+        return settings.num_user_regs | (settings.user_regs_msb << 5);
     }
 
     [[nodiscard]] u32 NumVgprs() const {
@@ -230,34 +243,5 @@ struct ComputeProgram {
         return (settings.tgid_enable >> i) & 1;
     }
 };
-
-static constexpr const BinaryInfo& SearchBinaryInfo(const u32* code) {
-    constexpr u32 token_mov_vcchi = 0xBEEB03FF;
-    if (code[0] == token_mov_vcchi) {
-        const auto* info = std::bit_cast<const BinaryInfo*>(code + (code[1] + 1) * 2);
-        if (info->Valid()) {
-            return *info;
-        }
-    }
-    constexpr u32 signature_size = sizeof(BinaryInfo::signature_ref) / sizeof(u8);
-    constexpr u32 search_limit = 0x4000;
-    const u32* end = code + search_limit;
-    for (const u32* it = code; it < end; ++it) {
-        if (const BinaryInfo* info = std::bit_cast<const BinaryInfo*>(it); info->Valid()) {
-            return *info;
-        }
-    }
-    UNREACHABLE_MSG("Shader binary info not found.");
-}
-
-static constexpr Shader::ShaderParams GetParams(const auto& sh) {
-    const auto* code = sh.template Address<u32*>();
-    const auto& bininfo = SearchBinaryInfo(code);
-    return {
-        .user_data = sh.user_data,
-        .code = std::span{code, bininfo.length / sizeof(u32)},
-        .hash = bininfo.shader_hash,
-    };
-}
 
 } // namespace AmdGpu

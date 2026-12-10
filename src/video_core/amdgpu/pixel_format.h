@@ -3,9 +3,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  The PS5's descriptors have one format field, as gfx10's: Gfx10Format splits it
+//               into shadPS4's data and number formats. The values are the PS5's;
+//               the names that say which component is where are the PS4's, as the hardware
+//               docs give them.
 
 #pragma once
 
+#include <array>
 #include <string_view>
 #include <fmt/format.h>
 #include "common/assert.h"
@@ -399,6 +404,86 @@ constexpr bool IsFmask(DataFormat format) {
 
 std::string_view NameOf(DataFormat fmt);
 std::string_view NameOf(NumberFormat fmt);
+
+// A gfx10 format, as a V#, T# or vertex attribute holds it, as a data and a number format.
+struct Gfx10FormatInfo {
+    DataFormat data_format;
+    NumberFormat num_format;
+};
+
+// The data and number formats of a gfx10 format; FormatInvalid for one that isn't known.
+constexpr Gfx10FormatInfo Gfx10Format(u32 format) noexcept {
+    using enum DataFormat;
+    using enum NumberFormat;
+    // The formats from 1 to 77 go through the data formats with the number formats each has.
+    struct Run {
+        u32 first;
+        DataFormat data_format;
+        std::array<NumberFormat, 7> num_formats;
+        u32 count;
+    };
+    constexpr std::array<Run, 16> runs{{
+        {1, Format8, {Unorm, Snorm, Uscaled, Sscaled, Uint, Sint}, 6},
+        {7, Format16, {Unorm, Snorm, Uscaled, Sscaled, Uint, Sint, Float}, 7},
+        {14, Format8_8, {Unorm, Snorm, Uscaled, Sscaled, Uint, Sint}, 6},
+        {20, Format32, {Uint, Sint, Float}, 3},
+        {23, Format16_16, {Unorm, Snorm, Uscaled, Sscaled, Uint, Sint, Float}, 7},
+        {30, Format10_11_11, {Unorm, Snorm, Uscaled, Sscaled, Uint, Sint, Float}, 7},
+        {37, Format11_11_10, {Unorm, Snorm, Uscaled, Sscaled, Uint, Sint, Float}, 7},
+        {44, Format10_10_10_2, {Unorm, Snorm, Uscaled, Sscaled, Uint, Sint}, 6},
+        {50, Format2_10_10_10, {Unorm, Snorm, Uscaled, Sscaled, Uint, Sint}, 6},
+        {56, Format8_8_8_8, {Unorm, Snorm, Uscaled, Sscaled, Uint, Sint}, 6},
+        {62, Format32_32, {Uint, Sint, Float}, 3},
+        {65, Format16_16_16_16, {Unorm, Snorm, Uscaled, Sscaled, Uint, Sint, Float}, 7},
+        {72, Format32_32_32, {Uint, Sint, Float}, 3},
+        {75, Format32_32_32_32, {Uint, Sint, Float}, 3},
+        {128, Format8, {Srgb}, 1},
+        {129, Format8_8, {Srgb}, 1},
+    }};
+    for (const auto& run : runs) {
+        if (format >= run.first && format < run.first + run.count) {
+            return {run.data_format, run.num_formats[format - run.first]};
+        }
+    }
+    switch (format) {
+    case 130:
+        return {Format8_8_8_8, Srgb};
+    case 132:
+        return {Format5_9_9_9, Float};
+    case 133:
+        return {Format5_6_5, Unorm};
+    case 134:
+        return {Format1_5_5_5, Unorm};
+    case 135:
+        return {Format5_5_5_1, Unorm};
+    case 136:
+        return {Format4_4_4_4, Unorm};
+    default:
+        break;
+    }
+    // The block formats, from 169: BC1 to BC3 and BC7 as unorm then srgb, BC4 and BC5 as unorm
+    // then snorm, BC6 as unsigned then signed float.
+    if (format >= 169 && format <= 182) {
+        constexpr std::array<Gfx10FormatInfo, 14> blocks{{
+            {FormatBc1, Unorm},
+            {FormatBc1, Srgb},
+            {FormatBc2, Unorm},
+            {FormatBc2, Srgb},
+            {FormatBc3, Unorm},
+            {FormatBc3, Srgb},
+            {FormatBc4, Unorm},
+            {FormatBc4, Snorm},
+            {FormatBc5, Unorm},
+            {FormatBc5, Snorm},
+            {FormatBc6, Unorm},
+            {FormatBc6, Snorm},
+            {FormatBc7, Unorm},
+            {FormatBc7, Srgb},
+        }};
+        return blocks[format - 169];
+    }
+    return {FormatInvalid, Unorm};
+}
 
 constexpr u32 NUM_ENTRIES = 42;
 

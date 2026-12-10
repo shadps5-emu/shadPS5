@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  An SGPR offset is read as the operand the PS5's decoder gives, which may be VCC or
+//               M0.
+//   2026-12-10  A load's dwords go to their registers through SetDst, as the PS5's may load VCC.
 
 #include "shader_recompiler/frontend/translate/translate.h"
 
@@ -42,6 +45,16 @@ void Translator::EmitScalarMemory(const GcnInst& inst) {
 
 // SMRD
 
+// The register a load's dword i goes to: the PS5's loads may load VCC as well as SGPRs.
+static InstOperand LoadDword(InstOperand dst, u32 i) {
+    if (dst.field == OperandField::VccLo && i == 1) {
+        dst.field = OperandField::VccHi;
+    } else if (dst.field == OperandField::ScalarGPR) {
+        dst.code += i;
+    }
+    return dst;
+}
+
 void Translator::S_LOAD_DWORD(int num_dwords, const GcnInst& inst) {
     const auto& smrd = inst.control.smrd;
     const IR::ScalarReg sbase{inst.src[0].code * 2};
@@ -52,14 +65,13 @@ void Translator::S_LOAD_DWORD(int num_dwords, const GcnInst& inst) {
         if (smrd.offset == SQ_SRC_LITERAL) {
             return ir.Imm32(inst.src[1].code);
         }
-        return ir.ShiftRightLogical(ir.GetScalarReg(IR::ScalarReg(smrd.offset)), ir.Imm32(2));
+        return ir.ShiftRightLogical(GetSrc(inst.src[1]), ir.Imm32(2));
     }();
     const IR::Value base =
         ir.CompositeConstruct(ir.GetScalarReg(sbase), ir.GetScalarReg(sbase + 1));
-    IR::ScalarReg dst_reg{inst.dst[0].code};
     for (u32 i = 0; i < num_dwords; i++) {
         IR::U32 index = ir.IAdd(dword_offset, ir.Imm32(i));
-        ir.SetScalarReg(dst_reg + i, ir.ReadConst(base, index));
+        SetDst(LoadDword(inst.dst[0], i), ir.ReadConst(base, index));
     }
 }
 
@@ -73,7 +85,7 @@ void Translator::S_BUFFER_LOAD_DWORD(int num_dwords, const GcnInst& inst) {
         if (smrd.offset == SQ_SRC_LITERAL) {
             return ir.Imm32(inst.src[1].code);
         }
-        return ir.ShiftRightLogical(ir.GetScalarReg(IR::ScalarReg(smrd.offset)), ir.Imm32(2));
+        return ir.ShiftRightLogical(GetSrc(inst.src[1]), ir.Imm32(2));
     }();
 
     IR::BufferInstInfo buffer_info{};
@@ -82,10 +94,9 @@ void Translator::S_BUFFER_LOAD_DWORD(int num_dwords, const GcnInst& inst) {
     const IR::Value vsharp =
         ir.CompositeConstruct(ir.GetScalarReg(sbase), ir.GetScalarReg(sbase + 1),
                               ir.GetScalarReg(sbase + 2), ir.GetScalarReg(sbase + 3));
-    IR::ScalarReg dst_reg{inst.dst[0].code};
     for (u32 i = 0; i < num_dwords; i++) {
         const IR::U32 index = ir.IAdd(dword_offset, ir.Imm32(i));
-        ir.SetScalarReg(dst_reg + i, ir.ReadConstBuffer(vsharp, index, buffer_info));
+        SetDst(LoadDword(inst.dst[0], i), ir.ReadConstBuffer(vsharp, index, buffer_info));
     }
 }
 

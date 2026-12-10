@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  V_CMPX writes EXEC alone, as gfx10 does.
+//   2026-12-10  The PS5's V_XAD_U32, V_XOR3_B32, V_ADD_NC_U32, V_SUB_NC_U32, V_SUBREV_NC_U32 and
+//               V_DOT2C_F32_F16.
 
 #include <limits>
 #include "shader_recompiler/frontend/opcodes.h"
@@ -14,6 +17,20 @@ namespace Shader::Gcn {
 
 void Translator::EmitVectorAlu(const GcnInst& inst) {
     switch (inst.opcode) {
+        // The PS5's
+    case Opcode::V_XAD_U32:
+        return V_XAD_U32(inst);
+    case Opcode::V_XOR3_B32:
+        return V_XOR3_B32(inst);
+    case Opcode::V_ADD_NC_U32:
+        return V_ADD_NC_U32(inst);
+    case Opcode::V_SUB_NC_U32:
+        return V_SUB_NC_U32(inst, false);
+    case Opcode::V_SUBREV_NC_U32:
+        return V_SUB_NC_U32(inst, true);
+    case Opcode::V_DOT2C_F32_F16:
+        return V_DOT2C_F32_F16(inst);
+
         // VOP2
     case Opcode::V_CNDMASK_B32:
         return V_CNDMASK_B32(inst);
@@ -1253,11 +1270,10 @@ void Translator::V_CMP_F32(ConditionOp op, bool ordered, bool set_exec, const Gc
         }
     }();
     if (set_exec) {
-        // V_CMPX evaluates on active lanes only; hardware writes exec & result to both EXEC
-        // and the VCC/SDST destination, zeroing inactive lanes' bits.
+        // V_CMPX evaluates on active lanes only. gfx10, the PS5's, writes exec & result to EXEC
+        // alone, not to VCC or the SDST destination as the PS4 does.
         const IR::U1 masked{ir.LogicalAnd(ir.GetExec(), result)};
         ir.SetExec(masked);
-        SetDst64(inst.dst[1], ir.Ballot(masked));
         return;
     }
     SetDst64(inst.dst[1], ir.Ballot(result));
@@ -1292,7 +1308,6 @@ void Translator::V_CMP_F64(ConditionOp op, bool ordered, bool set_exec, const Gc
         // See the V_CMPX note in V_CMP_F32.
         const IR::U1 masked{ir.LogicalAnd(ir.GetExec(), result)};
         ir.SetExec(masked);
-        SetDst64(inst.dst[1], ir.Ballot(masked));
         return;
     }
     SetDst64(inst.dst[1], ir.Ballot(result));
@@ -1327,7 +1342,6 @@ void Translator::V_CMP_U32(ConditionOp op, bool is_signed, bool set_exec, const 
         // See the V_CMPX note in V_CMP_F32.
         const IR::U1 masked{ir.LogicalAnd(ir.GetExec(), result)};
         ir.SetExec(masked);
-        SetDst64(inst.dst[1], ir.Ballot(masked));
         return;
     }
     SetDst64(inst.dst[1], ir.Ballot(result));
@@ -1362,7 +1376,6 @@ void Translator::V_CMP_U64(ConditionOp op, bool is_signed, bool set_exec, const 
         // See the V_CMPX note in V_CMP_F32.
         const IR::U1 masked{ir.LogicalAnd(ir.GetExec(), result)};
         ir.SetExec(masked);
-        SetDst64(inst.dst[1], ir.Ballot(masked));
         return;
     }
     SetDst64(inst.dst[1], ir.Ballot(result));
@@ -1747,6 +1760,48 @@ void Translator::V_ADD3_U32(const GcnInst& inst) {
     const auto src2 = GetSrc<IR::U32>(inst.src[2]);
 
     SetDst(inst.dst[0], ir.IAdd(src0, ir.IAdd(src1, src2)));
+}
+
+// The PS5's: D = (S0 ^ S1) + S2.
+void Translator::V_XAD_U32(const GcnInst& inst) {
+    const auto src0 = GetSrc<IR::U32>(inst.src[0]);
+    const auto src1 = GetSrc<IR::U32>(inst.src[1]);
+    const auto src2 = GetSrc<IR::U32>(inst.src[2]);
+    SetDst(inst.dst[0], ir.IAdd(ir.BitwiseXor(src0, src1), src2));
+}
+
+// The PS5's: D = S0 ^ S1 ^ S2.
+void Translator::V_XOR3_B32(const GcnInst& inst) {
+    const auto src0 = GetSrc<IR::U32>(inst.src[0]);
+    const auto src1 = GetSrc<IR::U32>(inst.src[1]);
+    const auto src2 = GetSrc<IR::U32>(inst.src[2]);
+    SetDst(inst.dst[0], ir.BitwiseXor(ir.BitwiseXor(src0, src1), src2));
+}
+
+// The PS5's add without a carry out: D = S0 + S1.
+void Translator::V_ADD_NC_U32(const GcnInst& inst) {
+    const auto src0 = GetSrc<IR::U32>(inst.src[0]);
+    const auto src1 = GetSrc<IR::U32>(inst.src[1]);
+    SetDst(inst.dst[0], ir.IAdd(src0, src1));
+}
+
+// The PS5's subtract without a borrow out: D = S0 - S1, or S1 - S0 reversed.
+void Translator::V_SUB_NC_U32(const GcnInst& inst, bool reverse) {
+    const auto src0 = GetSrc<IR::U32>(inst.src[0]);
+    const auto src1 = GetSrc<IR::U32>(inst.src[1]);
+    SetDst(inst.dst[0], reverse ? ir.ISub(src1, src0) : ir.ISub(src0, src1));
+}
+
+// The PS5's: D = S0.lo * S1.lo + S0.hi * S1.hi + D, the sources as pairs of 16-bit floats.
+void Translator::V_DOT2C_F32_F16(const GcnInst& inst) {
+    const auto src0 = ir.Unpack2x16(AmdGpu::NumberFormat::Float, GetSrc<IR::U32>(inst.src[0]));
+    const auto src1 = ir.Unpack2x16(AmdGpu::NumberFormat::Float, GetSrc<IR::U32>(inst.src[1]));
+    const auto dst = GetSrc<IR::F32>(inst.dst[0]);
+    const IR::F32 lo{
+        ir.FPMul(IR::F32{ir.CompositeExtract(src0, 0)}, IR::F32{ir.CompositeExtract(src1, 0)})};
+    const IR::F32 hi{
+        ir.FPMul(IR::F32{ir.CompositeExtract(src0, 1)}, IR::F32{ir.CompositeExtract(src1, 1)})};
+    SetDst(inst.dst[0], ir.FPAdd(ir.FPAdd(lo, hi), dst));
 }
 
 void Translator::V_PK_MUL_LO_U16(const GcnInst& inst) {

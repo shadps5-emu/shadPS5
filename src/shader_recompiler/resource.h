@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  32 user data, the PS5's. A T# has no pitch on the PS5, so an r128 one doesn't set
+//               it.
 
 #pragma once
 
@@ -14,7 +16,7 @@
 
 namespace Shader {
 
-static constexpr u32 NUM_USER_DATA_REGS = 16;
+static constexpr u32 NUM_USER_DATA_REGS = 32;
 static constexpr u32 NUM_IMAGES = 64;
 static constexpr u32 NUM_BUFFERS = 56;
 static constexpr u32 NUM_SAMPLERS = 16;
@@ -165,12 +167,8 @@ struct ImageResource {
             // Fetch full 8 byte T#
             return sharp_fetch.Fetch(flatbuf, out);
         }
-        // Fetch r128 T# and fix pitch
-        if (!sharp_fetch.Fetch<4>(flatbuf, out)) {
-            return false;
-        }
-        out->pitch = out->width;
-        return true;
+        // Fetch r128 T#; gfx10's has no pitch to fix
+        return sharp_fetch.Fetch<4>(flatbuf, out);
     }
 
     u32 NumBindings(const auto& info) const {

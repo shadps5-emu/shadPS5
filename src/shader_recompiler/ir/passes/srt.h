@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project. The walker uses PS5_SYSV_ABI.
+//   2026-12-10  The flattened buffer starts with the PS5's 32 user data.
 
 #pragma once
 
@@ -29,7 +30,7 @@ struct PersistentSrtInfo {
 
     PFN_SrtWalker walker_func{};
     size_t walker_func_size{};
-    u32 flattened_bufsize_dw = 16; // NumUserDataRegs
+    u32 flattened_bufsize_dw = 32; // NumUserDataRegs
 
     void Serialize(Serialization::Archive& ar) const;
     bool Deserialize(Serialization::Archive& ar);

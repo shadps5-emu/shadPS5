@@ -24,6 +24,8 @@
 //               frame has an ImGui texture. A flip counts a frame for the devtools, and frames
 //               without one reuse ImGui's frame time. The thread frees SDL's data for it when it
 //               ends.
+//   2026-12-10  The rasterizer, made with the GPU Create is given and gone before the device, as
+//               shadPS4's presenter makes it. It compiles the draws' shaders when null_gpu is off.
 
 #include <algorithm>
 #include <array>
@@ -46,6 +48,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
+#include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
 
 namespace Vulkan {
@@ -101,9 +104,10 @@ constexpr vk::ImageSubresourceLayers ColorLayers = {
 
 } // namespace
 
-std::unique_ptr<Presenter> Presenter::Create(const Frontend::WindowSDL& window) {
+std::unique_ptr<Presenter> Presenter::Create(const Frontend::WindowSDL& window,
+                                             AmdGpu::Oberon* oberon) {
     std::unique_ptr<Presenter> presenter{new Presenter(window)};
-    if (!presenter->Init()) {
+    if (!presenter->Init(oberon)) {
         return nullptr;
     }
     return presenter;
@@ -111,11 +115,14 @@ std::unique_ptr<Presenter> Presenter::Create(const Frontend::WindowSDL& window) 
 
 Presenter::Presenter(const Frontend::WindowSDL& window_) : window{window_} {}
 
-bool Presenter::Init() {
+bool Presenter::Init(AmdGpu::Oberon* oberon) {
     instance =
         Instance::Create(EmulatorSettings.GetGpuId(), EmulatorSettings.IsVkValidationEnabled());
     if (!instance) {
         return false;
+    }
+    if (oberon) {
+        rasterizer = std::make_unique<Rasterizer>(*instance, oberon);
     }
     swapchain = Swapchain::Create(*instance, window);
     if (!swapchain) {
@@ -209,8 +216,8 @@ bool Presenter::Init() {
     imgui_started = true;
 
     if (!EmulatorSettings.IsNullGPU()) {
-        LOG_WARNING(Render_Vulkan, "There's no rasterizer yet: only what the CPU writes to the "
-                                   "flipped buffers is seen");
+        LOG_WARNING(Render_Vulkan, "The rasterizer only compiles shaders yet: only what the "
+                                   "CPU writes to the flipped buffers is seen");
         Libraries::VideoOut::SetFlipCallback(
             [this](VAddr address, const Libraries::VideoOut::BufferAttribute2& attribute) {
                 return OnFlip(address, attribute);
@@ -230,6 +237,8 @@ Presenter::~Presenter() {
         present_thread.request_stop();
         present_thread.join();
     }
+    // The GPU stops drawing with it first.
+    rasterizer.reset();
     if (!instance) {
         return;
     }

@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  The translator looks for the PS5's vertex fetch before translating.
+//   2026-12-10  Dead code goes before the resource passes in a vertex shader with the PS5's vertex
+//               fetch, whose tables' and V#s' loads its loads of the vertex inputs leave dead.
 
 #include <unordered_map>
 
@@ -39,6 +42,7 @@ IR::BlockList GenerateBlocks(const IR::AbstractSyntaxList& syntax_list) {
 void EmitControlFlowGraph(IR::Program& program, Pools& pools, Gcn::CFG& cfg,
                           RuntimeInfo& runtime_info, const Profile& profile) {
     Gcn::Translator translator{program.info, runtime_info, profile};
+    translator.ScanVertexFetch(program.ins_list);
     for (auto& block : cfg) {
         const u32 start = block.begin_index;
         const u32 size = block.end_index - start + 1;
@@ -197,6 +201,11 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
         Shader::Optimization::DomainShaderTransform(program, runtime_info);
     }
     Shader::Optimization::RingAccessElimination(program, runtime_info);
+    if (info.vertex_fetch.Valid()) {
+        // The PS5's vertex fetch leaves the loads of its tables and V#s dead: they go before the
+        // resource passes look for the pointers and sharps they load.
+        Shader::Optimization::DeadCodeEliminationPass(program);
+    }
     Shader::IR::DumpProgram(program, info, "pre-res-discover.");
     auto resources = Shader::Optimization::ResourceDiscoverPass(program, profile);
     Shader::Optimization::FlattenExtendedUserdataPass(program);

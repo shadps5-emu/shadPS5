@@ -6,8 +6,11 @@
 //               SDL loads Vulkan, names the instance's extensions and makes the surface, for
 //               every platform and SDL's offscreen driver. Failures return a null handle instead
 //               of stopping. No layer settings, crash diagnostics, HDR or MoltenVK path yet.
+//   2026-12-10  ValidationErrorCount: the errors the debug callback has had, for tests and logs to
+//               check the SPIR-V the recompiler makes.
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <vector>
 #include <SDL3/SDL_vulkan.h>
@@ -21,6 +24,12 @@ namespace Vulkan {
 
 static const char* const VALIDATION_LAYER_NAME = "VK_LAYER_KHRONOS_validation";
 
+static std::atomic<u64> g_validation_errors{0};
+
+u64 ValidationErrorCount() {
+    return g_validation_errors.load();
+}
+
 static VKAPI_ATTR VkBool32 VKAPI_CALL DebugUtilsCallback(
     vk::DebugUtilsMessageSeverityFlagBitsEXT severity,
     [[maybe_unused]] vk::DebugUtilsMessageTypeFlagsEXT type,
@@ -30,6 +39,7 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL DebugUtilsCallback(
     switch (severity) {
     case vk::DebugUtilsMessageSeverityFlagBitsEXT::eError:
         level = Common::Log::Level::Error;
+        ++g_validation_errors;
         break;
     case vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning:
         level = Common::Log::Level::Info;

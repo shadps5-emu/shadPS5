@@ -8,6 +8,7 @@
 //               here, as the PS4's named registers that shadPS4 keeps it in moved on the PS5.
 //   2026-12-10  The context state operations: one pushed context, cleared, pushed and popped by
 //               a tag.
+//   2026-12-10  BindRasterizer, as shadPS4's, and the draws go to the rasterizer.
 
 #pragma once
 
@@ -27,6 +28,10 @@
 #include "common/types.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/amdgpu/regs.h"
+
+namespace Vulkan {
+class Rasterizer;
+}
 
 namespace AmdGpu {
 
@@ -61,6 +66,13 @@ public:
 
     std::thread::id GetGpuCommandProcessorThread() {
         return gpu_id;
+    }
+
+    // As shadPS4's: the rasterizer the draws go to, or null. Unbinding waits for a draw that's
+    // using it, as the rasterizer may go before the GPU does.
+    void BindRasterizer(Vulkan::Rasterizer* rasterizer_) {
+        std::scoped_lock lock{rasterizer_mutex};
+        rasterizer = rasterizer_;
     }
 
 private:
@@ -100,6 +112,9 @@ private:
 
     void Process(std::stop_token stoken);
 
+    // A draw, which the rasterizer draws if there's one.
+    void Draw(bool is_indexed, u32 index_offset = 0);
+
     // The PS5's: a SET_UCONFIG_REG of USERDATA_2 that resets the queue clears the state it names.
     void ResetQueue(u32 op);
     // The context registers are cleared.
@@ -123,6 +138,8 @@ private:
     std::thread::id gpu_id;
     // The context registers a push saved, for the pop.
     std::optional<std::array<u32, Regs::NumContextRegs>> saved_context;
+    std::mutex rasterizer_mutex;
+    Vulkan::Rasterizer* rasterizer{};
 };
 
 } // namespace AmdGpu

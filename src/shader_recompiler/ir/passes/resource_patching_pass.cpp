@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  A T#'s width through Width(), as it is over two dwords on the PS5.
 
 #include <limits>
 #include "shader_recompiler/info.h"
@@ -305,8 +306,8 @@ void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors&
             inst.ReplaceUsesWith(ir.Imm32(1));
             return;
         case IR::Opcode::ImageQueryDimensions: {
-            IR::Value dims = ir.CompositeConstruct(ir.Imm32(static_cast<u32>(image.width)),  // x
-                                                   ir.Imm32(static_cast<u32>(image.height)), // y
+            IR::Value dims = ir.CompositeConstruct(ir.Imm32(static_cast<u32>(image.Width())), // x
+                                                   ir.Imm32(static_cast<u32>(image.height)),  // y
                                                    ir.Imm32(1), ir.Imm32(1)); // depth, mip
             inst.ReplaceUsesWith(dims);
 

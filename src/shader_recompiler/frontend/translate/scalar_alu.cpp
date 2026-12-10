@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  The PS5's S_BFE_U64, S_LSHL4_ADD_U32 and S_ANDN1_SAVEEXEC_B64.
 
 #include <magic_enum/magic_enum.hpp>
 #include "common/assert.h"
@@ -97,6 +98,10 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             return S_BFE(inst, true);
         case Opcode::S_BFE_U32:
             return S_BFE(inst, false);
+        case Opcode::S_BFE_U64:
+            return S_BFE_U64(inst);
+        case Opcode::S_LSHL4_ADD_U32:
+            return S_LSHL4_ADD_U32(inst);
         case Opcode::S_ABSDIFF_I32:
             return S_ABSDIFF_I32(inst);
 
@@ -137,6 +142,8 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             return S_SAVEEXEC_B64(NegateMode::Src1, true, inst);
         case Opcode::S_ABS_I32:
             return S_ABS_I32(inst);
+        case Opcode::S_ANDN1_SAVEEXEC_B64:
+            return S_ANDN1_SAVEEXEC_B64(inst);
         default:
             LogMissingOpcode(inst);
         }
@@ -479,6 +486,35 @@ void Translator::S_BFE(const GcnInst& inst, bool is_signed) {
     ir.SetScc(ir.INotEqual(result, ir.Imm32(0)));
 }
 
+// The PS5's: D = (S0 >> S1[5:0]) & ((1 << S1[22:16]) - 1), as 64 bits. SCC = D != 0.
+void Translator::S_BFE_U64(const GcnInst& inst) {
+    const IR::U64 src0{GetSrc64(inst.src[0])};
+    const IR::U32 src1{GetSrc(inst.src[1])};
+    const IR::U32 offset{ir.BitwiseAnd(src1, ir.Imm32(0x3F))};
+    const IR::U32 count{ir.BitFieldExtract(src1, ir.Imm32(16), ir.Imm32(7))};
+    const IR::U64 shifted{ir.ShiftRightLogical(src0, offset)};
+    // A count of 64 or more keeps every bit.
+    const IR::U64 mask{
+        ir.Select(ir.IGreaterThanEqual(count, ir.Imm32(64), false), ir.Imm64(~u64{0}),
+                  ir.ISub(ir.ShiftLeftLogical(ir.Imm64(u64{1}), count), ir.Imm64(u64{1})))};
+    const IR::U64 result{ir.BitwiseAnd(shifted, mask)};
+    SetDst64(inst.dst[0], result);
+    ir.SetScc(ir.INotEqual(result, ir.Imm64(u64{0})));
+}
+
+// The PS5's: D = (S0 << 4) + S1. SCC = the unsigned overflow, of the shift or the add.
+void Translator::S_LSHL4_ADD_U32(const GcnInst& inst) {
+    const IR::U32 src0{GetSrc(inst.src[0])};
+    const IR::U32 src1{GetSrc(inst.src[1])};
+    const IR::U32 shifted{ir.ShiftLeftLogical(src0, ir.Imm32(4))};
+    const IR::U32 result{ir.IAdd(shifted, src1)};
+    SetDst(inst.dst[0], result);
+    const IR::U1 shift_overflow{
+        ir.INotEqual(ir.ShiftRightLogical(src0, ir.Imm32(28)), ir.Imm32(0))};
+    const IR::U1 add_overflow{ir.ILessThan(result, shifted, false)};
+    ir.SetScc(ir.LogicalOr(shift_overflow, add_overflow));
+}
+
 void Translator::S_ABSDIFF_I32(const GcnInst& inst) {
     const IR::U32 src0{GetSrc(inst.src[0])};
     const IR::U32 src1{GetSrc(inst.src[1])};
@@ -642,6 +678,16 @@ void Translator::S_SAVEEXEC_B64(NegateMode negate, bool is_or, const GcnInst& in
     const IR::U1 result_u1 = ir.InverseBallot(result);
     ir.SetExec(result_u1);
     ir.SetScc(result_u1);
+}
+
+// The PS5's: D = EXEC, EXEC = ~S0 & EXEC. SCC = EXEC != 0.
+void Translator::S_ANDN1_SAVEEXEC_B64(const GcnInst& inst) {
+    const IR::U64 exec{ir.Ballot(ir.GetExec())};
+    const IR::U64 src{GetSrc64(inst.src[0])};
+    SetDst64(inst.dst[0], exec);
+    const IR::U1 result{ir.InverseBallot(ir.BitwiseAnd(ir.BitwiseNot(src), exec))};
+    ir.SetExec(result);
+    ir.SetScc(result);
 }
 
 void Translator::S_ABS_I32(const GcnInst& inst) {

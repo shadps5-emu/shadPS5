@@ -2,6 +2,16 @@
 
 ## 2026-12-10
 
+* Shader translation: a draw compiles its shaders. The GPU's draws go to the rasterizer, which
+  the presenter makes with the GPU (not with `null_gpu`): its pipeline cache reads the pixel and
+  geometry stages' programs from the registers, at the PS5's offsets, and translates them to
+  SPIR-V, the vertex shader being the PS5's NGG one. A PS5 program has no header, so each shader
+  `sceAgcCreateShader` makes goes to a shader map with its size, by the address a draw has. The
+  translator reads the PS5's V# and T#, its single format field, its vertex fetch from the
+  attribute and buffer tables, `V_DOT2C_F32_F16`, `GS_ALLOC_REQ`, `S_CODE_END` and the primitive
+  export. Nothing is drawn yet: only what the CPU writes to the flipped buffers is seen. The device
+  now needs the vertex attribute divisor and robustness2 extensions. Dreaming Sarah compiles its
+  shaders.
 * The shader recompiler, from shadPS4: the decoder, the translator to IR, the IR passes and the
   SPIR-V backend, built into the emulator but not run yet. The decoder reads the PS5's instruction
   set: its opcode tables, VOP3's own layout, SMEM, MIMG's dimension and NSA addresses, FLAT and

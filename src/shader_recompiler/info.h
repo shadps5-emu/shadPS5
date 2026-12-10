@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  The PS5's vertex fetch, from the shader's params.
 
 #pragma once
 
@@ -50,6 +51,8 @@ struct InfoPersistent {
     u32 fetch_shader_sgpr_base{};
 
     u64 pgm_hash{};
+
+    VertexFetchParams vertex_fetch{};
 
     s32 tess_consts_dword_offset = -1;
     IR::ScalarReg tess_consts_ptr_base = IR::ScalarReg::Max;
@@ -165,7 +168,9 @@ struct Info : InfoPersistent {
     Info() = default;
     Info(HwStage stage_, SwStage l_stage_, ShaderParams params)
         : InfoPersistent(stage_, l_stage_, params.hash), pgm_base{params.Base()},
-          user_data{params.user_data} {}
+          user_data{params.user_data} {
+        vertex_fetch = params.vertex_fetch;
+    }
 
     template <typename T>
     inline T ReadUdSharp(u32 sharp_idx) const noexcept {

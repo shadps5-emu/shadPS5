@@ -12,6 +12,7 @@
 //   2026-12-10  The context state operations, from a tag in USERDATA_2: clear, push and pop of
 //               the context registers, one pushed at a time, and a queue reset pops a pushed
 //               context first.
+//   2026-12-10  The draws go to the rasterizer, if one is bound.
 
 #include <algorithm>
 #include <cstring>
@@ -26,6 +27,7 @@
 #include "core/libraries/videoout/video_out.h"
 #include "video_core/amdgpu/oberon.h"
 #include "video_core/amdgpu/pm4_cmds.h"
+#include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 namespace AmdGpu {
 
@@ -186,6 +188,13 @@ void Oberon::SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 n
     }
 }
 
+void Oberon::Draw(bool is_indexed, u32 index_offset) {
+    std::scoped_lock lock{rasterizer_mutex};
+    if (rasterizer) {
+        rasterizer->Draw(is_indexed, index_offset);
+    }
+}
+
 Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
     using namespace Libraries::Agc;
     const auto* const base = dcb.data();
@@ -305,6 +314,7 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
                           num_indices, index_offset, index_base_address, num_instances,
                           draw_initiator);
                 DebugState.IncDrawCall();
+                Draw(true, index_offset);
                 break;
             }
             case PM4ItOpcode::DrawIndexAuto: {
@@ -314,6 +324,7 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
                 LOG_DEBUG(Render, "DrawIndexAuto: {} indices, {} instances, initiator {:#x}",
                           num_indices, num_instances, draw_initiator);
                 DebugState.IncDrawCall();
+                Draw(false);
                 break;
             }
             case PM4ItOpcode::NumInstances: {

@@ -26,6 +26,7 @@
 #include "core/libraries/error_codes.h"
 #include "core/libraries/libs.h"
 #include "core/loader/symbols_resolver.h"
+#include "video_core/amdgpu/shader_map.h"
 
 using namespace Libraries::Agc;
 
@@ -963,11 +964,13 @@ protected:
 TEST(ShaderDumpNames, ProgramSizeAndNames) {
     ShaderCode code;
     EXPECT_EQ(ShaderProgramSize(code.Span()), ShaderCode::ProgramSize) << "code and literals";
+    EXPECT_EQ(ShaderCodeSize(code.Span()), ShaderCode::CodeSize) << "the code alone";
     EXPECT_EQ(ShaderProgramHash(code.Span()), XXH3_64bits(code.bytes, ShaderCode::ProgramSize));
 
     // The whole binary when the block isn't one, or doesn't fit.
     const auto whole = [&](const char* why) {
         EXPECT_EQ(ShaderProgramSize(code.Span()), ShaderCode::Size) << why;
+        EXPECT_EQ(ShaderCodeSize(code.Span()), ShaderCode::Size) << why;
     };
     const auto footer = reinterpret_cast<u32*>(code.bytes + ShaderCode::Size - 0x30);
     footer[4] = 2;
@@ -1064,6 +1067,58 @@ TEST_F(ShaderDumpTest, DumpsCreatedShaders) {
     code.bytes[0] ^= 0xFF; // another hash, were it dumped
     EXPECT_EQ(create(&shader, &bad.header, code.bytes), PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM);
     EXPECT_EQ(Dumps().size(), 4u);
+}
+
+TEST_F(ShaderDumpTest, CreatedShadersGoToTheShaderMap) {
+    AmdGpu::ShaderMapReset();
+    ShaderCode code;
+    // A vertex shader with its attribute and buffer tables in user data 6 and 4, the direct
+    // resources 10 and 8, while dumps and the shader list are off: draws need the map anyway.
+    ShaderBinary vs{ShaderType::Gs, SPI_SHADER_PGM_LO_ES};
+    vs.header.shader_size = ShaderCode::Size;
+    u16 direct[11];
+    std::fill(std::begin(direct), std::end(direct), u16{0xFFFF});
+    direct[8] = 4;
+    direct[10] = 6;
+    vs.user_data.direct_resource_count = 11;
+    ShaderBinary::Point(vs.user_data.direct_resource_offset, direct);
+    vs.header.num_input_semantics = 2;
+    vs.inputs[0].word = 0x00030900;
+    vs.inputs[1].word = 0x00020C01;
+    Shader* shader = nullptr;
+    ASSERT_EQ(create(&shader, &vs.header, code.bytes), PROSPERO_OK);
+    const auto entry = AmdGpu::ShaderMapFind(reinterpret_cast<VAddr>(code.bytes));
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ(entry->code_size_bytes, ShaderCode::CodeSize);
+    EXPECT_EQ(entry->hash, ShaderProgramHash(code.Span()));
+    EXPECT_EQ(entry->buffer_table_ud, 4);
+    EXPECT_EQ(entry->attrib_table_ud, 6);
+    ASSERT_EQ(entry->input_semantics.size(), 2u);
+    EXPECT_EQ(entry->input_semantics[1], 0x00020C01u);
+    EXPECT_TRUE(Dumps().empty());
+
+    // A pixel shader without them: its direct resources stop at 2, and 8 isn't one.
+    ShaderCode ps_code;
+    ShaderBinary ps{ShaderType::Ps, SPI_SHADER_PGM_LO_PS};
+    ps.header.shader_size = ShaderCode::Size;
+    ps.user_data.direct_resource_count = 2;
+    ASSERT_EQ(create(&shader, &ps.header, ps_code.bytes), PROSPERO_OK);
+    const auto ps_entry = AmdGpu::ShaderMapFind(reinterpret_cast<VAddr>(ps_code.bytes));
+    ASSERT_TRUE(ps_entry.has_value());
+    EXPECT_EQ(ps_entry->buffer_table_ud, -1);
+    EXPECT_EQ(ps_entry->attrib_table_ud, -1);
+    EXPECT_TRUE(ps_entry->input_semantics.empty());
+    // One out of the 32 user data isn't a table.
+    ShaderBinary other{ShaderType::Gs, SPI_SHADER_PGM_LO_ES};
+    other.header.shader_size = ShaderCode::Size;
+    direct[8] = 0xFFFF;
+    direct[10] = 40;
+    other.user_data.direct_resource_count = 11;
+    ShaderBinary::Point(other.user_data.direct_resource_offset, direct);
+    ASSERT_EQ(create(&shader, &other.header, code.bytes), PROSPERO_OK);
+    EXPECT_EQ(AmdGpu::ShaderMapFind(reinterpret_cast<VAddr>(code.bytes))->attrib_table_ud, -1);
+    EXPECT_EQ(AmdGpu::ShaderMapFind(reinterpret_cast<VAddr>(code.bytes))->buffer_table_ud, -1);
+    AmdGpu::ShaderMapReset();
 }
 
 TEST_F(ShaderDumpTest, CollectsCreatedShaders) {

@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  GS_ALLOC_REQ does nothing: Vulkan assembles the primitives of the PS5's NGG vertex
+//               shader.
+//   2026-12-10  S_INST_PREFETCH and S_CODE_END, the PS5's, do nothing, as S_NOP.
 
 #include "shader_recompiler/frontend/opcodes.h"
 #include "shader_recompiler/frontend/translate/translate.h"
@@ -33,6 +36,8 @@ void Translator::EmitFlowControl(const GcnInst& inst) {
     case Opcode::S_SETPC_B64:
     case Opcode::S_WAITCNT:
     case Opcode::S_NOP:
+    case Opcode::S_INST_PREFETCH:
+    case Opcode::S_CODE_END:
     case Opcode::S_CBRANCH_EXECZ:
     case Opcode::S_CBRANCH_SCC0:
     case Opcode::S_CBRANCH_SCC1:
@@ -102,6 +107,10 @@ void Translator::S_SENDMSG(const GcnInst& inst) {
     case SendMsgSimm::Message::GsDone: {
         break;
     }
+    case SendMsgSimm::Message::GsAllocReq:
+        // An NGG shader asking for space for its vertices and primitives: Vulkan assembles the
+        // primitives, so there's nothing to ask for.
+        break;
     default:
         UNREACHABLE();
     }

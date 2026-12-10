@@ -17,6 +17,7 @@
 //               draws it, with the game frame in its "Display" window, before the overlay hook.
 //               Each game frame has an ImGui texture, read by its shader. Frames come every 16 ms
 //               without vblanks while ImGui must keep drawing.
+//   2026-12-10  The rasterizer, made with the GPU Create is given, as shadPS4's presenter makes it.
 
 #pragma once
 
@@ -44,11 +45,16 @@ class WindowSDL;
 
 namespace Libraries::VideoOut {
 struct BufferAttribute2;
+} // namespace Libraries::VideoOut
+
+namespace AmdGpu {
+struct Oberon;
 }
 
 namespace Vulkan {
 
 class Instance;
+class Rasterizer;
 class Swapchain;
 
 /// A game frame, as shadPS4's: the flipped buffer drawn by the post-process pass.
@@ -85,8 +91,9 @@ public:
     using OverlayHook = std::function<void(vk::CommandBuffer, vk::ImageView, vk::Extent2D)>;
 
     /// The presenter, presenting at video out's flips, or null if Vulkan can't present to the
-    /// window.
-    static std::unique_ptr<Presenter> Create(const Frontend::WindowSDL& window);
+    /// window. With the GPU, its rasterizer gets the GPU's draws, as shadPS4's does.
+    static std::unique_ptr<Presenter> Create(const Frontend::WindowSDL& window,
+                                             AmdGpu::Oberon* oberon = nullptr);
     ~Presenter();
 
     Presenter(const Presenter&) = delete;
@@ -143,7 +150,7 @@ private:
     };
 
     explicit Presenter(const Frontend::WindowSDL& window);
-    bool Init();
+    bool Init(AmdGpu::Oberon* oberon);
     void OnVblank(bool flipped, u64 frame_tag);
     /// The flip callback: prepares the frame on the thread that flips.
     u64 OnFlip(VAddr address, const Libraries::VideoOut::BufferAttribute2& attribute);
@@ -191,6 +198,7 @@ private:
     // Logs an unsupported buffer once.
     u64 unsupported_format{};
     u32 unsupported_tiling{};
+    std::unique_ptr<Rasterizer> rasterizer;
     vk::UniqueCommandPool command_pool;
     std::array<SwapFrame, FramesInFlight> frames{};
     u32 frame_index = 0;

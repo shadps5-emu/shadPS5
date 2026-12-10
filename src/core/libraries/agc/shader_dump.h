@@ -7,6 +7,8 @@
 //               dump_shaders is on. Its header goes next to it as text, and the shader goes to
 //               the devtools' shader list when shader_collect is on. The program's size, and the
 //               bytes hashed, are the ones the binary's footer gives.
+//   2026-12-10  A created shader goes to the shader map, for draws to find.
+//   2026-12-10  ShaderCodeSize.
 
 #pragma once
 
@@ -25,6 +27,10 @@ struct Shader;
 // its literals, as the 0x30-byte "barefoot" block that ends the binary gives them. The whole
 // binary when there's no such block, or it doesn't fit.
 u32 ShaderProgramSize(std::span<const u8> binary);
+
+// How many bytes of the program are its instructions, before its literals, as the same block gives
+// them. The whole binary when there's no such block.
+u32 ShaderCodeSize(std::span<const u8> binary);
 
 // XXH3-64 of the program's bytes: the name of the shader's dump.
 u64 ShaderProgramHash(std::span<const u8> binary);

@@ -3,6 +3,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  The PS5's user data start at the SGPR the runtime info gives, and its NGG vertex
+//               shader gets the vertex and instance indices and wave counts the PS5 gives it.
+//   2026-12-10  The PS5's vertex fetch: ScanVertexFetch finds the vertex shader's buffer loads of
+//               its attributes, and
+//               EmitVertexFetchLoad makes each read the vertex input, as EmitFetch does for a PS4
+//               fetch shader.
 
 #include "common/io_file.h"
 #include "common/path_util.h"
@@ -91,15 +97,27 @@ void Translator::EmitPrologue(IR::Block* first_block) {
     ir.SetExec(ir.Imm1(true));
 
     // Initialize user data.
-    IR::ScalarReg dst_sreg = IR::ScalarReg::S0;
+    IR::ScalarReg dst_sreg = IR::ScalarReg(runtime_info.props.user_data_sgpr);
     for (u32 i = 0; i < runtime_info.props.num_user_data; i++) {
-        ir.SetScalarReg(dst_sreg, ir.GetUserData(dst_sreg));
+        ir.SetScalarReg(dst_sreg, ir.GetUserData(IR::ScalarReg(i)));
         ++dst_sreg;
     }
 
     IR::VectorReg dst_vreg = IR::VectorReg::V0;
     switch (info.sw_stage) {
     case SwStage::Vertex: {
+        if (runtime_info.hw.vs.ngg) {
+            // The PS5's vertex shader: Vulkan assembles the primitives, so
+            // each wave is one NGG subgroup of a full wave of vertices and no primitives. s2 has
+            // the subgroup's vertex count in bits 12 to 20, s3 the wave's in bits 0 to 7 and the
+            // subgroup's wave count in 28 to 31. v5 has the vertex index and v8 the instance.
+            constexpr u32 WaveSize = 64;
+            ir.SetScalarReg(IR::ScalarReg::S2, ir.Imm32(WaveSize << 12));
+            ir.SetScalarReg(IR::ScalarReg::S3, ir.Imm32(WaveSize | (1u << 28)));
+            ir.SetVectorReg(IR::VectorReg::V5, ir.GetAttributeU32(IR::Attribute::VertexId));
+            ir.SetVectorReg(IR::VectorReg::V8, ir.GetAttributeU32(IR::Attribute::InstanceId));
+            break;
+        }
         const s8 base_vertex_sgpr =
             UdRegFromShOffset(runtime_info.sw.vs.vertex_sgpr_offset, info.hw_stage);
         if (base_vertex_sgpr != -1) {
@@ -1227,6 +1245,193 @@ void Translator::EmitFetch(const GcnInst& inst) {
     }
 }
 
+namespace {
+
+// What the PS5's vertex fetch scan knows an SGPR holds: a half of a table's address, a dword of
+// the attribute table, something worked out from one, or a dword of an attribute's V#.
+struct FetchValue {
+    enum class Kind : u8 { None, AttribTable, BufferTable, AttribWord, Derived, Sharp };
+    Kind kind = Kind::None;
+    u32 semantic = 0;
+};
+
+// The SGPRs the scan follows: s0 to s105, then VCC_LO and VCC_HI.
+constexpr u32 FetchSlots = 108;
+
+s32 FetchSlot(const InstOperand& operand) {
+    switch (operand.field) {
+    case OperandField::ScalarGPR:
+        return operand.code < 106 ? static_cast<s32>(operand.code) : -1;
+    case OperandField::VccLo:
+        return 106;
+    case OperandField::VccHi:
+        return 107;
+    default:
+        return -1;
+    }
+}
+
+u32 OperandDwords(const InstOperand& operand) {
+    const bool is_64 = operand.type == ScalarType::Uint64 || operand.type == ScalarType::Sint64 ||
+                       operand.type == ScalarType::Float64;
+    return is_64 ? 2 : 1;
+}
+
+bool IsFetchLoad(Opcode opcode) {
+    return opcode == Opcode::BUFFER_LOAD_FORMAT_X || opcode == Opcode::BUFFER_LOAD_FORMAT_XY ||
+           opcode == Opcode::BUFFER_LOAD_FORMAT_XYZ || opcode == Opcode::BUFFER_LOAD_FORMAT_XYZW;
+}
+
+u32 FetchLoadDwords(Opcode opcode) {
+    switch (opcode) {
+    case Opcode::BUFFER_LOAD_FORMAT_X:
+        return 1;
+    case Opcode::BUFFER_LOAD_FORMAT_XY:
+        return 2;
+    case Opcode::BUFFER_LOAD_FORMAT_XYZ:
+        return 3;
+    default:
+        return 4;
+    }
+}
+
+} // namespace
+
+// The PS5's vertex shader fetches its attributes itself: it loads an attribute's dword from the
+// attribute table, works out the offset of the attribute's V# in the buffer table from it, loads
+// the V#, changes its format and loads the attribute with it. Following the SGPRs through the
+// program finds each load and its attribute's semantic, so the loads can read the vertex input
+// instead, as a PS4 fetch shader's do.
+void Translator::ScanVertexFetch(std::span<const GcnInst> inst_list) {
+    if (!info.vertex_fetch.Valid() || info.sw_stage != SwStage::Vertex) {
+        return;
+    }
+    ASSERT(ParseFetchShader(info, fetch_data));
+
+    using Kind = FetchValue::Kind;
+    std::array<FetchValue, FetchSlots> sgprs{};
+    const u32 ud_sgpr = runtime_info.props.user_data_sgpr;
+    const auto mark_table = [&](s8 ud, Kind kind) {
+        const u32 sgpr = ud_sgpr + static_cast<u32>(ud);
+        if (sgpr + 1 < 106) {
+            sgprs[sgpr] = {kind};
+            sgprs[sgpr + 1] = {kind};
+        }
+    };
+    mark_table(info.vertex_fetch.attrib_table_ud, Kind::AttribTable);
+    mark_table(info.vertex_fetch.buffer_table_ud, Kind::BufferTable);
+
+    const auto slot_value = [&](const InstOperand& operand) {
+        const s32 slot = FetchSlot(operand);
+        return slot < 0 ? FetchValue{} : sgprs[slot];
+    };
+    const auto set_dst = [&](const InstOperand& operand, u32 count, FetchValue value) {
+        const s32 slot = FetchSlot(operand);
+        for (u32 i = 0; slot >= 0 && i < count && slot + i < FetchSlots; i++) {
+            sgprs[slot + i] = value;
+        }
+    };
+
+    u32 inst_pc = 0;
+    for (const auto& inst : inst_list) {
+        const u32 this_pc = inst_pc;
+        inst_pc += inst.length;
+        if (inst.category == InstCategory::ScalarMemory && inst.control.smrd.count != 0) {
+            const auto base = sgprs[inst.src[0].code * 2];
+            const u32 count = inst.control.smrd.count;
+            FetchValue loaded{};
+            if (base.kind == Kind::AttribTable && inst.control.smrd.imm) {
+                // One dword of the table per semantic.
+                for (u32 i = 0; i < count; i++) {
+                    const s32 slot = FetchSlot(inst.dst[0]);
+                    if (slot >= 0 && slot + i < FetchSlots) {
+                        sgprs[slot + i] = {Kind::AttribWord, inst.control.smrd.offset + i};
+                    }
+                }
+                continue;
+            }
+            if (base.kind == Kind::BufferTable && !inst.control.smrd.imm && count == 4) {
+                const auto offset = slot_value(inst.src[1]);
+                if (offset.kind == Kind::AttribWord || offset.kind == Kind::Derived) {
+                    loaded = {Kind::Sharp, offset.semantic};
+                }
+            }
+            set_dst(inst.dst[0], count, loaded);
+            continue;
+        }
+        if (inst.category == InstCategory::ScalarALU) {
+            // A result is what its sources are: a V#'s, or worked out from an attribute.
+            FetchValue result{};
+            for (u32 i = 0; i < inst.src_count; i++) {
+                for (u32 half = 0; half < OperandDwords(inst.src[i]); half++) {
+                    const s32 slot = FetchSlot(inst.src[i]);
+                    if (slot < 0 || slot + half >= FetchSlots) {
+                        continue;
+                    }
+                    const auto value = sgprs[slot + half];
+                    if (value.kind == Kind::Sharp) {
+                        result = value;
+                    } else if ((value.kind == Kind::AttribWord || value.kind == Kind::Derived) &&
+                               result.kind != Kind::Sharp) {
+                        result = {Kind::Derived, value.semantic};
+                    }
+                }
+            }
+            for (u32 i = 0; i < inst.dst_count; i++) {
+                // A copy of a table's address is that address.
+                if (inst.opcode == Opcode::S_MOV_B32 || inst.opcode == Opcode::S_MOV_B64) {
+                    const s32 slot = FetchSlot(inst.src[0]);
+                    const s32 dst = FetchSlot(inst.dst[i]);
+                    for (u32 half = 0; half < OperandDwords(inst.dst[i]); half++) {
+                        if (dst >= 0 && dst + half < FetchSlots) {
+                            sgprs[dst + half] = slot >= 0 && slot + half < FetchSlots
+                                                    ? sgprs[slot + half]
+                                                    : FetchValue{};
+                        }
+                    }
+                    continue;
+                }
+                set_dst(inst.dst[i], OperandDwords(inst.dst[i]), result);
+            }
+            continue;
+        }
+        if (IsFetchLoad(inst.opcode)) {
+            const auto sharp = sgprs[inst.src[2].code * 4];
+            if (sharp.kind == Kind::Sharp) {
+                for (u32 attribute = 0; attribute < fetch_data.attributes.size(); attribute++) {
+                    if (fetch_data.attributes[attribute].semantic == sharp.semantic) {
+                        vertex_fetch_loads[this_pc] = attribute;
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        // Anything else that writes an SGPR leaves it unknown.
+        for (u32 i = 0; i < inst.dst_count; i++) {
+            set_dst(inst.dst[i], OperandDwords(inst.dst[i]), {});
+        }
+    }
+}
+
+// A buffer load of the PS5's vertex fetch reads its attribute's vertex input, as a PS4 fetch
+// shader's does in EmitFetch.
+void Translator::EmitVertexFetchLoad(const GcnInst& inst, u32 attribute) {
+    const auto& attrib = fetch_data.attributes[attribute];
+    const IR::Attribute attr{IR::Attribute::Param0 + attribute};
+    // The load's data VGPRs, as BUFFER_LOAD has them.
+    IR::VectorReg dst_reg{inst.src[1].code};
+    const auto buffer = attrib.GetSharp(info);
+    const auto values = ir.CompositeConstruct(ir.GetAttribute(attr, 0), ir.GetAttribute(attr, 1),
+                                              ir.GetAttribute(attr, 2), ir.GetAttribute(attr, 3));
+    const auto converted =
+        IR::ApplyReadNumberConversionVec4(ir, values, buffer.GetNumberConversion());
+    const auto swizzled = ApplySwizzle(ir, converted, buffer.DstSelect());
+    for (u32 i = 0; i < FetchLoadDwords(inst.opcode); i++) {
+        ir.SetVectorReg(dst_reg++, IR::F32{ir.CompositeExtract(swizzled, i)});
+    }
+}
+
 void Translator::LogMissingOpcode(const GcnInst& inst) {
     LOG_ERROR(Render_Recompiler, "Unknown opcode {} ({}, category = {})",
               magic_enum::enum_name(inst.opcode), u32(inst.opcode),
@@ -1243,6 +1448,13 @@ void Translator::Translate(IR::Block* block, u32 start_pc, IR::Condition cond,
     pc = start_pc;
     for (const auto& inst : inst_list) {
         pc += inst.length;
+
+        // The PS5's vertex fetch, which ScanVertexFetch found.
+        if (const auto it = vertex_fetch_loads.find(pc - inst.length);
+            it != vertex_fetch_loads.end()) {
+            EmitVertexFetchLoad(inst, it->second);
+            continue;
+        }
 
         // Special case for emitting fetch shader.
         if (inst.opcode == Opcode::S_SWAPPC_B64) {

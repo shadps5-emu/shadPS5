@@ -4,6 +4,10 @@
 // History:
 //   2026-12-10  The shaders the game creates, dumped and listed (see shader_dump.h). A shader of
 //               no size, or one that isn't whole dwords, is reported and skipped.
+//   2026-12-10  A created shader goes to the shader map, with the tables a vertex shader fetches
+//               its attributes from.
+//   2026-12-10  The program's code size apart from its literals, which the shader map gives the
+//               recompiler, as it would decode the literals as instructions.
 
 #include <cstring>
 #include <filesystem>
@@ -22,6 +26,7 @@
 #include "core/emulator_settings.h"
 #include "core/libraries/agc/agc.h"
 #include "core/libraries/agc/shader_dump.h"
+#include "video_core/amdgpu/shader_map.h"
 
 namespace Libraries::Agc {
 
@@ -95,6 +100,11 @@ std::optional<ProgramSizes> ReadFooter(std::span<const u8> binary) {
 u32 ShaderProgramSize(std::span<const u8> binary) {
     const auto sizes = ReadFooter(binary);
     return sizes ? sizes->program : static_cast<u32>(binary.size());
+}
+
+u32 ShaderCodeSize(std::span<const u8> binary) {
+    const auto sizes = ReadFooter(binary);
+    return sizes ? Common::AlignDown(sizes->code, 4) : static_cast<u32>(binary.size());
 }
 
 u64 ShaderProgramHash(std::span<const u8> binary) {
@@ -185,7 +195,41 @@ std::string DescribeShader(const Shader& h) {
     return out;
 }
 
+// The user data a direct resource is in, from the shader's header: 0xFFFF when it has none.
+static s8 DirectResourceUserData(const Shader& shader, u32 type) {
+    const auto* user_data = shader.user_data;
+    if (user_data == nullptr || type >= user_data->direct_resource_count ||
+        user_data->direct_resource_offset == nullptr) {
+        return -1;
+    }
+    const u16 offset = user_data->direct_resource_offset[type];
+    return offset < 32 ? static_cast<s8>(offset) : s8{-1};
+}
+
+// The program goes to the shader map, as the PS5 keeps it, with the tables a
+// vertex shader fetches its attributes from: the direct resources 8 and 10.
+static void AddToShaderMap(const Shader& shader) {
+    const auto address = reinterpret_cast<u64>(shader.code);
+    const std::span binary{reinterpret_cast<const u8*>(address), shader.shader_size};
+    constexpr u32 PtrVertexBufferTable = 8;
+    constexpr u32 PtrVertexAttribDescTable = 10;
+    AmdGpu::ShaderMapEntry entry{
+        .code_size_bytes = ShaderCodeSize(binary),
+        .hash = ShaderProgramHash(binary),
+        .attrib_table_ud = DirectResourceUserData(shader, PtrVertexAttribDescTable),
+        .buffer_table_ud = DirectResourceUserData(shader, PtrVertexBufferTable),
+    };
+    if (shader.input_semantics != nullptr) {
+        entry.input_semantics = {reinterpret_cast<const u32*>(shader.input_semantics),
+                                 shader.num_input_semantics};
+    }
+    AmdGpu::ShaderMapAdd(address, entry);
+}
+
 void OnShaderCreated(const Shader& shader) {
+    if (shader.code != nullptr && shader.shader_size != 0 && shader.shader_size % 4 == 0) {
+        AddToShaderMap(shader);
+    }
     const bool dump = EmulatorSettings.IsDumpShaders();
     const bool collect = EmulatorSettings.IsShaderCollect();
     if (!dump && !collect) {

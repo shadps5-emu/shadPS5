@@ -166,6 +166,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/exception_log.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/shader_dump.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/shader_map.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/equeue.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/file_system.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
@@ -232,9 +233,41 @@ add_library(shadps5_imgui_fonts STATIC ${CMAKE_SOURCE_DIR}/src/imgui/renderer/fo
 add_dependencies(shadps5_imgui_fonts ImGui_Resources)
 target_include_directories(shadps5_imgui_fonts PRIVATE ${IMGUI_RESOURCES_INCLUDE})
 
-# The window and the presenter, with ImGui and the devtools. Link Dear_ImGui and
-# shadps5_imgui_fonts.
+# The shader recompiler, built once for the tests that compile shaders, and what its passes
+# need: the game code's signals and decoder, which each test brings.
+list(TRANSFORM SHADER_RECOMPILER PREPEND ${CMAKE_SOURCE_DIR}/ OUTPUT_VARIABLE SHADER_RECOMPILER_SOURCES)
+set_source_files_properties(${SHADER_RECOMPILER_SOURCES} PROPERTIES COMPILE_OPTIONS
+                            "${SHADPS4_CODE_WARNINGS}")
+add_library(shadps5_test_recompiler STATIC
+    ${SHADER_RECOMPILER_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/pixel_format.cpp
+)
+target_include_directories(shadps5_test_recompiler PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/stubs/include
+)
+target_link_libraries(shadps5_test_recompiler PRIVATE spdlog::spdlog fmt::fmt sirit
+                      nlohmann_json::nlohmann_json tsl::robin_map xbyak::xbyak Zydis::Zydis
+                      magic_enum::magic_enum xxHash::xxhash Boost::headers)
+
+# The rasterizer, which compiles a draw's shaders on the presenter's device. Link
+# shadps5_test_recompiler and sirit.
+set(RASTERIZER_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+)
+# The pipeline cache, the rasterizer and the shader tests include the recompiler's headers, so
+# they're built as it is.
+set_source_files_properties(
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_shader_translate.cpp
+    PROPERTIES COMPILE_OPTIONS "${SHADPS4_CODE_WARNINGS}")
+
+# The window and the presenter, with ImGui, the devtools and the rasterizer. Link Dear_ImGui,
+# shadps5_imgui_fonts, shadps5_test_recompiler and sirit.
 set(PRESENT_SOURCES
+    ${RASTERIZER_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer_extra.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/frame_graph.cpp
@@ -278,7 +311,8 @@ set(FILE_SYS_TEST_SOURCES
 
 add_executable(shadps5_file_sys_test ${FILE_SYS_TEST_SOURCES})
 target_link_libraries(shadps5_file_sys_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
-    SDL3::SDL3 Vulkan::Headers Dear_ImGui shadps5_imgui_fonts)
+    SDL3::SDL3 Vulkan::Headers Dear_ImGui shadps5_imgui_fonts
+    shadps5_test_recompiler sirit)
 shadps5_guest_address_space(shadps5_file_sys_test)
 shadps5_host_shaders(shadps5_file_sys_test)
 
@@ -346,6 +380,7 @@ set(MODULE_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
     test_module.cpp
@@ -364,6 +399,7 @@ set(LINKER_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # The devtools, drawn by their tests
     ${DEVTOOLS_SOURCES}
@@ -382,6 +418,7 @@ add_executable(shadps5_pthread_test
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
     test_pthread.cpp
 )
 target_link_libraries(shadps5_pthread_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
@@ -395,6 +432,7 @@ set(SIGNALS_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
     test_signals.cpp
@@ -412,6 +450,7 @@ set(TLS_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
     test_tls.cpp
@@ -429,6 +468,7 @@ set(AGC_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
     test_agc.cpp
@@ -447,6 +487,7 @@ set(EQUEUE_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
     test_equeue.cpp
@@ -464,6 +505,7 @@ set(TIME_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
     test_time.cpp
@@ -482,6 +524,7 @@ set(VIDEOOUT_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
     test_videoout.cpp
@@ -507,7 +550,8 @@ set(PRESENTER_TEST_SOURCES
 
 add_executable(shadps5_presenter_test ${PRESENTER_TEST_SOURCES})
 target_link_libraries(shadps5_presenter_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
-    SDL3::SDL3 Vulkan::Headers Dear_ImGui shadps5_imgui_fonts)
+    SDL3::SDL3 Vulkan::Headers Dear_ImGui shadps5_imgui_fonts
+    shadps5_test_recompiler sirit)
 shadps5_guest_address_space(shadps5_presenter_test)
 shadps5_host_shaders(shadps5_presenter_test)
 
@@ -519,6 +563,7 @@ set(USERSERVICE_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
     test_userservice.cpp
@@ -536,6 +581,7 @@ set(LIBC_INTERNAL_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
     test_libc_internal.cpp
@@ -555,6 +601,7 @@ set(PAD_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
     test_pad.cpp
@@ -564,14 +611,9 @@ add_executable(shadps5_pad_test ${PAD_TEST_SOURCES})
 target_link_libraries(shadps5_pad_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 shadps5_guest_address_space(shadps5_pad_test)
 
-# The shader recompiler, and what its passes need: the game code's signals and decoder.
-list(TRANSFORM SHADER_RECOMPILER PREPEND ${CMAKE_SOURCE_DIR}/ OUTPUT_VARIABLE SHADER_RECOMPILER_SOURCES)
-set_source_files_properties(${SHADER_RECOMPILER_SOURCES} PROPERTIES COMPILE_OPTIONS
-                            "${SHADPS4_CODE_WARNINGS}")
 set(SHADER_TEST_SOURCES
     # Under test, with what it needs
-    ${SHADER_RECOMPILER_SOURCES}
-    ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/pixel_format.cpp
+    ${PRESENT_SOURCES}
     ${GAME_CODE_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
@@ -581,11 +623,14 @@ set(SHADER_TEST_SOURCES
 
     # Tests
     test_shader_decode.cpp
+    test_shader_translate.cpp
 )
 
 add_executable(shadps5_shader_test ${SHADER_TEST_SOURCES})
-target_link_libraries(shadps5_shader_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers sirit)
+target_link_libraries(shadps5_shader_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
+    SDL3::SDL3 Vulkan::Headers Dear_ImGui shadps5_imgui_fonts shadps5_test_recompiler sirit)
 shadps5_guest_address_space(shadps5_shader_test)
+shadps5_host_shaders(shadps5_shader_test)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE
@@ -596,7 +641,7 @@ foreach(target IN LISTS TEST_TARGETS)
     target_link_libraries(${target} PRIVATE SDL3::SDL3)
     target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json tsl::robin_map
                           ZArchive::zarchive xbyak::xbyak Zydis::Zydis magic_enum::magic_enum
-                          xxHash::xxhash)
+                          xxHash::xxhash Vulkan::Headers)
     if (WIN32)
         target_link_libraries(${target} PRIVATE mincore)
     endif()

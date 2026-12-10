@@ -3,6 +3,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  GetSharp out of line: on the PS5 a vertex attribute's V# is in the buffer table,
+//               with the format and offset the attribute table gives, as the PS5
+//               lays it out. The PS4's typed load override has no data and
+//               number formats to set there.
 
 #pragma once
 
@@ -32,20 +36,19 @@ struct VertexAttribute {
     u8 inst_offset;   ///< Instruction offset applied on the formatted buffer loads
     u8 data_format;   ///< Data format override when typed buffer loads are used
     u8 num_format;    ///< Number format override when typed buffer loads are used
+    // The PS5's vertex fetch: the attribute's semantic, the buffer table entry with its V#, and
+    // the attribute's format (0 for the V#'s) and offset into the buffer.
+    bool from_tables{};
+    u8 semantic{};
+    u8 buffer_index{};
+    u16 attrib_format{};
+    u16 attrib_offset{};
 
     InstanceIdType GetStepRate() const {
         return static_cast<InstanceIdType>(instance_data);
     }
 
-    constexpr AmdGpu::Buffer GetSharp(const Shader::Info& info) const noexcept {
-        auto buffer = info.ReadUdReg<AmdGpu::Buffer>(sgpr_base, dword_offset);
-        buffer.base_address += inst_offset;
-        if (data_format) {
-            buffer.data_format = data_format;
-            buffer.num_format = num_format;
-        }
-        return buffer;
-    }
+    AmdGpu::Buffer GetSharp(const Shader::Info& info) const noexcept;
 
     bool operator==(const VertexAttribute& other) const = default;
 };

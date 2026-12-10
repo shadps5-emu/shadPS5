@@ -9,6 +9,8 @@
 //               type where it differs, as are those of the PS4 instructions shadPS4 has no format
 //               for. The conditional debug branches, which are never taken, and S_DCACHE_INV are
 //               like S_NOP.
+//   2026-12-10  S_CODE_END, gfx10's SOPP 0x1F, which the PS5's tables don't have: the padding after
+//               a program's end, like S_NOP.
 
 #include <array>
 #include <utility>
@@ -161,6 +163,7 @@ constexpr std::pair<u32, Opcode> SOPP_LIST[] = {
     {0x19, Opcode::S_CBRANCH_CDBGSYS_OR_USER},
     {0x1a, Opcode::S_CBRANCH_CDBGSYS_AND_USER},
     {0x1e, Opcode::S_ENDPGM},
+    {0x1f, Opcode::S_CODE_END},
     {0x20, Opcode::S_INST_PREFETCH},
     {0x21, Opcode::S_CLAUSE},
     {0x23, Opcode::S_WAITCNT_DEPCTR},
@@ -635,6 +638,7 @@ constexpr Like PS5_LIKE[] = {
     {Opcode::S_SUBVECTOR_LOOP_BEGIN, Opcode::S_NOP, ScalarType::Undefined},
     {Opcode::S_SUBVECTOR_LOOP_END, Opcode::S_NOP, ScalarType::Undefined},
     {Opcode::S_INST_PREFETCH, Opcode::S_NOP, ScalarType::Undefined},
+    {Opcode::S_CODE_END, Opcode::S_NOP, ScalarType::Undefined},
     {Opcode::S_CLAUSE, Opcode::S_NOP, ScalarType::Undefined},
     {Opcode::S_WAITCNT_DEPCTR, Opcode::S_NOP, ScalarType::Undefined},
     {Opcode::S_MEMREALTIME, Opcode::S_MEMTIME, ScalarType::Undefined},

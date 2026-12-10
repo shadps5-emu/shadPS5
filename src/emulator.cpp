@@ -19,6 +19,7 @@
 //   2026-12-10  The stub calls are logged when the game ends or its window is closed, and
 //               forgotten when it's released.
 //   2026-12-10  The GPU stops on release, before video out.
+//   2026-12-10  The presenter gets the GPU, for its rasterizer to get the draws.
 
 #include <algorithm>
 #include <array>
@@ -204,7 +205,7 @@ bool Emulator::OpenWindow() {
     if (!m_window) {
         return false;
     }
-    m_presenter = Vulkan::Presenter::Create(*m_window);
+    m_presenter = Vulkan::Presenter::Create(*m_window, &Libraries::Agc::Gpu());
     if (!m_presenter) {
         m_window.reset();
         return false;

@@ -3,7 +3,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  The PS5's vertex fetch: the attributes a vertex shader reads from its attribute and
+//               buffer tables, as the PS5 lays them out, in place of a
+//               fetch shader's. VertexAttribute::GetSharp is here.
 
+#include <cstring>
 #include <utility>
 #include "common/assert.h"
 #include "shader_recompiler/frontend/decode.h"
@@ -37,6 +41,65 @@ namespace Shader::Gcn {
  * We take the reverse way, extract the original input semantics from these instructions.
  **/
 
+// The table a pair of user data points at, as the PS5 gives its vertex fetch's tables.
+static const u32* ReadTable(const Info& info, u32 ud) {
+    u64 address{};
+    std::memcpy(&address, &info.user_data[ud], sizeof(address));
+    return reinterpret_cast<const u32*>(address & 0xFFFFFFFFFFFFULL);
+}
+
+AmdGpu::Buffer VertexAttribute::GetSharp(const Shader::Info& info) const noexcept {
+    if (!from_tables) {
+        auto buffer = info.ReadUdReg<AmdGpu::Buffer>(sgpr_base, dword_offset);
+        buffer.base_address += inst_offset;
+        ASSERT_MSG(data_format == 0, "Typed loads in a PS4 fetch shader");
+        return buffer;
+    }
+    AmdGpu::Buffer buffer;
+    std::memcpy(&buffer, ReadTable(info, info.vertex_fetch.buffer_table_ud) + buffer_index * 4,
+                sizeof(buffer));
+    if (attrib_format != 0) {
+        // The attribute's format above two bits of its number of components, as the vertex
+        // shader reads them: X001, XY01, XYZ1 or XYZW.
+        const u32 components = (attrib_format & 3) + 1;
+        buffer.format = attrib_format >> 2;
+        buffer.dst_sel_x = u32(AmdGpu::CompSwizzle::Red);
+        buffer.dst_sel_y =
+            u32(components > 1 ? AmdGpu::CompSwizzle::Green : AmdGpu::CompSwizzle::Zero);
+        buffer.dst_sel_z =
+            u32(components > 2 ? AmdGpu::CompSwizzle::Blue : AmdGpu::CompSwizzle::Zero);
+        buffer.dst_sel_w =
+            u32(components > 3 ? AmdGpu::CompSwizzle::Alpha : AmdGpu::CompSwizzle::One);
+    }
+    buffer.base_address += attrib_offset;
+    return buffer;
+}
+
+// The PS5's vertex fetch, which has no fetch shader: each input semantic reads its attribute
+// from the attribute table, which names its buffer, format and offset.
+static bool ParseVertexFetch(const Shader::Info& info, FetchShaderData& out_fetch_data) {
+    const auto& fetch = info.vertex_fetch;
+    const u32* attribs = ReadTable(info, fetch.attrib_table_ud);
+    out_fetch_data.attributes.clear();
+    for (const u32 word : fetch.input_semantics) {
+        const u32 semantic = word & 0xFF;
+        const u32 attrib = attribs[semantic];
+        out_fetch_data.attributes.push_back(VertexAttribute{
+            .num_elements = static_cast<u8>((word >> 16) & 0xF),
+            .instance_data =
+                static_cast<u8>(((attrib >> 26) & 1) != 0 ? VertexAttribute::InstanceIdType::Plain
+                                                          : VertexAttribute::InstanceIdType::None),
+            .from_tables = true,
+            .semantic = static_cast<u8>(semantic),
+            .buffer_index = static_cast<u8>(attrib & 0x1F),
+            .attrib_format = static_cast<u16>((attrib >> 5) & 0x1FF),
+            .attrib_offset = static_cast<u16>((attrib >> 14) & 0xFFF),
+        });
+    }
+    out_fetch_data.size = static_cast<u32>(fetch.input_semantics.size_bytes());
+    return true;
+}
+
 const u32* GetFetchShaderCode(const Info& info, u32 sgpr_base) {
     const u32* code;
     std::memcpy(&code, &info.user_data[sgpr_base], sizeof(code));
@@ -44,6 +107,9 @@ const u32* GetFetchShaderCode(const Info& info, u32 sgpr_base) {
 }
 
 bool ParseFetchShader(const Shader::Info& info, FetchShaderData& out_fetch_data) {
+    if (info.vertex_fetch.Valid()) {
+        return ParseVertexFetch(info, out_fetch_data);
+    }
     if (!info.has_fetch_shader) {
         return false;
     }

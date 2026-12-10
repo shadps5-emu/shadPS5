@@ -23,6 +23,7 @@
 //               submit, which runs it on its own thread. Gpu, ResetGpu and WaitGpuIdle.
 //   2026-12-10  AgcDcbContextStateOp and its size: the PS5's packet sizes and allocations, with
 //               the operation as a USERDATA_2 tag in the first and NOPs after.
+//   2026-12-10  ResetGpu forgets the game's shaders.
 
 #include <algorithm>
 #include <array>
@@ -42,6 +43,7 @@
 #include "core/libraries/libs.h"
 #include "core/libraries/videoout/video_out.h"
 #include "video_core/amdgpu/oberon.h"
+#include "video_core/amdgpu/shader_map.h"
 
 namespace Libraries::Agc {
 
@@ -1067,6 +1069,7 @@ void WaitGpuIdle() {
 void ResetGpu() {
     std::scoped_lock lock{g_gpu_mutex};
     g_oberon.reset();
+    AmdGpu::ShaderMapReset();
 }
 
 s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet) {
