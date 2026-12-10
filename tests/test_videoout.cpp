@@ -429,6 +429,27 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
     EXPECT_EQ(IsFlipPending()(handle), 0);
     EXPECT_EQ(IsFlipPending()(2), PROSPERO_VIDEO_OUT_ERROR_INVALID_HANDLE);
 
+    // Found among draw packets, and after a NOP of the largest count, which is one dword.
+    using DrawAutoFn = u32*(PS5_SYSV_ABI*)(Libraries::Agc::CommandBuffer*, u32, u64);
+    using EventWriteFn =
+        u32*(PS5_SYSV_ABI*)(Libraries::Agc::CommandBuffer*, u8, const volatile void*);
+    std::vector<u32> draws(128, 0xDEADBEEF);
+    cb.bottom = draws.data();
+    cb.top = draws.data() + draws.size();
+    cb.cursor_up = cb.bottom;
+    cb.cursor_down = cb.top;
+    EXPECT_NE(Hle<DrawAutoFn>("Yw0jKSqop+E", "libSceAgc")(&cb, 3, 0), nullptr);
+    *cb.cursor_up++ = 0xFFFF1000u;
+    EXPECT_NE(Hle<EventWriteFn>("aJf+j5yntiU", "libSceAgc")(&cb, 0x38, draws.data()), nullptr);
+    EXPECT_NE(set_flip(&cb, handle, 1, FlipModeVsync, 11), nullptr);
+    const Libraries::Agc::Packet drawn{
+        draws.data(), static_cast<u32>(cb.cursor_up - cb.bottom), 0, {}};
+    EXPECT_EQ(drawn.dw_num, 3u + 1 + 4 + 64);
+    EXPECT_EQ(submit_dcb(&drawn), PROSPERO_OK);
+    EXPECT_EQ(WaitForFlip(eq), 11);
+    EXPECT_EQ(GetFlipStatus()(handle, &status), PROSPERO_OK);
+    EXPECT_EQ(status.current_buffer, 1);
+
     // A flip rate of 2: one flip every third vblank.
     EXPECT_EQ(set_flip_rate(handle, 2), PROSPERO_OK);
     VblankStatus vblank{};

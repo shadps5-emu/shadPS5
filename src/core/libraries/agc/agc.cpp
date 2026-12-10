@@ -15,6 +15,10 @@
 //               only the command buffer's flips: video out queues them. Bad arguments are
 //               errors.
 //   2026-12-10  A created shader is dumped and goes to the shader list, as the settings say.
+//   2026-12-10  AgcSuspendPoint, and the packet writers for draws: the index size and buffer,
+//               instances, DrawIndexAuto and DrawIndexOffset, event writes and memory acquires,
+//               with their sizes. A submitted command buffer is walked by each packet's length,
+//               and each packet is logged at Trace.
 
 #include <algorithm>
 #include <array>
@@ -699,6 +703,267 @@ u32* PS5_SYSV_ABI sceAgcDcbSetFlip(CommandBuffer* buf, u32 video_out_handle,
     return cmd;
 }
 
+s32 PS5_SYSV_ABI sceAgcSuspendPoint() {
+    LOG_TRACE(Lib_Agc, "called");
+    return PROSPERO_OK;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbSetIndexSize(CommandBuffer* buf, u8 index_size, u8 cache_policy) {
+    LOG_TRACE(Lib_Agc, "index_size = {:#x}, cache_policy = {:#x}", index_size, cache_policy);
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    u32* cmd = AllocateDW(buf, 3);
+    ASSERT_MSG(cmd != nullptr, "The command buffer is full");
+    cmd[0] = Pm4Header(3, Pm4::IT_SET_UCONFIG_REG_INDEX, 0);
+    cmd[1] = 0x20000000u | Pm4::VGT_INDEX_TYPE;
+    cmd[2] = 0x400u | (index_size & 0x3u) | ((cache_policy & 0x3u) << 6);
+    return cmd;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbSetIndexBuffer(CommandBuffer* buf, u64 index_addr) {
+    LOG_TRACE(Lib_Agc, "index_addr = {:#x}", index_addr);
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    ASSERT_MSG((index_addr & 1) == 0, "Index buffer at an odd address: {:#x}", index_addr);
+    u32* cmd = AllocateDW(buf, 3);
+    ASSERT_MSG(cmd != nullptr, "The command buffer is full");
+    cmd[0] = Pm4Header(3, Pm4::IT_INDEX_BASE, 0);
+    cmd[1] = static_cast<u32>(index_addr);
+    cmd[2] = static_cast<u32>(index_addr >> 32);
+    return cmd;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbSetNumInstances(CommandBuffer* buf, u32 num_instances) {
+    LOG_TRACE(Lib_Agc, "num_instances = {}", num_instances);
+    if (buf == nullptr) {
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, 2);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    cmd[0] = Pm4Header(2, Pm4::IT_NUM_INSTANCES, 0);
+    cmd[1] = num_instances;
+    return cmd;
+}
+
+u32 PS5_SYSV_ABI sceAgcDcbSetNumInstancesGetSize() {
+    return 2 * 4;
+}
+
+namespace {
+
+// A draw's initiator, from its modifier: bit 5 (use opaque) from bit 8, unless bit 32 is set.
+u32 DrawIndexInitiator(u64 modifier) {
+    if ((modifier & (1ull << 32)) != 0) {
+        return 0;
+    }
+    return (static_cast<u32>(modifier) >> 3) & 0x20u;
+}
+
+} // namespace
+
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndexAuto(CommandBuffer* buf, u32 index_count, u64 modifier) {
+    LOG_TRACE(Lib_Agc, "index_count = {}, modifier = {:#x}", index_count, modifier);
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    u32* cmd = AllocateDW(buf, 3);
+    ASSERT_MSG(cmd != nullptr, "The command buffer is full");
+    cmd[0] = Pm4Header(3, Pm4::IT_DRAW_INDEX_AUTO, 0);
+    cmd[1] = index_count;
+    // Auto index: the indices are generated.
+    cmd[2] = DrawIndexInitiator(modifier) | 0x2u;
+    return cmd;
+}
+
+u32 PS5_SYSV_ABI sceAgcDcbDrawIndexAutoGetSize() {
+    return 3 * 4;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndexOffset(CommandBuffer* buf, u32 index_offset, u32 index_count,
+                                           u64 modifier) {
+    LOG_TRACE(Lib_Agc, "index_offset = {}, index_count = {}, modifier = {:#x}", index_offset,
+              index_count, modifier);
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    u32* cmd = AllocateDW(buf, 5);
+    ASSERT_MSG(cmd != nullptr, "The command buffer is full");
+    cmd[0] = Pm4Header(5, Pm4::IT_DRAW_INDEX_OFFSET_2, 0);
+    // The maximum size, which is at least 1.
+    cmd[1] = index_count == 0 ? 1u : index_count;
+    cmd[2] = index_offset;
+    cmd[3] = index_count;
+    cmd[4] = DrawIndexInitiator(modifier);
+    return cmd;
+}
+
+u32 PS5_SYSV_ABI sceAgcDcbDrawIndexOffsetGetSize() {
+    return 5 * 4;
+}
+
+namespace {
+
+// The events with an address: ZPASS_DONE and PIXEL_PIPE_STAT_DUMP.
+bool IsAddressedEvent(u8 event_type) {
+    return (event_type & 0xFEu) == 0x38u;
+}
+
+} // namespace
+
+u32* PS5_SYSV_ABI sceAgcDcbEventWrite(CommandBuffer* buf, u8 event_type,
+                                      const volatile void* address) {
+    LOG_TRACE(Lib_Agc, "event_type = {:#x}, address = {}", event_type,
+              fmt::ptr(const_cast<const void*>(address)));
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    ASSERT_MSG(event_type <= 0x3F, "Not an event type: {:#x}", event_type);
+    const bool addressed = IsAddressedEvent(event_type);
+    u32* cmd = AllocateDW(buf, addressed ? 4 : 2);
+    ASSERT_MSG(cmd != nullptr, "The command buffer is full");
+    cmd[0] = Pm4Header(addressed ? 4 : 2, Pm4::IT_EVENT_WRITE, 0);
+    if (event_type == 7 || event_type == 15 || event_type == 16) {
+        // The cache flushes: event index 4.
+        cmd[1] = 0x400u | event_type;
+    } else if (addressed) {
+        const auto addr = reinterpret_cast<u64>(address);
+        cmd[1] = 0x100u | event_type;
+        cmd[2] = static_cast<u32>(addr) & 0xFFFFFFF8u;
+        cmd[3] = static_cast<u32>(addr >> 32);
+    } else {
+        cmd[1] = event_type & 0x3Fu;
+    }
+    return cmd;
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbEventWriteGetSize(u8 event_type) {
+    return IsAddressedEvent(event_type) ? 4 * 4 : 2 * 4;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbAcquireMem(CommandBuffer* buf, u8 engine, u32 cb_db_op, u32 gcr_cntl,
+                                      const volatile void* base, u64 size_bytes, u32 poll_cycles) {
+    LOG_TRACE(Lib_Agc,
+              "engine = {}, cb_db_op = {:#x}, gcr_cntl = {:#x}, base = {}, size = {:#x}, "
+              "poll_cycles = {}",
+              engine, cb_db_op, gcr_cntl, fmt::ptr(const_cast<const void*>(base)), size_bytes,
+              poll_cycles);
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    u32* cmd = AllocateDW(buf, 8);
+    if (cmd == nullptr) {
+        LOG_ERROR(Lib_Agc, "Can't allocate an acquire mem packet");
+        return nullptr;
+    }
+    constexpr u64 AddressMask = 0xFFFF'FFFF'FFFFull;
+    const auto vaddr = reinterpret_cast<u64>(base);
+    // The byte range in 256-byte units, within the 48-bit address space.
+    const u64 size = std::min((((vaddr & 0xFFu) + size_bytes) & AddressMask) + 0xFFu,
+                              (AddressMask & ~u64{0xFF}) - vaddr) >>
+                     8;
+    cmd[0] = Pm4Header(8, Pm4::IT_ACQUIRE_MEM, 0);
+    cmd[1] = (static_cast<u32>(engine) << 31) | (cb_db_op & 0x06007FC0u);
+    cmd[2] = static_cast<u32>(size);
+    cmd[3] = static_cast<u32>((size >> 32) & 0xFFu);
+    cmd[4] = static_cast<u32>(vaddr >> 8);
+    cmd[5] = static_cast<u32>(vaddr >> 40);
+    cmd[6] = std::min(poll_cycles >> 4, 0xFFFFu);
+    cmd[7] = gcr_cntl & 0x7FFFFu;
+    return cmd;
+}
+
+u32 PS5_SYSV_ABI sceAgcDcbAcquireMemGetSize() {
+    return 8 * 4;
+}
+
+const char* Pm4OpcodeName(u32 opcode) {
+    switch (opcode) {
+    case 0x10:
+        return "NOP";
+    case 0x11:
+        return "SET_BASE";
+    case 0x12:
+        return "CLEAR_STATE";
+    case 0x13:
+        return "INDEX_BUFFER_SIZE";
+    case 0x15:
+        return "DISPATCH_DIRECT";
+    case 0x16:
+        return "DISPATCH_INDIRECT";
+    case 0x20:
+        return "SET_PREDICATION";
+    case 0x22:
+        return "COND_EXEC";
+    case 0x24:
+        return "DRAW_INDIRECT";
+    case 0x25:
+        return "DRAW_INDEX_INDIRECT";
+    case 0x26:
+        return "INDEX_BASE";
+    case 0x27:
+        return "DRAW_INDEX_2";
+    case 0x28:
+        return "CONTEXT_CONTROL";
+    case 0x2A:
+        return "INDEX_TYPE";
+    case 0x2C:
+        return "DRAW_INDIRECT_MULTI";
+    case 0x2D:
+        return "DRAW_INDEX_AUTO";
+    case 0x2F:
+        return "NUM_INSTANCES";
+    case 0x35:
+        return "DRAW_INDEX_OFFSET_2";
+    case 0x37:
+        return "WRITE_DATA";
+    case 0x38:
+        return "DRAW_INDEX_INDIRECT_MULTI";
+    case 0x39:
+        return "MEM_SEMAPHORE";
+    case 0x3A:
+        return "DRAW_INDEX_MULTI_INST";
+    case 0x3C:
+        return "WAIT_REG_MEM";
+    case 0x3F:
+        return "INDIRECT_BUFFER";
+    case 0x40:
+        return "COPY_DATA";
+    case 0x41:
+        return "CP_DMA";
+    case 0x42:
+        return "PFP_SYNC_ME";
+    case 0x43:
+        return "SURFACE_SYNC";
+    case 0x46:
+        return "EVENT_WRITE";
+    case 0x49:
+        return "RELEASE_MEM";
+    case 0x50:
+        return "DMA_DATA";
+    case 0x58:
+        return "ACQUIRE_MEM";
+    case 0x59:
+        return "REWIND";
+    case 0x63:
+        return "SET_SH_REG_INDIRECT";
+    case 0x64:
+        return "SET_UCONFIG_REG_INDIRECT";
+    case 0x68:
+        return "SET_CONFIG_REG";
+    case 0x69:
+        return "SET_CONTEXT_REG";
+    case 0x76:
+        return "SET_SH_REG";
+    case 0x78:
+        return "SET_QUEUE_REG";
+    case 0x79:
+        return "SET_UCONFIG_REG";
+    case 0x7A:
+        return "SET_UCONFIG_REG_INDEX";
+    case 0x8D:
+        return "DISPATCH_DRAW";
+    case 0x8E:
+        return "GET_LOD_STATS";
+    case 0x93:
+        return "WAIT_REG_MEM_64";
+    case 0x9F:
+        return "SET_CONTEXT_REG_INDIRECT";
+    }
+    return "";
+}
+
 namespace {
 
 // What the GPU does with a submitted command buffer: only its flips, for now.
@@ -709,6 +974,7 @@ void RunDcb(const u32* dcb, u32 size_dw) {
         const u32 header = dcb[i];
         if ((header >> 30) == 2) {
             // A type 2 packet: one dword of filler.
+            LOG_TRACE(Lib_Agc, "dcb[{}]: type 2 filler", i);
             i++;
             continue;
         }
@@ -717,11 +983,13 @@ void RunDcb(const u32* dcb, u32 size_dw) {
             return;
         }
         const u32 opcode = (header >> 8) & 0xFF;
+        LOG_TRACE(Lib_Agc, "dcb[{}]: {} ({:#04x}), {} dwords", i, Pm4OpcodeName(opcode), opcode,
+                  Pm4PacketSizeDw(header));
         const bool is_flip = opcode == IT_SET_UCONFIG_REG && ((header >> 2) & 0x3F) == 1 &&
                              i + 2 < size_dw && dcb[i + 1] == SQ_THREAD_TRACE_USERDATA_2 &&
                              (dcb[i + 2] & 0xFF000000u) == USERDATA_TAG_FLIP;
         if (!is_flip) {
-            i += ((header >> 16) & 0x3FFF) + 2;
+            i += Pm4PacketSizeDw(header);
             continue;
         }
         if (size_dw - i < FLIP_PACKET_DW || dcb[i + 4] != Pm4Header(6, IT_WRITE_DATA, 1) ||
@@ -831,6 +1099,19 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("nNlUtdDDvZ0", "libSceAgc", 1, "libSceAgc",
                  sceAgcDcbSetShRegistersIndirectGetSize);
     LIB_FUNCTION("hvUfkUIQcOE", "libSceAgc", 1, "libSceAgc", sceAgcDcbSetUcRegistersIndirect);
+    LIB_FUNCTION("h9z6+0hEydk", "libSceAgc", 1, "libSceAgc", sceAgcSuspendPoint);
+    LIB_FUNCTION("GIIW2J37e70", "libSceAgc", 1, "libSceAgc", sceAgcDcbSetIndexSize);
+    LIB_FUNCTION("l4fM9K-Lyks", "libSceAgc", 1, "libSceAgc", sceAgcDcbSetIndexBuffer);
+    LIB_FUNCTION("tSBxhAPyytQ", "libSceAgc", 1, "libSceAgc", sceAgcDcbSetNumInstances);
+    LIB_FUNCTION("6DFuRKT4C9w", "libSceAgc", 1, "libSceAgc", sceAgcDcbSetNumInstancesGetSize);
+    LIB_FUNCTION("Yw0jKSqop+E", "libSceAgc", 1, "libSceAgc", sceAgcDcbDrawIndexAuto);
+    LIB_FUNCTION("WrdP9Zxx3lQ", "libSceAgc", 1, "libSceAgc", sceAgcDcbDrawIndexAutoGetSize);
+    LIB_FUNCTION("B+aG9DUnTKA", "libSceAgc", 1, "libSceAgc", sceAgcDcbDrawIndexOffset);
+    LIB_FUNCTION("qMlfB1ZhMDc", "libSceAgc", 1, "libSceAgc", sceAgcDcbDrawIndexOffsetGetSize);
+    LIB_FUNCTION("aJf+j5yntiU", "libSceAgc", 1, "libSceAgc", sceAgcDcbEventWrite);
+    LIB_FUNCTION("C4l9fB17t8w", "libSceAgc", 1, "libSceAgc", sceAgcDcbEventWriteGetSize);
+    LIB_FUNCTION("57labkp+rSQ", "libSceAgc", 1, "libSceAgc", sceAgcDcbAcquireMem);
+    LIB_FUNCTION("-vnlTPPXPrw", "libSceAgc", 1, "libSceAgc", sceAgcDcbAcquireMemGetSize);
 }
 
 } // namespace Libraries::Agc
