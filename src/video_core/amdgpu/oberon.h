@@ -1,0 +1,118 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-10  Cut down from shadPS4's liverpool.h to the graphics queue: its thread, submits
+//               and tasks, and the register state. No constant engine, compute queues,
+//               rasterizer, video out port or commands yet. The index and draw state is kept
+//               here, as the PS4's named registers that shadPS4 keeps it in moved on the PS5.
+
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <coroutine>
+#include <exception>
+#include <mutex>
+#include <span>
+#include <stop_token>
+#include <thread>
+#include <queue>
+
+#include "common/assert.h"
+#include "common/types.h"
+#include "video_core/amdgpu/pm4_cmds.h"
+#include "video_core/amdgpu/regs.h"
+
+namespace AmdGpu {
+
+struct Oberon {
+    Regs regs{};
+    u32 index_buffer_num_indices{};
+
+    // The draw state the PS4 keeps in named registers.
+    u64 index_base_address{};
+    u32 num_instances{1};
+    u32 max_index_size{};
+    u32 index_offset{};
+    u32 num_indices{};
+    u32 draw_initiator{};
+    u64 indirect_args_addr{};
+    u64 dispatch_indirect_args_addr{};
+
+public:
+    explicit Oberon();
+    ~Oberon();
+
+    void SubmitGfx(std::span<const u32> dcb);
+
+    void WaitGpuIdle() noexcept {
+        std::unique_lock lk{submit_mutex};
+        submit_cv.wait(lk, [this] { return num_submits == 0; });
+    }
+
+    bool IsGpuIdle() const {
+        return num_submits == 0;
+    }
+
+    std::thread::id GetGpuCommandProcessorThread() {
+        return gpu_id;
+    }
+
+private:
+    struct Task {
+        struct promise_type {
+            auto get_return_object() {
+                Task task{};
+                task.handle = std::coroutine_handle<promise_type>::from_promise(*this);
+                return task;
+            }
+            static constexpr std::suspend_always initial_suspend() noexcept {
+                // We want the task to be suspended at start
+                return {};
+            }
+            static constexpr std::suspend_always final_suspend() noexcept {
+                return {};
+            }
+            void unhandled_exception() {
+                try {
+                    std::rethrow_exception(std::current_exception());
+                } catch (const std::exception& e) {
+                    UNREACHABLE_MSG("Unhandled exception: {}", e.what());
+                }
+            }
+            void return_void() {}
+            struct empty {};
+            std::suspend_always yield_value(empty&&) {
+                return {};
+            }
+        };
+
+        using Handle = std::coroutine_handle<promise_type>;
+        Handle handle;
+    };
+
+    Task ProcessGraphics(std::span<const u32> dcb);
+
+    void Process(std::stop_token stoken);
+
+    // The PS5's: a SET_UCONFIG_REG of USERDATA_2 that resets the queue clears the state it names.
+    void ResetQueue(u32 op);
+    // The PS5's register indirect packets.
+    void SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 num_regs,
+                         const char* space);
+
+    struct GpuQueue {
+        std::mutex m_access{};
+        std::queue<Task::Handle> submits{};
+    };
+    GpuQueue gfx_queue{};
+
+    std::jthread process_thread{};
+    std::atomic<u32> num_submits{};
+    std::mutex submit_mutex;
+    std::condition_variable_any submit_cv;
+    std::thread::id gpu_id;
+};
+
+} // namespace AmdGpu

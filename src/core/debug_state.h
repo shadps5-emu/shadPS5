@@ -8,6 +8,8 @@
 //   2026-12-10  shadPS4's shader dump list and CollectShader, for the shader list: the shaders the
 //               game creates, with their header as text and their program. The list has a lock,
 //               as games create shaders on any thread.
+//   2026-12-10  shadPS4's draw call count, which the command processor counts, and its average,
+//               taken at each flip. No dispatch count yet.
 
 #pragma once
 
@@ -44,6 +46,10 @@ class DebugStateImpl {
     friend class Core::Devtools::Widget::FrameGraph;
 
     std::atomic_int32_t flip_frame_count = 0;
+    // Counted during the frame, then folded into a running average when the frame flips. The raw
+    // per frame count changes too fast to read while playing, so only the average is shown.
+    std::atomic_int32_t draw_call_count = 0;
+    std::atomic<float> draw_call_count_avg = 0.0f;
 
 public:
     float Framerate = 1.0f / 60.0f;
@@ -62,7 +68,21 @@ public:
     }
 
     void IncFlipFrameNum() {
+        // Low weight on the newest frame, so the average settles instead of jumping around.
+        static constexpr float smoothing = 0.05f;
+        const auto draws = draw_call_count.exchange(0, std::memory_order_relaxed);
+        const auto draws_avg = draw_call_count_avg.load(std::memory_order_relaxed);
+        draw_call_count_avg.store(draws_avg + (float(draws) - draws_avg) * smoothing,
+                                  std::memory_order_relaxed);
         ++flip_frame_count;
+    }
+
+    void IncDrawCall() noexcept {
+        draw_call_count.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] float GetDrawCallsAvg() const noexcept {
+        return draw_call_count_avg.load(std::memory_order_relaxed);
     }
 
     u32 GetFrameNum() const {

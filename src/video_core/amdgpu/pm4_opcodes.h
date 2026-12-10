@@ -1,0 +1,87 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-10  Copied from shadPS4 Emulator Project. The PS5's register indirect packets and
+//               SET_UCONFIG_REG_INDEX: its SET_CONTEXT_REG_INDIRECT is 0x9F, where the PS4's is
+//               0x73.
+
+#pragma once
+
+#include "common/types.h"
+
+namespace AmdGpu {
+
+enum class PM4ItOpcode : u32 {
+    Nop = 0x10,
+    SetBase = 0x11,
+    ClearState = 0x12,
+    IndexBufferSize = 0x13,
+    DispatchDirect = 0x15,
+    DispatchIndirect = 0x16,
+    AtomicGds = 0x1D,
+    Atomic = 0x1E,
+    OcclusionQuery = 0x1F,
+    SetPredication = 0x20,
+    RegRmw = 0x21,
+    CondExec = 0x22,
+    PredExec = 0x23,
+    DrawIndirect = 0x24,
+    DrawIndexIndirect = 0x25,
+    IndexBase = 0x26,
+    DrawIndex2 = 0x27,
+    ContextControl = 0x28,
+    IndexType = 0x2A,
+    DrawIndirectMulti = 0x2C,
+    DrawIndexAuto = 0x2D,
+    NumInstances = 0x2F,
+    DrawIndexMultiAuto = 0x30,
+    IndirectBufferConst = 0x33,
+    StrmoutBufferUpdate = 0x34,
+    DrawIndexOffset2 = 0x35,
+    WriteData = 0x37,
+    DrawIndexIndirectMulti = 0x38,
+    MemSemaphore = 0x39,
+    WaitRegMem = 0x3C,
+    IndirectBuffer = 0x3F,
+    CondIndirectBuffer = 0x3F,
+    CopyData = 0x40,
+    CommandProcessorDma = 0x41,
+    PfpSyncMe = 0x42,
+    SurfaceSync = 0x43,
+    CondWrite = 0x45,
+    EventWrite = 0x46,
+    EventWriteEop = 0x47,
+    EventWriteEos = 0x48,
+    ReleaseMem = 0x49,
+    PreambleCntl = 0x4A,
+    DmaData = 0x50,
+    ContextRegRmw = 0x51,
+    AcquireMem = 0x58,
+    Rewind = 0x59,
+    LoadShReg = 0x5F,
+    LoadConfigReg = 0x60,
+    LoadContextReg = 0x61,
+    SetShRegIndirect = 0x63,
+    SetUconfigRegIndirect = 0x64,
+    SetConfigReg = 0x68,
+    SetContextReg = 0x69,
+    SetShReg = 0x76,
+    SetShRegOffset = 0x77,
+    SetQueueReg = 0x78,
+    SetUconfigReg = 0x79,
+    SetUconfigRegIndex = 0x7A,
+    LoadConstRam = 0x80,
+    WriteConstRam = 0x81,
+    DumpConstRam = 0x83,
+    IncrementCeCounter = 0x84,
+    IncrementDeCounter = 0x85,
+    WaitOnCeCounter = 0x86,
+    WaitOnDeCounterDiff = 0x88,
+    GetLodStats = 0x8E,
+    DrawIndirectCountMulti = 0x9C,
+    DrawIndexIndirectCountMulti = 0x9D,
+    SetContextRegIndirect = 0x9F,
+};
+
+} // namespace AmdGpu

@@ -201,6 +201,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/user_manager.cpp
     ${CMAKE_SOURCE_DIR}/src/core/user_settings.cpp
     ${CMAKE_SOURCE_DIR}/src/input/controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/oberon.cpp
 )
 
 # The devtools' windows over the game's code and memory, and the module and shader lists. Link
@@ -420,6 +421,7 @@ set(AGC_TEST_SOURCES
 
     # Tests
     test_agc.cpp
+    test_oberon.cpp
 )
 
 add_executable(shadps5_agc_test ${AGC_TEST_SOURCES})

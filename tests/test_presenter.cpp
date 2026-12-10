@@ -23,6 +23,7 @@
 #include "common/path_util.h"
 #include "core/address_space.h"
 #include "core/debug_state.h"
+#include "core/devtools/widget/frame_graph.h"
 #include "core/devtools/widget/module_list.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/equeue.h"
@@ -868,6 +869,20 @@ TEST_F(PresenterTest, DevtoolsWindowsFromTheLayout) {
     EXPECT_FALSE(Drawn("Disassembler"));
     EXPECT_FALSE(Drawn("Memory viewer"));
     EXPECT_FALSE(DebugState.IsShowingDebugMenuBar());
+}
+
+TEST(FrameGraphTest, DrawCalls) {
+    // 18 draws a frame for long enough, as Dreaming Sarah's title.
+    for (int frame = 0; frame < 300; ++frame) {
+        for (int draw = 0; draw < 18; ++draw) {
+            DebugState.IncDrawCall();
+        }
+        DebugState.IncFlipFrameNum();
+    }
+    EXPECT_NEAR(DebugState.GetDrawCallsAvg(), 18.0f, 0.01f);
+    Core::Devtools::Widget::FrameGraph graph;
+    const std::string text = TestImGui::DrawnText([&] { graph.Draw(); });
+    EXPECT_NE(text.find("Draw calls: 18"), std::string::npos) << text;
 }
 
 TEST(ModuleListTest, Modules) {

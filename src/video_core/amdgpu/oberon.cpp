@@ -1,0 +1,336 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-10  Cut down from shadPS4's liverpool.cpp to the graphics queue and the packets
+//               Dreaming Sarah submits: register sets, the index base and size, instances, the
+//               base addresses, the indexed and auto draws, event writes and memory acquires.
+//               Any other packet stops the emulator, as in shadPS4. A draw is logged and counted
+//               for the frame graph, as there's no rasterizer yet. The PS5's register indirect
+//               packets, the queue reset, the flip, which video out queues, and the maximum NOP,
+//               which is one dword. A packet past the end of its buffer ends it.
+
+#include <algorithm>
+#include <cstring>
+#include <functional>
+
+#include "common/assert.h"
+#include "common/logging/log.h"
+#include "common/thread.h"
+#include "core/debug_state.h"
+#include "core/libraries/agc/agc.h"
+#include "core/libraries/error_codes.h"
+#include "core/libraries/videoout/video_out.h"
+#include "video_core/amdgpu/oberon.h"
+#include "video_core/amdgpu/pm4_cmds.h"
+
+namespace AmdGpu {
+
+static std::span<const u32> NextPacket(std::span<const u32> span, size_t offset) {
+    if (offset > span.size()) {
+        LOG_ERROR(
+            Render,
+            ": packet length exceeds remaining submission size. Packet dword count={}, remaining "
+            "submission dwords={}",
+            offset, span.size());
+        // Return empty subspan so check for next packet bails out
+        return {};
+    }
+
+    return span.subspan(offset);
+}
+
+Oberon::Oberon() {
+    process_thread = std::jthread{std::bind_front(&Oberon::Process, this)};
+}
+
+Oberon::~Oberon() {
+    process_thread.request_stop();
+    process_thread.join();
+    while (!gfx_queue.submits.empty()) {
+        gfx_queue.submits.front().destroy();
+        gfx_queue.submits.pop();
+    }
+}
+
+void Oberon::Process(std::stop_token stoken) {
+    Common::SetCurrentThreadName("shadPS5:GpuCommandProcessor");
+    gpu_id = std::this_thread::get_id();
+
+    while (!stoken.stop_requested()) {
+        {
+            std::unique_lock lk{submit_mutex};
+            submit_cv.wait(lk, stoken, [this] { return num_submits != 0; });
+        }
+        if (stoken.stop_requested()) {
+            break;
+        }
+
+        while (num_submits && !stoken.stop_requested()) {
+            auto& queue = gfx_queue;
+
+            Task::Handle task{};
+            {
+                std::scoped_lock lock{queue.m_access};
+                if (queue.submits.empty()) {
+                    continue;
+                }
+                task = queue.submits.front();
+            }
+            task.resume();
+
+            if (task.done()) {
+                task.destroy();
+
+                std::scoped_lock lock{queue.m_access};
+                queue.submits.pop();
+
+                --num_submits;
+                std::scoped_lock lock2{submit_mutex};
+                submit_cv.notify_all();
+            }
+        }
+    }
+}
+
+void Oberon::ResetQueue(u32 op) {
+    namespace ResetQueueOp = Libraries::Agc::Pm4::ResetQueueOp;
+    const auto clear = [this](u32 offset, u32 count) {
+        std::fill_n(regs.reg_array.begin() + offset, count, 0u);
+    };
+    if ((op & ResetQueueOp::CxState) != 0) {
+        clear(Regs::ContextRegWordOffset, Regs::NumContextRegs);
+    }
+    if ((op & ResetQueueOp::ShState) != 0) {
+        clear(Regs::ShRegWordOffset, Regs::NumShRegs);
+    }
+    if ((op & ResetQueueOp::UcState) != 0) {
+        clear(Regs::UconfigRegWordOffset, Regs::NumUconfigRegs);
+    }
+}
+
+void Oberon::SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 num_regs,
+                             const char* space) {
+    ASSERT_MSG(packet->header.count == 3, "Indirect {} registers of {} dwords", space,
+               packet->header.count + 2);
+    const u32 count = packet->num_regs;
+    if (count == 0) {
+        return;
+    }
+    const auto* pairs = packet->Address<const u32*>();
+    ASSERT_MSG(pairs != nullptr, "Indirect {} registers at null, {} of them", space, count);
+    // The bits 28 to 30 of an offset select a register bank, which is dropped.
+    constexpr u32 RegisterSelectorMask = 0x70000000u;
+    for (u32 i = 0; i < count; ++i, pairs += 2) {
+        const u32 raw_offset = pairs[0];
+        if (raw_offset == 0xFFFFFFFFu) {
+            // A sentinel: skipped.
+            continue;
+        }
+        const u32 offset = raw_offset & ~RegisterSelectorMask;
+        if (offset >= num_regs) {
+            if (base == Regs::ContextRegWordOffset) {
+                // Past the context registers: skipped.
+                LOG_WARNING(Render, "Skipping indirect {} register {:#x} = {:#x}", space,
+                            raw_offset, pairs[1]);
+                continue;
+            }
+            UNREACHABLE_MSG("Indirect {} register {:#x} = {:#x} is past the {} registers", space,
+                            raw_offset, pairs[1], num_regs);
+        }
+        regs.reg_array[base + offset] = pairs[1];
+    }
+}
+
+Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
+    using namespace Libraries::Agc;
+    const auto* const base = dcb.data();
+
+    while (!dcb.empty()) {
+        const auto* header = reinterpret_cast<const PM4Header*>(dcb.data());
+        const u32 type = header->type;
+
+        switch (type) {
+        default:
+            UNREACHABLE_MSG("Wrong PM4 type {}", type);
+            break;
+        case 0:
+            UNREACHABLE_MSG("Unimplemented PM4 type 0, base reg: {}, size: {}",
+                            header->type0.base.Value(), header->type0.NumWords());
+            break;
+        case 2:
+            // Type-2 packet are used for padding purposes
+            dcb = NextPacket(dcb, 1);
+            continue;
+        case 3:
+            // The PS5's length, where the longest NOP is one dword: count is the body's.
+            const u32 count = Pm4PacketSizeDw(header->raw) - 1;
+            const PM4ItOpcode opcode = header->type3.opcode;
+            LOG_TRACE(Render, "dcb[{}]: {} ({:#04x}), {} dwords", dcb.data() - base,
+                      Pm4OpcodeName(static_cast<u32>(opcode)), static_cast<u32>(opcode), count + 1);
+            if (count + 1 > dcb.size()) {
+                // NextPacket's error, before the packet is read.
+                dcb = NextPacket(dcb, count + 1);
+                continue;
+            }
+            switch (opcode) {
+            case PM4ItOpcode::Nop: {
+                break;
+            }
+            case PM4ItOpcode::SetShReg: {
+                const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
+                // Bounded by the SH registers.
+                ASSERT_MSG(set_data->reg_offset + count - 1 <= Regs::NumShRegs,
+                           "SH registers {:#x} and on, {} of them", set_data->reg_offset.Value(),
+                           count - 1);
+                const u32 reg_addr = Regs::ShRegWordOffset + set_data->reg_offset;
+                std::memcpy(&regs.reg_array[reg_addr], header + 2, (count - 1) * sizeof(u32));
+                break;
+            }
+            case PM4ItOpcode::SetUconfigReg:
+            case PM4ItOpcode::SetUconfigRegIndex: {
+                const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
+                const auto* payload = reinterpret_cast<const u32*>(header + 2);
+                // The PS5's: a tag written to USERDATA_2 names an operation.
+                if (opcode == PM4ItOpcode::SetUconfigReg && ((header->raw >> 2) & 0x3F) == 1 &&
+                    set_data->raw == Pm4::SQ_THREAD_TRACE_USERDATA_2) {
+                    const u32 tag = payload[0];
+                    if ((tag & 0xFF000000u) == Pm4::USERDATA_TAG_FLIP) {
+                        const auto* block = dcb.data();
+                        if (dcb.size() < Pm4::FLIP_PACKET_DW ||
+                            block[4] != Pm4Header(6, Pm4::IT_WRITE_DATA, 1) ||
+                            block[10] != Pm4Header(8, Pm4::IT_RELEASE_MEM, 0)) {
+                            LOG_ERROR(Render, "Bad flip packet at dword {} of {}",
+                                      dcb.data() - base, dcb.data() - base + dcb.size());
+                            dcb = {};
+                            continue;
+                        }
+                        const auto handle = static_cast<s32>(block[17]);
+                        const s32 index = static_cast<s32>(tag << 24) >> 27;
+                        const auto flip_mode = static_cast<s32>((tag >> 8) & 0xF);
+                        const auto flip_arg =
+                            static_cast<s64>(block[8] | (static_cast<u64>(block[9]) << 32));
+                        const s32 result = Libraries::VideoOut::SubmitFlipFromGpu(
+                            handle, index, flip_mode, flip_arg);
+                        if (result != PROSPERO_OK) {
+                            LOG_ERROR(Render, "Flip of handle {}, index {} failed: {:#x}", handle,
+                                      index, static_cast<u32>(result));
+                        }
+                        dcb = NextPacket(dcb, Pm4::FLIP_PACKET_DW);
+                        continue;
+                    }
+                    if ((tag & 0xFF000000u) == Pm4::USERDATA_TAG_RESET_QUEUE) {
+                        ResetQueue(tag & 0xFFFu);
+                    }
+                }
+                ASSERT_MSG(set_data->reg_offset + count - 1 <= Regs::NumUconfigRegs,
+                           "Uconfig registers {:#x} and on, {} of them",
+                           set_data->reg_offset.Value(), count - 1);
+                const u32 reg_addr = Regs::UconfigRegWordOffset + set_data->reg_offset;
+                std::memcpy(&regs.reg_array[reg_addr], payload, (count - 1) * sizeof(u32));
+                break;
+            }
+            case PM4ItOpcode::SetContextRegIndirect: {
+                SetRegsIndirect(reinterpret_cast<const PM4CmdSetRegIndirect*>(header),
+                                Regs::ContextRegWordOffset, Regs::NumContextRegs, "context");
+                break;
+            }
+            case PM4ItOpcode::SetShRegIndirect: {
+                SetRegsIndirect(reinterpret_cast<const PM4CmdSetRegIndirect*>(header),
+                                Regs::ShRegWordOffset, Regs::NumShRegs, "SH");
+                break;
+            }
+            case PM4ItOpcode::SetUconfigRegIndirect: {
+                SetRegsIndirect(reinterpret_cast<const PM4CmdSetRegIndirect*>(header),
+                                Regs::UconfigRegWordOffset, Regs::NumUconfigRegs, "uconfig");
+                break;
+            }
+            case PM4ItOpcode::DrawIndexOffset2: {
+                const auto* draw_index_off =
+                    reinterpret_cast<const PM4CmdDrawIndexOffset2*>(header);
+                max_index_size = draw_index_off->max_size;
+                index_offset = draw_index_off->index_offset;
+                num_indices = draw_index_off->index_count;
+                draw_initiator = draw_index_off->draw_initiator;
+                LOG_DEBUG(Render,
+                          "DrawIndexOffset2: {} indices from {} at {:#x}, {} instances, "
+                          "initiator {:#x}",
+                          num_indices, index_offset, index_base_address, num_instances,
+                          draw_initiator);
+                DebugState.IncDrawCall();
+                break;
+            }
+            case PM4ItOpcode::DrawIndexAuto: {
+                const auto* draw_index = reinterpret_cast<const PM4CmdDrawIndexAuto*>(header);
+                num_indices = draw_index->index_count;
+                draw_initiator = draw_index->draw_initiator;
+                LOG_DEBUG(Render, "DrawIndexAuto: {} indices, {} instances, initiator {:#x}",
+                          num_indices, num_instances, draw_initiator);
+                DebugState.IncDrawCall();
+                break;
+            }
+            case PM4ItOpcode::NumInstances: {
+                const auto* num_instances_packet =
+                    reinterpret_cast<const PM4CmdDrawNumInstances*>(header);
+                num_instances = num_instances_packet->num_instances;
+                break;
+            }
+            case PM4ItOpcode::IndexBase: {
+                const auto* index_base = reinterpret_cast<const PM4CmdDrawIndexBase*>(header);
+                index_base_address = index_base->addr_lo | (u64{index_base->addr_hi} << 32);
+                break;
+            }
+            case PM4ItOpcode::IndexBufferSize: {
+                const auto* index_size = reinterpret_cast<const PM4CmdDrawIndexBufferSize*>(header);
+                index_buffer_num_indices = index_size->num_indices;
+                break;
+            }
+            case PM4ItOpcode::SetBase: {
+                const auto* set_base = reinterpret_cast<const PM4CmdSetBase*>(header);
+                ASSERT(set_base->base_index == PM4CmdSetBase::BaseIndex::DrawIndexIndirPatchTable);
+                // A compute one is the dispatches'.
+                if (header->type3.shader_type == PM4ShaderType::ShaderCompute) {
+                    dispatch_indirect_args_addr = set_base->Address<u64>();
+                } else {
+                    indirect_args_addr = set_base->Address<u64>();
+                }
+                break;
+            }
+            case PM4ItOpcode::EventWrite: {
+                const auto* event = reinterpret_cast<const PM4CmdEventWrite*>(header);
+                LOG_DEBUG(Render, "Encountered EventWrite: event_type = {}, event_index = {}",
+                          static_cast<u32>(event->event_type.Value()),
+                          static_cast<u32>(event->event_index.Value()));
+                ASSERT_MSG(count == 1, "EventWrite with an address: event_type = {}",
+                           static_cast<u32>(event->event_type.Value()));
+                break;
+            }
+            case PM4ItOpcode::AcquireMem: {
+                // const auto* acquire_mem = reinterpret_cast<PM4CmdAcquireMem*>(header);
+                break;
+            }
+            default:
+                UNREACHABLE_MSG("Unknown PM4 type 3 opcode {:#x} with count {}",
+                                static_cast<u32>(opcode), count);
+            }
+            dcb = NextPacket(dcb, count + 1);
+            break;
+        }
+    }
+
+    co_return;
+}
+
+void Oberon::SubmitGfx(std::span<const u32> dcb) {
+    auto& queue = gfx_queue;
+
+    auto task = ProcessGraphics(dcb);
+    {
+        std::scoped_lock lock{submit_mutex, queue.m_access};
+        queue.submits.emplace(task.handle);
+        ++num_submits;
+        submit_cv.notify_one();
+    }
+}
+
+} // namespace AmdGpu
