@@ -32,6 +32,7 @@
 #include "common/path_util.h"
 #include "common/scm_rev.h"
 #include "common/singleton.h"
+#include "core/aerolib/stubs.h"
 #include "core/devtools/widget/module_list.h"
 #include "core/emulator_settings.h"
 #include "core/file_sys/backends/host_fs.h"
@@ -2014,13 +2015,17 @@ TEST(WindowTitleTest, AsShadPS4s) {
 
 TEST_F(RunGameTest, HeadlessRunHasNoWindow) {
     Write("eboot.bin", FirstThreadExits());
+    // A stub called before the game, which the game's run forgets.
+    reinterpret_cast<u64(PS5_SYSV_ABI*)()>(Core::AeroLib::GetStub("beforeTheGame"))();
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
     EXPECT_TRUE(emulator->Run(root / "game", {}));
     SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
     const auto log = GameLog();
     EXPECT_EQ(log.find("Window "), std::string::npos) << "not windowed by default";
     EXPECT_EQ(log.find("Running without a window"), std::string::npos);
-    EXPECT_NE(log.find("The game ended"), std::string::npos);
+    const auto ended = log.find("The game ended");
+    ASSERT_NE(ended, std::string::npos);
+    EXPECT_NE(log.find("No stubs were called", ended), std::string::npos) << log;
 }
 
 TEST_F(RunGameTest, ClosingTheWindowEndsTheEmulator) {
@@ -2064,8 +2069,9 @@ TEST_F(RunGameTest, ClosingTheWindowEndsTheEmulator) {
         }
     }
     const auto closed = log.find("The window was closed");
-    EXPECT_NE(closed, std::string::npos) << log;
+    ASSERT_NE(closed, std::string::npos) << log;
     EXPECT_EQ(log.find("The game ended"), std::string::npos);
+    EXPECT_NE(log.find("No stubs were called", closed), std::string::npos) << log;
 }
 #endif
 

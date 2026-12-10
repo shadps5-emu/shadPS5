@@ -893,8 +893,8 @@ TEST_F(LinkerTest, Stubs) {
               std::string::npos);
     EXPECT_NE(log.find("Stub resolved objC as Unknown object (lib: libGame, mod: libGame)"),
               std::string::npos);
-    EXPECT_NE(log.find("Stub: Unknown (nid: funcA) called, returning zero to"), std::string::npos);
-    EXPECT_NE(log.find("Stub: Unknown (nid: funcB) called, returning zero to"), std::string::npos);
+    EXPECT_NE(log.find("Stub: Unknown (nid: funcA) called from 0x"), std::string::npos);
+    EXPECT_NE(log.find("Stub: Unknown (nid: funcB) called from 0x"), std::string::npos);
     EXPECT_NE(log.find("eboot.bin: 0 relocations applied, 0 imports resolved (0 HLE, 0 from "
                        "modules), 2 stubbed, 1 not resolved"),
               std::string::npos)
@@ -925,7 +925,10 @@ TEST_F(LinkerTest, StubsWithNames) {
     Common::FS::SetUserPath(Common::FS::PathType::LogDir, root);
     Common::Log::Setup("names.txt");
 
-    // sceKernelUsleep twice, __stack_chk_guard, and a NID aerolib doesn't know.
+    // sceKernelUsleep twice, __stack_chk_guard, and a NID aerolib doesn't know. The code calls
+    // sceKernelUsleep: sub rsp, 8; call [rip + 0x4006] (the slot at 0x4010); add rsp, 8; ret.
+    const std::vector<u8> code = {0x48, 0x83, 0xEC, 0x08, 0xFF, 0x15, 0x06, 0x40,
+                                  0x00, 0x00, 0x48, 0x83, 0xC4, 0x08, 0xC3};
     Write("eboot.bin", LinkModule({{"libkernel", 1, 1}}, {{"libkernel", 1}},
                                   {
                                       {"1jfXLRVzisc#B#B", 1, 2},
@@ -933,27 +936,38 @@ TEST_F(LinkerTest, StubsWithNames) {
                                       {"23LRUSvYu1M#B#B", 1, 2},
                                   },
                                   {{0x4000, R_64, 1}, {0x4008, R_GLOB_DAT, 2}},
-                                  {{0x4010, R_JUMP_SLOT, 1}, {0x4018, R_JUMP_SLOT, 3}}));
-    linker = std::make_unique<Linker>();
-    ASSERT_EQ(linker->LoadModule("/app0/eboot.bin"), 0);
-    const auto imports = linker->GetModule(0)->import_sym.GetSymbols();
+                                  {{0x4010, R_JUMP_SLOT, 1}, {0x4018, R_JUMP_SLOT, 3}}, {}, {},
+                                  code));
+    Core::AeroLib::ResetStubCalls();
+    // The emulator's linker, where the stubs look for their callers.
+    auto* game = Common::Singleton<Linker>::Instance();
+    ASSERT_EQ(game->LoadModule("/app0/eboot.bin"), 0);
+    const auto imports = game->GetModule(0)->import_sym.GetSymbols();
     ASSERT_EQ(imports.size(), 3u);
     EXPECT_EQ(imports[0].symbol.nidName, "sceKernelUsleep");
     EXPECT_EQ(imports[1].symbol.nidName, "__stack_chk_guard");
     EXPECT_EQ(imports[2].symbol.nidName, "UNK");
 
-    ASSERT_TRUE(linker->RelocateAllImports());
-    const VAddr data = linker->GetModule(0)->GetBaseAddress() + 0x4000;
+    ASSERT_TRUE(game->RelocateAllImports());
+    const VAddr data = game->GetModule(0)->GetBaseAddress() + 0x4000;
     const u64 usleep = Read64(data);
     EXPECT_EQ(usleep, Core::AeroLib::GetStub("1jfXLRVzisc"));
     EXPECT_EQ(Read64(data + 0x10), usleep) << "one stub per NID";
     EXPECT_EQ(Read64(data + 0x08), UNTOUCHED);
     EXPECT_EQ(reinterpret_cast<u64(PS5_SYSV_ABI*)(u64)>(usleep)(100), 0u);
-    EXPECT_EQ(reinterpret_cast<u64(PS5_SYSV_ABI*)()>(Read64(data + 0x18))(), 0u);
+    const auto unknown = reinterpret_cast<u64(PS5_SYSV_ABI*)()>(Read64(data + 0x18));
+    EXPECT_EQ(unknown(), 0u);
+    EXPECT_EQ(unknown(), 0u);
+    // From the game's code, which the log names.
+    const VAddr base = game->GetModule(0)->GetBaseAddress();
+    EXPECT_EQ(reinterpret_cast<u64(PS5_SYSV_ABI*)()>(base)(), 0u);
+    Core::AeroLib::LogStubCalls();
+    Core::AeroLib::ResetStubCalls();
+    Core::AeroLib::LogStubCalls();
 
     Loader::SymbolRecord record{};
-    EXPECT_FALSE(linker->Resolve("1jfXLRVzisc#B#B", Loader::SymbolType::Function,
-                                 linker->GetModule(0), &record));
+    EXPECT_FALSE(game->Resolve("1jfXLRVzisc#B#B", Loader::SymbolType::Function,
+                                 game->GetModule(0), &record));
     EXPECT_EQ(record.symbol.nidName, "sceKernelUsleep");
 
     Common::Log::Shutdown();
@@ -968,10 +982,27 @@ TEST_F(LinkerTest, StubsWithNames) {
               std::string::npos);
     EXPECT_NE(log.find("Stub resolved 23LRUSvYu1M as Unknown !!! (lib: libkernel"),
               std::string::npos);
-    EXPECT_NE(log.find("Stub: sceKernelUsleep (nid: 1jfXLRVzisc) called, returning zero to"),
+    EXPECT_NE(log.find("Stub: sceKernelUsleep (nid: 1jfXLRVzisc) called from 0x"),
               std::string::npos);
-    EXPECT_NE(log.find("Stub: Unknown (nid: 23LRUSvYu1M) called, returning zero to"),
-              std::string::npos);
+    EXPECT_NE(log.find("Stub: Unknown (nid: 23LRUSvYu1M) called from 0x"), std::string::npos);
+    EXPECT_NE(log.find("Stub: sceKernelUsleep (nid: 1jfXLRVzisc) called from eboot.bin+0xa\n"),
+              std::string::npos)
+        << "the return address, after the call";
+
+    // By module, most called first.
+    const auto summary = log.find("Stub calls: 4 of 3 functions, by caller");
+    ASSERT_NE(summary, std::string::npos);
+    const auto lines = log.substr(summary);
+    const auto eboot = lines.find("  eboot.bin: sceKernelUsleep (1jfXLRVzisc) x1\n");
+    const auto outside_unknown = lines.find("  outside the modules: Unknown (23LRUSvYu1M) x2\n");
+    const auto outside_usleep =
+        lines.find("  outside the modules: sceKernelUsleep (1jfXLRVzisc) x1\n");
+    ASSERT_NE(eboot, std::string::npos);
+    ASSERT_NE(outside_unknown, std::string::npos);
+    ASSERT_NE(outside_usleep, std::string::npos);
+    EXPECT_LT(eboot, outside_unknown);
+    EXPECT_LT(outside_unknown, outside_usleep);
+    EXPECT_NE(lines.find("No stubs were called"), std::string::npos) << "after ResetStubCalls";
 }
 
 namespace {
@@ -1321,6 +1352,25 @@ TEST_F(LinkerTest, GameImportsFromLibkernel) {
     const VAddr data = tls_linker->GetModule(0)->GetBaseAddress() + 0x4000;
     EXPECT_EQ(Read64(data), Libkernel(tls_linker, "f7uOxY9mM1U")->virtual_address);
     EXPECT_EQ(Read64(data + 8), Libkernel(tls_linker, "vNe1w4diLCs")->virtual_address);
+}
+
+// The game's exit ends the emulator with its code, after the stub calls.
+TEST_F(LinkerTest, ExitLogsTheStubCalls) {
+    EXPECT_EXIT(
+        {
+            Common::FS::SetUserPath(Common::FS::PathType::LogDir, root);
+            Common::Log::Setup("exit.txt");
+            reinterpret_cast<u64(PS5_SYSV_ABI*)()>(Core::AeroLib::GetStub("beforeExit"))();
+            Libraries::Kernel::exit(3);
+        },
+        ::testing::ExitedWithCode(3), "");
+    std::ifstream in{root / "exit.txt"};
+    const std::string log{std::istreambuf_iterator<char>(in), {}};
+    const auto exited = log.find("The game exited with code 3");
+    ASSERT_NE(exited, std::string::npos) << log;
+    EXPECT_NE(log.find("  outside the modules: Unknown (beforeExit) x1", exited),
+              std::string::npos)
+        << log;
 }
 
 // --- sceKernelGetModuleInfoForUnwind ---------------------------------------------

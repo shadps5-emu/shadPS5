@@ -8,11 +8,13 @@
 //   2026-12-10  shadPS4's sceKernelGetModuleInfoForUnwind. As libkernel has it, a null info with
 //               bad flags is an error, not a write to it, and the info keeps its size. Each call
 //               is logged at Debug with its module.
+//   2026-12-10  exit logs the stub calls before it ends the emulator.
 
 #include <cstdlib>
 #include <cstring>
 #include "common/logging/log.h"
 #include "common/singleton.h"
+#include "core/aerolib/stubs.h"
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
@@ -67,6 +69,7 @@ s32 PS5_SYSV_ABI sceKernelGetModuleInfoForUnwind(VAddr addr, s32 flags,
 void PS5_SYSV_ABI exit(s32 status) {
     // TODO: end the game, and not the emulator, once every guest thread can be stopped.
     LOG_INFO(Lib_Kernel, "The game exited with code {}", status);
+    Core::AeroLib::LogStubCalls();
     Common::Log::Flush();
     std::_Exit(status);
 }

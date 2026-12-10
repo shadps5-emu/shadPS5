@@ -2,6 +2,10 @@
 
 ## 2026-12-10
 
+* Stub calls are counted by the module that called them. A stub's log line names its caller as
+  `module+offset`, and when the game ends, exits, crashes or its window is closed, the log ends
+  with a summary: for each calling module, the stubs it called, most called first, with their
+  NIDs and counts. The counts start over with each game.
 * A module's EH frame header is decoded, and `sceKernelGetModuleInfoForUnwind` gives a game's
   unwinder the module's name, its first segment and its EH frames, as libkernel does: flags of 3 or
   more are EINVAL and clear the info, a null info is EFAULT, a size smaller than the info is
