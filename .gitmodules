@@ -56,3 +56,6 @@
 [submodule "externals/xxhash"]
 	path = externals/xxhash
 	url = https://github.com/shadexternals/xxHash.git
+[submodule "externals/sirit"]
+	path = externals/sirit
+	url = https://github.com/shadexternals/sirit.git

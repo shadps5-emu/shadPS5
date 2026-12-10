@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-10  shadPS4's f32 and f64, for the shader recompiler.
 
 #pragma once
 
@@ -14,6 +16,9 @@ using u8 = std::uint8_t;
 using u16 = std::uint16_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
+
+using f32 = float;
+using f64 = double;
 
 using VAddr = std::uintptr_t;
 using PAddr = std::uintptr_t;

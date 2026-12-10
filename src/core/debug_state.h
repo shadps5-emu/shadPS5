@@ -37,8 +37,8 @@ struct ShaderDump {
     u64 address = 0;  // its code
     u32 size = 0;     // the binary's, in bytes
     std::string header;
-    std::vector<u32> isa;         // the program, without the data after it
-    std::string cache_isa_text{}; // its dwords as text, once shown
+    std::vector<u32> isa;           // the program, without the data after it
+    std::string cache_isa_disasm{}; // its instructions as text, once shown
 };
 
 class DebugStateImpl {

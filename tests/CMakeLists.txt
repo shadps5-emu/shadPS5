@@ -26,6 +26,7 @@ set(TEST_TARGETS
     shadps5_userservice_test
     shadps5_libc_internal_test
     shadps5_pad_test
+    shadps5_shader_test
 )
 
 # Every test program needs the log, and the log reads the emulator settings. path_util finds
@@ -204,9 +205,19 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/oberon.cpp
 )
 
+# The shader recompiler's decoder, for the shader list's instructions.
+set(SHADER_DECODER_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/shader_recompiler/frontend/decode.cpp
+    ${CMAKE_SOURCE_DIR}/src/shader_recompiler/frontend/format.cpp
+    ${CMAKE_SOURCE_DIR}/src/shader_recompiler/frontend/instruction.cpp
+    ${CMAKE_SOURCE_DIR}/src/shader_recompiler/frontend/instruction_text.cpp
+    ${CMAKE_SOURCE_DIR}/src/shader_recompiler/frontend/opcodes_ps5.cpp
+)
+
 # The devtools' windows over the game's code and memory, and the module and shader lists. Link
 # Dear_ImGui.
 set(DEVTOOLS_SOURCES
+    ${SHADER_DECODER_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/core/devtools/guest_code.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/disassembler.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_map.cpp
@@ -552,6 +563,29 @@ set(PAD_TEST_SOURCES
 add_executable(shadps5_pad_test ${PAD_TEST_SOURCES})
 target_link_libraries(shadps5_pad_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 shadps5_guest_address_space(shadps5_pad_test)
+
+# The shader recompiler, and what its passes need: the game code's signals and decoder.
+list(TRANSFORM SHADER_RECOMPILER PREPEND ${CMAKE_SOURCE_DIR}/ OUTPUT_VARIABLE SHADER_RECOMPILER_SOURCES)
+set_source_files_properties(${SHADER_RECOMPILER_SOURCES} PROPERTIES COMPILE_OPTIONS
+                            "${SHADPS4_CODE_WARNINGS}")
+set(SHADER_TEST_SOURCES
+    # Under test, with what it needs
+    ${SHADER_RECOMPILER_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/pixel_format.cpp
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_shader_decode.cpp
+)
+
+add_executable(shadps5_shader_test ${SHADER_TEST_SOURCES})
+target_link_libraries(shadps5_shader_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers sirit)
+shadps5_guest_address_space(shadps5_shader_test)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE
