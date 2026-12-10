@@ -749,6 +749,11 @@ TEST(ShaderDumpNames, ProgramSizeAndNames) {
     EXPECT_EQ(ShaderTypeName(static_cast<u8>(ShaderType::Fs)), "fs");
     EXPECT_EQ(ShaderTypeName(9), "type9");
     EXPECT_EQ(ShaderName(static_cast<u8>(ShaderType::Cs), 0xABC), "cs_0x0000000000000abc");
+
+    // A game's dumps go in a folder named for its title ID.
+    const auto dumps = Common::FS::GetUserPath(Common::FS::PathType::ShaderDir) / "dumps";
+    EXPECT_EQ(ShaderDumpDir("PPSA01234"), dumps / "PPSA01234");
+    EXPECT_EQ(ShaderDumpDir(""), dumps) << "no title ID";
 }
 
 TEST_F(ShaderDumpTest, DumpsCreatedShaders) {

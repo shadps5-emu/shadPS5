@@ -14,6 +14,7 @@
 #include <xxhash.h>
 
 #include "common/alignment.h"
+#include "common/elf_info.h"
 #include "common/io_file.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
@@ -26,10 +27,11 @@ namespace Libraries::Agc {
 
 namespace {
 
-// Writes a dump, as shadPS4's PipelineCache::DumpShader does, to user/shader/dumps.
+// Writes a dump, as shadPS4's PipelineCache::DumpShader does, to the game's dump folder.
 void DumpShader(std::span<const u8> code, const std::string& name, std::string_view ext) {
     using namespace Common::FS;
-    const auto dump_dir = GetUserPath(PathType::ShaderDir) / "dumps";
+    const auto& info = Common::ElfInfo::Instance();
+    const auto dump_dir = ShaderDumpDir(info.IsInitialized() ? info.GameSerial() : "");
     std::error_code ec;
     if (!std::filesystem::exists(dump_dir, ec)) {
         std::filesystem::create_directories(dump_dir, ec);
@@ -121,6 +123,11 @@ std::string ShaderTypeName(u8 type) {
         return "fs";
     }
     return fmt::format("type{}", type);
+}
+
+std::filesystem::path ShaderDumpDir(std::string_view title_id) {
+    const auto dumps = Common::FS::GetUserPath(Common::FS::PathType::ShaderDir) / "dumps";
+    return title_id.empty() ? dumps : dumps / title_id;
 }
 
 std::string ShaderName(u8 type, u64 hash) {

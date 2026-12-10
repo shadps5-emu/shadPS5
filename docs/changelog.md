@@ -13,8 +13,9 @@
   thrown type (demangled where the host can), the caller as `module+offset`, the thread, and any
   text the exception object points to, then jumps on. Off by default.
 * The shaders a game creates can be dumped and listed. With `dump_shaders` (GPU) on, each shader
-  `sceAgcCreateShader` makes is written to `user/shader/dumps/{type}_{hash}.bin`, with its header
-  as text next to it; the hash is XXH3-64 of the program, as the binary's footer gives its size.
+  `sceAgcCreateShader` makes is written to `user/shader/dumps/{title id}/{type}_{hash}.bin`, with
+  its header as text next to it; the hash is XXH3-64 of the program, as the binary's footer gives
+  its size.
   With `shader_collect` (Debug) on, it goes to the devtools' new shader list (GPU Tools > Show
   shader list), searched by name, where a shader's window shows its program as hex dwords or its
   header and opens its code in the memory viewer. xxHash is a new submodule.

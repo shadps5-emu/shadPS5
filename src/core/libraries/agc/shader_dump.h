@@ -3,13 +3,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  The shaders the game creates, dumped as shadPS4's pipeline cache dumps those it
-//               compiles: the binary in user/shader/dumps/{type}_{hash}.bin, when dump_shaders
-//               is on. Its header goes next to it as text, and the shader goes to the devtools'
-//               shader list when shader_collect is on. The program's size, and the bytes hashed,
-//               are the ones the binary's footer gives.
+//               compiles: the binary in user/shader/dumps/{title id}/{type}_{hash}.bin, when
+//               dump_shaders is on. Its header goes next to it as text, and the shader goes to
+//               the devtools' shader list when shader_collect is on. The program's size, and the
+//               bytes hashed, are the ones the binary's footer gives.
 
 #pragma once
 
+#include <filesystem>
 #include <span>
 #include <string>
 #include <string_view>
@@ -30,6 +31,10 @@ u64 ShaderProgramHash(std::span<const u8> binary);
 
 // "cs", "ps", "gs", ..., or "type{n}" for one that isn't known.
 std::string ShaderTypeName(u8 type);
+
+// Where the game with this title ID's shaders are dumped: user/shader/dumps/{title_id}, or the
+// dumps folder itself when there's no title ID.
+std::filesystem::path ShaderDumpDir(std::string_view title_id);
 
 // "{type}_{hash:#018x}", as shadPS4 names its dumps.
 std::string ShaderName(u8 type, u64 hash);
