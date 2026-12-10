@@ -9,6 +9,9 @@
 //               for the frame graph, as there's no rasterizer yet. The PS5's register indirect
 //               packets, the queue reset, the flip, which video out queues, and the maximum NOP,
 //               which is one dword. A packet past the end of its buffer ends it.
+//   2026-12-10  The context state operations, from a tag in USERDATA_2: clear, push and pop of
+//               the context registers, one pushed at a time, and a queue reset pops a pushed
+//               context first.
 
 #include <algorithm>
 #include <cstring>
@@ -93,13 +96,54 @@ void Oberon::Process(std::stop_token stoken) {
     }
 }
 
+void Oberon::ResetContext() {
+    std::fill_n(regs.reg_array.begin() + Regs::ContextRegWordOffset, Regs::NumContextRegs, 0u);
+}
+
+void Oberon::ContextState(u32 op) {
+    namespace ContextStateOp = Libraries::Agc::Pm4::ContextStateOp;
+    const auto context = regs.reg_array.begin() + Regs::ContextRegWordOffset;
+    switch (op) {
+    case ContextStateOp::Clear:
+        ResetContext();
+        break;
+    case ContextStateOp::Push:
+    case ContextStateOp::PushClear:
+        if (saved_context) {
+            LOG_ERROR(Render, "A context is pushed already: the push is ignored");
+            break;
+        }
+        saved_context.emplace();
+        std::copy_n(context, Regs::NumContextRegs, saved_context->begin());
+        if (op == ContextStateOp::PushClear) {
+            ResetContext();
+        }
+        break;
+    case ContextStateOp::Pop:
+        if (!saved_context) {
+            LOG_ERROR(Render, "No context is pushed: the pop is ignored");
+            break;
+        }
+        std::copy(saved_context->begin(), saved_context->end(), context);
+        saved_context.reset();
+        break;
+    default:
+        LOG_ERROR(Render, "Unknown context state operation {}", op);
+        break;
+    }
+}
+
 void Oberon::ResetQueue(u32 op) {
     namespace ResetQueueOp = Libraries::Agc::Pm4::ResetQueueOp;
     const auto clear = [this](u32 offset, u32 count) {
         std::fill_n(regs.reg_array.begin() + offset, count, 0u);
     };
+    // A pushed context is popped first.
+    if ((op & ResetQueueOp::PopContext) != 0 && saved_context) {
+        ContextState(Libraries::Agc::Pm4::ContextStateOp::Pop);
+    }
     if ((op & ResetQueueOp::CxState) != 0) {
-        clear(Regs::ContextRegWordOffset, Regs::NumContextRegs);
+        ResetContext();
     }
     if ((op & ResetQueueOp::ShState) != 0) {
         clear(Regs::ShRegWordOffset, Regs::NumShRegs);
@@ -221,6 +265,9 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
                     }
                     if ((tag & 0xFF000000u) == Pm4::USERDATA_TAG_RESET_QUEUE) {
                         ResetQueue(tag & 0xFFFu);
+                    }
+                    if ((tag & 0xFF000000u) == Pm4::USERDATA_TAG_CONTEXT_STATE) {
+                        ContextState(tag & 0xFFu);
                     }
                 }
                 ASSERT_MSG(set_data->reg_offset + count - 1 <= Regs::NumUconfigRegs,

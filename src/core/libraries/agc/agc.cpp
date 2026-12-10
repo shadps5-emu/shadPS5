@@ -21,6 +21,8 @@
 //               and each packet is logged at Trace.
 //   2026-12-10  A submitted command buffer goes to the GPU's command processor, made at the first
 //               submit, which runs it on its own thread. Gpu, ResetGpu and WaitGpuIdle.
+//   2026-12-10  AgcDcbContextStateOp and its size: the PS5's packet sizes and allocations, with
+//               the operation as a USERDATA_2 tag in the first and NOPs after.
 
 #include <algorithm>
 #include <array>
@@ -577,6 +579,77 @@ u32* PS5_SYSV_ABI sceAgcDcbResetQueue(CommandBuffer* buf, u32 op, u32 state) {
     return cmd;
 }
 
+// The sizes of what sceAgcDcbContextStateOp writes, in dwords; 0 for no operation it knows.
+static u32 ContextStateOpSizeDw(u32 op) {
+    switch (op) {
+    case Pm4::ContextStateOp::Clear:
+        return 5;
+    case Pm4::ContextStateOp::Push:
+    case Pm4::ContextStateOp::Pop:
+        return 27;
+    case Pm4::ContextStateOp::PushClear:
+        return 32;
+    default:
+        return 0;
+    }
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbContextStateOp(CommandBuffer* buf, u32 op) {
+    LOG_DEBUG(Lib_Agc, "op = {}", op);
+    if (buf == nullptr || ContextStateOpSizeDw(op) == 0) {
+        LOG_ERROR(Lib_Agc, "Can't write the context state operation: buf = {}, op = {}",
+                  fmt::ptr(buf), op);
+        return nullptr;
+    }
+    using namespace Pm4;
+    // The PS5's packet sizes and allocations: the first carries the operation, as a tag in
+    // USERDATA_2, and the others are NOPs. The PS5's save and restore the context in memory of
+    // the driver's own.
+    u32* first = nullptr;
+    const auto append = [&](u32 size_dw) {
+        u32* cmd = AllocateDW(buf, size_dw);
+        if (cmd == nullptr) {
+            return false;
+        }
+        std::fill_n(cmd, size_dw, 0u);
+        if (first == nullptr) {
+            first = cmd;
+            cmd[0] = Pm4Header(3, IT_SET_UCONFIG_REG, 1);
+            cmd[1] = SQ_THREAD_TRACE_USERDATA_2;
+            cmd[2] = USERDATA_TAG_CONTEXT_STATE | op;
+            if (size_dw > 3) {
+                cmd[3] = Pm4Header(size_dw - 3, IT_NOP, 0);
+            }
+        } else {
+            cmd[0] = Pm4Header(size_dw, IT_NOP, 0);
+        }
+        return true;
+    };
+    const auto append_save_restore = [&] {
+        return ReserveDW(buf, 22) && append(5) && append(8) && append(9);
+    };
+    bool complete = false;
+    switch (op) {
+    case ContextStateOp::Clear:
+        complete = append(5);
+        break;
+    case ContextStateOp::Push:
+        complete = append_save_restore() && append(3) && append(2);
+        break;
+    case ContextStateOp::Pop:
+        complete = append(3) && append_save_restore() && append(2);
+        break;
+    case ContextStateOp::PushClear:
+        complete = append_save_restore() && append(3) && append(2) && append(5);
+        break;
+    }
+    return complete ? first : nullptr;
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbContextStateOpGetSize(u32 op) {
+    return u64{ContextStateOpSizeDw(op)} * sizeof(u32);
+}
+
 s32 PS5_SYSV_ABI sceAgcCreatePrimState(ShaderRegister* cx_regs, ShaderRegister* uc_regs,
                                        const Shader* hs, const Shader* gs, u32 prim_type) {
     LOG_DEBUG(Lib_Agc, "hs = {}, gs = {}, prim_type = {}", fmt::ptr(hs), fmt::ptr(gs), prim_type);
@@ -1085,6 +1158,8 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
                  sceAgcDcbSetShRegistersIndirectGetSize);
     LIB_FUNCTION("hvUfkUIQcOE", "libSceAgc", 1, "libSceAgc", sceAgcDcbSetUcRegistersIndirect);
     LIB_FUNCTION("h9z6+0hEydk", "libSceAgc", 1, "libSceAgc", sceAgcSuspendPoint);
+    LIB_FUNCTION("qj7QZpgr9Uw", "libSceAgc", 1, "libSceAgc", sceAgcDcbContextStateOp);
+    LIB_FUNCTION("H6vHS5cidSA", "libSceAgc", 1, "libSceAgc", sceAgcDcbContextStateOpGetSize);
     LIB_FUNCTION("GIIW2J37e70", "libSceAgc", 1, "libSceAgc", sceAgcDcbSetIndexSize);
     LIB_FUNCTION("l4fM9K-Lyks", "libSceAgc", 1, "libSceAgc", sceAgcDcbSetIndexBuffer);
     LIB_FUNCTION("tSBxhAPyytQ", "libSceAgc", 1, "libSceAgc", sceAgcDcbSetNumInstances);

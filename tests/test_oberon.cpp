@@ -28,6 +28,11 @@ struct Dcb {
         return *this;
     }
 
+    // A tag in USERDATA_2, which names an operation.
+    Dcb& Tag(u32 tag) {
+        return Put({Pm4Header(3, 0x79, 1), 0x342, tag});
+    }
+
     // A register indirect packet over pairs of offsets and values.
     Dcb& Indirect(u32 opcode, const std::vector<u32>& pairs, u32 num_regs) {
         const auto address = reinterpret_cast<u64>(pairs.data());
@@ -112,6 +117,90 @@ TEST(OberonTest, QueueReset) {
     Oberon gpu;
     RunOn(gpu, filled().Put({Pm4Header(3, 0x79, 0), 0x342, 0xCE0003FFu}));
     EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 1u);
+}
+
+TEST(OberonTest, ContextStateOperations) {
+    static const std::vector<u32> three = {0x20, 3};
+    static const std::vector<u32> five = {0x20, 5};
+    static const std::vector<u32> seven = {0x20, 7};
+    const auto value = [](const Oberon& gpu) { return gpu.regs.reg_array[Cx(0x20)]; };
+
+    // A push saves the context, a pop puts it back.
+    Oberon gpu;
+    RunOn(gpu, Dcb{}.Indirect(0x9F, three, 1).Tag(0xCA000001u).Indirect(0x9F, five, 1));
+    EXPECT_EQ(value(gpu), 5u);
+    RunOn(gpu, Dcb{}.Tag(0xCA000002u));
+    EXPECT_EQ(value(gpu), 3u);
+    // Popped once only.
+    RunOn(gpu, Dcb{}.Indirect(0x9F, five, 1).Tag(0xCA000002u));
+    EXPECT_EQ(value(gpu), 5u) << "nothing pushed";
+
+    // One context is pushed: a second push is ignored.
+    Oberon once;
+    RunOn(once, Dcb{}
+                    .Indirect(0x9F, three, 1)
+                    .Tag(0xCA000001u)
+                    .Indirect(0x9F, five, 1)
+                    .Tag(0xCA000001u)
+                    .Indirect(0x9F, seven, 1)
+                    .Tag(0xCA000002u));
+    EXPECT_EQ(value(once), 3u);
+
+    // A clear zeros the context; a push and clear saves first.
+    Oberon cleared;
+    RunOn(cleared, Dcb{}.Indirect(0x9F, three, 1).Tag(0xCA000003u));
+    EXPECT_EQ(value(cleared), 0u);
+    RunOn(cleared, Dcb{}.Tag(0xCA000002u));
+    EXPECT_EQ(value(cleared), 3u);
+    RunOn(cleared, Dcb{}.Tag(0xCA000000u));
+    EXPECT_EQ(value(cleared), 0u);
+    RunOn(cleared, Dcb{}.Indirect(0x9F, five, 1).Tag(0xCA000004u));
+    EXPECT_EQ(value(cleared), 5u) << "an operation it doesn't know";
+
+    // A queue reset pops a pushed context first, then clears what it names.
+    Oberon popped;
+    RunOn(popped, Dcb{}
+                      .Indirect(0x9F, three, 1)
+                      .Tag(0xCA000001u)
+                      .Indirect(0x9F, five, 1)
+                      .Tag(0xCE000000u | 0x400));
+    EXPECT_EQ(value(popped), 3u);
+    RunOn(popped, Dcb{}.Tag(0xCA000001u).Indirect(0x9F, five, 1).Tag(0xCE000000u | 0x401));
+    EXPECT_EQ(value(popped), 0u);
+    RunOn(popped, Dcb{}.Indirect(0x9F, seven, 1).Tag(0xCA000002u));
+    EXPECT_EQ(value(popped), 7u) << "the reset popped it";
+}
+
+// sceAgcDcbContextStateOp's packets, as the GPU runs them.
+TEST(OberonTest, AgcContextStatePackets) {
+    using Libraries::Agc::CommandBuffer;
+    std::vector<u32> memory(256, 0xDEADBEEF);
+    CommandBuffer buf{};
+    buf.bottom = memory.data();
+    buf.top = memory.data() + memory.size();
+    buf.cursor_up = buf.bottom;
+    buf.cursor_down = buf.top;
+    const auto write = [&](u32 operation) {
+        u32* const cmd = Libraries::Agc::sceAgcDcbContextStateOp(&buf, operation);
+        Dcb dcb;
+        dcb.dwords.assign(cmd, buf.cursor_up);
+        return dcb;
+    };
+    static const std::vector<u32> three = {0x20, 3};
+    static const std::vector<u32> five = {0x20, 5};
+    Oberon gpu;
+    RunOn(gpu, Dcb{}.Indirect(0x9F, three, 1));
+    RunOn(gpu, write(3));
+    EXPECT_EQ(gpu.regs.reg_array[Cx(0x20)], 0u) << "pushed and cleared";
+    RunOn(gpu, Dcb{}.Indirect(0x9F, five, 1));
+    RunOn(gpu, write(2));
+    EXPECT_EQ(gpu.regs.reg_array[Cx(0x20)], 3u) << "popped";
+    RunOn(gpu, write(1));
+    RunOn(gpu, write(0));
+    EXPECT_EQ(gpu.regs.reg_array[Cx(0x20)], 0u) << "cleared";
+    RunOn(gpu, write(2));
+    EXPECT_EQ(gpu.regs.reg_array[Cx(0x20)], 3u) << "popped";
+    EXPECT_EQ(buf.cursor_up - buf.bottom, 32 + 27 + 27 + 5 + 27);
 }
 
 TEST(OberonTest, DrawsAndTheirState) {

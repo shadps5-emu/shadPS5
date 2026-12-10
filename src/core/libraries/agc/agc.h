@@ -11,6 +11,8 @@
 //               draws.
 //   2026-12-10  The queue reset bits for the state it clears. Gpu, ResetGpu, which stops the GPU
 //               and drops what's queued, and WaitGpuIdle.
+//   2026-12-10  The context state operations, the tag that carries them and the queue reset's
+//               PopContext bit.
 
 #pragma once
 
@@ -202,6 +204,8 @@ constexpr u32 SQ_THREAD_TRACE_USERDATA_2 = 0x342;
 // a block of fixed size; a reset carries its operations in bits 0 to 15.
 constexpr u32 USERDATA_TAG_FLIP = 0xC7000000;
 constexpr u32 USERDATA_TAG_RESET_QUEUE = 0xCE000000;
+// sceAgcDcbContextStateOp's operation is in bits 0 to 7.
+constexpr u32 USERDATA_TAG_CONTEXT_STATE = 0xCA000000;
 constexpr u32 FLIP_PACKET_DW = 64;
 
 // What sceAgcDcbResetQueue resets.
@@ -213,7 +217,16 @@ constexpr u32 InstanceCount = 1u << 3;
 constexpr u32 IndexAttributes = 1u << 4;
 constexpr u32 BaseIndirectPointers = 1u << 5;
 constexpr u32 FlushCaches = 1u << 6;
+constexpr u32 PopContext = 1u << 10;
 } // namespace ResetQueueOp
+
+// What sceAgcDcbContextStateOp does with the context registers. One context can be pushed.
+namespace ContextStateOp {
+constexpr u32 Clear = 0;
+constexpr u32 Push = 1;
+constexpr u32 Pop = 2;
+constexpr u32 PushClear = 3;
+} // namespace ContextStateOp
 } // namespace Pm4
 
 // The dwords of a register indirect packet.
@@ -250,6 +263,9 @@ void ResetGpu();
 void WaitGpuIdle();
 
 s32 PS5_SYSV_ABI sceAgcSuspendPoint();
+// A guessed name: the NID's isn't known.
+u32* PS5_SYSV_ABI sceAgcDcbContextStateOp(CommandBuffer* buf, u32 op);
+u64 PS5_SYSV_ABI sceAgcDcbContextStateOpGetSize(u32 op);
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexSize(CommandBuffer* buf, u8 index_size, u8 cache_policy);
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexBuffer(CommandBuffer* buf, u64 index_addr);
 u32* PS5_SYSV_ABI sceAgcDcbSetNumInstances(CommandBuffer* buf, u32 num_instances);
