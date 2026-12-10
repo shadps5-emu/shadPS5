@@ -5,14 +5,15 @@
 //   2026-12-10  Copied from shadPS4 Emulator Project, without the fault buffer, which shadPS4 reads
 //               back to find the memory the shaders' DMA touched. An arena page is smaller than 4
 //               GB where the device's sparse address space is.
+//   2026-12-10  Boost's containers, as in shadPS4.
 
 #pragma once
 
 #include <deque>
+#include <boost/container/small_vector.hpp>
 
 #include "common/enum.h"
 #include "common/interval_set.h"
-#include "common/small_vector.h"
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/range_set.h"
@@ -130,7 +131,7 @@ public:
 private:
     struct ArenaBinds {
         const Buffer* arena;
-        SmallVector<vk::SparseMemoryBind, 32> binds;
+        boost::container::small_vector<vk::SparseMemoryBind, 32> binds;
     };
 
     ArenaBinds* BindsForArena(const Buffer* arena) {

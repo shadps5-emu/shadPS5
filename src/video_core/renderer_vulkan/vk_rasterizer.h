@@ -9,14 +9,13 @@
 //   2026-12-10  All of shadPS4's vk_rasterizer.h, without the compute dispatches and their image
 //               copy, clear and metadata clear detection, as the PS5's compute queues aren't run
 //               yet. The mapped ranges are a RangeSet, without Boost.
+//   2026-12-10  Boost's interval set for the mapped ranges and static vectors, as in shadPS4.
 
 #pragma once
 
 #include "common/recursive_lock.h"
 #include "common/shared_first_mutex.h"
-#include "common/small_vector.h"
 #include "video_core/buffer_cache/buffer_cache.h"
-#include "video_core/buffer_cache/range_set.h"
 #include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -140,7 +139,7 @@ private:
     VideoCore::TextureCache texture_cache;
     AmdGpu::Oberon* oberon;
     Core::MemoryManager* memory;
-    VideoCore::RangeSet mapped_ranges;
+    boost::icl::interval_set<VAddr> mapped_ranges;
     Common::SharedFirstMutex mapped_ranges_mutex;
     PipelineCache pipeline_cache;
     const bool host_markers_enabled;
@@ -157,8 +156,8 @@ private:
     std::array<ImageBinding, AmdGpu::NUM_COLOR_BUFFERS> cb_descs;
     ImageBinding db_desc;
 
-    SmallVector<vk::DescriptorImageInfo, Shader::NUM_IMAGES> image_infos;
-    SmallVector<vk::DescriptorBufferInfo, Shader::NUM_BUFFERS> buffer_infos;
+    boost::container::static_vector<vk::DescriptorImageInfo, Shader::NUM_IMAGES> image_infos;
+    boost::container::static_vector<vk::DescriptorBufferInfo, Shader::NUM_BUFFERS> buffer_infos;
 
     struct BoundBuffer {
         const VideoCore::Buffer* buffer;

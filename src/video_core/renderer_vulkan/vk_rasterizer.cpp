@@ -13,6 +13,7 @@
 //               draws are counted by Oberon. The destructor also waits for the GPU's work, gives
 //               the watched pages back to the guest, and unhooks the memory manager and the
 //               scheduler's submit callback, which outlive it.
+//   2026-12-10  Boost's interval set for the mapped ranges and its containers, as in shadPS4.
 
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
@@ -75,8 +76,9 @@ Rasterizer::~Rasterizer() {
     scheduler.Finish();
     {
         std::scoped_lock lock{mapped_ranges_mutex};
-        mapped_ranges.ForEach(
-            [this](VAddr start, VAddr end) { page_manager.ReleasePages(start, end - start); });
+        for (const auto& range : mapped_ranges) {
+            page_manager.ReleasePages(range.lower(), range.upper() - range.lower());
+        }
     }
     memory->SetRasterizer(nullptr);
     // The scheduler is the presenter's, and outlives the rasterizer.
@@ -659,7 +661,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
 void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindings& binding) {
     const u32 first_image_idx = image_infos.size();
     // To emulate storing to explicit mip levels, build a descriptor array with each mip level.
-    SmallVector<u32, 8> image_descriptor_array_sizes;
+    boost::container::small_vector<u32, 8> image_descriptor_array_sizes;
 
     u32 num_images{};
     for (const auto& image_desc : stage.images) {
@@ -1115,14 +1117,16 @@ bool Rasterizer::IsMapped(VAddr addr, u64 size) {
         // Memory range wrapped the address space, cannot be mapped.
         return false;
     }
+    const auto range = decltype(mapped_ranges)::interval_type::right_open(addr, addr + size);
+
     Common::RecursiveSharedLock lock{mapped_ranges_mutex};
-    return mapped_ranges.Contains(addr, size);
+    return boost::icl::contains(mapped_ranges, range);
 }
 
 void Rasterizer::MapMemory(VAddr addr, u64 size) {
     {
         std::scoped_lock lock{mapped_ranges_mutex};
-        mapped_ranges.Add(addr, size);
+        mapped_ranges += decltype(mapped_ranges)::interval_type::right_open(addr, addr + size);
     }
 }
 
@@ -1135,7 +1139,7 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
     texture_cache.UnmapMemory(addr, size);
     {
         std::scoped_lock lock{mapped_ranges_mutex};
-        mapped_ranges.Subtract(addr, size);
+        mapped_ranges -= decltype(mapped_ranges)::interval_type::right_open(addr, addr + size);
     }
 }
 
@@ -1155,8 +1159,8 @@ void Rasterizer::UpdateViewportScissorState() const {
 
     const AmdGpu::Scissor scsr = regs.GetCombinedScissor();
 
-    SmallVector<vk::Viewport, AmdGpu::NUM_VIEWPORTS> viewports;
-    SmallVector<vk::Rect2D, AmdGpu::NUM_VIEWPORTS> scissors;
+    boost::container::static_vector<vk::Viewport, AmdGpu::NUM_VIEWPORTS> viewports;
+    boost::container::static_vector<vk::Rect2D, AmdGpu::NUM_VIEWPORTS> scissors;
 
     if (regs.polygon_control.enable_window_offset &&
         (regs.window_offset.window_x_offset != 0 || regs.window_offset.window_y_offset != 0)) {

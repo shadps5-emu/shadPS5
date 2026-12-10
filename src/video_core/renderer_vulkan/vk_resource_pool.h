@@ -3,14 +3,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-10  Boost's containers, as in shadPS4.
 
 #pragma once
 
 #include <deque>
 #include <vector>
+#include <boost/container/static_vector.hpp>
 #include <tsl/robin_map.h>
 
-#include "common/small_vector.h"
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
@@ -88,7 +89,7 @@ private:
     std::span<const vk::DescriptorPoolSize> pool_sizes;
     vk::DescriptorPool curr_pool;
     std::deque<std::pair<vk::DescriptorPool, u64>> pending_pools;
-    using DescSetBatch = SmallVector<vk::DescriptorSet, DescriptorSetBatch>;
+    using DescSetBatch = boost::container::static_vector<vk::DescriptorSet, DescriptorSetBatch>;
     tsl::robin_map<u64, DescSetBatch> descriptor_sets;
 };
 

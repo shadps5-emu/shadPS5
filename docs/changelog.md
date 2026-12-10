@@ -2,6 +2,10 @@
 
 ## 2026-12-10
 
+* Boost containers: the buffer cache's range sets are shadPS4's again, on Boost's interval sets
+  and maps, and the rasterizer, graphics pipelines, scheduler, resource pools, memory copies and
+  thread reaping use Boost's small and static vectors where shadPS4 does. On Linux, the page
+  manager reads the address space's usable regions as the Boost intervals they now are.
 * First pixels: the GPU's draws are drawn. The rasterizer, from shadPS4, runs each draw with its
   graphics pipeline, render targets and depth buffer, through new buffer and texture caches that
   follow the game's memory with a page manager, and the PS5's surface layouts (its swizzle modes,

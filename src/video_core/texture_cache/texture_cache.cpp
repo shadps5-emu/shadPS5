@@ -9,6 +9,7 @@
 //               tiling or Neo mode.
 //   2026-12-10  Until then a 32-bit render target, as display buffers are, is detiled on the CPU
 //               and uploaded, so frames the CPU writes are shown.
+//   2026-12-10  Boost's small vectors where shadPS4 has them; guest copies go into either.
 
 #include <algorithm>
 #include <limits>
@@ -82,7 +83,8 @@ static void DetileRenderTarget(const ImageInfo& info, u32* out) {
     }
 }
 
-static void GuestCopies(const Image& image, SmallVector<vk::BufferImageCopy, 14>& copies) {
+template <typename Copies>
+static void GuestCopies(const Image& image, Copies& copies) {
     const auto& info = image.info;
     const u32 num_layers = info.props.is_volume ? 1 : info.resources.layers;
     for (u32 m = 0; m < info.resources.levels; m++) {
@@ -182,7 +184,7 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
     if (image.info.props.is_tiled) {
         return;
     }
-    SmallVector<vk::BufferImageCopy, 14> buffer_copies;
+    boost::container::small_vector<vk::BufferImageCopy, 8> buffer_copies;
     GuestCopies(image, buffer_copies);
     if (buffer_copies.empty()) {
         return;
@@ -1152,8 +1154,8 @@ void TextureCache::GarbageCollectImages() {
     bool aggresive = false;
     u64 ticks_to_destroy = 0;
     size_t num_deletions = 0;
-    SmallVector<ImageId, 8> download_queue;
-    SmallVector<ImageId, 8> maybe_download;
+    boost::container::small_vector<ImageId, 8> download_queue;
+    boost::container::small_vector<ImageId, 8> maybe_download;
 
     const auto configure = [&](bool allow_aggressive) {
         pressured = total_used_memory >= pressure_gc_memory;

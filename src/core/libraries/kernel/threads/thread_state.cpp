@@ -9,10 +9,11 @@
 //   2026-12-06  A stack and its guard page get back the protection and name they were mapped with
 //               before they are unmapped, so that Windows unmaps them as the one mapping they are.
 //               Reset asserts that they are one area.
+//   2026-12-10  The threads to reap are a Boost small_vector, as in shadPS4.
 
 #include <cstring>
 #include <memory>
-#include <vector>
+#include <boost/container/small_vector.hpp>
 #include "common/alignment.h"
 #include "common/assert.h"
 #include "common/scope_exit.h"
@@ -119,7 +120,7 @@ void ThreadState::Reset() {
 }
 
 void ThreadState::Collect(Pthread* curthread) {
-    std::vector<Pthread*> work_list;
+    boost::container::small_vector<Pthread*, 8> work_list;
     {
         std::scoped_lock lk{thread_list_lock};
         for (auto it = gc_list.begin(); it != gc_list.end();) {

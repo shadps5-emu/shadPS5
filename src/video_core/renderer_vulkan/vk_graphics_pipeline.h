@@ -5,12 +5,13 @@
 //   2026-12-10  Copied from shadPS4 Emulator Project, with SmallVector in place of Boost's static
 //               vector and without the serialization of the keys and pipeline data, as there's no
 //               pipeline disk cache.
+//   2026-12-10  Boost's containers, as in shadPS4.
 
 #pragma once
 
+#include <boost/container/static_vector.hpp>
 #include <xxhash.h>
 
-#include "common/small_vector.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "video_core/amdgpu/regs_color.h"
 #include "video_core/amdgpu/regs_depth.h"
@@ -32,7 +33,7 @@ class Scheduler;
 class DescriptorHeap;
 
 template <typename T>
-using VertexInputs = SmallVector<T, MaxVertexBufferCount>;
+using VertexInputs = boost::container::static_vector<T, MaxVertexBufferCount>;
 
 struct GraphicsPipelineKey {
     std::array<size_t, MaxShaderStages> stage_hashes;

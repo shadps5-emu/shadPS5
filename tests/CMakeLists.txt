@@ -675,7 +675,7 @@ foreach(target IN LISTS TEST_TARGETS)
     target_link_libraries(${target} PRIVATE SDL3::SDL3)
     target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json tsl::robin_map
                           ZArchive::zarchive xbyak::xbyak Zydis::Zydis magic_enum::magic_enum
-                          xxHash::xxhash Vulkan::Headers)
+                          xxHash::xxhash Vulkan::Headers Boost::headers)
     if (WIN32)
         target_link_libraries(${target} PRIVATE mincore)
     endif()

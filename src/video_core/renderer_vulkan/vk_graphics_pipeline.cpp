@@ -6,12 +6,13 @@
 //               The auxiliary shader modules a rect or quad list or clip distance emulation adds
 //               are destroyed once the pipeline is made, as nothing else does: the device would be
 //               destroyed with them.
+//   2026-12-10  Boost's containers, as in shadPS4.
 
 #include <algorithm>
 #include <utility>
+#include <boost/container/small_vector.hpp>
 
 #include "common/assert.h"
-#include "common/small_vector.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_discard_frag.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
 #include "video_core/renderer_vulkan/oberon_to_vk.h"
@@ -146,7 +147,7 @@ GraphicsPipeline::GraphicsPipeline(
         .pNext = instance.IsDepthClipControlSupported() ? &clip_control : nullptr,
     };
 
-    static constexpr std::array base_dynamic_states = {
+    boost::container::static_vector<vk::DynamicState, 32> dynamic_states = {
         vk::DynamicState::eViewportWithCount,  vk::DynamicState::eScissorWithCount,
         vk::DynamicState::eBlendConstants,     vk::DynamicState::eDepthTestEnable,
         vk::DynamicState::eDepthWriteEnable,   vk::DynamicState::eDepthCompareOp,
@@ -157,9 +158,6 @@ GraphicsPipeline::GraphicsPipeline(
         vk::DynamicState::eFrontFace,          vk::DynamicState::eRasterizerDiscardEnable,
         vk::DynamicState::eLineWidth,          vk::DynamicState::ePrimitiveRestartEnable,
     };
-    SmallVector<vk::DynamicState, 32> dynamic_states;
-    dynamic_states.insert(dynamic_states.end(), base_dynamic_states.data(),
-                          base_dynamic_states.data() + base_dynamic_states.size());
 
     if (instance.IsDepthBoundsSupported()) {
         dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);
@@ -179,8 +177,9 @@ GraphicsPipeline::GraphicsPipeline(
         .pDynamicStates = dynamic_states.data(),
     };
 
-    SmallVector<vk::PipelineShaderStageCreateInfo, MaxShaderStages> shader_stages;
-    SmallVector<vk::ShaderModule, 3> aux_modules;
+    boost::container::static_vector<vk::PipelineShaderStageCreateInfo, MaxShaderStages>
+        shader_stages;
+    boost::container::static_vector<vk::ShaderModule, 3> aux_modules;
     auto stage = u32(Shader::SwStage::Vertex);
     if (infos[stage]) {
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
@@ -492,7 +491,7 @@ template void GraphicsPipeline::GetVertexInputs(
     VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const;
 
 void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
-    SmallVector<vk::DescriptorSetLayoutBinding, 32> bindings;
+    boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
     u32 binding{};
 
     for (const auto* stage : stages) {

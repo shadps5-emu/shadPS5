@@ -6,6 +6,7 @@
 //               instead of Boost intervals. The watched pages of a range can be released, and the
 //               fault handler passes a fault on once the page manager is gone, as the presenter
 //               that owns the caches goes before the guest's threads.
+//   2026-12-10  The usable regions are walked as the Boost intervals GetUsableRegions returns.
 
 #include <algorithm>
 #include <utility>
@@ -366,8 +367,8 @@ public:
         Common::SetCurrentThreadName("shadPS5:Uffd");
 
         auto regions = Core::Memory::Instance()->GetAddressSpace().GetUsableRegions();
-        for (auto& [lower, upper] : regions) {
-            OnMap(lower, upper);
+        for (auto& region : regions) {
+            OnMap(region.lower(), region.upper());
         }
         LOG_INFO(Common_Memory, "registered reserved memory with userfaultfd");
 

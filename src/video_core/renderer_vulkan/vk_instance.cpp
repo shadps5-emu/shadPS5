@@ -16,10 +16,12 @@
 //   2026-12-10  shadPS4's VMA allocator, the format properties of the surface and depth formats
 //               and the format queries on them, and the memory budget and usage. Init fails
 //               instead of stopping if VMA can't start.
+//   2026-12-10  Boost's containers, as in shadPS4.
 
 #include <algorithm>
 #include <tuple>
 #include <SDL3/SDL_vulkan.h>
+#include <boost/container/static_vector.hpp>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
@@ -270,7 +272,7 @@ bool Instance::CreateDevice() {
         return false;
     }
 
-    std::vector<const char*> enabled_extensions;
+    boost::container::static_vector<const char*, 32> enabled_extensions;
     const auto add_extension = [&](std::string_view extension) -> bool {
         const auto result =
             std::find_if(available_extensions.begin(), available_extensions.end(),

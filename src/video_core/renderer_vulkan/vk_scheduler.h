@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project, without the profiler.
+//   2026-12-10  Boost's containers, as in shadPS4.
 
 #pragma once
 
@@ -78,8 +79,8 @@ struct SubmitInfo {
     }
 };
 
-using Viewports = SmallVector<vk::Viewport, AmdGpu::NUM_VIEWPORTS>;
-using Scissors = SmallVector<vk::Rect2D, AmdGpu::NUM_VIEWPORTS>;
+using Viewports = boost::container::static_vector<vk::Viewport, AmdGpu::NUM_VIEWPORTS>;
+using Scissors = boost::container::static_vector<vk::Rect2D, AmdGpu::NUM_VIEWPORTS>;
 using ColorWriteMasks = std::array<vk::ColorComponentFlags, AmdGpu::NUM_COLOR_BUFFERS>;
 struct StencilOps {
     vk::StencilOp fail_op{};

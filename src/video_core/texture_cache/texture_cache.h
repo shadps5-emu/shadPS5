@@ -6,6 +6,7 @@
 //               Abseil's, a video out image's description from the PS5's buffer attribute, and the
 //               addresses of the tiled images that weren't uploaded, warned about once. No tile
 //               manager.
+//   2026-12-10  Boost's small_vector header, as in shadPS4.
 
 #pragma once
 
@@ -13,6 +14,7 @@
 #include <optional>
 #include <thread>
 #include <unordered_set>
+#include <boost/container/small_vector.hpp>
 #include <queue>
 #include <tsl/robin_map.h>
 #include <tsl/robin_set.h>

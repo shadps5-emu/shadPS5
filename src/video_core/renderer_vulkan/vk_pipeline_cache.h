@@ -10,6 +10,7 @@
 //   2026-12-10  shadPS4's graphics pipelines: the full graphics key, GetGraphicsPipeline, its
 //               descriptor heap and Vulkan pipeline cache, and the vertex fetch the pipelines read.
 //               No compute pipelines or serialization.
+//   2026-12-10  Boost's containers, as in shadPS4.
 
 #pragma once
 
@@ -20,7 +21,7 @@
 #include <string>
 #include <tsl/robin_map.h>
 
-#include "common/small_vector.h"
+#include <boost/container/small_vector.hpp>
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/recompiler.h"
 #include "shader_recompiler/specialization.h"
@@ -48,7 +49,7 @@ struct Program {
         Shader::StageSpecialization spec;
     };
     static constexpr size_t MaxPermutations = 8;
-    using ModuleList = SmallVector<Module, MaxPermutations>;
+    using ModuleList = boost::container::small_vector<Module, MaxPermutations>;
 
     Shader::Info info;
     ModuleList modules{};

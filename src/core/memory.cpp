@@ -15,12 +15,14 @@
 //   2026-12-10  shadPS4's rasterizer calls: mappings are registered with it, and mapped to and
 //               unmapped from the GPU, where there is a rasterizer. shadPS4's ClampRangeSize,
 //               CopySparseMemory and InvalidateMemory, for the GPU caches. No PRT areas yet.
+//   2026-12-10  The areas a copy writes are a Boost small_vector, as in shadPS4.
 
 #include <algorithm>
 #include <bit>
 #include <cstring>
 #include <shared_mutex>
 #include <vector>
+#include <boost/container/small_vector.hpp>
 #include "common/alignment.h"
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -151,7 +153,7 @@ bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {
                virtual_addr);
 
     // Pointers, copying a VMA also copies its phys_areas map
-    std::vector<const VirtualMemoryArea*> vmas_to_write;
+    boost::container::small_vector<const VirtualMemoryArea*, 2> vmas_to_write;
     auto current_vma = FindVMA(virtual_addr);
     while (current_vma->second.Overlaps(virtual_addr, size)) {
         if (!HasPhysicalBacking(current_vma->second)) {
