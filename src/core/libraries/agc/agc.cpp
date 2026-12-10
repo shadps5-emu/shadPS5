@@ -14,6 +14,7 @@
 //   2026-12-07  AgcDcbSetFlip, and AgcDriverSubmitDcb and AgcDriverSubmitMultiDcbs, which run
 //               only the command buffer's flips: video out queues them. Bad arguments are
 //               errors.
+//   2026-12-10  A created shader is dumped and goes to the shader list, as the settings say.
 
 #include <algorithm>
 #include <array>
@@ -26,6 +27,7 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/libraries/agc/agc.h"
+#include "core/libraries/agc/shader_dump.h"
 #include "core/libraries/error_codes.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
@@ -422,6 +424,7 @@ s32 PS5_SYSV_ABI sceAgcCreateShader(Shader** dst, void* header, const volatile v
         LOG_ERROR(Lib_Agc, "Shader type {} has no program address register", h->type);
         return result;
     }
+    OnShaderCreated(*h);
     *dst = h;
     return PROSPERO_OK;
 }

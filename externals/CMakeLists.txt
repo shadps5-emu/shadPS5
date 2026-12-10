@@ -68,6 +68,13 @@ if (NOT TARGET magic_enum::magic_enum)
     add_subdirectory(magic_enum)
 endif()
 
+# xxHash
+if (NOT TARGET xxHash::xxhash)
+    add_library(xxhash xxhash/xxhash.h xxhash/xxhash.c)
+    target_include_directories(xxhash PUBLIC xxhash)
+    add_library(xxHash::xxhash ALIAS xxhash)
+endif()
+
 # robin-map
 if (NOT TARGET tsl::robin_map)
     add_subdirectory(robin-map)

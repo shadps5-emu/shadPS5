@@ -2,6 +2,22 @@
 
 ## 2026-12-10
 
+* A module's EH frame header is decoded, and `sceKernelGetModuleInfoForUnwind` gives a game's
+  unwinder the module's name, its first segment and its EH frames, as libkernel does: flags of 3 or
+  more are EINVAL and clear the info, a null info is EFAULT, a size smaller than the info is
+  EINVAL, an address in no module is ESRCH, and the info keeps its size. Games whose C++
+  exceptions unwind through their modules can find the frames.
+* With `log_exceptions` (Debug) on, the game's C++ exceptions are logged as they're thrown: an
+  import of `__cxa_throw`, `__cxa_rethrow` or `std::_Xout_of_range`, `_Xlength_error`,
+  `_Xinvalid_argument` or `_Xruntime_error` from a module goes through a wrapper that logs the
+  thrown type (demangled where the host can), the caller as `module+offset`, the thread, and any
+  text the exception object points to, then jumps on. Off by default.
+* The shaders a game creates can be dumped and listed. With `dump_shaders` (GPU) on, each shader
+  `sceAgcCreateShader` makes is written to `user/shader/dumps/{type}_{hash}.bin`, with its header
+  as text next to it; the hash is XXH3-64 of the program, as the binary's footer gives its size.
+  With `shader_collect` (Debug) on, it goes to the devtools' new shader list (GPU Tools > Show
+  shader list), searched by name, where a shader's window shows its program as hex dwords or its
+  header and opens its code in the memory viewer. xxHash is a new submodule.
 * Kernel event flags: `sceKernelCreateEventFlag`, `sceKernelDeleteEventFlag`,
   `sceKernelWaitEventFlag`, `sceKernelPollEventFlag`, `sceKernelSetEventFlag`,
   `sceKernelClearEventFlag` and `sceKernelCancelEventFlag`, from shadPS4 and as libkernel uses

@@ -161,7 +161,10 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/debug_state.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/exception_log.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/shader_dump.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/equeue.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/file_system.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
@@ -187,6 +190,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/system/userservice.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/videoout/video_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/loader/dwarf.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
     ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
@@ -199,7 +203,8 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/input/controller.cpp
 )
 
-# The devtools' windows over the game's code and memory, and the module list. Link Dear_ImGui.
+# The devtools' windows over the game's code and memory, and the module and shader lists. Link
+# Dear_ImGui.
 set(DEVTOOLS_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/devtools/guest_code.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/disassembler.cpp
@@ -207,6 +212,7 @@ set(DEVTOOLS_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_search.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_viewer.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/module_list.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/shader_list.cpp
 )
 
 # ImGui's fonts, built once for the tests that draw it.
@@ -217,7 +223,6 @@ target_include_directories(shadps5_imgui_fonts PRIVATE ${IMGUI_RESOURCES_INCLUDE
 # The window and the presenter, with ImGui and the devtools. Link Dear_ImGui and
 # shadps5_imgui_fonts.
 set(PRESENT_SOURCES
-    ${CMAKE_SOURCE_DIR}/src/core/debug_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer_extra.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/frame_graph.cpp
@@ -286,6 +291,7 @@ shadps5_guest_address_space(shadps5_address_space_test)
 
 set(ELF_TEST_SOURCES
     # Under test
+    ${CMAKE_SOURCE_DIR}/src/core/loader/dwarf.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
 
     # Needed by the loader: reading through the file system, from folders and archives
@@ -553,7 +559,8 @@ foreach(target IN LISTS TEST_TARGETS)
     # The pad's controller lights and closes SDL's gamepads.
     target_link_libraries(${target} PRIVATE SDL3::SDL3)
     target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json tsl::robin_map
-                          ZArchive::zarchive xbyak::xbyak Zydis::Zydis magic_enum::magic_enum)
+                          ZArchive::zarchive xbyak::xbyak Zydis::Zydis magic_enum::magic_enum
+                          xxHash::xxhash)
     if (WIN32)
         target_link_libraries(${target} PRIVATE mincore)
     endif()

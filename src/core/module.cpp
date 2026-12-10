@@ -12,6 +12,8 @@
 //               trampoline area after each module.
 //   2026-12-06  The module info reports a segment's CPU protection, not its ELF flags.
 //   2026-12-08  GetTrampolineSize, for the devtools.
+//   2026-12-10  The EH frame header is decoded (shadPS4's Dwarf), once the segments are loaded and
+//               only if it lies inside them, for the frames' address and size.
 
 #include <algorithm>
 #include <bit>
@@ -25,6 +27,7 @@
 #include "core/aerolib/aerolib.h"
 #include "core/cpu_patches.h"
 #include "core/libraries/kernel/prospero_error.h"
+#include "core/loader/dwarf.h"
 #include "core/memory.h"
 #include "core/module.h"
 
@@ -480,8 +483,6 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
             // Non-loadable metadata/flags segments; nothing to map
             break;
         case PT_GNU_EH_FRAME:
-            // TODO: decode the header (Dwarf) for eh_frame_addr, eh_frame_size and the function
-            // starts that static CPU patching needs.
             eh_frame_hdr_addr = elf_pheader[i].p_vaddr;
             eh_frame_hdr_size = elf_pheader[i].p_memsz;
             break;
@@ -502,6 +503,23 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
             mapped_pages.erase(mapped_pages.begin() + static_cast<std::ptrdiff_t>(i));
         } else {
             i++;
+        }
+    }
+
+    // TODO: the header's search table, the function starts that static CPU patching needs.
+    if (eh_frame_hdr_size != 0) {
+        const VAddr eh_hdr_start = base_virtual_addr + eh_frame_hdr_addr;
+        const VAddr eh_hdr_end = eh_hdr_start + eh_frame_hdr_size;
+        Dwarf::EHHeaderInfo hdr_info;
+        if (!IsMapped(eh_frame_hdr_addr, eh_frame_hdr_size)) {
+            LOG_ERROR(Core_Linker, "The EH frame header of {} is outside its segments", name);
+        } else if (Dwarf::DecodeEHHdr(eh_hdr_start, eh_hdr_end, hdr_info)) {
+            eh_frame_addr = hdr_info.eh_frame_ptr - base_virtual_addr;
+            if (eh_frame_hdr_addr > eh_frame_addr) {
+                eh_frame_size = (eh_frame_hdr_addr - eh_frame_addr);
+            } else {
+                eh_frame_size = (aligned_base_size - eh_frame_hdr_addr);
+            }
         }
     }
 

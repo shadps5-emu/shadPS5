@@ -3,13 +3,26 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
+#include <new>
+#include <span>
+#include <string>
 #include <utility>
 #include <vector>
 #include <fmt/format.h>
+#include <xxhash.h>
 
+#include "common/path_util.h"
+#include "core/debug_state.h"
+#include "core/emulator_settings.h"
 #include "core/libraries/agc/agc.h"
+#include "core/libraries/agc/shader_dump.h"
 #include "core/libraries/error_codes.h"
 #include "core/libraries/libs.h"
 #include "core/loader/symbols_resolver.h"
@@ -616,4 +629,224 @@ TEST(AgcTest, InterpolantMapping) {
     gs.num_output_semantics = 0;
     EXPECT_EQ(create(regs, &gs, &ps), PROSPERO_OK) << "a GS without outputs";
     EXPECT_EQ(regs[0].value, 0x00000220u) << "unmapped, default 2";
+}
+
+// --- Shader dumps and the shader list --------------------------------------------
+
+namespace {
+
+namespace fs = std::filesystem;
+
+// A shader binary: code, literals after it at a 16-byte boundary, padding, and the
+// "barefoot" block that ends it. 256-byte aligned, as program addresses are.
+struct ShaderCode {
+    static constexpr u32 CodeSize = 0x44;
+    static constexpr u32 LiteralSize = 0x10;
+    static constexpr u32 ProgramSize = 0x50 + LiteralSize; // the code, aligned to 16
+    static constexpr u32 Size = ProgramSize + 0x10 + 0x30;
+    u8* bytes = static_cast<u8*>(::operator new(Size, std::align_val_t{256}));
+
+    ShaderCode() {
+        for (u32 i = 0; i < Size; i++) {
+            bytes[i] = static_cast<u8>(i * 13 + 1);
+        }
+        u32 footer[12]{};
+        std::memcpy(footer, "barefoot", 8);
+        footer[2] = 0x12345678;
+        footer[4] = 1;
+        footer[5] = CodeSize;
+        footer[6] = LiteralSize;
+        std::memcpy(bytes + Size - 0x30, footer, sizeof(footer));
+    }
+    ~ShaderCode() {
+        ::operator delete(bytes, std::align_val_t{256});
+    }
+    ShaderCode(const ShaderCode&) = delete;
+    ShaderCode& operator=(const ShaderCode&) = delete;
+
+    std::span<const u8> Span() const {
+        return {bytes, Size};
+    }
+};
+
+// Shader dumps and the shader list, in a folder of the test's own.
+class ShaderDumpTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        saved_shader_dir = Common::FS::GetUserPath(Common::FS::PathType::ShaderDir);
+        shader_dir = fs::temp_directory_path() / "shadps5_shader_dump_test" /
+                     ::testing::UnitTest::GetInstance()->current_test_info()->name();
+        fs::remove_all(shader_dir);
+        fs::create_directories(shader_dir);
+        Common::FS::SetUserPath(Common::FS::PathType::ShaderDir, shader_dir);
+        std::scoped_lock lock{DebugState.shader_dump_list_mutex};
+        DebugState.shader_dump_list.clear();
+    }
+
+    void TearDown() override {
+        EmulatorSettings.SetDumpShaders(false);
+        EmulatorSettings.SetShaderCollect(false);
+        {
+            std::scoped_lock lock{DebugState.shader_dump_list_mutex};
+            DebugState.shader_dump_list.clear();
+        }
+        Common::FS::SetUserPath(Common::FS::PathType::ShaderDir, saved_shader_dir);
+        std::error_code ec;
+        fs::remove_all(shader_dir, ec);
+    }
+
+    std::vector<fs::path> Dumps() const {
+        std::vector<fs::path> out;
+        if (fs::exists(shader_dir / "dumps")) {
+            for (const auto& entry : fs::directory_iterator(shader_dir / "dumps")) {
+                out.push_back(entry.path().filename());
+            }
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+
+    static std::string Read(const fs::path& path) {
+        std::ifstream file{path, std::ios::binary};
+        return {std::istreambuf_iterator<char>(file), {}};
+    }
+
+    static constexpr auto create = sceAgcCreateShader;
+    fs::path saved_shader_dir;
+    fs::path shader_dir;
+};
+
+} // namespace
+
+TEST(ShaderDumpNames, ProgramSizeAndNames) {
+    ShaderCode code;
+    EXPECT_EQ(ShaderProgramSize(code.Span()), ShaderCode::ProgramSize) << "code and literals";
+    EXPECT_EQ(ShaderProgramHash(code.Span()), XXH3_64bits(code.bytes, ShaderCode::ProgramSize));
+
+    // The whole binary when the block isn't one, or doesn't fit.
+    const auto whole = [&](const char* why) {
+        EXPECT_EQ(ShaderProgramSize(code.Span()), ShaderCode::Size) << why;
+    };
+    const auto footer = reinterpret_cast<u32*>(code.bytes + ShaderCode::Size - 0x30);
+    footer[4] = 2;
+    whole("another version");
+    footer[4] = 1;
+    footer[5] = 0;
+    whole("no code");
+    footer[5] = ShaderCode::Size;
+    whole("more than the binary");
+    footer[5] = ShaderCode::CodeSize;
+    footer[6] = 0x13;
+    whole("literals that aren't words");
+    footer[6] = ShaderCode::LiteralSize;
+    code.bytes[ShaderCode::Size - 0x30] = 'B';
+    whole("not barefoot");
+    EXPECT_EQ(ShaderProgramSize(code.Span().first(0x2F)), 0x2Fu) << "too small for the block";
+
+    EXPECT_EQ(ShaderTypeName(static_cast<u8>(ShaderType::Ps)), "ps");
+    EXPECT_EQ(ShaderTypeName(static_cast<u8>(ShaderType::GsFront)), "gs_front");
+    EXPECT_EQ(ShaderTypeName(static_cast<u8>(ShaderType::HsBack)), "hs_back");
+    EXPECT_EQ(ShaderTypeName(static_cast<u8>(ShaderType::Fs)), "fs");
+    EXPECT_EQ(ShaderTypeName(9), "type9");
+    EXPECT_EQ(ShaderName(static_cast<u8>(ShaderType::Cs), 0xABC), "cs_0x0000000000000abc");
+}
+
+TEST_F(ShaderDumpTest, DumpsCreatedShaders) {
+    ShaderCode code;
+    const auto name = ShaderName(static_cast<u8>(ShaderType::Ps), ShaderProgramHash(code.Span()));
+
+    // Nothing while it's off.
+    ShaderBinary off{ShaderType::Ps, SPI_SHADER_PGM_LO_PS};
+    off.header.shader_size = ShaderCode::Size;
+    Shader* shader = nullptr;
+    ASSERT_EQ(create(&shader, &off.header, code.bytes), PROSPERO_OK);
+    EXPECT_TRUE(Dumps().empty());
+
+    EmulatorSettings.SetDumpShaders(true);
+    ShaderBinary ps{ShaderType::Ps, SPI_SHADER_PGM_LO_PS};
+    ps.header.shader_size = ShaderCode::Size;
+    ps.header.header_size = 0x130;
+    ps.user_data.direct_resource_count = 2;
+    ps.direct[0] = 0x12;
+    ps.direct[1] = 0x34;
+    ps.header.num_input_semantics = 2;
+    ps.inputs[1].word = 0x0305;
+    ASSERT_EQ(create(&shader, &ps.header, code.bytes), PROSPERO_OK);
+    ASSERT_EQ(Dumps(), (std::vector<fs::path>{name + ".bin", name + ".txt"}));
+    const auto bin = Read(shader_dir / "dumps" / (name + ".bin"));
+    EXPECT_EQ(bin, std::string(reinterpret_cast<const char*>(code.bytes), ShaderCode::Size))
+        << "the whole binary";
+    const auto txt = Read(shader_dir / "dumps" / (name + ".txt"));
+    EXPECT_EQ(txt, DescribeShader(ps.header));
+    EXPECT_NE(txt.find("type: ps (1)\n"), std::string::npos) << txt;
+    EXPECT_NE(txt.find("header size: 0x130\nshader size: 0xa0\n"), std::string::npos) << txt;
+    EXPECT_NE(txt.find("cx registers: 1\n  [0] offset = 0x0202, value = 0x00000011\n"),
+              std::string::npos)
+        << txt;
+    EXPECT_NE(txt.find("sh registers: 3\n"), std::string::npos) << txt;
+    EXPECT_NE(txt.find("  direct resources: 2\n    [0] 0x0012\n    [1] 0x0034\n"),
+              std::string::npos)
+        << txt;
+    EXPECT_NE(txt.find("input semantics: 2\n"), std::string::npos) << txt;
+    EXPECT_NE(txt.find("  [1] 0x00000305: semantic 5, slot 3\n"), std::string::npos) << txt;
+    EXPECT_NE(txt.find("specials:\n"), std::string::npos) << txt;
+    EXPECT_NE(txt.find("output semantics: 0\n"), std::string::npos) << txt;
+
+    // Made again: the same files. Another type: its own.
+    ShaderBinary again{ShaderType::Ps, SPI_SHADER_PGM_LO_PS};
+    again.header.shader_size = ShaderCode::Size;
+    ASSERT_EQ(create(&shader, &again.header, code.bytes), PROSPERO_OK);
+    EXPECT_EQ(Dumps().size(), 2u);
+    ShaderBinary cs{ShaderType::Cs, COMPUTE_PGM_LO};
+    cs.header.shader_size = ShaderCode::Size;
+    ASSERT_EQ(create(&shader, &cs.header, code.bytes), PROSPERO_OK);
+    EXPECT_EQ(Dumps().size(), 4u);
+    EXPECT_TRUE(fs::exists(
+        shader_dir / "dumps" /
+        (ShaderName(static_cast<u8>(ShaderType::Cs), ShaderProgramHash(code.Span())) + ".bin")));
+
+    // Nothing for a shader with no size, or one that isn't created.
+    ShaderBinary empty{ShaderType::Ps, SPI_SHADER_PGM_LO_PS};
+    ASSERT_EQ(create(&shader, &empty.header, CODE), PROSPERO_OK) << "its code isn't read";
+    ShaderBinary odd{ShaderType::Ps, SPI_SHADER_PGM_LO_PS};
+    odd.header.shader_size = ShaderCode::Size - 2;
+    ASSERT_EQ(create(&shader, &odd.header, code.bytes), PROSPERO_OK);
+    ShaderBinary bad{ShaderType::Ps, SPI_SHADER_PGM_LO_PS};
+    bad.header.shader_size = ShaderCode::Size;
+    bad.header.version = 0x17;
+    code.bytes[0] ^= 0xFF; // another hash, were it dumped
+    EXPECT_EQ(create(&shader, &bad.header, code.bytes), PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM);
+    EXPECT_EQ(Dumps().size(), 4u);
+}
+
+TEST_F(ShaderDumpTest, CollectsCreatedShaders) {
+    ShaderCode code;
+    const auto name = ShaderName(static_cast<u8>(ShaderType::Ps), ShaderProgramHash(code.Span()));
+    ShaderBinary off{ShaderType::Ps, SPI_SHADER_PGM_LO_PS};
+    off.header.shader_size = ShaderCode::Size;
+    Shader* shader = nullptr;
+    ASSERT_EQ(create(&shader, &off.header, code.bytes), PROSPERO_OK);
+    {
+        std::scoped_lock lock{DebugState.shader_dump_list_mutex};
+        EXPECT_TRUE(DebugState.shader_dump_list.empty()) << "off";
+    }
+
+    EmulatorSettings.SetShaderCollect(true);
+    ShaderBinary ps{ShaderType::Ps, SPI_SHADER_PGM_LO_PS};
+    ps.header.shader_size = ShaderCode::Size;
+    ASSERT_EQ(create(&shader, &ps.header, code.bytes), PROSPERO_OK);
+    ShaderBinary again{ShaderType::Ps, SPI_SHADER_PGM_LO_PS};
+    again.header.shader_size = ShaderCode::Size;
+    ASSERT_EQ(create(&shader, &again.header, code.bytes), PROSPERO_OK);
+    EXPECT_TRUE(Dumps().empty()) << "collected, not dumped";
+    std::scoped_lock lock{DebugState.shader_dump_list_mutex};
+    ASSERT_EQ(DebugState.shader_dump_list.size(), 1u) << "once";
+    const auto& dump = DebugState.shader_dump_list[0];
+    EXPECT_EQ(dump.name, name);
+    EXPECT_EQ(dump.address, reinterpret_cast<u64>(code.bytes));
+    EXPECT_EQ(dump.size, ShaderCode::Size);
+    EXPECT_EQ(dump.header, DescribeShader(ps.header));
+    // The program, but not the data after it.
+    ASSERT_EQ(dump.isa.size(), ShaderCode::ProgramSize / 4);
+    EXPECT_EQ(std::memcmp(dump.isa.data(), code.bytes, ShaderCode::ProgramSize), 0);
 }

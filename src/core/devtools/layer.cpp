@@ -8,6 +8,8 @@
 //               volume yet.
 //   2026-12-08  shadPS4's memory map, and a disassembler and memory viewer, under Debug. They open
 //               one another at an address.
+//   2026-12-10  shadPS4's shader list, under GPU Tools. A shader's window opens its code in the
+//               memory viewer.
 
 #include "layer.h"
 
@@ -24,6 +26,7 @@
 #include "widget/memory_map.h"
 #include "widget/memory_viewer.h"
 #include "widget/module_list.h"
+#include "widget/shader_list.h"
 
 using namespace ImGui;
 using namespace ::Core::Devtools;
@@ -39,6 +42,7 @@ static Widget::FrameGraph frame_graph;
 
 static Widget::MemoryMapViewer memory_map;
 static Widget::ModuleList module_list;
+static Widget::ShaderList shader_list;
 static Widget::Disassembler disassembler;
 static Widget::MemoryViewer memory_viewer;
 
@@ -54,6 +58,7 @@ void L::DrawMenuBar() {
     if (BeginMainMenuBar()) {
         if (BeginMenu("GPU Tools")) {
             MenuItem("Show frame info", nullptr, &frame_graph.is_open);
+            MenuItem("Show shader list", nullptr, &shader_list.open);
             open_popup_help = MenuItem("Help & Tips");
             ImGui::EndMenu();
         }
@@ -104,6 +109,7 @@ void L::DrawAdvanced() {
     if (module_list.open) {
         module_list.Draw();
     }
+    shader_list.Draw();
     disassembler.Draw();
     memory_viewer.Draw();
 }
@@ -152,11 +158,16 @@ static void LoadSettings(const char* line) {
         memory_viewer.open = i != 0;
         return;
     }
+    if (sscanf(line, "show_shader_list=%d", &i) == 1) {
+        shader_list.open = i != 0;
+        return;
+    }
 }
 
 void L::SetupSettings() {
     // The windows open one another at an address.
     memory_map.on_open_address = [](u64 address) { memory_viewer.GoTo(address); };
+    shader_list.on_show_memory = [](u64 address, u32 size) { memory_viewer.GoTo(address, size); };
     disassembler.on_show_memory = [](u64 address) { memory_viewer.GoTo(address); };
     memory_viewer.on_disassemble = [](u64 address) {
         disassembler.open = true;
@@ -193,6 +204,7 @@ void L::SetupSettings() {
         buf->appendf("show_module_list=%d\n", module_list.open);
         buf->appendf("show_disassembler=%d\n", disassembler.open);
         buf->appendf("show_memory_viewer=%d\n", memory_viewer.open);
+        buf->appendf("show_shader_list=%d\n", shader_list.open);
         buf->append("\n");
     };
     AddSettingsHandler(&handler);

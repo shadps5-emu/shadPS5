@@ -7,6 +7,7 @@
 //   2026-12-09  shadPS4's HomeDir, where the users' directories are.
 //   2026-12-10  Ps5Dir, the PS5's folders under the user directory's ps5/. HomeDir is its
 //               user/home.
+//   2026-12-10  shadPS4's ShaderDir, for the shader dumps.
 
 #pragma once
 
@@ -18,11 +19,12 @@
 namespace Common::FS {
 
 enum class PathType {
-    UserDir,  // Where shadPS5 stores its data.
-    LogDir,   // Where log files are stored.
-    CacheDir, // Where pipeline,shader cache,zar meta is stored.
-    Ps5Dir,   // The PS5's root folder, "/".
-    HomeDir,  // Where the users' directories are, the PS5's /user/home.
+    UserDir,   // Where shadPS5 stores its data.
+    LogDir,    // Where log files are stored.
+    CacheDir,  // Where pipeline,shader cache,zar meta is stored.
+    Ps5Dir,    // The PS5's root folder, "/".
+    HomeDir,   // Where the users' directories are, the PS5's /user/home.
+    ShaderDir, // Where shaders are stored.
 };
 
 constexpr auto PORTABLE_DIR = "user";
@@ -31,6 +33,7 @@ constexpr auto PORTABLE_DIR = "user";
 constexpr auto LOG_DIR = "log";
 constexpr auto CACHE_DIR = "cache";
 constexpr auto PS5_DIR = "ps5";
+constexpr auto SHADER_DIR = "shader";
 
 // Sub-directories of the PS5's root folder
 constexpr auto HOME_DIR = "user/home";
