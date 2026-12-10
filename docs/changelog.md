@@ -2,6 +2,11 @@
 
 ## 2026-12-10
 
+* Agc context state operations: `sceAgcDcbContextStateOp` writes a clear, push, pop or push and
+  clear of the context registers, with the PS5's packet sizes (`sceAgcDcbContextStateOpGetSize`
+  gives them). The GPU runs them: one context can be pushed, a second push or a pop with nothing
+  pushed is ignored and logged, a clear zeros the context registers, and a queue reset with
+  `PopContext` pops a pushed context first. Dreaming Sarah no longer calls it as a stub.
 * `LinkerTest.ExceptionLog` passes on Windows: it finds the throw's caller after the type's name,
   which only hosts that can demangle it follow with the demangled name.
 * The GPU's command processor: a submitted command buffer goes to it, made at the first submit,

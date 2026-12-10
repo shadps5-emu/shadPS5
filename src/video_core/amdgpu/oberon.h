@@ -6,14 +6,18 @@
 //               and tasks, and the register state. No constant engine, compute queues,
 //               rasterizer, video out port or commands yet. The index and draw state is kept
 //               here, as the PS4's named registers that shadPS4 keeps it in moved on the PS5.
+//   2026-12-10  The context state operations: one pushed context, cleared, pushed and popped by
+//               a tag.
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <coroutine>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <thread>
@@ -98,6 +102,10 @@ private:
 
     // The PS5's: a SET_UCONFIG_REG of USERDATA_2 that resets the queue clears the state it names.
     void ResetQueue(u32 op);
+    // The context registers are cleared.
+    void ResetContext();
+    // The PS5's: a tag in USERDATA_2 clears, pushes or pops the context registers.
+    void ContextState(u32 op);
     // The PS5's register indirect packets.
     void SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 num_regs,
                          const char* space);
@@ -113,6 +121,8 @@ private:
     std::mutex submit_mutex;
     std::condition_variable_any submit_cv;
     std::thread::id gpu_id;
+    // The context registers a push saved, for the pop.
+    std::optional<std::array<u32, Regs::NumContextRegs>> saved_context;
 };
 
 } // namespace AmdGpu

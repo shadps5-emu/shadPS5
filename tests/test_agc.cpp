@@ -261,6 +261,8 @@ using SizeFn = u64(PS5_SYSV_ABI*)();
 using RangeFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, const u32*, u32);
 using RangeSizeFn = u32(PS5_SYSV_ABI*)(u32);
 using ResetQueueFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, u32);
+using ContextStateFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32);
+using ContextStateSizeFn = u64(PS5_SYSV_ABI*)(u32);
 using PayloadFn = s32(PS5_SYSV_ABI*)(u32**, u32*, s32);
 using PrimStateFn = s32(PS5_SYSV_ABI*)(ShaderRegister*, ShaderRegister*, const Shader*,
                                        const Shader*, u32);
@@ -500,6 +502,56 @@ TEST(AgcTest, ShRangeQueueResetAndPayloads) {
     EXPECT_EQ(addr, nullptr) << "the longest packet has no payload";
     EXPECT_EQ(payload(nullptr, packet, 0), PROSPERO_AGC_ERROR_INVALID_PACKET);
     EXPECT_EQ(payload(&addr, nullptr, 0), PROSPERO_AGC_ERROR_INVALID_PACKET);
+}
+
+TEST(AgcTest, ContextStateOps) {
+    const auto write = Agc<ContextStateFn>("qj7QZpgr9Uw");
+    const auto size = Agc<ContextStateSizeFn>("H6vHS5cidSA");
+    ASSERT_NE(write, nullptr);
+    ASSERT_NE(size, nullptr);
+    // The PS5's packet sizes: the operation in the first, NOPs after.
+    const std::vector<std::vector<u32>> packets = {
+        {5}, {5, 8, 9, 3, 2}, {3, 5, 8, 9, 2}, {5, 8, 9, 3, 2, 5}};
+    for (u32 op = 0; op < 4; op++) {
+        SCOPED_TRACE(op);
+        TestCommandBuffer cb{64};
+        u32* cmd = write(&cb.buf, op);
+        ASSERT_EQ(cmd, cb.memory.data()) << "the first packet";
+        u32 total = 0;
+        for (const u32 dw : packets[op]) {
+            total += dw;
+        }
+        EXPECT_EQ(cb.Used(), total);
+        EXPECT_EQ(size(op), total * 4u);
+        EXPECT_EQ(cmd[0], Header(3, 0x79, 1));
+        EXPECT_EQ(cmd[1], 0x342u);
+        EXPECT_EQ(cmd[2], 0xCA000000u | op);
+        u32 at = 0;
+        for (size_t i = 0; i < packets[op].size(); i++) {
+            const u32 dw = packets[op][i];
+            if (i == 0) {
+                if (dw > 3) {
+                    EXPECT_EQ(cmd[3], Header(dw - 3, 0x10));
+                }
+            } else {
+                EXPECT_EQ(cmd[at], Header(dw, 0x10)) << "packet " << i;
+            }
+            for (u32 j = (i == 0 ? std::min(dw, 4u) : 1); j < dw; j++) {
+                EXPECT_EQ(cmd[at + j], 0u) << "packet " << i << ", dword " << j;
+            }
+            at += dw;
+        }
+        EXPECT_EQ(cb.memory[total], 0xDEADBEEFu);
+    }
+    // What it doesn't know, or no buffer.
+    TestCommandBuffer cb{64};
+    EXPECT_EQ(write(&cb.buf, 4), nullptr);
+    EXPECT_EQ(size(4), 0u);
+    EXPECT_EQ(write(nullptr, 0), nullptr);
+    EXPECT_EQ(cb.Used(), 0u);
+    // Too little room.
+    TestCommandBuffer small{26};
+    EXPECT_EQ(write(&small.buf, 1), nullptr);
 }
 
 TEST(AgcTest, PrimState) {
