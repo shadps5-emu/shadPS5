@@ -6,8 +6,17 @@
 //               standard handles only. No stat, mkdir, unlink, sce* wrappers, other devices,
 //               sockets, pipes, fcntl, dup or directory listings yet: a directory opens and
 //               closes, and reads and seeks in it give EISDIR.
+//   2026-12-11  The rest of shadPS4's file_system.cpp: stat, lstat and fstat, pread, pwrite, readv,
+//               writev, preadv and pwritev, truncate and ftruncate, fsync, mkdir, rmdir, unlink,
+//               rename, access, sceKernelCheckReachability, fcntl, dup and dup2, getdents and
+//               getdirentries, and the sce* wrappers. Devices: null, zero and the random ones.
+//               Directory listings, from read, readv, preadv, lseek and fstat on a directory too.
+//               As libkernel has them, getdents on anything but a directory, or with less than a
+//               block, is EINVAL, and fcntl on the standard descriptors is EBADF. Closing an event
+//               queue's handle closes the queue, and fstat on it says it's a FIFO. No flock,
+//               sockets, pipes, chmod, utimes, statfs, pathconf, select or /dev/dmem1 yet.
 
-#include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -15,14 +24,24 @@
 #include <mutex>
 #include <string>
 
+#include "common/assert.h"
 #include "common/logging/log.h"
+#include "common/scope_exit.h"
 #include "common/singleton.h"
 #include "core/file_sys/devices/base_device.h"
+#include "core/file_sys/devices/nop_device.h"
+#include "core/file_sys/devices/random_device.h"
+#include "core/file_sys/devices/srandom_device.h"
+#include "core/file_sys/devices/urandom_device.h"
+#include "core/file_sys/devices/zero_device.h"
+#include "core/file_sys/directories/normal_directory.h"
+#include "core/file_sys/directories/pfs_directory.h"
 #include "core/file_sys/fs.h"
-#include "core/libraries/error_codes.h"
+#include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/file_system.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/posix_error.h"
+#include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
 
 namespace D = Core::Devices;
@@ -49,20 +68,18 @@ static std::map<std::string, FactoryDevice> available_device = {
     {"/dev/deci_stdout", GET_DEVICE_FD(1)},
     {"/dev/deci_stderr", GET_DEVICE_FD(2)},
 
-    // TODO: /dev/null, /dev/zero, /dev/random, /dev/urandom, /dev/srandom, /dev/console,
-    // /dev/deci_tty6, /dev/deci_tty7 and /dev/rng.
+    {"/dev/null", &D::NopDevice::Create},
+
+    {"/dev/urandom",  &D::URandomDevice::Create },
+    {"/dev/random",   &D::RandomDevice::Create },
+    {"/dev/srandom",  &D::SRandomDevice::Create },
+    {"/dev/zero",  &D::ZeroDevice::Create },
+    // TODO: /dev/dmem1 with the memory manager's, /dev/console, /dev/deci_tty6, /dev/deci_tty7
+    // and /dev/rng.
     // clang-format on
 };
 
 namespace Libraries::Kernel {
-
-// TODO: directory listings (shadPS4's Directories::BaseDirectory). Until then a directory opens
-// and closes, and nothing reads from it.
-static s64 DirectoryNotReadable(Core::FileSys::File* file) {
-    LOG_WARNING(Kernel_Fs, "(STUBBED) reading or seeking in directory {}", file->m_guest_name);
-    *__Error() = POSIX_EISDIR;
-    return -1;
-}
 
 s32 PS5_SYSV_ABI open(const char* raw_path, s32 flags, u16 mode) {
     if (raw_path == nullptr) {
@@ -218,6 +235,12 @@ s32 PS5_SYSV_ABI open(const char* raw_path, s32 flags, u16 mode) {
 
         file->type = Core::FileSys::FileType::Directory;
         file->is_opened = true;
+        if (file->m_guest_name.starts_with("/app0") || file->m_guest_name.starts_with("/addcont")) {
+            // TODO: Properly identify type for paths like "/app0/.."
+            file->directory = Core::Directories::PfsDirectory::Create(file->m_guest_name);
+        } else {
+            file->directory = Core::Directories::NormalDirectory::Create(file->m_guest_name);
+        }
     } else {
         file->type = Core::FileSys::FileType::Regular;
 
@@ -265,6 +288,18 @@ s32 PS5_SYSV_ABI open(const char* raw_path, s32 flags, u16 mode) {
     return handle;
 }
 
+s32 PS5_SYSV_ABI posix_open(const char* filename, s32 flags, u16 mode) {
+    return open(filename, flags, mode);
+}
+
+s32 PS5_SYSV_ABI sceKernelOpen(const char* path, s32 flags, /* SceKernelMode*/ u16 mode) {
+    s32 result = open(path, flags, mode);
+    if (result < 0) {
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
 s32 PS5_SYSV_ABI close(s32 fd) {
     auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
     auto* file = h->GetFile(fd);
@@ -280,6 +315,8 @@ s32 PS5_SYSV_ABI close(s32 fd) {
     if (auto* to_delete = h->UnrefHandle(fd)) {
         if (to_delete->type == Core::FileSys::FileType::Regular) {
             to_delete->handle.reset();
+        } else if (to_delete->type == Core::FileSys::FileType::Equeue) {
+            CloseEqueue(fd);
         }
         to_delete->is_opened = false;
         delete to_delete;
@@ -287,46 +324,17 @@ s32 PS5_SYSV_ABI close(s32 fd) {
     return PROSPERO_OK;
 }
 
-// TODO: invalidate the guest memory the read fills, for the GPU caches (shadPS4 reads through a
-// host buffer for that).
-static s64 ReadFile(Core::FileSys::File* file, void* buf, u64 nbytes) {
-    if (nbytes == 0) {
-        return 0;
-    }
-    return file->Read(buf, nbytes);
+s32 PS5_SYSV_ABI posix_close(s32 fd) {
+    return close(fd);
 }
 
-s64 PS5_SYSV_ABI read(s32 fd, void* buf, u64 nbytes) {
-    if (nbytes > 0 && buf == nullptr) {
-        *__Error() = POSIX_EFAULT;
-        return -1;
+s32 PS5_SYSV_ABI sceKernelClose(s32 fd) {
+    s32 result = close(fd);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
     }
-
-    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
-    auto* file = h->GetFile(fd);
-    if (file == nullptr) {
-        *__Error() = POSIX_EBADF;
-        return -1;
-    }
-
-    std::scoped_lock lk{file->m_mutex};
-    if (file->type == Core::FileSys::FileType::Device) {
-        s64 result = file->device->read(buf, nbytes);
-        if (result < 0) {
-            ErrSceToPosix(result);
-            return -1;
-        }
-        return result;
-    } else if (file->type == Core::FileSys::FileType::Directory) {
-        return DirectoryNotReadable(file);
-    }
-
-    if (file->IsWriteOnly()) {
-        *__Error() = POSIX_EBADF;
-        return -1;
-    }
-
-    return ReadFile(file, buf, nbytes);
+    return result;
 }
 
 // With O_APPEND set, every write goes to the end of the file. Checked per write because
@@ -377,6 +385,176 @@ s64 PS5_SYSV_ABI write(s32 fd, const void* buf, u64 nbytes) {
     return file->Write(buf, nbytes);
 }
 
+s64 PS5_SYSV_ABI posix_write(s32 fd, const void* buf, u64 nbytes) {
+    return write(fd, buf, nbytes);
+}
+
+s64 PS5_SYSV_ABI sceKernelWrite(s32 fd, const void* buf, u64 nbytes) {
+    s64 result = write(fd, buf, nbytes);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+// TODO: invalidate the guest memory the read fills, for the GPU caches (shadPS4 reads through a
+// host buffer for that).
+static s64 ReadFile(Core::FileSys::File* file, void* buf, u64 nbytes) {
+    if (nbytes == 0) {
+        return 0;
+    }
+    return file->Read(buf, nbytes);
+}
+
+s64 PS5_SYSV_ABI readv(s32 fd, const ProsperoKernelIovec* iov, s32 iovcnt) {
+    if (iovcnt <= 0 || iovcnt > 1024) {
+        *__Error() = POSIX_EINVAL;
+        return -1;
+    }
+    if (iov == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+
+    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    auto* file = h->GetFile(fd);
+    if (file == nullptr) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+
+    std::scoped_lock lk{file->m_mutex};
+    if (file->type == Core::FileSys::FileType::Device) {
+        s64 result = file->device->readv(iov, iovcnt);
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
+        return result;
+    } else if (file->type == Core::FileSys::FileType::Directory) {
+        s64 result = file->directory->readv(iov, iovcnt);
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
+        return result;
+    }
+
+    if (file->IsWriteOnly()) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+
+    s64 total_read = 0;
+    for (s32 i = 0; i < iovcnt; i++) {
+        if (iov[i].iov_len == 0) {
+            continue;
+        }
+        if (iov[i].iov_base == nullptr) {
+            *__Error() = POSIX_EFAULT;
+            return -1;
+        }
+        s64 bytes = ReadFile(file, iov[i].iov_base, iov[i].iov_len);
+        if (bytes < 0) {
+            return total_read > 0 ? total_read : -1;
+        }
+        total_read += bytes;
+        if (static_cast<u64>(bytes) < iov[i].iov_len) {
+            break;
+        }
+    }
+    return total_read;
+}
+
+s64 PS5_SYSV_ABI posix_readv(s32 fd, const ProsperoKernelIovec* iov, s32 iovcnt) {
+    return readv(fd, iov, iovcnt);
+}
+
+s64 PS5_SYSV_ABI sceKernelReadv(s32 fd, const ProsperoKernelIovec* iov, s32 iovcnt) {
+    s64 result = readv(fd, iov, iovcnt);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s64 PS5_SYSV_ABI writev(s32 fd, const ProsperoKernelIovec* iov, s32 iovcnt) {
+    if (iovcnt <= 0 || iovcnt > 1024) {
+        *__Error() = POSIX_EINVAL;
+        return -1;
+    }
+    if (iov == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+
+    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    auto* file = h->GetFile(fd);
+    if (file == nullptr) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+
+    std::scoped_lock lk{file->m_mutex};
+
+    if (file->type == Core::FileSys::FileType::Device) {
+        s64 result = file->device->writev(iov, iovcnt);
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
+        return result;
+    } else if (file->type == Core::FileSys::FileType::Directory) {
+        *__Error() = POSIX_EISDIR;
+        return -1;
+    }
+
+    if (file->IsReadOnly()) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+
+    if (!SeekToEndIfAppend(file)) {
+        *__Error() = POSIX_EIO;
+        return -1;
+    }
+
+    s64 total_written = 0;
+    for (s32 i = 0; i < iovcnt; i++) {
+        if (iov[i].iov_len == 0) {
+            continue;
+        }
+        if (iov[i].iov_base == nullptr) {
+            *__Error() = POSIX_EFAULT;
+            return -1;
+        }
+        s64 bytes = file->Write(iov[i].iov_base, iov[i].iov_len);
+        if (bytes < 0) {
+            return total_written > 0 ? total_written : -1;
+        }
+        total_written += bytes;
+        if (static_cast<u64>(bytes) < iov[i].iov_len) {
+            break;
+        }
+    }
+    return total_written;
+}
+
+s64 PS5_SYSV_ABI posix_writev(s32 fd, const ProsperoKernelIovec* iov, s32 iovcnt) {
+    return writev(fd, iov, iovcnt);
+}
+
+s64 PS5_SYSV_ABI sceKernelWritev(s32 fd, const ProsperoKernelIovec* iov, s32 iovcnt) {
+    s64 result = writev(fd, iov, iovcnt);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
 s64 PS5_SYSV_ABI posix_lseek(s32 fd, s64 offset, s32 whence) {
     auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
     auto* file = h->GetFile(fd);
@@ -394,7 +572,12 @@ s64 PS5_SYSV_ABI posix_lseek(s32 fd, s64 offset, s32 whence) {
         }
         return result;
     } else if (file->type == Core::FileSys::FileType::Directory) {
-        return DirectoryNotReadable(file);
+        s64 result = file->directory->lseek(offset, whence);
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
+        return result;
     }
 
     Common::FS::SeekOrigin origin{};
@@ -433,14 +616,1218 @@ s64 PS5_SYSV_ABI posix_lseek(s32 fd, s64 offset, s32 whence) {
     return result;
 }
 
+s64 PS5_SYSV_ABI sceKernelLseek(s32 fd, s64 offset, s32 whence) {
+    s64 result = posix_lseek(fd, offset, whence);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s64 PS5_SYSV_ABI read(s32 fd, void* buf, u64 nbytes) {
+    if (nbytes > 0 && buf == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+
+    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    auto* file = h->GetFile(fd);
+    if (file == nullptr) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+
+    std::scoped_lock lk{file->m_mutex};
+    if (file->type == Core::FileSys::FileType::Device) {
+        s64 result = file->device->read(buf, nbytes);
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
+        return result;
+    } else if (file->type == Core::FileSys::FileType::Directory) {
+        s64 result = file->directory->read(buf, nbytes);
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
+        return result;
+    }
+
+    if (file->IsWriteOnly()) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+
+    return ReadFile(file, buf, nbytes);
+}
+
+s64 PS5_SYSV_ABI posix_read(s32 fd, void* buf, u64 nbytes) {
+    return read(fd, buf, nbytes);
+}
+
+s64 PS5_SYSV_ABI sceKernelRead(s32 fd, void* buf, u64 nbytes) {
+    s64 result = read(fd, buf, nbytes);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s32 PS5_SYSV_ABI posix_mkdir(const char* path, u16 mode) {
+    if (path == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+    LOG_INFO(Kernel_Fs, "path = {} mode = {:#o}", path, mode);
+    if (strlen(path) >= PROSPERO_MAX_PATH) {
+        *__Error() = POSIX_ENAMETOOLONG;
+        return -1;
+    }
+    std::string sanitized_path(path);
+    while (sanitized_path.length() > 1 && sanitized_path.back() == '/') {
+        sanitized_path.pop_back();
+    }
+
+    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    bool ro = false;
+    const auto dir_name = mnt->GetHostPath(sanitized_path, &ro);
+    LOG_INFO(Kernel_Fs, "path = {} -> host = {}", path, dir_name.string());
+
+    if (mnt->Exists(sanitized_path)) {
+        *__Error() = POSIX_EEXIST;
+        return -1;
+    }
+
+    if (ro) {
+        *__Error() = POSIX_EROFS;
+        return -1;
+    }
+
+    const auto parent = fs::path(sanitized_path).parent_path().generic_string();
+    if (!mnt->IsDirectory(parent)) {
+        *__Error() = mnt->Exists(parent) ? POSIX_ENOTDIR : POSIX_ENOENT;
+        return -1;
+    }
+
+    std::error_code ec;
+    if (dir_name.empty() || !fs::create_directory(dir_name, ec)) {
+        if (ec == std::errc::no_such_file_or_directory) {
+            *__Error() = POSIX_ENOENT;
+            return -1;
+        }
+        *__Error() = (ec.value() == EACCES || ec.value() == EPERM) ? POSIX_EACCES : POSIX_EIO;
+        return -1;
+    }
+
+    mnt->InvalidateCache(sanitized_path);
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceKernelMkdir(const char* path, u16 mode) {
+    s32 result = posix_mkdir(path, mode);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s32 PS5_SYSV_ABI posix_rmdir(const char* path) {
+    if (path == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+    if (strlen(path) >= PROSPERO_MAX_PATH) {
+        *__Error() = POSIX_ENAMETOOLONG;
+        return -1;
+    }
+    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    bool ro = false;
+
+    std::string sanitized_path(path);
+    while (sanitized_path.length() > 1 && sanitized_path.back() == '/') {
+        sanitized_path.pop_back();
+    }
+
+    const auto* mount = mnt->GetMount(sanitized_path);
+    if (sanitized_path == "/" || (mount && sanitized_path == mount->mount)) {
+        LOG_WARNING(Kernel_Fs, "Cannot remove mount point '{}'", sanitized_path);
+        *__Error() = POSIX_EBUSY;
+        return -1;
+    }
+
+    const fs::path dir_name = mnt->GetHostPath(sanitized_path, &ro);
+    LOG_INFO(Kernel_Fs, "path = {} -> host = {}", path, dir_name.string());
+
+    if (ro) {
+        *__Error() = POSIX_EROFS;
+        return -1;
+    }
+
+    std::error_code ec;
+    if (dir_name.empty() || !fs::exists(dir_name, ec)) {
+        *__Error() = POSIX_ENOENT;
+        return -1;
+    }
+
+    if (!fs::is_directory(dir_name, ec)) {
+        *__Error() = POSIX_ENOTDIR;
+        return -1;
+    }
+
+    fs::remove(dir_name, ec);
+
+    if (ec == std::errc::directory_not_empty) {
+        *__Error() = POSIX_ENOTEMPTY;
+        return -1;
+    }
+    if (ec) {
+        LOG_ERROR(Kernel_Fs, "remove failed: {}", ec.message());
+        *__Error() = (ec.value() == EACCES || ec.value() == EPERM) ? POSIX_EACCES : POSIX_EIO;
+        return -1;
+    }
+    mnt->InvalidateCache(sanitized_path);
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceKernelRmdir(const char* path) {
+    s32 result = posix_rmdir(path);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s32 PS5_SYSV_ABI posix_access(const char* path, s32 mode) {
+    if (path == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+    if (path[0] == '\0') {
+        *__Error() = POSIX_ENOENT;
+        return -1;
+    }
+    LOG_INFO(Kernel_Fs, "(PARTIAL) path = {}, mode = {}", path, mode);
+    if (strlen(path) >= PROSPERO_MAX_PATH) {
+        *__Error() = POSIX_ENAMETOOLONG;
+        return -1;
+    }
+
+    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    const bool is_root = strncmp(path, "/", 2) == 0;
+    if (is_root) {
+        LOG_WARNING(Kernel_Fs, "Checking accessibility of filesystem root");
+        if (mode & PROSPERO_KERNEL_W_OK) {
+            *__Error() = POSIX_EROFS;
+            return -1;
+        }
+        return PROSPERO_OK;
+    }
+
+    const bool is_dir = mnt->IsDirectory(path);
+    const bool is_file = !is_dir && mnt->Exists(path);
+    if (!is_dir && !is_file) {
+        *__Error() = POSIX_ENOENT;
+        return -1;
+    }
+
+    if (mode & PROSPERO_KERNEL_W_OK) {
+        bool ro = false;
+        mnt->GetHostPath(path, &ro);
+        if (ro) {
+            *__Error() = POSIX_EROFS;
+            return -1;
+        }
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI posix_stat(const char* path, ProsperoKernelStat* sb) {
+    if (path == nullptr || sb == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+    if (path[0] == '\0') {
+        *__Error() = POSIX_ENOENT;
+        return -1;
+    }
+    LOG_DEBUG(Kernel_Fs, "(PARTIAL) path = {}", path);
+    if (strlen(path) >= PROSPERO_MAX_PATH) {
+        *__Error() = POSIX_ENAMETOOLONG;
+        return -1;
+    }
+    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    const auto path_name = mnt->GetHostPath(path);
+    std::memset(sb, 0, sizeof(ProsperoKernelStat));
+
+    const bool is_dir = mnt->IsDirectory(path);
+    const bool is_file = !is_dir && mnt->Exists(path);
+    const bool is_root = strncmp(path, "/", 2) == 0;
+    if (!is_dir && !is_file && !is_root) {
+        *__Error() = POSIX_ENOENT;
+        return -1;
+    }
+    if (is_root) {
+        LOG_WARNING(Kernel_Fs, "Attempting to access filesystem root");
+        sb->st_mode = 0000777u | 0040000u;
+        sb->st_ino = 2;
+        sb->st_nlink = 2;
+        sb->st_size = 65536;
+        sb->st_blksize = 65536;
+        sb->st_blocks = 128;
+        return PROSPERO_OK;
+    }
+
+    // get the difference between file clock and system clock
+    const auto now_sys = std::chrono::system_clock::now();
+    const auto now_file = fs::file_time_type::clock::now();
+    // calculate the file modified time
+    std::error_code ec;
+    const auto mtime =
+        fs::exists(path_name, ec) ? fs::last_write_time(path_name, ec) : fs::file_time_type{};
+    const auto mtimestamp = now_sys + (mtime - now_file);
+
+    Core::FileSys::FileStat fst{};
+    auto const exists = mnt->Stat(path, fst);
+
+    if (exists && fst.inode != 0) {
+        sb->st_ino = fst.inode;
+        sb->st_size = static_cast<s64>(fst.size);
+        if (fst.mtime_sec != 0 || fst.mtime_nsec != 0) {
+            sb->st_mtim.tv_sec = fst.mtime_sec;
+            sb->st_mtim.tv_nsec = fst.mtime_nsec;
+            sb->st_atim.tv_sec = fst.atime_sec;
+            sb->st_atim.tv_nsec = fst.atime_nsec;
+            sb->st_ctim.tv_sec = fst.ctime_sec;
+            sb->st_ctim.tv_nsec = fst.ctime_nsec;
+        } else {
+            sb->st_mtim.tv_sec =
+                std::chrono::duration_cast<std::chrono::seconds>(mtimestamp.time_since_epoch())
+                    .count();
+        }
+    }
+
+    if (is_dir) {
+        sb->st_mode = 0000777u | 0040000u;
+        sb->st_nlink = 2;
+        sb->st_size = 65536;
+        sb->st_blksize = 65536;
+        sb->st_blocks = 128;
+    } else {
+        sb->st_mode = 0000777u | 0100000u;
+        sb->st_nlink = 1;
+        Core::FileSys::FileStat fst{};
+        if (!mnt->Stat(path, fst)) {
+            LOG_ERROR(Kernel_Fs, "Could not get metadata for {}", path);
+            *__Error() = POSIX_EIO;
+            return -1;
+        }
+        if (fst.inode == 0) {
+            *__Error() = POSIX_EIO;
+            return -1;
+        }
+        sb->st_blksize = 512;
+        sb->st_blocks = (sb->st_size + 511) / 512;
+        // TODO incomplete
+    }
+
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI posix_lstat(const char* path, ProsperoKernelStat* sb) {
+    return posix_stat(path, sb);
+}
+
+s32 PS5_SYSV_ABI sceKernelStat(const char* path, ProsperoKernelStat* sb) {
+    s32 result = posix_stat(path, sb);
+    if (result < 0) {
+        if (*__Error() == POSIX_ENOENT) {
+            LOG_INFO(Kernel_Fs, "no entry for {}", path);
+        } else {
+            LOG_ERROR(Kernel_Fs, "error = {} for {}", *__Error(), path);
+        }
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s32 PS5_SYSV_ABI sceKernelCheckReachability(const char* path) {
+    if (strlen(path) >= PROSPERO_MAX_PATH) {
+        return PROSPERO_KERNEL_ERROR_ENAMETOOLONG;
+    }
+
+    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    std::string_view guest_path{path};
+    if (guest_path == "/") {
+        return PROSPERO_OK;
+    }
+    // Not through std::views::keys, which crashes Clang 18's parser here.
+    for (const auto& device : available_device) {
+        if (guest_path.starts_with(device.first)) {
+            return PROSPERO_OK;
+        }
+    }
+    const auto path_name = mnt->GetHostPath(guest_path);
+    if (!mnt->Exists(guest_path)) {
+        return PROSPERO_KERNEL_ERROR_ENOENT;
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI fstat(s32 fd, ProsperoKernelStat* sb) {
+    LOG_DEBUG(Kernel_Fs, "(PARTIAL) fd = {}", fd);
+    if (sb == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    auto* file = h->GetFile(fd);
+    if (file == nullptr) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+    std::memset(sb, 0, sizeof(ProsperoKernelStat));
+
+    switch (file->type) {
+    case Core::FileSys::FileType::Device: {
+        s32 result = file->device->fstat(sb);
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
+        return result;
+    }
+    case Core::FileSys::FileType::Regular: {
+        sb->st_mode = 0000777u | 0100000u;
+        sb->st_nlink = 1;
+        sb->st_blksize = 512;
+        Core::FileSys::FileStat fst{};
+        if (file->handle) {
+            file->handle->Stat(fst);
+        }
+        if (fst.inode == 0) {
+            *__Error() = POSIX_EIO;
+            return -1;
+        }
+        sb->st_ino = fst.inode;
+        sb->st_size = static_cast<s64>(fst.size);
+        sb->st_blocks = (sb->st_size + 511) / 512;
+        sb->st_mtim.tv_sec = fst.mtime_sec;
+        sb->st_mtim.tv_nsec = fst.mtime_nsec;
+        sb->st_atim.tv_sec = fst.atime_sec;
+        sb->st_atim.tv_nsec = fst.atime_nsec;
+        sb->st_ctim.tv_sec = fst.ctime_sec;
+        sb->st_ctim.tv_nsec = fst.ctime_nsec;
+        // TODO incomplete
+        break;
+    }
+    case Core::FileSys::FileType::Directory: {
+        s32 result = file->directory->fstat(sb);
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
+        sb->st_nlink = 2;
+        return result;
+    }
+    case Core::FileSys::FileType::Equeue: {
+        const s32 result = FstatEqueue(fd, sb);
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
+        return result;
+    }
+    default:
+        UNREACHABLE_MSG("{}", u32(file->type.load()));
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI posix_fstat(s32 fd, ProsperoKernelStat* sb) {
+    return fstat(fd, sb);
+}
+
+s32 PS5_SYSV_ABI sceKernelFstat(s32 fd, ProsperoKernelStat* sb) {
+    s32 result = fstat(fd, sb);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s32 PS5_SYSV_ABI posix_ftruncate(s32 fd, s64 length) {
+    if (length < 0) {
+        *__Error() = POSIX_EINVAL;
+        return -1;
+    }
+
+    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    auto* file = h->GetFile(fd);
+
+    if (file == nullptr) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+
+    if (file->type == Core::FileSys::FileType::Device) {
+        s32 result = file->device->ftruncate(length);
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
+        return result;
+    }
+
+    if (file->type == Core::FileSys::FileType::Directory ||
+        (file->handle && file->handle->IsReadOnly())) {
+        *__Error() = POSIX_EINVAL;
+        return -1;
+    }
+
+    if (file->m_host_name.empty()) {
+        *__Error() = POSIX_EACCES;
+        return -1;
+    }
+    auto* host = file->GetHostFile();
+    if (host == nullptr) {
+        *__Error() = POSIX_EROFS;
+        return -1;
+    }
+    if (!host->SetSize(length)) {
+        *__Error() = POSIX_EIO;
+        return -1;
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceKernelFtruncate(s32 fd, s64 length) {
+    s32 result = posix_ftruncate(fd, length);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s32 PS5_SYSV_ABI posix_truncate(const char* path, s64 length) {
+    if (!path) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+    if (strlen(path) >= PROSPERO_MAX_PATH) {
+        *__Error() = POSIX_ENAMETOOLONG;
+        return -1;
+    }
+    if (length < 0) {
+        *__Error() = POSIX_EINVAL;
+        return -1;
+    }
+
+    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    if (!mnt->Exists(path)) {
+        *__Error() = POSIX_ENOENT;
+        return -1;
+    }
+    if (mnt->IsDirectory(path)) {
+        *__Error() = POSIX_EISDIR;
+        return -1;
+    }
+
+    bool ro = false;
+    const auto host_path = mnt->GetHostPath(path, &ro);
+    if (ro) {
+        *__Error() = POSIX_EROFS;
+        return -1;
+    }
+    if (host_path.empty()) {
+        *__Error() = POSIX_ENOENT;
+        return -1;
+    }
+
+    std::error_code ec;
+    fs::resize_file(host_path, static_cast<u64>(length), ec);
+    if (ec) {
+        *__Error() = NativeToPosixErrno(ec.value());
+        return -1;
+    }
+    return 0;
+}
+
+s32 PS5_SYSV_ABI sceKernelTruncate(const char* path, s64 length) {
+    s32 result = posix_truncate(path, length);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "path = {}, length = {}, error = {}", path ? path : "(null)", length,
+                  *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s32 PS5_SYSV_ABI posix_rename(const char* from, const char* to) {
+    if (from == nullptr || to == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+    if (from[0] == '\0' || to[0] == '\0') {
+        *__Error() = POSIX_ENOENT;
+        return -1;
+    }
+    if (strlen(from) >= PROSPERO_MAX_PATH || strlen(to) >= PROSPERO_MAX_PATH) {
+        *__Error() = POSIX_ENAMETOOLONG;
+        return -1;
+    }
+    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    bool ro = false;
+    const auto src_path = mnt->GetHostPath(from, &ro);
+    if (ro) {
+        *__Error() = POSIX_EROFS;
+        return -1;
+    }
+    std::error_code ec;
+    if (!fs::exists(src_path, ec)) {
+        *__Error() = POSIX_ENOENT;
+        return -1;
+    }
+    const auto dst_path = mnt->GetHostPath(to, &ro);
+    if (ro) {
+        *__Error() = POSIX_EROFS;
+        return -1;
+    }
+    std::string dst_guest(to);
+    while (dst_guest.length() > 1 && dst_guest.back() == '/') {
+        dst_guest.pop_back();
+    }
+    const auto dst_parent = fs::path(dst_guest).parent_path().generic_string();
+    if (!mnt->IsDirectory(dst_parent)) {
+        *__Error() = mnt->Exists(dst_parent) ? POSIX_ENOTDIR : POSIX_ENOENT;
+        return -1;
+    }
+    if (src_path == dst_path ||
+        (fs::exists(dst_path, ec) && fs::equivalent(src_path, dst_path, ec))) {
+        return PROSPERO_OK;
+    }
+    const bool src_is_dir = fs::is_directory(src_path, ec);
+    const bool dst_is_dir = fs::is_directory(dst_path, ec);
+
+    if (src_is_dir) {
+        // A directory can't be moved into itself.
+        const auto rel = dst_path.lexically_relative(src_path);
+        if (!rel.empty() && *rel.begin() != "..") {
+            *__Error() = POSIX_EINVAL;
+            return -1;
+        }
+    }
+
+    if (fs::exists(dst_path, ec)) {
+        if (src_is_dir && !dst_is_dir) {
+            *__Error() = POSIX_ENOTDIR;
+            return -1;
+        }
+        if (!src_is_dir && dst_is_dir) {
+            *__Error() = POSIX_EISDIR;
+            return -1;
+        }
+        if (dst_is_dir && !fs::is_empty(dst_path, ec)) {
+            *__Error() = POSIX_ENOTEMPTY;
+            return -1;
+        }
+    }
+
+    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    auto file = h->GetFile(src_path);
+    Common::FS::FileAccessMode access_mode = Common::FS::FileAccessMode::ReadWrite;
+    s64 file_pos = 0;
+    if (file) {
+        if (auto* host = file->GetHostFile()) {
+            access_mode = host->GetAccessMode();
+        }
+        file_pos = file->Tell();
+        file->handle.reset();
+    }
+
+    // Try atomic rename first
+    fs::rename(src_path, dst_path, ec);
+    if (ec) {
+        // Fallback to copy + remove if atomic rename failed (e.g. cross-device)
+        ec.clear();
+        fs::copy(src_path, dst_path,
+                 fs::copy_options::overwrite_existing | fs::copy_options::recursive, ec);
+        if (ec) {
+            *__Error() = POSIX_EIO;
+            if (file) {
+                file->handle = mnt->Open(std::string_view(from), access_mode);
+                if (file->handle && file_pos > 0) {
+                    file->Seek(file_pos);
+                }
+            }
+            return -1;
+        }
+        fs::remove_all(src_path, ec);
+    }
+
+    if (file) {
+        // Reopen through the mount stack at the destination guest path.
+        file->handle = mnt->Open(std::string_view(to), access_mode);
+        if (file->handle && file_pos > 0) {
+            file->Seek(file_pos);
+        }
+        file->m_host_name = dst_path;
+        file->m_guest_name = to;
+    }
+
+    mnt->InvalidateCache(from);
+    mnt->InvalidateCache(to);
+
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceKernelRename(const char* from, const char* to) {
+    s32 result = posix_rename(from, to);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s32 PS5_SYSV_ABI posix_fcntl(s32 fd, s32 cmd, s64 arg) {
+    LOG_TRACE(Kernel_Fs, "fd = {}, cmd = {}, arg = {:#x}", fd, cmd, arg);
+
+    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    auto* file = h->GetFile(fd);
+    // The standard descriptors aren't the game's to change, as libkernel has it.
+    if (file == nullptr || fd < 3) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+
+    switch (cmd) {
+    case PROSPERO_KERNEL_F_DUPFD:
+    case PROSPERO_KERNEL_F_DUPFD_CLOEXEC: {
+        if (arg < 0 || arg >= 1024) {
+            *__Error() = POSIX_EINVAL;
+            return -1;
+        }
+        const bool cloexec = (cmd == PROSPERO_KERNEL_F_DUPFD_CLOEXEC);
+        s32 new_fd = h->DuplicateHandleFrom(fd, static_cast<s32>(arg), cloexec);
+        if (new_fd < 0) {
+            *__Error() = POSIX_EMFILE;
+            return -1;
+        }
+        return new_fd;
+    }
+    case PROSPERO_KERNEL_F_DUP2FD:
+    case PROSPERO_KERNEL_F_DUP2FD_CLOEXEC: {
+        if (arg < 0 || arg >= 1024) {
+            *__Error() = POSIX_EBADF;
+            return -1;
+        }
+        if (fd == arg) {
+            return fd;
+        }
+        if (h->GetFile(static_cast<s32>(arg)) != nullptr) {
+            posix_close(static_cast<s32>(arg));
+        }
+        const bool cloexec = (cmd == PROSPERO_KERNEL_F_DUP2FD_CLOEXEC);
+        s32 new_fd = h->DuplicateHandleTo(fd, static_cast<s32>(arg), cloexec);
+        if (new_fd < 0) {
+            *__Error() = POSIX_EMFILE;
+            return -1;
+        }
+        return new_fd;
+    }
+    case PROSPERO_KERNEL_F_GETFD: {
+        return h->GetFdFlags(fd);
+    }
+    case PROSPERO_KERNEL_F_SETFD: {
+        h->SetFdFlags(fd, static_cast<s32>(arg));
+        return 0;
+    }
+    case PROSPERO_KERNEL_F_GETFL: {
+        return file->m_flags.load();
+    }
+    case PROSPERO_KERNEL_F_SETFL: {
+        constexpr s32 settable =
+            PROSPERO_KERNEL_O_NONBLOCK | PROSPERO_KERNEL_O_APPEND | PROSPERO_KERNEL_O_DIRECT;
+        s32 current = file->m_flags.load();
+        s32 new_flags = (current & ~settable) | (static_cast<s32>(arg) & settable);
+        file->m_flags.store(new_flags);
+        return 0;
+    }
+    case PROSPERO_KERNEL_F_GETOWN: {
+        return 1;
+    }
+    case PROSPERO_KERNEL_F_SETOWN: {
+        return 0;
+    }
+    case PROSPERO_KERNEL_F_OGETLK:
+    case PROSPERO_KERNEL_F_GETLK: {
+        if (arg != 0) {
+            auto* fl = reinterpret_cast<ProsperoKernelFlock*>(arg);
+            fl->l_type = PROSPERO_KERNEL_F_UNLCK;
+        }
+        return 0;
+    }
+    case PROSPERO_KERNEL_F_OSETLK:
+    case PROSPERO_KERNEL_F_OSETLKW:
+    case PROSPERO_KERNEL_F_SETLK:
+    case PROSPERO_KERNEL_F_SETLKW: {
+        return 0;
+    }
+    case PROSPERO_KERNEL_F_READAHEAD:
+    case PROSPERO_KERNEL_F_RDAHEAD: {
+        return 0;
+    }
+    default:
+        LOG_WARNING(Kernel_Fs, "Unsupported fcntl cmd = {} on fd = {}", cmd, fd);
+        *__Error() = POSIX_EINVAL;
+        return -1;
+    }
+}
+
+s32 PS5_SYSV_ABI sceKernelFcntl(s32 fd, s32 cmd, s64 arg) {
+    s32 result = posix_fcntl(fd, cmd, arg);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "fd = {}, cmd = {}, error = {}", fd, cmd, *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s32 PS5_SYSV_ABI posix_dup(s32 old_fd) {
+    LOG_TRACE(Kernel_Fs, "old_fd = {}", old_fd);
+    return posix_fcntl(old_fd, PROSPERO_KERNEL_F_DUPFD, 0);
+}
+
+s32 PS5_SYSV_ABI posix_dup2(s32 old_fd, s32 new_fd) {
+    LOG_TRACE(Kernel_Fs, "old_fd = {}, new_fd = {}", old_fd, new_fd);
+    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    if (h->GetFile(old_fd) == nullptr) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+    if (new_fd < 0 || new_fd >= 1024) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+    if (old_fd == new_fd) {
+        return new_fd;
+    }
+    return posix_fcntl(old_fd, PROSPERO_KERNEL_F_DUP2FD, new_fd);
+}
+
+static s64 GetDents(s32 fd, char* buf, u64 nbytes, s64* basep) {
+    if (buf == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    auto* file = h->GetFile(fd);
+    if (file == nullptr) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+
+    // Only a directory lists, and a buffer smaller than a block lists nothing: both are EINVAL,
+    // as libkernel has them.
+    if (nbytes < 512 || file->type != Core::FileSys::FileType::Directory) {
+        *__Error() = POSIX_EINVAL;
+        return -1;
+    }
+
+    s64 result = file->directory->getdents(buf, nbytes, basep);
+    if (result < 0) {
+        ErrSceToPosix(result);
+        return -1;
+    }
+    return result;
+}
+
+s64 PS5_SYSV_ABI posix_getdents(s32 fd, char* buf, u64 nbytes) {
+    return GetDents(fd, buf, nbytes, nullptr);
+}
+
+s64 PS5_SYSV_ABI sceKernelGetdents(s32 fd, char* buf, u64 nbytes) {
+    s64 result = posix_getdents(fd, buf, nbytes);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s64 PS5_SYSV_ABI getdirentries(s32 fd, char* buf, u64 nbytes, s64* basep) {
+    return GetDents(fd, buf, nbytes, basep);
+}
+
+s64 PS5_SYSV_ABI sceKernelGetdirentries(s32 fd, char* buf, u64 nbytes, s64* basep) {
+    s64 result = GetDents(fd, buf, nbytes, basep);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s64 PS5_SYSV_ABI posix_preadv(s32 fd, const ProsperoKernelIovec* iov, s32 iovcnt, s64 offset) {
+    if (offset < 0 || iovcnt <= 0 || iovcnt > 1024) {
+        *__Error() = POSIX_EINVAL;
+        return -1;
+    }
+    if (iov == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+
+    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    auto* file = h->GetFile(fd);
+    if (file == nullptr) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+
+    std::scoped_lock lk{file->m_mutex};
+    if (file->type == Core::FileSys::FileType::Device) {
+        s64 result = file->device->preadv(iov, iovcnt, offset);
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
+        return result;
+    } else if (file->type == Core::FileSys::FileType::Directory) {
+        s64 result = file->directory->preadv(iov, iovcnt, offset);
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
+        return result;
+    }
+
+    if (file->IsWriteOnly()) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+
+    const s64 pos = file->Tell();
+    SCOPE_EXIT {
+        file->Seek(pos);
+    };
+    if (!file->Seek(offset)) {
+        *__Error() = POSIX_EIO;
+        return -1;
+    }
+    s64 total_read = 0;
+    for (s32 i = 0; i < iovcnt; i++) {
+        if (iov[i].iov_len == 0) {
+            continue;
+        }
+        if (iov[i].iov_base == nullptr) {
+            *__Error() = POSIX_EFAULT;
+            return -1;
+        }
+        s64 bytes = ReadFile(file, iov[i].iov_base, iov[i].iov_len);
+        if (bytes < 0) {
+            return total_read > 0 ? total_read : -1;
+        }
+        total_read += bytes;
+        if (static_cast<u64>(bytes) < iov[i].iov_len) {
+            break;
+        }
+    }
+    return total_read;
+}
+
+s64 PS5_SYSV_ABI sceKernelPreadv(s32 fd, const ProsperoKernelIovec* iov, s32 iovcnt, s64 offset) {
+    s64 result = posix_preadv(fd, iov, iovcnt, offset);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s64 PS5_SYSV_ABI posix_pread(s32 fd, void* buf, u64 nbytes, s64 offset) {
+    ProsperoKernelIovec iovec{buf, nbytes};
+    return posix_preadv(fd, &iovec, 1, offset);
+}
+
+s64 PS5_SYSV_ABI sceKernelPread(s32 fd, void* buf, u64 nbytes, s64 offset) {
+    ProsperoKernelIovec iovec{buf, nbytes};
+    return sceKernelPreadv(fd, &iovec, 1, offset);
+}
+
+s32 PS5_SYSV_ABI posix_fsync(s32 fd) {
+    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    auto* file = h->GetFile(fd);
+    if (file == nullptr) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+
+    std::scoped_lock lk{file->m_mutex};
+    if (file->type == Core::FileSys::FileType::Device) {
+        s32 result = file->device->fsync();
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
+        return result;
+    }
+    file->Flush();
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceKernelFsync(s32 fd) {
+    s32 result = posix_fsync(fd);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s64 PS5_SYSV_ABI posix_pwritev(s32 fd, const ProsperoKernelIovec* iov, s32 iovcnt, s64 offset) {
+    if (offset < 0 || iovcnt <= 0 || iovcnt > 1024) {
+        *__Error() = POSIX_EINVAL;
+        return -1;
+    }
+    if (iov == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+
+    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    auto* file = h->GetFile(fd);
+    if (file == nullptr) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+
+    std::scoped_lock lk{file->m_mutex};
+
+    if (file->type == Core::FileSys::FileType::Device) {
+        s64 result = file->device->pwritev(iov, iovcnt, offset);
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
+        return result;
+    } else if (file->type == Core::FileSys::FileType::Directory) {
+        *__Error() = POSIX_EISDIR;
+        return -1;
+    }
+
+    if (file->IsReadOnly()) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+
+    const s64 pos = file->Tell();
+    SCOPE_EXIT {
+        file->Seek(pos);
+    };
+    // With O_APPEND the offset is ignored, as on FreeBSD.
+    if (!file->Seek(offset) || !SeekToEndIfAppend(file)) {
+        *__Error() = POSIX_EIO;
+        return -1;
+    }
+    s64 total_written = 0;
+    for (s32 i = 0; i < iovcnt; i++) {
+        if (iov[i].iov_len == 0) {
+            continue;
+        }
+        if (iov[i].iov_base == nullptr) {
+            *__Error() = POSIX_EFAULT;
+            return -1;
+        }
+        s64 bytes = file->Write(iov[i].iov_base, iov[i].iov_len);
+        if (bytes < 0) {
+            return total_written > 0 ? total_written : -1;
+        }
+        total_written += bytes;
+        if (static_cast<u64>(bytes) < iov[i].iov_len) {
+            break;
+        }
+    }
+    return total_written;
+}
+
+s64 PS5_SYSV_ABI posix_pwrite(s32 fd, void* buf, u64 nbytes, s64 offset) {
+    ProsperoKernelIovec iovec{buf, nbytes};
+    return posix_pwritev(fd, &iovec, 1, offset);
+}
+
+s64 PS5_SYSV_ABI sceKernelPwrite(s32 fd, void* buf, u64 nbytes, s64 offset) {
+    s64 result = posix_pwrite(fd, buf, nbytes, offset);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s64 PS5_SYSV_ABI sceKernelPwritev(s32 fd, const ProsperoKernelIovec* iov, s32 iovcnt, s64 offset) {
+    s64 result = posix_pwritev(fd, iov, iovcnt, offset);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
+s32 PS5_SYSV_ABI posix_unlink(const char* path) {
+    if (path == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+    if (strlen(path) >= PROSPERO_MAX_PATH) {
+        *__Error() = POSIX_ENAMETOOLONG;
+        return -1;
+    }
+
+    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+
+    if (!mnt->Exists(path)) {
+        *__Error() = POSIX_ENOENT;
+        return -1;
+    }
+
+    bool ro = false;
+    const auto host_path = mnt->GetHostPath(path, &ro);
+    if (host_path.empty()) {
+        *__Error() = POSIX_ENOENT;
+        return -1;
+    }
+
+    if (ro) {
+        *__Error() = POSIX_EROFS;
+        return -1;
+    }
+
+    if (fs::is_directory(host_path)) {
+        *__Error() = POSIX_EPERM;
+        return -1;
+    }
+
+    auto* file = h->GetFile(host_path);
+    if (file == nullptr) {
+        std::error_code ec;
+        if (!fs::remove(host_path, ec) && ec) {
+            *__Error() = POSIX_ENOENT;
+            return -1;
+        }
+    } else if (auto* host = file->GetHostFile()) {
+        host->Unlink();
+    }
+
+    mnt->InvalidateCache(path);
+
+    LOG_INFO(Kernel_Fs, "Unlinked {}", path);
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceKernelUnlink(const char* path) {
+    s32 result = posix_unlink(path);
+    if (result < 0) {
+        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
+        return ErrnoToSceKernelError(*__Error());
+    }
+    return result;
+}
+
 void RegisterFileSystem(Core::Loader::SymbolsResolver* sym) {
-    // TODO: the rest of the file functions as games need them.
     LIB_FUNCTION("6c3rCVE-fTU", "libkernel", 1, "libkernel", open);
+    LIB_FUNCTION("8nY19bKoiZk", "libkernel", 1, "libkernel", posix_fcntl);
+    LIB_FUNCTION("8nY19bKoiZk", "libScePosix", 1, "libkernel", posix_fcntl);
+    LIB_FUNCTION("t0fXUzq61Z4", "libkernel", 1, "libkernel", posix_fcntl);
+    LIB_FUNCTION("t0fXUzq61Z4", "libScePosix", 1, "libkernel", posix_fcntl);
+    LIB_FUNCTION("SoZkxZkCHaw", "libkernel", 1, "libkernel", sceKernelFcntl);
+    LIB_FUNCTION("iiQjzvfWDq0", "libkernel", 1, "libkernel", posix_dup);
+    LIB_FUNCTION("iiQjzvfWDq0", "libScePosix", 1, "libkernel", posix_dup);
+    LIB_FUNCTION("wdUufa9g-D8", "libkernel", 1, "libkernel", posix_dup2);
+    LIB_FUNCTION("wdUufa9g-D8", "libScePosix", 1, "libkernel", posix_dup2);
+    LIB_FUNCTION("W8f1adVl+48", "libkernel", 1, "libkernel", posix_dup2);
+    LIB_FUNCTION("j2AIqSqJP0w", "libkernel", 1, "libkernel", sceKernelGetdents);
+    LIB_FUNCTION("sfKygSjIbI8", "libkernel", 1, "libkernel", getdirentries);
+    LIB_FUNCTION("f09KvIPy-QY", "libkernel", 1, "libkernel", getdirentries);
+    LIB_FUNCTION("2G6i6hMIUUY", "libkernel", 1, "libkernel", posix_getdents);
+    LIB_FUNCTION("taRWhTJFTgE", "libkernel", 1, "libkernel", sceKernelGetdirentries);
+    LIB_FUNCTION("wuCroIGjt2g", "libScePosix", 1, "libkernel", posix_open);
+    LIB_FUNCTION("wuCroIGjt2g", "libkernel", 1, "libkernel", posix_open);
+    LIB_FUNCTION("1G3lF1Gg1k8", "libkernel", 1, "libkernel", sceKernelOpen);
     LIB_FUNCTION("NNtFaKJbPt0", "libkernel", 1, "libkernel", close);
-    LIB_FUNCTION("DRuBt2pvICk", "libkernel", 1, "libkernel", read);
+    LIB_FUNCTION("bY-PO6JhzhQ", "libScePosix", 1, "libkernel", posix_close);
+    LIB_FUNCTION("bY-PO6JhzhQ", "libkernel", 1, "libkernel", posix_close);
+    LIB_FUNCTION("UK2Tl2DWUns", "libkernel", 1, "libkernel", sceKernelClose);
     LIB_FUNCTION("FxVZqBAA7ks", "libkernel", 1, "libkernel", write);
+    LIB_FUNCTION("FN4gaPmuFV8", "libScePosix", 1, "libkernel", posix_write);
+    LIB_FUNCTION("FN4gaPmuFV8", "libkernel", 1, "libkernel", posix_write);
+    LIB_FUNCTION("4wSze92BhLI", "libkernel", 1, "libkernel", sceKernelWrite);
+    LIB_FUNCTION("+WRlkKjZvag", "libkernel", 1, "libkernel", readv);
+    LIB_FUNCTION("I7ImcLds-uU", "libkernel", 1, "libkernel", readv);
+    LIB_FUNCTION("QqxBetgJH+g", "libkernel", 1, "libkernel", sceKernelReadv);
+    LIB_FUNCTION("YSHRBRLn2pI", "libkernel", 1, "libkernel", writev);
+    LIB_FUNCTION("Z2aKdxzS4KE", "libkernel", 1, "libkernel", writev);
+    LIB_FUNCTION("kAt6VDbHmro", "libkernel", 1, "libkernel", sceKernelWritev);
     LIB_FUNCTION("Oy6IpwgtYOk", "libScePosix", 1, "libkernel", posix_lseek);
     LIB_FUNCTION("Oy6IpwgtYOk", "libkernel", 1, "libkernel", posix_lseek);
+    LIB_FUNCTION("oib76F-12fk", "libkernel", 1, "libkernel", sceKernelLseek);
+    LIB_FUNCTION("DRuBt2pvICk", "libkernel", 1, "libkernel", read);
+    LIB_FUNCTION("AqBioC2vF3I", "libScePosix", 1, "libkernel", posix_read);
+    LIB_FUNCTION("AqBioC2vF3I", "libkernel", 1, "libkernel", posix_read);
+    LIB_FUNCTION("Cg4srZ6TKbU", "libkernel", 1, "libkernel", sceKernelRead);
+    LIB_FUNCTION("JGMio+21L4c", "libScePosix", 1, "libkernel", posix_mkdir);
+    LIB_FUNCTION("JGMio+21L4c", "libkernel", 1, "libkernel", posix_mkdir);
+    LIB_FUNCTION("1-LFLmRFxxM", "libkernel", 1, "libkernel", sceKernelMkdir);
+    LIB_FUNCTION("c7ZnT7V1B98", "libScePosix", 1, "libkernel", posix_rmdir);
+    LIB_FUNCTION("c7ZnT7V1B98", "libkernel", 1, "libkernel", posix_rmdir);
+    LIB_FUNCTION("naInUjYt3so", "libkernel", 1, "libkernel", sceKernelRmdir);
+    LIB_FUNCTION("8vE6Z6VEYyk", "libkernel_psmkit", 1, "libkernel", posix_access);
+    LIB_FUNCTION("8vE6Z6VEYyk", "libScePosix", 1, "libkernel", posix_access);
+    LIB_FUNCTION("8vE6Z6VEYyk", "libkernel", 1, "libkernel", posix_access);
+    LIB_FUNCTION("DRGXpDDh8Ng", "libkernel", 1, "libkernel", posix_lstat);
+    LIB_FUNCTION("DRGXpDDh8Ng", "libkernel_psmkit", 1, "libkernel", posix_lstat);
+    LIB_FUNCTION("E6ao34wPw+U", "libScePosix", 1, "libkernel", posix_stat);
+    LIB_FUNCTION("E6ao34wPw+U", "libkernel", 1, "libkernel", posix_stat);
+    LIB_FUNCTION("eV9wAD2riIA", "libkernel", 1, "libkernel", sceKernelStat);
+    LIB_FUNCTION("uWyW3v98sU4", "libkernel", 1, "libkernel", sceKernelCheckReachability);
+    LIB_FUNCTION("mqQMh1zPPT8", "libScePosix", 1, "libkernel", posix_fstat);
+    LIB_FUNCTION("mqQMh1zPPT8", "libkernel", 1, "libkernel", posix_fstat);
+    LIB_FUNCTION("A0O5kF5x4LQ", "libkernel", 1, "libkernel", posix_fstat);
+    LIB_FUNCTION("kBwCPsYX-m4", "libkernel", 1, "libkernel", sceKernelFstat);
+    LIB_FUNCTION("ih4CD9-gghM", "libkernel", 1, "libkernel", posix_ftruncate);
+    LIB_FUNCTION("ih4CD9-gghM", "libScePosix", 1, "libkernel", posix_ftruncate);
+    LIB_FUNCTION("VW3TVZiM4-E", "libkernel", 1, "libkernel", sceKernelFtruncate);
+    LIB_FUNCTION("ayrtszI7GBg", "libkernel", 1, "libkernel", posix_truncate);
+    LIB_FUNCTION("ayrtszI7GBg", "libScePosix", 1, "libkernel", posix_truncate);
+    LIB_FUNCTION("WlyEA-sLDf0", "libkernel", 1, "libkernel", sceKernelTruncate);
+    LIB_FUNCTION("NN01qLRhiqU", "libScePosix", 1, "libkernel", posix_rename);
+    LIB_FUNCTION("NN01qLRhiqU", "libkernel", 1, "libkernel", posix_rename);
+    LIB_FUNCTION("52NcYU9+lEo", "libkernel", 1, "libkernel", sceKernelRename);
+    LIB_FUNCTION("ZaRzaapAZwM", "libkernel", 1, "libkernel", posix_preadv);
+    LIB_FUNCTION("yTj62I7kw4s", "libkernel", 1, "libkernel", sceKernelPreadv);
+    LIB_FUNCTION("ezv-RSBNKqI", "libScePosix", 1, "libkernel", posix_pread);
+    LIB_FUNCTION("ezv-RSBNKqI", "libkernel", 1, "libkernel", posix_pread);
+    LIB_FUNCTION("+r3rMFwItV4", "libkernel", 1, "libkernel", sceKernelPread);
+    LIB_FUNCTION("juWbTNM+8hw", "libScePosix", 1, "libkernel", posix_fsync);
+    LIB_FUNCTION("juWbTNM+8hw", "libkernel", 1, "libkernel", posix_fsync);
+    LIB_FUNCTION("fTx66l5iWIA", "libkernel", 1, "libkernel", sceKernelFsync);
+    LIB_FUNCTION("C2kJ-byS5rM", "libkernel", 1, "libkernel", posix_pwrite);
+    LIB_FUNCTION("C2kJ-byS5rM", "libScePosix", 1, "libkernel", posix_pwrite);
+    LIB_FUNCTION("FCcmRZhWtOk", "libScePosix", 1, "libkernel", posix_pwritev);
+    LIB_FUNCTION("FCcmRZhWtOk", "libkernel", 1, "libkernel", posix_pwritev);
+    LIB_FUNCTION("nKWi-N2HBV4", "libkernel", 1, "libkernel", sceKernelPwrite);
+    LIB_FUNCTION("mBd4AfLP+u8", "libkernel", 1, "libkernel", sceKernelPwritev);
+    LIB_FUNCTION("VAzswvTOCzI", "libkernel", 1, "libkernel", posix_unlink);
+    LIB_FUNCTION("VAzswvTOCzI", "libScePosix", 1, "libkernel", posix_unlink);
+    LIB_FUNCTION("AUXVxWeJU-A", "libkernel", 1, "libkernel", sceKernelUnlink);
 }
 
 } // namespace Libraries::Kernel

@@ -1400,6 +1400,143 @@ TEST_F(FileSysTest, PkgGameRoots) {
     EXPECT_EQ(std::vector<u8>(std::istreambuf_iterator<char>(in), {}), ICON);
 }
 
+// --- Mount points inside other mount points (shadPS4 #5784) ----------------------
+
+TEST_F(FileSysTest, NestedMountsAreListed) {
+    MntPoints mnt;
+    mnt.Mount(folder, "/app0", true);
+    fs::create_directories(root / "lib");
+    WriteFile(root / "lib" / "libc.prx", {'x'});
+    mnt.Mount(root / "lib", "/system/common/lib", true);
+    mnt.Mount(root / "lib", "/app0/extra", true);
+
+    const auto names = [&](std::string_view guest) {
+        std::set<std::string> out;
+        auto dir = mnt.OpenDir(guest);
+        if (!dir) {
+            return out;
+        }
+        DirEntry entry;
+        while (dir->Next(entry)) {
+            out.insert(entry.name + (entry.is_directory ? "/" : ""));
+        }
+        return out;
+    };
+
+    // The root shows the first part of each mount, not the whole path.
+    EXPECT_EQ(names("/"), (std::set<std::string>{"app0/", "system/"}));
+    // A folder that only exists on the way to a mount point.
+    EXPECT_EQ(names("/system"), (std::set<std::string>{"common/"}));
+    EXPECT_EQ(names("/system/common"), (std::set<std::string>{"lib/"}));
+    EXPECT_EQ(names("/system/common/lib"), (std::set<std::string>{"libc.prx"}));
+    // A mount point inside a mounted game shows up next to the game's own files.
+    EXPECT_EQ(names("/app0"), (std::set<std::string>{"Data/", "eboot.bin", "extra/", "sce_sys/"}));
+    EXPECT_EQ(mnt.OpenDir("/nothing"), nullptr);
+
+    std::set<std::string> iterated;
+    mnt.IterateDirectory("/system", [&](const fs::path& path, bool is_file) {
+        iterated.insert(path.generic_string() + (is_file ? "" : "/"));
+    });
+    EXPECT_EQ(iterated, (std::set<std::string>{"/system/./", "/system/../", "/system/common/"}));
+}
+
+// --- Update, patch and mod overlays ----------------------------------------------
+
+namespace {
+
+// Leaves ignore_game_patches as it found it.
+struct IgnoreGamePatches {
+    explicit IgnoreGamePatches(bool ignore) {
+        MntPoints::ignore_game_patches = ignore;
+    }
+    ~IgnoreGamePatches() {
+        MntPoints::ignore_game_patches = false;
+    }
+};
+
+std::vector<u8> Bytes(std::string_view text) {
+    return {text.begin(), text.end()};
+}
+
+} // namespace
+
+TEST_F(FileSysTest, OverlayNames) {
+    using Core::FileSys::BaseGameFromOverlay;
+    using Core::FileSys::OverlayPath;
+    EXPECT_EQ(OverlayPath(root / "game", "-UPDATE"), root / "game-UPDATE");
+    EXPECT_EQ(OverlayPath(root / "game.zar", "-mods"), root / "game-mods");
+    EXPECT_EQ(OverlayPath(root / "game.PKG", "-patch"), root / "game-patch") << "packages too";
+    EXPECT_EQ(BaseGameFromOverlay(root / "game-UPDATE"), root / "game");
+    EXPECT_EQ(BaseGameFromOverlay(root / "game-patch.zar"), root / "game");
+    EXPECT_EQ(BaseGameFromOverlay(root / "game-mods.pkg"), root / "game");
+    EXPECT_EQ(BaseGameFromOverlay(root / "game"), std::nullopt);
+    EXPECT_EQ(BaseGameFromOverlay(root / "-UPDATE"), std::nullopt) << "no base name";
+}
+
+TEST_F(FileSysTest, OverlaysComeBeforeTheGame) {
+    WriteFile(root / "game-UPDATE" / "eboot.bin", Bytes("update"));
+    WriteFile(root / "game-patch" / "eboot.bin", Bytes("patch"));
+    WriteFile(root / "game-patch" / "Data" / "Empty.txt", Bytes("patch"));
+    WriteFile(root / "game-mods" / "Data" / "Levels" / "Level1.bin", Bytes("mod"));
+    MntPoints mnt;
+    mnt.Mount(folder, "/app0", true);
+
+    // Mods first, then the update (-UPDATE before -patch), then the game.
+    EXPECT_EQ(mnt.ReadFile("/app0/Data/Levels/Level1.bin"), Bytes("mod"));
+    EXPECT_EQ(mnt.ReadFile("/app0/eboot.bin"), Bytes("update"));
+    EXPECT_EQ(mnt.ReadFile("/app0/Data/Empty.txt"), std::vector<u8>{}) << "not -patch's";
+    EXPECT_EQ(mnt.ReadFile("/app0/sce_sys/param.json"), Bytes(PARAM_JSON));
+
+    // Host paths: the first overlay with the file, or the one asked for.
+    using Type = MntPoints::HostPathType;
+    EXPECT_EQ(mnt.GetHostPath("/app0/eboot.bin"), root / "game-UPDATE" / "eboot.bin");
+    EXPECT_EQ(mnt.GetHostPath("/app0/eboot.bin", nullptr, Type::Base), folder / "eboot.bin");
+    EXPECT_EQ(mnt.GetHostPath("/app0/eboot.bin", nullptr, Type::Patch),
+              root / "game-UPDATE" / "eboot.bin");
+    EXPECT_EQ(mnt.GetHostPath("/app0", nullptr, Type::Mod), root / "game-mods");
+    EXPECT_EQ(mnt.GetHostPath("/app0/Data/Levels/Level1.bin"),
+              root / "game-mods" / "Data" / "Levels" / "Level1.bin");
+
+    // Without -UPDATE, -patch is the update.
+    fs::remove_all(root / "game-UPDATE");
+    MntPoints again;
+    again.Mount(folder, "/app0", true);
+    EXPECT_EQ(again.ReadFile("/app0/eboot.bin"), Bytes("patch"));
+    EXPECT_EQ(again.GetHostPath("/app0/eboot.bin", nullptr, Type::Patch),
+              root / "game-patch" / "eboot.bin");
+}
+
+TEST_F(FileSysTest, IgnoringGamePatches) {
+    WriteFile(root / "game-UPDATE" / "eboot.bin", Bytes("update"));
+    WriteFile(root / "game-mods" / "Data" / "Levels" / "Level1.bin", Bytes("mod"));
+    IgnoreGamePatches ignore{true};
+    MntPoints mnt;
+    mnt.Mount(folder, "/app0", true);
+    EXPECT_EQ(mnt.ReadFile("/app0/eboot.bin"), EBOOT);
+    EXPECT_EQ(mnt.GetHostPath("/app0/eboot.bin"), folder / "eboot.bin");
+    EXPECT_EQ(mnt.ReadFile("/app0/Data/Levels/Level1.bin"), Bytes("mod")) << "mods still";
+}
+
+TEST_F(FileSysTest, OverlaysOnlyForTheGame) {
+    WriteFile(root / "game-UPDATE" / "eboot.bin", Bytes("update"));
+    MntPoints mnt;
+    mnt.Mount(folder, "/data", true);
+    EXPECT_EQ(mnt.ReadFile("/data/eboot.bin"), EBOOT);
+    mnt.Mount(folder, "/hostapp", true);
+    EXPECT_EQ(mnt.ReadFile("/hostapp/eboot.bin"), Bytes("update"));
+}
+
+TEST_F(FileSysTest, ArchivedGamesHaveOverlays) {
+    WriteFile(root / "game-UPDATE" / "eboot.bin", Bytes("update"));
+    MntPoints mnt;
+    mnt.Mount(zar, "/app0", true);
+    EXPECT_EQ(mnt.ReadFile("/app0/eboot.bin"), Bytes("update"));
+    EXPECT_EQ(mnt.ReadFile("/app0/Data/Levels/Level1.bin"), LEVEL);
+    std::set<std::string> names;
+    mnt.IterateDirectory(
+        "/app0", [&](const fs::path& path, bool) { names.insert(path.filename().string()); });
+    EXPECT_TRUE(names.contains("eboot.bin") && names.contains("Data") && names.contains("sce_sys"));
+}
 
 // --- Emulator::Run ---------------------------------------------------------------
 
@@ -2086,23 +2223,38 @@ namespace {
 
 using OpenFn = s32(PS5_SYSV_ABI*)(const char*, s32, u16);
 using CloseFn = s32(PS5_SYSV_ABI*)(s32);
-using WriteFn = s64(PS5_SYSV_ABI*)(s32, const void*, u64);
 using ReadFn = s64(PS5_SYSV_ABI*)(s32, void*, u64);
+using WriteFn = s64(PS5_SYSV_ABI*)(s32, const void*, u64);
+using PreadFn = s64(PS5_SYSV_ABI*)(s32, void*, u64, s64);
+using IovFn = s64(PS5_SYSV_ABI*)(s32, const Libraries::Kernel::ProsperoKernelIovec*, s32);
+using PIovFn = s64(PS5_SYSV_ABI*)(s32, const Libraries::Kernel::ProsperoKernelIovec*, s32, s64);
 using LseekFn = s64(PS5_SYSV_ABI*)(s32, s64, s32);
+using StatFn = s32(PS5_SYSV_ABI*)(const char*, Libraries::Kernel::ProsperoKernelStat*);
+using FstatFn = s32(PS5_SYSV_ABI*)(s32, Libraries::Kernel::ProsperoKernelStat*);
+using TruncateFn = s32(PS5_SYSV_ABI*)(const char*, s64);
+using FtruncateFn = s32(PS5_SYSV_ABI*)(s32, s64);
+using FdFn = s32(PS5_SYSV_ABI*)(s32);
+using PathFn = s32(PS5_SYSV_ABI*)(const char*);
+using MkdirFn = s32(PS5_SYSV_ABI*)(const char*, u16);
+using RenameFn = s32(PS5_SYSV_ABI*)(const char*, const char*);
+using AccessFn = s32(PS5_SYSV_ABI*)(const char*, s32);
 
-// The open flags are the kernel's PROSPERO_KERNEL_O_*: O_RDONLY and the rest are macros of the
-// host's <fcntl.h> on some hosts (macOS), with other values.
-using Libraries::Kernel::PROSPERO_KERNEL_O_APPEND;
-using Libraries::Kernel::PROSPERO_KERNEL_O_CREAT;
-using Libraries::Kernel::PROSPERO_KERNEL_O_DIRECTORY;
-using Libraries::Kernel::PROSPERO_KERNEL_O_EXCL;
-using Libraries::Kernel::PROSPERO_KERNEL_O_RDONLY;
-using Libraries::Kernel::PROSPERO_KERNEL_O_RDWR;
-using Libraries::Kernel::PROSPERO_KERNEL_O_TRUNC;
-using Libraries::Kernel::PROSPERO_KERNEL_O_WRONLY;
+constexpr s32 O_RDONLY = 0;
+constexpr s32 O_WRONLY = 1;
+constexpr s32 O_RDWR = 2;
+constexpr s32 O_APPEND = 0x8;
+constexpr s32 O_CREAT = 0x200;
+constexpr s32 O_TRUNC = 0x400;
+constexpr s32 O_EXCL = 0x800;
+constexpr s32 O_DIRECTORY = 0x20000;
 constexpr s32 SEEK_SET_ = 0;
 constexpr s32 SEEK_CUR_ = 1;
 constexpr s32 SEEK_END_ = 2;
+
+// The PROSPERO error sce* functions give for a POSIX one.
+constexpr s32 Prospero(s32 posix) {
+    return static_cast<s32>(0x80020000u + static_cast<u32>(posix));
+}
 
 // /app0 is the game, read-only; /data a writable folder.
 class KernelFileTest : public FileSysTest {
@@ -2112,6 +2264,7 @@ protected:
         saved_log = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
         fs::create_directories(root / "log");
         Common::FS::SetUserPath(Common::FS::PathType::LogDir, root / "log");
+        // Before a game: no switch to the game's log.
         Common::Log::Setup("kernel_file_test.txt");
         data = root / "data";
         fs::create_directories(data);
@@ -2120,7 +2273,6 @@ protected:
         handles->Reset();
         handles->CreateStdHandles();
         Libraries::InitHLELibs(&hle);
-        *Libraries::Kernel::__Error() = 0;
     }
 
     void TearDown() override {
@@ -2144,7 +2296,11 @@ protected:
         return symbol ? reinterpret_cast<F>(symbol->virtual_address) : nullptr;
     }
 
-    // -1 and this errno.
+    static s32 Errno() {
+        return *Libraries::Kernel::__Error();
+    }
+
+    // -1 and this errno, which is cleared.
     static ::testing::AssertionResult Fails(s64 result, s32 error) {
         const s32 got = *Libraries::Kernel::__Error();
         *Libraries::Kernel::__Error() = 0;
@@ -2173,29 +2329,134 @@ protected:
                           end == std::string::npos ? std::string::npos : end - start - 1);
     }
 
-    static std::string HostFile(const fs::path& path) {
+    static std::vector<u8> HostFile(const fs::path& path) {
         std::ifstream in{path, std::ios::binary};
         return {std::istreambuf_iterator<char>(in), {}};
     }
 
+    // sceKernel*: PROSPERO errors.
     OpenFn Open() {
-        return Fn<OpenFn>("6c3rCVE-fTU");
+        return Fn<OpenFn>("1G3lF1Gg1k8");
     }
     CloseFn Close() {
-        return Fn<CloseFn>("NNtFaKJbPt0");
+        return Fn<CloseFn>("UK2Tl2DWUns");
     }
     ReadFn Read() {
-        return Fn<ReadFn>("DRuBt2pvICk");
+        return Fn<ReadFn>("Cg4srZ6TKbU");
     }
     WriteFn Write() {
-        return Fn<WriteFn>("FxVZqBAA7ks");
+        return Fn<WriteFn>("4wSze92BhLI");
     }
-    LseekFn Lseek(const char* library = "libkernel") {
-        return Fn<LseekFn>("Oy6IpwgtYOk", library);
+    LseekFn Lseek() {
+        return Fn<LseekFn>("oib76F-12fk");
+    }
+    PreadFn Pread() {
+        return Fn<PreadFn>("+r3rMFwItV4");
+    }
+    PreadFn Pwrite() {
+        return Fn<PreadFn>("nKWi-N2HBV4");
+    }
+    IovFn Readv() {
+        return Fn<IovFn>("QqxBetgJH+g");
+    }
+    IovFn Writev() {
+        return Fn<IovFn>("kAt6VDbHmro");
+    }
+    PIovFn Preadv() {
+        return Fn<PIovFn>("yTj62I7kw4s");
+    }
+    PIovFn Pwritev() {
+        return Fn<PIovFn>("mBd4AfLP+u8");
+    }
+    StatFn Stat() {
+        return Fn<StatFn>("eV9wAD2riIA");
+    }
+    FstatFn Fstat() {
+        return Fn<FstatFn>("kBwCPsYX-m4");
+    }
+    TruncateFn Truncate() {
+        return Fn<TruncateFn>("WlyEA-sLDf0");
+    }
+    FtruncateFn Ftruncate() {
+        return Fn<FtruncateFn>("VW3TVZiM4-E");
+    }
+    FdFn Fsync() {
+        return Fn<FdFn>("fTx66l5iWIA");
+    }
+    MkdirFn Mkdir() {
+        return Fn<MkdirFn>("1-LFLmRFxxM");
+    }
+    PathFn Rmdir() {
+        return Fn<PathFn>("naInUjYt3so");
+    }
+    PathFn Unlink() {
+        return Fn<PathFn>("AUXVxWeJU-A");
+    }
+    RenameFn Rename() {
+        return Fn<RenameFn>("52NcYU9+lEo");
+    }
+    PathFn CheckReachability() {
+        return Fn<PathFn>("uWyW3v98sU4");
     }
 
-    MntPoints* mnt = Common::Singleton<MntPoints>::Instance();
-    HandleTable* handles = Common::Singleton<HandleTable>::Instance();
+    // POSIX: -1 and errno.
+    OpenFn PosixOpen() {
+        return Fn<OpenFn>("wuCroIGjt2g", "libScePosix");
+    }
+    OpenFn UnderscoreOpen() {
+        return Fn<OpenFn>("6c3rCVE-fTU");
+    }
+    CloseFn PosixClose() {
+        return Fn<CloseFn>("bY-PO6JhzhQ", "libScePosix");
+    }
+    ReadFn PosixRead() {
+        return Fn<ReadFn>("AqBioC2vF3I", "libScePosix");
+    }
+    WriteFn PosixWrite() {
+        return Fn<WriteFn>("FN4gaPmuFV8", "libScePosix");
+    }
+    WriteFn UnderscoreWrite() {
+        return Fn<WriteFn>("FxVZqBAA7ks");
+    }
+    IovFn PosixWritev() {
+        return Fn<IovFn>("Z2aKdxzS4KE");
+    }
+    LseekFn PosixLseek() {
+        return Fn<LseekFn>("Oy6IpwgtYOk", "libScePosix");
+    }
+    StatFn PosixStat() {
+        return Fn<StatFn>("E6ao34wPw+U", "libScePosix");
+    }
+    StatFn PosixLstat() {
+        return Fn<StatFn>("DRGXpDDh8Ng");
+    }
+    FstatFn PosixFstat() {
+        return Fn<FstatFn>("mqQMh1zPPT8", "libScePosix");
+    }
+    PathFn PosixRmdir() {
+        return Fn<PathFn>("c7ZnT7V1B98", "libScePosix");
+    }
+    MkdirFn PosixMkdir() {
+        return Fn<MkdirFn>("JGMio+21L4c", "libScePosix");
+    }
+    PathFn PosixUnlink() {
+        return Fn<PathFn>("VAzswvTOCzI", "libScePosix");
+    }
+    RenameFn PosixRename() {
+        return Fn<RenameFn>("NN01qLRhiqU", "libScePosix");
+    }
+    TruncateFn PosixTruncate() {
+        return Fn<TruncateFn>("ayrtszI7GBg", "libScePosix");
+    }
+    FdFn PosixFsync() {
+        return Fn<FdFn>("juWbTNM+8hw", "libScePosix");
+    }
+    AccessFn Access(const char* library = "libkernel") {
+        return Fn<AccessFn>("8vE6Z6VEYyk", library);
+    }
+
+    Core::FileSys::MntPoints* mnt = Common::Singleton<MntPoints>::Instance();
+    Core::FileSys::HandleTable* handles = Common::Singleton<HandleTable>::Instance();
     Core::Loader::SymbolsResolver hle;
     fs::path data;
     fs::path saved_log;
@@ -2203,134 +2464,267 @@ protected:
 
 } // namespace
 
-TEST_F(KernelFileTest, OpensReadsAndSeeksAGameFile) {
-    const s32 fd = Open()("/app0/Data/Levels/Level1.bin", PROSPERO_KERNEL_O_RDONLY, 0);
+TEST_F(KernelFileTest, ReadsAGameFile) {
+    const s32 fd = Open()("/app0/Data/Levels/Level1.bin", O_RDONLY, 0);
     ASSERT_EQ(fd, 3) << "the first after stdin, stdout and stderr";
-    EXPECT_EQ(handles->GetFile(fd)->GetSize(), LEVEL.size());
 
-    std::vector<u8> buf(16);
-    EXPECT_EQ(Read()(fd, buf.data(), buf.size()), 16);
-    EXPECT_TRUE(std::equal(buf.begin(), buf.end(), LEVEL.begin()));
-    EXPECT_EQ(Read()(fd, nullptr, 0), 0);
-    EXPECT_EQ(Lseek()(fd, 0, SEEK_CUR_), 16) << "a read moves the position";
+    Libraries::Kernel::ProsperoKernelStat st{};
+    ASSERT_EQ(Fstat()(fd, &st), PROSPERO_OK);
+    EXPECT_EQ(st.st_size, static_cast<s64>(LEVEL.size()));
+    EXPECT_EQ(st.st_mode & 0170000, 0100000) << "a regular file";
+
+    std::vector<u8> got(1000);
+    ASSERT_EQ(Read()(fd, got.data(), got.size()), 1000);
+    EXPECT_TRUE(std::equal(got.begin(), got.end(), LEVEL.begin()));
 
     EXPECT_EQ(Lseek()(fd, 100'000, SEEK_SET_), 100'000);
-    EXPECT_EQ(Lseek()(fd, -10, SEEK_CUR_), 99'990);
-    EXPECT_EQ(Read()(fd, buf.data(), buf.size()), 16);
-    EXPECT_TRUE(std::equal(buf.begin(), buf.end(), LEVEL.begin() + 99'990));
-    EXPECT_EQ(Lseek("libScePosix")(fd, -4, SEEK_END_), static_cast<s64>(LEVEL.size()) - 4);
-    EXPECT_EQ(Read()(fd, buf.data(), buf.size()), 4) << "up to the end";
-    EXPECT_TRUE(std::equal(buf.begin(), buf.begin() + 4, LEVEL.end() - 4));
-    EXPECT_EQ(Read()(fd, buf.data(), buf.size()), 0) << "at the end";
-    EXPECT_TRUE(Fails(Lseek()(fd, 0, 3), POSIX_EINVAL)) << "no SEEK_DATA";
-    EXPECT_TRUE(Fails(Lseek()(fd, 0, 5), POSIX_EINVAL));
-    EXPECT_TRUE(Fails(Write()(fd, "x", 1), POSIX_EBADF)) << "opened read-only";
+    ASSERT_EQ(Read()(fd, got.data(), got.size()), 1000);
+    EXPECT_TRUE(std::equal(got.begin(), got.end(), LEVEL.begin() + 100'000));
+    EXPECT_EQ(Lseek()(fd, -10, SEEK_CUR_), 100'990);
 
-    EXPECT_EQ(Close()(fd), 0);
-    EXPECT_TRUE(Fails(Close()(fd), POSIX_EBADF)) << "closed already";
-    EXPECT_TRUE(Fails(Lseek()(fd, 0, SEEK_SET_), POSIX_EBADF));
-    EXPECT_TRUE(Fails(Read()(fd, buf.data(), 1), POSIX_EBADF));
+    // pread and preadv leave the position alone.
+    ASSERT_EQ(Pread()(fd, got.data(), 10, 5), 10);
+    EXPECT_TRUE(std::equal(got.begin(), got.begin() + 10, LEVEL.begin() + 5));
+    u8 a[3]{}, b[4]{};
+    Libraries::Kernel::ProsperoKernelIovec two[] = {{a, sizeof(a)}, {b, sizeof(b)}};
+    ASSERT_EQ(Preadv()(fd, two, 2, 20), 7);
+    EXPECT_EQ(a[0], LEVEL[20]);
+    EXPECT_EQ(b[3], LEVEL[26]);
+    EXPECT_EQ(Lseek()(fd, 0, SEEK_CUR_), 100'990);
+
+    // readv fills one buffer after the other.
+    ASSERT_EQ(Readv()(fd, two, 2), 7);
+    EXPECT_EQ(a[0], LEVEL[100'990]);
+    EXPECT_EQ(b[0], LEVEL[100'993]);
+
+    // Reads stop at the end.
+    EXPECT_EQ(Lseek()(fd, -4, SEEK_END_), static_cast<s64>(LEVEL.size()) - 4);
+    EXPECT_EQ(Read()(fd, got.data(), got.size()), 4);
+    EXPECT_EQ(Read()(fd, got.data(), got.size()), 0);
+
+    EXPECT_EQ(Close()(fd), PROSPERO_OK);
+    EXPECT_EQ(Close()(fd), Prospero(POSIX_EBADF)) << "closed already";
+    EXPECT_EQ(Read()(fd, got.data(), 1), Prospero(POSIX_EBADF));
 }
 
 TEST_F(KernelFileTest, WritesInAWritableMount) {
-    const s32 fd =
-        Open()("/data/save.bin",
-               PROSPERO_KERNEL_O_RDWR | PROSPERO_KERNEL_O_CREAT | PROSPERO_KERNEL_O_TRUNC, 0777);
+    // As Dreaming Sarah does: read and write, create and truncate.
+    const s32 fd = Open()("/data/save.bin", O_RDWR | O_CREAT | O_TRUNC, 0777);
     ASSERT_GE(fd, 3);
     EXPECT_EQ(Write()(fd, "hello world", 11), 11);
+    EXPECT_EQ(Lseek()(fd, 0, SEEK_SET_), 0);
+    char got[16]{};
+    EXPECT_EQ(Read()(fd, got, sizeof(got)), 11);
+    EXPECT_STREQ(got, "hello world");
+
+    // pwrite and pwritev don't move the position.
+    char upper[] = "HELLO";
+    EXPECT_EQ(Pwrite()(fd, upper, 5, 0), 5);
+    char comma[] = ",", space[] = " ";
+    Libraries::Kernel::ProsperoKernelIovec parts[] = {{comma, 1}, {space, 1}};
+    EXPECT_EQ(Pwritev()(fd, parts, 2, 5), 2);
     EXPECT_EQ(Lseek()(fd, 0, SEEK_CUR_), 11);
-    EXPECT_EQ(Lseek()(fd, 0, SEEK_SET_), 0);
-    EXPECT_EQ(Write()(fd, "HELLO", 5), 5);
-    EXPECT_EQ(Lseek()(fd, 0, SEEK_SET_), 0);
-    char back[12] = {};
-    EXPECT_EQ(Read()(fd, back, 11), 11) << "O_RDWR reads too";
-    EXPECT_STREQ(back, "HELLO world");
-    EXPECT_EQ(Close()(fd), 0);
-    EXPECT_EQ(HostFile(data / "save.bin"), "HELLO world");
+    char more[] = "!!";
+    Libraries::Kernel::ProsperoKernelIovec bang[] = {{more, 1}, {more + 1, 1}};
+    EXPECT_EQ(Writev()(fd, bang, 2), 2);
+    EXPECT_EQ(Fsync()(fd), PROSPERO_OK);
+    EXPECT_EQ(Text(HostFile(data / "save.bin")), "HELLO, orld!!");
 
-    // O_APPEND writes at the end, wherever the position is.
-    const s32 append =
-        Open()("/data/save.bin", PROSPERO_KERNEL_O_WRONLY | PROSPERO_KERNEL_O_APPEND, 0);
-    ASSERT_GE(append, 3);
-    EXPECT_EQ(Lseek()(append, 0, SEEK_SET_), 0);
-    EXPECT_EQ(Write()(append, "!", 1), 1);
-    EXPECT_TRUE(Fails(Read()(append, back, 1), POSIX_EBADF)) << "opened write-only";
-    EXPECT_EQ(Close()(append), 0);
-    EXPECT_EQ(HostFile(data / "save.bin"), "HELLO world!");
+    EXPECT_EQ(Ftruncate()(fd, 5), PROSPERO_OK);
+    Libraries::Kernel::ProsperoKernelStat st{};
+    ASSERT_EQ(Fstat()(fd, &st), PROSPERO_OK);
+    EXPECT_EQ(st.st_size, 5);
+    EXPECT_EQ(Close()(fd), PROSPERO_OK);
 
-    // O_TRUNC empties it.
-    const s32 again =
-        Open()("/data/save.bin", PROSPERO_KERNEL_O_WRONLY | PROSPERO_KERNEL_O_TRUNC, 0);
+    ASSERT_EQ(Stat()("/data/save.bin", &st), PROSPERO_OK);
+    EXPECT_EQ(st.st_size, 5);
+    EXPECT_EQ(Truncate()("/data/save.bin", 2), PROSPERO_OK);
+    EXPECT_EQ(Text(HostFile(data / "save.bin")), "HE");
+
+    // Opening again with O_TRUNC empties it; without, it's kept.
+    const s32 again = Open()("/data/save.bin", O_WRONLY | O_TRUNC, 0);
     ASSERT_GE(again, 3);
-    EXPECT_EQ(Lseek()(again, 0, SEEK_END_), 0);
-    EXPECT_EQ(Close()(again), 0);
-    EXPECT_EQ(HostFile(data / "save.bin"), "");
+    EXPECT_EQ(Close()(again), PROSPERO_OK);
+    EXPECT_EQ(fs::file_size(data / "save.bin"), 0u);
+
+    EXPECT_EQ(Unlink()("/data/save.bin"), PROSPERO_OK);
+    EXPECT_FALSE(fs::exists(data / "save.bin"));
+    EXPECT_EQ(Stat()("/data/save.bin", &st), Prospero(POSIX_ENOENT));
+}
+
+TEST_F(KernelFileTest, AppendWritesAtTheEnd) {
+    WriteFile(data / "log.txt", {'a', 'b'});
+    const s32 fd = Open()("/data/log.txt", O_RDWR | O_APPEND, 0);
+    ASSERT_GE(fd, 3);
+    EXPECT_EQ(Lseek()(fd, 0, SEEK_SET_), 0);
+    EXPECT_EQ(Write()(fd, "c", 1), 1);
+    EXPECT_EQ(Close()(fd), PROSPERO_OK);
+    EXPECT_EQ(Text(HostFile(data / "log.txt")), "abc");
+}
+
+TEST_F(KernelFileTest, Directories) {
+    EXPECT_EQ(Mkdir()("/data/saves", 0777), PROSPERO_OK);
+    EXPECT_TRUE(fs::is_directory(data / "saves"));
+    Libraries::Kernel::ProsperoKernelStat st{};
+    ASSERT_EQ(Stat()("/data/saves", &st), PROSPERO_OK);
+    EXPECT_EQ(st.st_mode & 0170000, 0040000);
+    ASSERT_EQ(Stat()("/app0/Data/Levels/Level1.bin", &st), PROSPERO_OK);
+    EXPECT_EQ(st.st_mode & 0170000, 0100000);
+    EXPECT_EQ(st.st_size, static_cast<s64>(LEVEL.size()));
+
+    // A directory opens, with or without O_DIRECTORY, reads its entries and closes.
+    const s32 fd = Open()("/app0/Data", O_RDONLY, 0);
+    ASSERT_GE(fd, 3);
+    ASSERT_EQ(Fstat()(fd, &st), PROSPERO_OK);
+    EXPECT_EQ(st.st_mode & 0170000, 0040000);
+    char c;
+    EXPECT_EQ(Read()(fd, &c, 1), 1);
+    EXPECT_EQ(Write()(fd, &c, 1), Prospero(POSIX_EISDIR));
+    EXPECT_EQ(Close()(fd), PROSPERO_OK);
+    const s32 dir = Open()("/data/saves", O_RDONLY | O_DIRECTORY, 0);
+    ASSERT_GE(dir, 3);
+    EXPECT_EQ(Close()(dir), PROSPERO_OK);
+
+    // Renames, of files and directories.
+    WriteFile(data / "saves" / "a.bin", {1, 2, 3});
+    EXPECT_EQ(Rename()("/data/saves/a.bin", "/data/b.bin"), PROSPERO_OK);
+    EXPECT_EQ(HostFile(data / "b.bin"), (std::vector<u8>{1, 2, 3}));
+    EXPECT_EQ(Rename()("/data/saves", "/data/old"), PROSPERO_OK);
+    EXPECT_TRUE(fs::is_directory(data / "old"));
+    EXPECT_EQ(Rename()("/data/old", "/data/old/inside"), Prospero(POSIX_EINVAL));
+
+    EXPECT_EQ(Rmdir()("/data/old"), PROSPERO_OK);
+    EXPECT_FALSE(fs::exists(data / "old"));
 }
 
 TEST_F(KernelFileTest, Errors) {
-    EXPECT_TRUE(Fails(Open()(nullptr, PROSPERO_KERNEL_O_RDONLY, 0), POSIX_EFAULT));
-    EXPECT_TRUE(Fails(Open()("", PROSPERO_KERNEL_O_RDONLY, 0), POSIX_ENOENT));
-    const std::string long_path = "/app0/" + std::string(Libraries::Kernel::PROSPERO_MAX_PATH, 'a');
-    EXPECT_TRUE(Fails(Open()(long_path.c_str(), PROSPERO_KERNEL_O_RDONLY, 0), POSIX_ENAMETOOLONG));
-    EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", 3, 0), POSIX_EINVAL)) << "no such access mode";
-    EXPECT_TRUE(
-        Fails(Open()("/app0/eboot.bin", PROSPERO_KERNEL_O_RDONLY | PROSPERO_KERNEL_O_TRUNC, 0),
-              POSIX_EINVAL));
-    EXPECT_TRUE(Fails(Open()("/app0/missing", PROSPERO_KERNEL_O_RDONLY, 0), POSIX_ENOENT));
+    Libraries::Kernel::ProsperoKernelStat st{};
+    char c = 0;
+    EXPECT_EQ(Open()("/app0/missing.bin", O_RDONLY, 0), Prospero(POSIX_ENOENT));
+    EXPECT_EQ(Open()(nullptr, O_RDONLY, 0), Prospero(POSIX_EFAULT));
+    EXPECT_EQ(Open()("", O_RDONLY, 0), Prospero(POSIX_ENOENT));
+    EXPECT_EQ(Open()(std::string(1100, 'a').c_str(), O_RDONLY, 0), Prospero(POSIX_ENAMETOOLONG));
+    EXPECT_EQ(Open()("/app0/eboot.bin", 3, 0), Prospero(POSIX_EINVAL)) << "no such access mode";
+    EXPECT_EQ(Open()("/app0/eboot.bin", O_RDONLY | O_TRUNC, 0), Prospero(POSIX_EINVAL));
 
     // /app0 is read-only.
-    EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", PROSPERO_KERNEL_O_WRONLY, 0), POSIX_EROFS));
-    EXPECT_TRUE(Fails(Open()("/app0/eboot.bin", PROSPERO_KERNEL_O_RDWR, 0), POSIX_EROFS));
-    EXPECT_TRUE(
-        Fails(Open()("/app0/new.bin", PROSPERO_KERNEL_O_WRONLY | PROSPERO_KERNEL_O_CREAT, 0),
-              POSIX_EROFS));
+    EXPECT_EQ(Open()("/app0/eboot.bin", O_WRONLY, 0), Prospero(POSIX_EROFS));
+    EXPECT_EQ(Open()("/app0/eboot.bin", O_RDWR, 0), Prospero(POSIX_EROFS));
+    EXPECT_EQ(Open()("/app0/new.bin", O_WRONLY | O_CREAT, 0), Prospero(POSIX_EROFS));
+    EXPECT_EQ(Mkdir()("/app0/new", 0777), Prospero(POSIX_EROFS));
+    EXPECT_EQ(Unlink()("/app0/eboot.bin"), Prospero(POSIX_EROFS));
+    EXPECT_EQ(Truncate()("/app0/eboot.bin", 0), Prospero(POSIX_EROFS));
+    EXPECT_EQ(Rename()("/app0/eboot.bin", "/data/eboot.bin"), Prospero(POSIX_EROFS));
+    WriteFile(data / "file.bin", {1});
+    EXPECT_EQ(Rename()("/data/file.bin", "/app0/file.bin"), Prospero(POSIX_EROFS));
+    EXPECT_EQ(Access()("/app0/eboot.bin", Libraries::Kernel::PROSPERO_KERNEL_W_OK), -1);
+    EXPECT_EQ(Errno(), POSIX_EROFS);
 
     // What's there already, and what isn't.
-    WriteFile(data / "file.bin", {1});
-    EXPECT_TRUE(
-        Fails(Open()("/data/file.bin",
-                     PROSPERO_KERNEL_O_RDWR | PROSPERO_KERNEL_O_CREAT | PROSPERO_KERNEL_O_EXCL, 0),
-              POSIX_EEXIST));
-    EXPECT_TRUE(
-        Fails(Open()("/data/none/file.bin", PROSPERO_KERNEL_O_RDWR | PROSPERO_KERNEL_O_CREAT, 0),
-              POSIX_ENOENT));
-    EXPECT_TRUE(
-        Fails(Open()("/data/file.bin/x", PROSPERO_KERNEL_O_RDWR | PROSPERO_KERNEL_O_CREAT, 0),
-              POSIX_ENOTDIR));
+    EXPECT_EQ(Open()("/data/file.bin", O_RDWR | O_CREAT | O_EXCL, 0), Prospero(POSIX_EEXIST));
+    EXPECT_EQ(Mkdir()("/data", 0777), Prospero(POSIX_EEXIST));
+    EXPECT_EQ(Open()("/data/none/file.bin", O_RDWR | O_CREAT, 0), Prospero(POSIX_ENOENT));
+    EXPECT_EQ(Open()("/data/file.bin/x", O_RDWR | O_CREAT, 0), Prospero(POSIX_ENOTDIR));
+    EXPECT_EQ(Mkdir()("/data/none/dir", 0777), Prospero(POSIX_ENOENT));
+    EXPECT_EQ(Stat()("/data/none", &st), Prospero(POSIX_ENOENT));
+    EXPECT_EQ(Unlink()("/data/none"), Prospero(POSIX_ENOENT));
+    EXPECT_EQ(Rmdir()("/data/none"), Prospero(POSIX_ENOENT));
+    EXPECT_EQ(Rename()("/data/none", "/data/other"), Prospero(POSIX_ENOENT));
+    EXPECT_EQ(Truncate()("/data/none", 0), Prospero(POSIX_ENOENT));
 
-    // Directories open read-only, and nothing reads, seeks or writes in them.
-    EXPECT_TRUE(Fails(Open()("/app0/Data", PROSPERO_KERNEL_O_RDWR, 0), POSIX_EISDIR));
-    EXPECT_TRUE(
-        Fails(Open()("/app0/eboot.bin", PROSPERO_KERNEL_O_RDONLY | PROSPERO_KERNEL_O_DIRECTORY, 0),
-              POSIX_ENOTDIR));
-    const s32 dir = Open()("/app0/Data", PROSPERO_KERNEL_O_RDONLY, 0);
-    ASSERT_GE(dir, 3);
-    char c = 0;
-    EXPECT_TRUE(Fails(Read()(dir, &c, 1), POSIX_EISDIR));
-    EXPECT_TRUE(Fails(Lseek()(dir, 0, SEEK_SET_), POSIX_EISDIR));
-    EXPECT_TRUE(Fails(Write()(dir, "x", 1), POSIX_EISDIR));
-    EXPECT_EQ(Close()(dir), 0);
+    // Files and directories in each other's place.
+    EXPECT_EQ(Open()("/app0/Data", O_RDWR, 0), Prospero(POSIX_EISDIR));
+    EXPECT_EQ(Open()("/app0/eboot.bin", O_RDONLY | O_DIRECTORY, 0), Prospero(POSIX_ENOTDIR));
+    EXPECT_EQ(Rmdir()("/data/file.bin"), Prospero(POSIX_ENOTDIR));
+    fs::create_directories(data / "dir" / "sub");
+    EXPECT_EQ(Unlink()("/data/dir"), Prospero(POSIX_EPERM));
+    EXPECT_EQ(Truncate()("/data/dir", 0), Prospero(POSIX_EISDIR));
+    EXPECT_EQ(Rmdir()("/data/dir"), Prospero(POSIX_ENOTEMPTY));
+    EXPECT_EQ(Rmdir()("/data"), Prospero(POSIX_EBUSY)) << "a mount point";
+    EXPECT_EQ(Rename()("/data/file.bin", "/data/dir"), Prospero(POSIX_EISDIR));
+    EXPECT_EQ(Rename()("/data/dir", "/data/file.bin"), Prospero(POSIX_ENOTDIR));
 
     // Descriptors.
-    EXPECT_TRUE(Fails(Read()(99, &c, 1), POSIX_EBADF));
-    EXPECT_TRUE(Fails(Read()(3, nullptr, 1), POSIX_EFAULT));
-    EXPECT_TRUE(Fails(Read()(0, &c, 1), POSIX_EBADF)) << "nothing to read from stdin";
-    EXPECT_TRUE(Fails(Write()(99, &c, 1), POSIX_EBADF));
-    EXPECT_TRUE(Fails(Write()(-1, &c, 1), POSIX_EBADF));
-    EXPECT_TRUE(Fails(Write()(1, nullptr, 1), POSIX_EFAULT));
-    EXPECT_TRUE(Fails(Close()(99), POSIX_EBADF));
-    EXPECT_TRUE(Fails(Close()(1), POSIX_EPERM)) << "stdout stays";
+    EXPECT_EQ(Read()(99, &c, 1), Prospero(POSIX_EBADF));
+    EXPECT_EQ(Read()(-1, &c, 1), Prospero(POSIX_EBADF));
+    EXPECT_EQ(Close()(1), Prospero(POSIX_EPERM)) << "stdout stays";
+    EXPECT_EQ(Fstat()(99, &st), Prospero(POSIX_EBADF));
+    const s32 ro = Open()("/data/file.bin", O_RDONLY, 0);
+    const s32 wo = Open()("/data/file.bin", O_WRONLY, 0);
+    ASSERT_GE(ro, 3);
+    ASSERT_GE(wo, 3);
+    EXPECT_EQ(Write()(ro, &c, 1), Prospero(POSIX_EBADF));
+    EXPECT_EQ(Read()(wo, &c, 1), Prospero(POSIX_EBADF));
+    EXPECT_EQ(Ftruncate()(ro, 0), Prospero(POSIX_EINVAL));
+    EXPECT_EQ(Ftruncate()(wo, -1), Prospero(POSIX_EINVAL));
+    EXPECT_EQ(Lseek()(ro, 0, 5), Prospero(POSIX_EINVAL));
+    EXPECT_EQ(Read()(ro, nullptr, 1), Prospero(POSIX_EFAULT));
+    EXPECT_EQ(Readv()(ro, nullptr, 1), Prospero(POSIX_EFAULT));
+    EXPECT_EQ(Pread()(ro, &c, 1, -1), Prospero(POSIX_EINVAL));
+    EXPECT_EQ(Close()(ro), PROSPERO_OK);
+    EXPECT_EQ(Close()(wo), PROSPERO_OK);
+}
+
+TEST_F(KernelFileTest, ProsperoAndPosixErrors) {
+    // sce*: the PROSPERO error. POSIX: -1, with the error in errno.
+    EXPECT_EQ(Open()("/app0/missing", O_RDONLY, 0), Prospero(POSIX_ENOENT));
+    *Libraries::Kernel::__Error() = 0;
+    EXPECT_EQ(PosixOpen()("/app0/missing", O_RDONLY, 0), -1);
+    EXPECT_EQ(Errno(), POSIX_ENOENT);
+    *Libraries::Kernel::__Error() = 0;
+    EXPECT_EQ(UnderscoreOpen()("/app0/eboot.bin", O_WRONLY, 0), -1);
+    EXPECT_EQ(Errno(), POSIX_EROFS);
+    char c = 0;
+    EXPECT_EQ(PosixRead()(42, &c, 1), -1);
+    EXPECT_EQ(Errno(), POSIX_EBADF);
+    EXPECT_EQ(PosixWrite()(42, &c, 1), -1);
+    EXPECT_EQ(Errno(), POSIX_EBADF);
+    EXPECT_EQ(PosixLseek()(42, 0, SEEK_SET_), -1);
+    EXPECT_EQ(PosixClose()(1), -1);
+    EXPECT_EQ(Errno(), POSIX_EPERM);
+    Libraries::Kernel::ProsperoKernelStat st{};
+    EXPECT_EQ(PosixStat()("/app0/missing", &st), -1);
+    EXPECT_EQ(Errno(), POSIX_ENOENT);
+    EXPECT_EQ(PosixLstat()("/app0/eboot.bin", &st), 0);
+    EXPECT_EQ(PosixFstat()(42, &st), -1);
+    EXPECT_EQ(PosixRmdir()("/app0/Data"), -1);
+    EXPECT_EQ(Errno(), POSIX_EROFS);
+    EXPECT_EQ(PosixMkdir()("/data/x", 0777), 0);
+    EXPECT_EQ(PosixRename()("/data/x", "/data/y"), 0);
+    EXPECT_EQ(PosixRmdir()("/data/y"), 0);
+    EXPECT_EQ(PosixUnlink()("/data/y"), -1);
+    EXPECT_EQ(Errno(), POSIX_ENOENT);
+    EXPECT_EQ(PosixTruncate()("/data/y", 0), -1);
+    EXPECT_EQ(PosixFsync()(42), -1);
+    EXPECT_EQ(Errno(), POSIX_EBADF);
+
+    // The POSIX open gives a descriptor like the sce one.
+    const s32 fd = PosixOpen()("/app0/eboot.bin", O_RDONLY, 0);
+    EXPECT_GE(fd, 3);
+    EXPECT_EQ(PosixClose()(fd), 0);
+
+    // access, in each library that has it.
+    for (const char* library : {"libkernel", "libScePosix", "libkernel_psmkit"}) {
+        EXPECT_EQ(Access(library)("/app0/eboot.bin", Libraries::Kernel::PROSPERO_KERNEL_R_OK), 0)
+            << library;
+        EXPECT_EQ(Access(library)("/app0/missing", 0), -1) << library;
+        EXPECT_EQ(Errno(), POSIX_ENOENT) << library;
+    }
+    EXPECT_EQ(Access()("/data", Libraries::Kernel::PROSPERO_KERNEL_W_OK), 0);
+
+    EXPECT_EQ(CheckReachability()("/app0/eboot.bin"), PROSPERO_OK);
+    EXPECT_EQ(CheckReachability()("/dev/null"), PROSPERO_OK);
+    EXPECT_EQ(CheckReachability()("/app0/missing"), Prospero(POSIX_ENOENT));
 }
 
 TEST_F(KernelFileTest, DescriptorsAreReused) {
-    const s32 a = Open()("/app0/eboot.bin", PROSPERO_KERNEL_O_RDONLY, 0);
-    const s32 b = Open()("/app0/sce_sys/param.json", PROSPERO_KERNEL_O_RDONLY, 0);
+    const s32 a = Open()("/app0/eboot.bin", O_RDONLY, 0);
+    const s32 b = Open()("/app0/sce_sys/param.json", O_RDONLY, 0);
     EXPECT_EQ(a, 3);
     EXPECT_EQ(b, 4);
-    EXPECT_EQ(Close()(a), 0);
-    EXPECT_EQ(Open()("/app0/Data/Empty.txt", PROSPERO_KERNEL_O_RDONLY, 0), 3)
-        << "the lowest free one";
-    EXPECT_EQ(Open()("/app0/Data/Empty.txt", PROSPERO_KERNEL_O_RDONLY, 0), 5);
+    EXPECT_EQ(Close()(a), PROSPERO_OK);
+    EXPECT_EQ(Open()("/app0/Data/Empty.txt", O_RDONLY, 0), 3) << "the lowest free one";
+    EXPECT_EQ(Open()("/app0/Data/Empty.txt", O_RDONLY, 0), 5);
 
     // Reset closes them all, the standard ones too.
     handles->Reset();
@@ -2338,20 +2732,573 @@ TEST_F(KernelFileTest, DescriptorsAreReused) {
         EXPECT_EQ(handles->GetFile(fd), nullptr) << fd;
     }
     handles->CreateStdHandles();
-    EXPECT_EQ(Open()("/app0/eboot.bin", PROSPERO_KERNEL_O_RDONLY, 0), 3);
+    EXPECT_EQ(Open()("/app0/eboot.bin", O_RDONLY, 0), 3);
 }
 
 TEST_F(KernelFileTest, StdoutAndStderrReachTheLog) {
     const std::string out = "hello from the game\n";
     EXPECT_EQ(Write()(1, out.data(), out.size()), static_cast<s64>(out.size()));
-    EXPECT_EQ(Write()(2, "something failed\r\n", 18), 18);
+    EXPECT_EQ(UnderscoreWrite()(2, "something failed\r\n", 18), 18);
     // The device names reach the same descriptors.
-    const s32 fd = Open()("/dev/stdout", PROSPERO_KERNEL_O_WRONLY, 0);
+    const s32 fd = Open()("/dev/stdout", O_WRONLY, 0);
     ASSERT_GE(fd, 3);
     EXPECT_EQ(Write()(fd, "by name\n", 8), 8);
-    EXPECT_TRUE(Fails(Lseek()(fd, 0, SEEK_SET_), POSIX_EBADF)) << "no seeking in the log";
-    EXPECT_EQ(Close()(fd), 0);
+    EXPECT_EQ(Close()(fd), PROSPERO_OK);
+    char first[] = "two ", second[] = "parts\nand a rest";
+    Libraries::Kernel::ProsperoKernelIovec parts[] = {{first, 4}, {second, 16}};
+    EXPECT_EQ(PosixWritev()(1, parts, 2), 20);
+
+    const auto log = GameLog();
+    EXPECT_NE(log.find("[stdout] hello from the game"), std::string::npos) << log;
+    EXPECT_NE(log.find("[stdout] two parts"), std::string::npos) << log;
+    EXPECT_NE(log.find("[stdout] by name"), std::string::npos) << log;
+    EXPECT_NE(Line(log, "[stdout] hello").find("<Info>"), std::string::npos) << log;
+    EXPECT_NE(Line(log, "[stderr] something failed").find("<Error>"), std::string::npos)
+        << "stderr is logged as an error: " << log;
+    EXPECT_EQ(log.find("something failed\r"), std::string::npos) << "without the carriage return";
+    EXPECT_EQ(log.find("and a rest"), std::string::npos) << "a line is logged once it ends";
+
+    // fsync, or closing the game's files, logs the rest.
+    EXPECT_EQ(Fsync()(1), PROSPERO_OK);
+    EXPECT_NE(GameLog().find("[stdout] and a rest"), std::string::npos);
     EXPECT_EQ(Write()(1, "last words", 10), 10);
+    handles->Reset();
+    EXPECT_NE(GameLog().find("[stdout] last words"), std::string::npos);
+    handles->CreateStdHandles();
+}
+
+TEST_F(KernelFileTest, Devices) {
+    const s32 null = Open()("/dev/null", O_RDWR, 0);
+    ASSERT_GE(null, 3);
+    char buf[64];
+    std::memset(buf, 7, sizeof(buf));
+    EXPECT_EQ(Write()(null, buf, sizeof(buf)), 64);
+    EXPECT_EQ(Read()(null, buf, sizeof(buf)), 0);
+    Libraries::Kernel::ProsperoKernelStat st{};
+    ASSERT_EQ(Fstat()(null, &st), PROSPERO_OK);
+    EXPECT_EQ(st.st_mode & 0170000, 0020000) << "a character device";
+    EXPECT_EQ(Close()(null), PROSPERO_OK);
+
+    const s32 zero = Open()("/dev/zero", O_RDONLY, 0);
+    ASSERT_GE(zero, 3);
+    EXPECT_EQ(Read()(zero, buf, sizeof(buf)), 64);
+    EXPECT_TRUE(std::all_of(std::begin(buf), std::end(buf), [](char b) { return b == 0; }));
+    EXPECT_EQ(Close()(zero), PROSPERO_OK);
+
+    for (const char* name : {"/dev/random", "/dev/urandom", "/dev/srandom"}) {
+        const s32 fd = Open()(name, O_RDONLY, 0);
+        ASSERT_GE(fd, 3) << name;
+        std::memset(buf, 0, sizeof(buf));
+        EXPECT_EQ(Read()(fd, buf, sizeof(buf)), 64) << name;
+        EXPECT_FALSE(std::all_of(std::begin(buf), std::end(buf), [](char b) { return b == 0; }))
+            << name;
+        EXPECT_EQ(Close()(fd), PROSPERO_OK) << name;
+    }
+
+    // Devices this port doesn't have are no files.
+    EXPECT_EQ(Open()("/dev/rng", O_RDONLY, 0), Prospero(POSIX_ENOENT));
+    EXPECT_EQ(Open()("/dev/stdout", O_WRONLY, 0), 3) << "the descriptor /dev/rng didn't take";
+}
+
+// --- Directory listings ----------------------------------------------------------
+
+namespace {
+
+using GetdentsFn = s64(PS5_SYSV_ABI*)(s32, char*, u64);
+using GetdirentriesFn = s64(PS5_SYSV_ABI*)(s32, char*, u64, s64*);
+
+struct Dirent {
+    std::string name;
+    u32 fileno;
+    u8 type;
+};
+
+// The entries in a getdents buffer: 4-byte number, 2-byte length, type, name length, name.
+std::vector<Dirent> Dirents(const std::vector<char>& buf, s64 size) {
+    std::vector<Dirent> out;
+    for (s64 at = 0; at + 8 <= size;) {
+        u32 fileno;
+        u16 reclen;
+        std::memcpy(&fileno, buf.data() + at, 4);
+        std::memcpy(&reclen, buf.data() + at + 4, 2);
+        const u8 type = static_cast<u8>(buf[at + 6]);
+        const u8 namlen = static_cast<u8>(buf[at + 7]);
+        if (reclen == 0) {
+            ADD_FAILURE() << "an empty record at " << at;
+            break;
+        }
+        out.push_back({std::string(buf.data() + at + 8, namlen), fileno, type});
+        at += reclen;
+    }
+    return out;
+}
+
+std::map<std::string, u8> Types(const std::vector<Dirent>& entries) {
+    std::map<std::string, u8> out;
+    for (const auto& entry : entries) {
+        out[entry.name] = entry.type;
+    }
+    return out;
+}
+
+constexpr u8 DT_DIR_ = 4;
+constexpr u8 DT_REG_ = 8;
+
+} // namespace
+
+TEST_F(KernelFileTest, NormalDirectoryListing) {
+    WriteFile(data / "a.bin", {1});
+    WriteFile(data / "b.txt", {2});
+    fs::create_directories(data / "sub");
+    const auto getdents = Fn<GetdentsFn>("j2AIqSqJP0w");
+    const auto getdirentries = Fn<GetdirentriesFn>("taRWhTJFTgE");
+
+    const s32 fd = Open()("/data", O_RDONLY | O_DIRECTORY, 0);
+    ASSERT_GE(fd, 3);
+    std::vector<char> buf(4096, 0x55);
+    s64 base = -1;
+    const s64 got = getdirentries(fd, buf.data(), buf.size(), &base);
+    EXPECT_EQ(got, 512) << "whole blocks";
+    EXPECT_EQ(base, 0);
+    const auto types = Types(Dirents(buf, got));
+    EXPECT_EQ(types, (std::map<std::string, u8>{{".", DT_DIR_},
+                                                {"..", DT_DIR_},
+                                                {"a.bin", DT_REG_},
+                                                {"b.txt", DT_REG_},
+                                                {"sub", DT_DIR_}}));
+    EXPECT_EQ(getdirentries(fd, buf.data(), buf.size(), &base), 0) << "the end";
+    EXPECT_EQ(base, 512);
+
+    // A directory is a block long, and its block size is 64 KiB, as libkernel has it.
+    Libraries::Kernel::ProsperoKernelStat st{};
+    ASSERT_EQ(Fstat()(fd, &st), PROSPERO_OK);
+    EXPECT_EQ(st.st_size, 512);
+    EXPECT_EQ(st.st_blksize, 0x10000);
+    EXPECT_EQ(st.st_nlink, 2u);
+
+    // Seeks: back to the start, and the end.
+    EXPECT_EQ(Lseek()(fd, 0, SEEK_END_), 512);
+    EXPECT_EQ(Lseek()(fd, 0, SEEK_SET_), 0);
+    EXPECT_EQ(getdents(fd, buf.data(), 512), 512);
+    EXPECT_EQ(Lseek()(fd, -1, SEEK_SET_), Prospero(POSIX_EINVAL));
+
+    // libkernel's checks: a block at least, from a block's start, into a buffer, of a directory.
+    EXPECT_EQ(Lseek()(fd, 0, SEEK_SET_), 0);
+    EXPECT_EQ(getdents(fd, buf.data(), 511), Prospero(POSIX_EINVAL));
+    EXPECT_EQ(getdents(fd, nullptr, 512), Prospero(POSIX_EFAULT));
+    EXPECT_EQ(Lseek()(fd, 4, SEEK_SET_), 4);
+    EXPECT_EQ(getdents(fd, buf.data(), 512), Prospero(POSIX_EINVAL));
+    EXPECT_EQ(getdents(1000, buf.data(), 512), Prospero(POSIX_EBADF));
+    const s32 file = Open()("/data/a.bin", O_RDONLY, 0);
+    ASSERT_GE(file, 3);
+    EXPECT_EQ(getdents(file, buf.data(), 512), Prospero(POSIX_EINVAL)) << "not a directory";
+    EXPECT_EQ(Close()(file), PROSPERO_OK);
+
+    // read, readv and preadv give the same bytes as a listing.
+    EXPECT_EQ(Lseek()(fd, 0, SEEK_SET_), 0);
+    std::vector<char> raw(4096, 0);
+    EXPECT_EQ(Read()(fd, raw.data(), raw.size()), 512);
+    EXPECT_EQ(Types(Dirents(raw, 512)), types);
+    std::vector<char> first(100), rest(1000);
+    Libraries::Kernel::ProsperoKernelIovec iov[2]{{first.data(), first.size()},
+                                                  {rest.data(), rest.size()}};
+    EXPECT_EQ(Lseek()(fd, 0, SEEK_SET_), 0);
+    EXPECT_EQ(Readv()(fd, iov, 2), 512);
+    EXPECT_TRUE(std::equal(first.begin(), first.end(), raw.begin()));
+    EXPECT_TRUE(std::equal(rest.begin(), rest.begin() + 412, raw.begin() + 100));
+    std::fill(first.begin(), first.end(), 0);
+    EXPECT_EQ(Preadv()(fd, iov, 1, 0), 100);
+    EXPECT_TRUE(std::equal(first.begin(), first.end(), raw.begin()));
+    EXPECT_EQ(Lseek()(fd, 0, SEEK_CUR_), 512) << "preadv leaves the offset";
+    EXPECT_EQ(Close()(fd), PROSPERO_OK);
+}
+
+TEST_F(KernelFileTest, LongListingsFillBlocks) {
+    std::set<std::string> names{".", ".."};
+    for (int i = 0; i < 40; ++i) {
+        const std::string name = fmt::format("a_rather_long_file_name_{:02}.bin", i);
+        WriteFile(data / name, {});
+        names.insert(name);
+    }
+    const auto getdents = Fn<GetdentsFn>("j2AIqSqJP0w");
+    const s32 fd = Open()("/data", O_RDONLY | O_DIRECTORY, 0);
+    ASSERT_GE(fd, 3);
+    std::set<std::string> seen;
+    std::vector<char> buf(1000);
+    int calls = 0;
+    for (s64 got; (got = getdents(fd, buf.data(), buf.size())) > 0; ++calls) {
+        EXPECT_EQ(got, 512) << "one block fits in 1000 bytes";
+        for (const auto& entry : Dirents(buf, got)) {
+            EXPECT_TRUE(seen.insert(entry.name).second) << entry.name;
+        }
+    }
+    EXPECT_EQ(seen, names);
+    EXPECT_GT(calls, 2);
+    EXPECT_EQ(Close()(fd), PROSPERO_OK);
+}
+
+TEST_F(KernelFileTest, GameDirectoryListing) {
+    const auto getdents = Fn<GetdentsFn>("j2AIqSqJP0w");
+    const s32 fd = Open()("/app0/Data", O_RDONLY | O_DIRECTORY, 0);
+    ASSERT_GE(fd, 3);
+
+    // The game's directories are PFS ones: 64 KiB long.
+    Libraries::Kernel::ProsperoKernelStat st{};
+    ASSERT_EQ(Fstat()(fd, &st), PROSPERO_OK);
+    EXPECT_EQ(st.st_size, 0x10000);
+    EXPECT_EQ(st.st_blksize, 0x10000);
+
+    // getdents gives the usual entries.
+    std::vector<char> buf(0x10000);
+    const s64 got = getdents(fd, buf.data(), buf.size());
+    ASSERT_GT(got, 0);
+    EXPECT_EQ(Types(Dirents(buf, got)), (std::map<std::string, u8>{{".", DT_DIR_},
+                                                                   {"..", DT_DIR_},
+                                                                   {"Empty.txt", DT_REG_},
+                                                                   {"EmptyDir", DT_DIR_},
+                                                                   {"Levels", DT_DIR_}}));
+    EXPECT_EQ(getdents(fd, buf.data(), buf.size()), 0);
+
+    // read gives the PFS records: number, type (2 a file, 4 a directory), name length and record
+    // length, 4 bytes each, then zeros to the directory's end.
+    EXPECT_EQ(Lseek()(fd, 0, SEEK_SET_), 0);
+    std::vector<char> raw(0x10000, 0x55);
+    EXPECT_EQ(Read()(fd, raw.data(), raw.size()), 0x10000);
+    std::map<std::string, u32> pfs;
+    s64 at = 0;
+    for (;;) {
+        u32 fields[4];
+        std::memcpy(fields, raw.data() + at, sizeof(fields));
+        if (fields[2] == 0) {
+            break;
+        }
+        pfs[std::string(raw.data() + at + 16, fields[2])] = fields[1];
+        EXPECT_EQ(fields[3] % 8, 0u);
+        at += fields[3];
+    }
+    EXPECT_EQ(pfs, (std::map<std::string, u32>{
+                       {".", 4}, {"..", 4}, {"Empty.txt", 2}, {"EmptyDir", 4}, {"Levels", 4}}));
+    EXPECT_TRUE(std::all_of(raw.begin() + at, raw.end(), [](char b) { return b == 0; }));
+    EXPECT_EQ(Read()(fd, raw.data(), raw.size()), 0) << "the end";
+    EXPECT_EQ(Close()(fd), PROSPERO_OK);
+}
+
+// --- dup, dup2 and fcntl ---------------------------------------------------------
+
+namespace {
+
+using FcntlFn = s32(PS5_SYSV_ABI*)(s32, s32, s64);
+using Dup2Fn = s32(PS5_SYSV_ABI*)(s32, s32);
+
+constexpr s32 F_DUPFD = 0;
+constexpr s32 F_GETFD = 1;
+constexpr s32 F_SETFD = 2;
+constexpr s32 F_GETFL = 3;
+constexpr s32 F_SETFL = 4;
+constexpr s32 F_GETLK = 11;
+constexpr s32 F_SETLK = 12;
+constexpr s32 F_DUP2FD = 10;
+constexpr s32 F_DUP2FD_CLOEXEC = 18;
+constexpr s32 F_DUPFD_CLOEXEC = 17;
+
+} // namespace
+
+TEST_F(KernelFileTest, DupSharesTheFile) {
+    const auto dup = Fn<FdFn>("iiQjzvfWDq0");
+    const auto dup2 = Fn<Dup2Fn>("wdUufa9g-D8");
+    const s32 fd = Open()("/app0/eboot.bin", O_RDONLY, 0);
+    ASSERT_GE(fd, 3);
+    const s32 copy = dup(fd);
+    ASSERT_GE(copy, 3);
+    EXPECT_NE(copy, fd);
+
+    // One file, one offset.
+    u8 bytes[4];
+    ASSERT_EQ(Read()(fd, bytes, 2), 2);
+    ASSERT_EQ(Read()(copy, bytes + 2, 2), 2);
+    EXPECT_TRUE(std::equal(bytes, bytes + 4, EBOOT.begin()));
+
+    // Closing one leaves the other.
+    EXPECT_EQ(Close()(fd), PROSPERO_OK);
+    ASSERT_EQ(Read()(copy, bytes, 1), 1);
+    EXPECT_EQ(bytes[0], EBOOT[4]);
+
+    // dup2 picks the number, and replaces what was there.
+    EXPECT_EQ(dup2(copy, 40), 40);
+    ASSERT_EQ(Read()(40, bytes, 1), 1);
+    EXPECT_EQ(bytes[0], EBOOT[5]);
+    const s32 other = Open()("/app0/sce_sys/param.json", O_RDONLY, 0);
+    ASSERT_GE(other, 3);
+    EXPECT_EQ(dup2(copy, other), other);
+    ASSERT_EQ(Read()(other, bytes, 1), 1);
+    EXPECT_EQ(bytes[0], EBOOT[6]) << "eboot.bin, not param.json";
+    EXPECT_EQ(dup2(copy, copy), copy);
+
+    // Errors.
+    EXPECT_EQ(dup(1000), -1);
+    EXPECT_EQ(Errno(), POSIX_EBADF);
+    EXPECT_EQ(dup2(1000, 41), -1);
+    EXPECT_EQ(Errno(), POSIX_EBADF);
+    EXPECT_EQ(dup2(copy, 1024), -1);
+    EXPECT_EQ(Errno(), POSIX_EBADF);
+    EXPECT_EQ(dup(1), -1) << "the standard descriptors, as libkernel has it";
+    EXPECT_EQ(Errno(), POSIX_EBADF);
+
+    EXPECT_EQ(Close()(copy), PROSPERO_OK);
+    EXPECT_EQ(Close()(40), PROSPERO_OK);
+    EXPECT_EQ(Close()(other), PROSPERO_OK);
+    EXPECT_EQ(Read()(40, bytes, 1), Prospero(POSIX_EBADF));
+}
+
+TEST_F(KernelFileTest, Fcntl) {
+    const auto fcntl = Fn<FcntlFn>("8nY19bKoiZk");
+    const auto sce_fcntl = Fn<FcntlFn>("SoZkxZkCHaw");
+    WriteFile(data / "log.txt", {'a'});
+    const s32 fd = Open()("/data/log.txt", O_RDWR, 0);
+    ASSERT_GE(fd, 3);
+
+    // The descriptor's close-on-exec flag.
+    EXPECT_EQ(fcntl(fd, F_GETFD, 0), 0);
+    EXPECT_EQ(fcntl(fd, F_SETFD, 1), 0);
+    EXPECT_EQ(fcntl(fd, F_GETFD, 0), 1);
+    const s32 copy = fcntl(fd, F_DUPFD_CLOEXEC, 30);
+    EXPECT_GE(copy, 30);
+    EXPECT_EQ(fcntl(copy, F_GETFD, 0), 1);
+    const s32 plain = fcntl(fd, F_DUPFD, 0);
+    EXPECT_GE(plain, 3);
+    EXPECT_EQ(fcntl(plain, F_GETFD, 0), 0);
+    EXPECT_EQ(fcntl(fd, F_DUP2FD, 50), 50);
+    EXPECT_EQ(fcntl(50, F_GETFD, 0), 0) << "dup2 doesn't keep close-on-exec";
+    EXPECT_EQ(fcntl(fd, F_DUP2FD_CLOEXEC, 51), 51);
+    EXPECT_EQ(fcntl(51, F_GETFD, 0), 1);
+    EXPECT_EQ(fcntl(fd, F_DUPFD, 1024), -1);
+    EXPECT_EQ(Errno(), POSIX_EINVAL);
+
+    // The file's status flags: O_APPEND can be turned on.
+    EXPECT_EQ(fcntl(fd, F_GETFL, 0) & O_APPEND, 0);
+    EXPECT_EQ(fcntl(fd, F_SETFL, O_APPEND), 0);
+    EXPECT_EQ(fcntl(copy, F_GETFL, 0) & O_APPEND, O_APPEND) << "the file's, not the descriptor's";
+    EXPECT_EQ(Write()(fd, "b", 1), 1);
+    EXPECT_EQ(Write()(fd, "c", 1), 1);
+    EXPECT_EQ(HostFile(data / "log.txt"), (std::vector<u8>{'a', 'b', 'c'}));
+
+    // Locks always succeed, and nothing is locked.
+    Libraries::Kernel::ProsperoKernelFlock lock{};
+    lock.l_type = 3;
+    EXPECT_EQ(fcntl(fd, F_GETLK, reinterpret_cast<s64>(&lock)), 0);
+    EXPECT_EQ(lock.l_type, 2);
+    EXPECT_EQ(fcntl(fd, F_SETLK, reinterpret_cast<s64>(&lock)), 0);
+
+    // Errors: the standard descriptors (as libkernel has it), unknown ones and unknown commands.
+    EXPECT_EQ(fcntl(1, F_GETFD, 0), -1);
+    EXPECT_EQ(Errno(), POSIX_EBADF);
+    EXPECT_EQ(fcntl(1000, F_GETFD, 0), -1);
+    EXPECT_EQ(Errno(), POSIX_EBADF);
+    EXPECT_EQ(fcntl(fd, 99, 0), -1);
+    EXPECT_EQ(Errno(), POSIX_EINVAL);
+    EXPECT_EQ(sce_fcntl(fd, 99, 0), Prospero(POSIX_EINVAL));
+    EXPECT_EQ(sce_fcntl(fd, F_GETFD, 0), 1);
+
+    for (const s32 d : {fd, copy, plain, 50, 51}) {
+        EXPECT_EQ(Close()(d), PROSPERO_OK);
+    }
+
+    // A reused number doesn't keep the closed descriptor's flags.
+    const s32 again = Open()("/data/log.txt", O_RDONLY, 0);
+    EXPECT_EQ(again, fd);
+    EXPECT_EQ(fcntl(again, F_GETFD, 0), 0);
+    const s32 again_copy = fcntl(again, F_DUPFD, 30);
+    EXPECT_EQ(again_copy, copy);
+    EXPECT_EQ(fcntl(again_copy, F_GETFD, 0), 0);
+    EXPECT_EQ(Close()(again_copy), PROSPERO_OK);
+    EXPECT_EQ(Close()(again), PROSPERO_OK);
+}
+
+// The POSIX functions: -1 and errno.
+TEST_F(KernelFileTest, OpensReadsAndSeeksAGameFile) {
+    const s32 fd = UnderscoreOpen()("/app0/Data/Levels/Level1.bin", O_RDONLY, 0);
+    ASSERT_EQ(fd, 3) << "the first after stdin, stdout and stderr";
+    EXPECT_EQ(handles->GetFile(fd)->GetSize(), LEVEL.size());
+
+    std::vector<u8> buf(16);
+    EXPECT_EQ(PosixRead()(fd, buf.data(), buf.size()), 16);
+    EXPECT_TRUE(std::equal(buf.begin(), buf.end(), LEVEL.begin()));
+    EXPECT_EQ(PosixRead()(fd, nullptr, 0), 0);
+    EXPECT_EQ(PosixLseek()(fd, 0, SEEK_CUR_), 16) << "a read moves the position";
+
+    EXPECT_EQ(PosixLseek()(fd, 100'000, SEEK_SET_), 100'000);
+    EXPECT_EQ(PosixLseek()(fd, -10, SEEK_CUR_), 99'990);
+    EXPECT_EQ(PosixRead()(fd, buf.data(), buf.size()), 16);
+    EXPECT_TRUE(std::equal(buf.begin(), buf.end(), LEVEL.begin() + 99'990));
+    EXPECT_EQ(PosixLseek()(fd, -4, SEEK_END_), static_cast<s64>(LEVEL.size()) - 4);
+    EXPECT_EQ(PosixRead()(fd, buf.data(), buf.size()), 4) << "up to the end";
+    EXPECT_TRUE(std::equal(buf.begin(), buf.begin() + 4, LEVEL.end() - 4));
+    EXPECT_EQ(PosixRead()(fd, buf.data(), buf.size()), 0) << "at the end";
+    EXPECT_TRUE(Fails(PosixLseek()(fd, 0, 3), POSIX_EINVAL)) << "no SEEK_DATA";
+    EXPECT_TRUE(Fails(PosixLseek()(fd, 0, 5), POSIX_EINVAL));
+    EXPECT_TRUE(Fails(UnderscoreWrite()(fd, "x", 1), POSIX_EBADF)) << "opened read-only";
+
+    EXPECT_EQ(PosixClose()(fd), 0);
+    EXPECT_TRUE(Fails(PosixClose()(fd), POSIX_EBADF)) << "closed already";
+    EXPECT_TRUE(Fails(PosixLseek()(fd, 0, SEEK_SET_), POSIX_EBADF));
+    EXPECT_TRUE(Fails(PosixRead()(fd, buf.data(), 1), POSIX_EBADF));
+}
+
+TEST_F(KernelFileTest, WritesInAWritableMountPosix) {
+    const s32 fd = UnderscoreOpen()("/data/save.bin",
+                                    Libraries::Kernel::PROSPERO_KERNEL_O_RDWR |
+                                        Libraries::Kernel::PROSPERO_KERNEL_O_CREAT |
+                                        Libraries::Kernel::PROSPERO_KERNEL_O_TRUNC,
+                                    0777);
+    ASSERT_GE(fd, 3);
+    EXPECT_EQ(UnderscoreWrite()(fd, "hello world", 11), 11);
+    EXPECT_EQ(PosixLseek()(fd, 0, SEEK_CUR_), 11);
+    EXPECT_EQ(PosixLseek()(fd, 0, SEEK_SET_), 0);
+    EXPECT_EQ(UnderscoreWrite()(fd, "HELLO", 5), 5);
+    EXPECT_EQ(PosixLseek()(fd, 0, SEEK_SET_), 0);
+    char back[12] = {};
+    EXPECT_EQ(PosixRead()(fd, back, 11), 11) << "O_RDWR reads too";
+    EXPECT_STREQ(back, "HELLO world");
+    EXPECT_EQ(PosixClose()(fd), 0);
+    EXPECT_EQ(HostFile(data / "save.bin"), Bytes("HELLO world"));
+
+    // O_APPEND writes at the end, wherever the position is.
+    const s32 append = UnderscoreOpen()("/data/save.bin",
+                                        Libraries::Kernel::PROSPERO_KERNEL_O_WRONLY |
+                                            Libraries::Kernel::PROSPERO_KERNEL_O_APPEND,
+                                        0);
+    ASSERT_GE(append, 3);
+    EXPECT_EQ(PosixLseek()(append, 0, SEEK_SET_), 0);
+    EXPECT_EQ(UnderscoreWrite()(append, "!", 1), 1);
+    EXPECT_TRUE(Fails(PosixRead()(append, back, 1), POSIX_EBADF)) << "opened write-only";
+    EXPECT_EQ(PosixClose()(append), 0);
+    EXPECT_EQ(HostFile(data / "save.bin"), Bytes("HELLO world!"));
+
+    // O_TRUNC empties it.
+    const s32 again = UnderscoreOpen()("/data/save.bin",
+                                       Libraries::Kernel::PROSPERO_KERNEL_O_WRONLY |
+                                           Libraries::Kernel::PROSPERO_KERNEL_O_TRUNC,
+                                       0);
+    ASSERT_GE(again, 3);
+    EXPECT_EQ(PosixLseek()(again, 0, SEEK_END_), 0);
+    EXPECT_EQ(PosixClose()(again), 0);
+    EXPECT_EQ(HostFile(data / "save.bin"), Bytes(""));
+}
+
+TEST_F(KernelFileTest, ErrorsPosix) {
+    EXPECT_TRUE(Fails(UnderscoreOpen()(nullptr, Libraries::Kernel::PROSPERO_KERNEL_O_RDONLY, 0),
+                      POSIX_EFAULT));
+    EXPECT_TRUE(
+        Fails(UnderscoreOpen()("", Libraries::Kernel::PROSPERO_KERNEL_O_RDONLY, 0), POSIX_ENOENT));
+    const std::string long_path = "/app0/" + std::string(Libraries::Kernel::PROSPERO_MAX_PATH, 'a');
+    EXPECT_TRUE(
+        Fails(UnderscoreOpen()(long_path.c_str(), Libraries::Kernel::PROSPERO_KERNEL_O_RDONLY, 0),
+              POSIX_ENAMETOOLONG));
+    EXPECT_TRUE(Fails(UnderscoreOpen()("/app0/eboot.bin", 3, 0), POSIX_EINVAL))
+        << "no such access mode";
+    EXPECT_TRUE(Fails(UnderscoreOpen()("/app0/eboot.bin",
+                                       Libraries::Kernel::PROSPERO_KERNEL_O_RDONLY |
+                                           Libraries::Kernel::PROSPERO_KERNEL_O_TRUNC,
+                                       0),
+                      POSIX_EINVAL));
+    EXPECT_TRUE(
+        Fails(UnderscoreOpen()("/app0/missing", Libraries::Kernel::PROSPERO_KERNEL_O_RDONLY, 0),
+              POSIX_ENOENT));
+
+    // /app0 is read-only.
+    EXPECT_TRUE(
+        Fails(UnderscoreOpen()("/app0/eboot.bin", Libraries::Kernel::PROSPERO_KERNEL_O_WRONLY, 0),
+              POSIX_EROFS));
+    EXPECT_TRUE(
+        Fails(UnderscoreOpen()("/app0/eboot.bin", Libraries::Kernel::PROSPERO_KERNEL_O_RDWR, 0),
+              POSIX_EROFS));
+    EXPECT_TRUE(Fails(UnderscoreOpen()("/app0/new.bin",
+                                       Libraries::Kernel::PROSPERO_KERNEL_O_WRONLY |
+                                           Libraries::Kernel::PROSPERO_KERNEL_O_CREAT,
+                                       0),
+                      POSIX_EROFS));
+
+    // What's there already, and what isn't.
+    WriteFile(data / "file.bin", {1});
+    EXPECT_TRUE(Fails(UnderscoreOpen()("/data/file.bin",
+                                       Libraries::Kernel::PROSPERO_KERNEL_O_RDWR |
+                                           Libraries::Kernel::PROSPERO_KERNEL_O_CREAT |
+                                           Libraries::Kernel::PROSPERO_KERNEL_O_EXCL,
+                                       0),
+                      POSIX_EEXIST));
+    EXPECT_TRUE(Fails(UnderscoreOpen()("/data/none/file.bin",
+                                       Libraries::Kernel::PROSPERO_KERNEL_O_RDWR |
+                                           Libraries::Kernel::PROSPERO_KERNEL_O_CREAT,
+                                       0),
+                      POSIX_ENOENT));
+    EXPECT_TRUE(Fails(UnderscoreOpen()("/data/file.bin/x",
+                                       Libraries::Kernel::PROSPERO_KERNEL_O_RDWR |
+                                           Libraries::Kernel::PROSPERO_KERNEL_O_CREAT,
+                                       0),
+                      POSIX_ENOTDIR));
+
+    // Directories open read-only, and nothing reads, seeks or writes in them.
+    EXPECT_TRUE(Fails(UnderscoreOpen()("/app0/Data", Libraries::Kernel::PROSPERO_KERNEL_O_RDWR, 0),
+                      POSIX_EISDIR));
+    EXPECT_TRUE(Fails(UnderscoreOpen()("/app0/eboot.bin",
+                                       Libraries::Kernel::PROSPERO_KERNEL_O_RDONLY |
+                                           Libraries::Kernel::PROSPERO_KERNEL_O_DIRECTORY,
+                                       0),
+                      POSIX_ENOTDIR));
+    const s32 dir = UnderscoreOpen()("/app0/Data", Libraries::Kernel::PROSPERO_KERNEL_O_RDONLY, 0);
+    ASSERT_GE(dir, 3);
+    // A directory reads and seeks as its listing (NormalDirectoryListing), but isn't written.
+    char c = 0;
+    EXPECT_TRUE(Fails(UnderscoreWrite()(dir, "x", 1), POSIX_EISDIR));
+    EXPECT_EQ(PosixClose()(dir), 0);
+
+    // Descriptors.
+    EXPECT_TRUE(Fails(PosixRead()(99, &c, 1), POSIX_EBADF));
+    EXPECT_TRUE(Fails(PosixRead()(3, nullptr, 1), POSIX_EFAULT));
+    EXPECT_TRUE(Fails(PosixRead()(0, &c, 1), POSIX_EBADF)) << "nothing to read from stdin";
+    EXPECT_TRUE(Fails(UnderscoreWrite()(99, &c, 1), POSIX_EBADF));
+    EXPECT_TRUE(Fails(UnderscoreWrite()(-1, &c, 1), POSIX_EBADF));
+    EXPECT_TRUE(Fails(UnderscoreWrite()(1, nullptr, 1), POSIX_EFAULT));
+    EXPECT_TRUE(Fails(PosixClose()(99), POSIX_EBADF));
+    EXPECT_TRUE(Fails(PosixClose()(1), POSIX_EPERM)) << "stdout stays";
+}
+
+TEST_F(KernelFileTest, DescriptorsAreReusedPosix) {
+    const s32 a =
+        UnderscoreOpen()("/app0/eboot.bin", Libraries::Kernel::PROSPERO_KERNEL_O_RDONLY, 0);
+    const s32 b = UnderscoreOpen()("/app0/sce_sys/param.json",
+                                   Libraries::Kernel::PROSPERO_KERNEL_O_RDONLY, 0);
+    EXPECT_EQ(a, 3);
+    EXPECT_EQ(b, 4);
+    EXPECT_EQ(PosixClose()(a), 0);
+    EXPECT_EQ(
+        UnderscoreOpen()("/app0/Data/Empty.txt", Libraries::Kernel::PROSPERO_KERNEL_O_RDONLY, 0), 3)
+        << "the lowest free one";
+    EXPECT_EQ(
+        UnderscoreOpen()("/app0/Data/Empty.txt", Libraries::Kernel::PROSPERO_KERNEL_O_RDONLY, 0),
+        5);
+
+    // Reset closes them all, the standard ones too.
+    handles->Reset();
+    for (s32 fd = 0; fd < 6; ++fd) {
+        EXPECT_EQ(handles->GetFile(fd), nullptr) << fd;
+    }
+    handles->CreateStdHandles();
+    EXPECT_EQ(UnderscoreOpen()("/app0/eboot.bin", Libraries::Kernel::PROSPERO_KERNEL_O_RDONLY, 0),
+              3);
+}
+
+TEST_F(KernelFileTest, StdoutAndStderrReachTheLogPosix) {
+    const std::string out = "hello from the game\n";
+    EXPECT_EQ(UnderscoreWrite()(1, out.data(), out.size()), static_cast<s64>(out.size()));
+    EXPECT_EQ(UnderscoreWrite()(2, "something failed\r\n", 18), 18);
+    // The device names reach the same descriptors.
+    const s32 fd = UnderscoreOpen()("/dev/stdout", Libraries::Kernel::PROSPERO_KERNEL_O_WRONLY, 0);
+    ASSERT_GE(fd, 3);
+    EXPECT_EQ(UnderscoreWrite()(fd, "by name\n", 8), 8);
+    EXPECT_TRUE(Fails(PosixLseek()(fd, 0, SEEK_SET_), POSIX_EBADF)) << "no seeking in the log";
+    EXPECT_EQ(PosixClose()(fd), 0);
+    EXPECT_EQ(UnderscoreWrite()(1, "last words", 10), 10);
 
     auto log = GameLog();
     EXPECT_NE(log.find("[stdout] hello from the game"), std::string::npos) << log;

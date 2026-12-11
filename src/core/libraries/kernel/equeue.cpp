@@ -11,6 +11,8 @@
 //               on every error, and timers are whole milliseconds, at least one. Short HR timers
 //               are waited on with the other events, fire with a count of 1, and deleting an HR
 //               timer finds either kind.
+//   2026-12-11  shadPS4's CloseEqueue and FstatEqueue, for closing and stat'ing a queue's handle;
+//               deleting goes through CloseEqueue.
 
 #include <algorithm>
 #include <limits>
@@ -26,6 +28,7 @@
 #include "common/singleton.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/kernel/equeue.h"
+#include "core/libraries/kernel/file_system.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
@@ -369,21 +372,40 @@ s32 PS5_SYSV_ABI sceKernelCreateEqueue(ProsperoKernelEqueue* eq, const char* nam
     return PROSPERO_OK;
 }
 
-s32 PS5_SYSV_ABI sceKernelDeleteEqueue(ProsperoKernelEqueue eq) {
-    std::shared_ptr<EqueueInternal> queue;
+bool CloseEqueue(ProsperoKernelEqueue eq) {
+    std::shared_ptr<EqueueInternal> equeue;
     {
         std::scoped_lock lock{kqueues_mutex};
         const auto it = kqueues.find(eq);
         if (it == kqueues.end()) {
-            return PROSPERO_KERNEL_ERROR_EBADF;
+            return false;
         }
-        queue = std::move(it->second);
+        equeue = std::move(it->second);
         kqueues.erase(it);
     }
 
+    equeue->Close();
+    return true;
+}
+
+s32 FstatEqueue(s32 fd, ProsperoKernelStat* sb) {
+    if (sb == nullptr) {
+        return PROSPERO_KERNEL_ERROR_EFAULT;
+    }
+    if (!GetEqueue(fd)) {
+        return PROSPERO_KERNEL_ERROR_EBADF;
+    }
+    std::memset(sb, 0, sizeof(ProsperoKernelStat));
+    sb->st_mode = 0010000u;
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceKernelDeleteEqueue(ProsperoKernelEqueue eq) {
+    if (!CloseEqueue(eq)) {
+        return PROSPERO_KERNEL_ERROR_EBADF;
+    }
     auto* handles = Common::Singleton<Core::FileSys::HandleTable>::Instance();
     handles->DeleteHandle(static_cast<int>(eq));
-    queue->Close();
     return PROSPERO_OK;
 }
 

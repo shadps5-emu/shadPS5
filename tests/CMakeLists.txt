@@ -51,6 +51,9 @@ set(SETTINGS_AND_LOG_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/backends/zarchive_fs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/base_device.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/logger.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/directories/base_directory.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/directories/normal_directory.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/directories/pfs_directory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/fs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/ifile.cpp
 
@@ -154,6 +157,10 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/shader_dump.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/shader_map.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/equeue.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/random_device.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/srandom_device.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/urandom_device.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/zero_device.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/file_system.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp

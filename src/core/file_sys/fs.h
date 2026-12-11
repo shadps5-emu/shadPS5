@@ -7,6 +7,11 @@
 //   2026-11-25  The file handle table, from shadPS4's fs.h: files, devices and directories. No
 //               sockets, equeues, directory listings or duplicated descriptors yet. Reset
 //               closes every descriptor, for the next game.
+//   2026-12-11  shadPS4's update, patch and mod overlays for /app0 and /hostapp, with
+//               ignore_game_patches and HostPathType; a file's directory entries
+//               (Directories::BaseDirectory), for getdents; DuplicateHandleFrom/To and the
+//               descriptors' flags, for dup and fcntl; and the mounts under a folder, which its
+//               listing has.
 
 #pragma once
 
@@ -25,7 +30,19 @@ namespace Core::Devices {
 class BaseDevice;
 }
 
+namespace Core::Directories {
+class BaseDirectory;
+}
+
 namespace Core::FileSys {
+
+/// Builds the path of an overlay that sits next to a game
+[[nodiscard]] std::filesystem::path OverlayPath(const std::filesystem::path& base,
+                                                std::string_view suffix);
+
+/// Inverse of OverlayPath.
+[[nodiscard]] std::optional<std::filesystem::path> BaseGameFromOverlay(
+    const std::filesystem::path& path);
 
 [[nodiscard]] std::optional<std::filesystem::path> ResolveGameRoot(
     const std::filesystem::path& root);
@@ -38,12 +55,19 @@ inline constexpr bool NeedsCaseInsensitiveSearch = true;
 
 class MntPoints {
 public:
-    // TODO: update, patch and mod overlays (shadPS4's ignore_game_patches and HostPathType).
+    static bool ignore_game_patches;
     struct MntPair {
         std::filesystem::path host_path;
         std::string mount; // e.g /app0
         bool read_only;
         std::vector<std::shared_ptr<IBackend>> backends;
+    };
+
+    enum class HostPathType {
+        Default, // Prioritizes Mod, then patch, then base
+        Base,
+        Patch,
+        Mod
     };
 
     explicit MntPoints() = default;
@@ -57,7 +81,8 @@ public:
     void UnmountAll();
 
     std::filesystem::path GetHostPath(std::string_view guest_directory,
-                                      bool* is_read_only = nullptr);
+                                      bool* is_read_only = nullptr,
+                                      HostPathType host_path = HostPathType::Default);
     using IterateDirectoryCallback =
         std::function<void(const std::filesystem::path& host_path, bool is_file)>;
     void IterateDirectory(std::string_view guest_directory,
@@ -118,6 +143,7 @@ public:
     }
 
 private:
+    std::vector<std::string> CollectChildMountSegments(std::string_view dir);
     std::vector<MntPair> m_mnt_pairs;
     std::vector<std::filesystem::path> path_parts;
     tsl::robin_map<std::filesystem::path, std::filesystem::path> path_cache;
@@ -129,7 +155,7 @@ enum class FileType {
     Directory,
     Device,
     Socket,
-    Equeue
+    Equeue,
 };
 
 struct File {
@@ -141,8 +167,8 @@ struct File {
     std::string m_guest_name;
     std::unique_ptr<IFile> handle;
     std::mutex m_mutex;
-    // TODO: the directory's entries (shadPS4's Directories::BaseDirectory), for getdents.
-    std::shared_ptr<Devices::BaseDevice> device; // only valid for type == Device
+    std::shared_ptr<Directories::BaseDirectory> directory; // only valid for type == Directory
+    std::shared_ptr<Devices::BaseDevice> device;           // only valid for type == Device
 
     bool IsBackendOpen() const {
         return handle && handle->IsOpen();
@@ -193,7 +219,10 @@ public:
     int CreateHandle();
     void DeleteHandle(int d);
     File* UnrefHandle(int d);
-    // TODO: DuplicateHandleFrom/To and the descriptor flags, for dup and fcntl.
+    int DuplicateHandleFrom(int old_fd, int min_fd = 0, bool cloexec = false);
+    int DuplicateHandleTo(int old_fd, int target_fd, bool cloexec = false);
+    s32 GetFdFlags(int d);
+    void SetFdFlags(int d, s32 flags);
     File* GetFile(int d);
     File* GetFile(const std::filesystem::path& host_name);
     int GetFileDescriptor(File* file);
@@ -205,6 +234,7 @@ public:
 
 private:
     std::vector<File*> m_files;
+    std::vector<s32> m_fd_flags;
     std::mutex m_mutex;
 };
 

@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "core/libraries/kernel/equeue.h"
+#include "core/libraries/kernel/file_system.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/kernel/time.h"
 #include "guest_test.h"
@@ -265,6 +267,46 @@ void* PS5_SYSV_ABI EventQueueTimers(void*) {
     return nullptr;
 }
 
+using CloseFn = s32(PS5_SYSV_ABI*)(s32);
+using FstatFn = s32(PS5_SYSV_ABI*)(s32, ProsperoKernelStat*);
+
+void* PS5_SYSV_ABI EventQueueHandles(void*) {
+    // Handles 0 to 2 are the standard ones, which close refuses.
+    std::vector<ProsperoKernelEqueue> low;
+    ProsperoKernelEqueue eq = 0;
+    EXPECT_EQ(CreateEqueue()(&eq, "handle"), PROSPERO_OK);
+    while (eq < 3) {
+        low.push_back(eq);
+        EXPECT_EQ(CreateEqueue()(&eq, "handle"), PROSPERO_OK);
+    }
+
+    // fstat says a queue is a FIFO.
+    ProsperoKernelStat st{};
+    st.st_size = 1234;
+    EXPECT_EQ(Libkernel<FstatFn>("kBwCPsYX-m4")(eq, &st), PROSPERO_OK);
+    EXPECT_EQ(st.st_mode, 0010000u);
+    EXPECT_EQ(st.st_size, 0) << "the rest is cleared";
+    EXPECT_EQ(FstatEqueue(eq, nullptr), PROSPERO_KERNEL_ERROR_EFAULT);
+    EXPECT_EQ(FstatEqueue(eq + 1000, &st), PROSPERO_KERNEL_ERROR_EBADF);
+
+    // Closing its handle closes the queue, and wakes who waits on it.
+    g_waited_queue = eq;
+    PthreadT waiter = nullptr;
+    EXPECT_EQ(Create()(&waiter, nullptr, WaitsOnTheQueue, nullptr, "waiter"), PROSPERO_OK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(Libkernel<CloseFn>("UK2Tl2DWUns")(eq), PROSPERO_OK);
+    void* result = nullptr;
+    EXPECT_EQ(Join()(waiter, &result), PROSPERO_OK);
+    EXPECT_EQ(static_cast<s32>(reinterpret_cast<intptr_t>(result)), PROSPERO_KERNEL_ERROR_EBADF);
+    EXPECT_EQ(GetEqueue(eq), nullptr);
+    EXPECT_EQ(DeleteEqueue()(eq), PROSPERO_KERNEL_ERROR_EBADF) << "already closed";
+    EXPECT_FALSE(CloseEqueue(eq));
+    for (const auto queue : low) {
+        EXPECT_EQ(DeleteEqueue()(queue), PROSPERO_OK);
+    }
+    return nullptr;
+}
+
 } // namespace
 
 TEST_F(EqueueTest, UserEvents) {
@@ -273,4 +315,8 @@ TEST_F(EqueueTest, UserEvents) {
 
 TEST_F(EqueueTest, Timers) {
     RunMain(EventQueueTimers);
+}
+
+TEST_F(EqueueTest, Handles) {
+    RunMain(EventQueueHandles);
 }

@@ -24,6 +24,16 @@
   the emulator's by theirs, whole even past the 15 characters Linux keeps for a thread. Before,
   every line said `(main)`. `common/thread.cpp` has shadPS4's thread naming, in place of the
   stubs.
+* The kernel's file functions, from shadPS4: `stat`, `lstat` and `fstat`, `pread`, `pwrite`,
+  `readv`, `writev`, `preadv` and `pwritev`, `truncate` and `ftruncate`, `fsync`, `mkdir`,
+  `rmdir`, `unlink`, `rename`, `access`, `sceKernelCheckReachability`, `fcntl`, `dup` and `dup2`,
+  `getdents` and `getdirentries`, and their `sceKernel*` forms. Directories list, through `read`,
+  `lseek` and `getdents`. The devices `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`
+  and `/dev/srandom`. Closing an event queue's handle closes the queue, and `fstat` on it says
+  it's a FIFO. `/dev/dmem1` waits for the memory manager's port.
+* shadPS4's update, patch and mod overlays: a game's `-mods` folder, then its `-UPDATE` or
+  `-patch` folder, come before the game in `/app0` and `/hostapp`, unless game patches are
+  ignored. A folder's listing has the mounts under it.
 
 ## 2026-12-10
 

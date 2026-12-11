@@ -8,6 +8,9 @@
 //               their flags and sockets. Reset closes every descriptor.
 //   2026-12-08  .pkg games are mounted with the package backend, as .zar
 //               ones are with theirs.
+//   2026-12-11  shadPS4's update, patch and mod overlays: the mods, then the update or patch,
+//               before the game, unless ignore_game_patches. dup's DuplicateHandleFrom/To and the
+//               descriptors' flags. A folder's listing has the mounts under it, as in shadPS4.
 
 #include <algorithm>
 #include <array>
@@ -45,6 +48,8 @@ private:
     size_t index{0};
 };
 
+bool MntPoints::ignore_game_patches = false;
+
 std::string RemoveTrailingSlashes(const std::string& path) {
     // Remove trailing slashes to make comparisons simpler.
     std::string path_sanitized = path;
@@ -52,6 +57,24 @@ std::string RemoveTrailingSlashes(const std::string& path) {
         path_sanitized.pop_back();
     }
     return path_sanitized;
+}
+
+std::filesystem::path OverlayPath(const std::filesystem::path& base, std::string_view suffix) {
+    std::filesystem::path result = StripGameArchiveExtension(base);
+    result += std::string{suffix};
+    return result;
+}
+
+std::optional<std::filesystem::path> BaseGameFromOverlay(const std::filesystem::path& path) {
+    const std::filesystem::path stem_path = StripGameArchiveExtension(path);
+    const std::string name = stem_path.filename().string();
+    static constexpr std::array<std::string_view, 3> suffixes{"-UPDATE", "-patch", "-mods"};
+    for (const auto suffix : suffixes) {
+        if (name.size() > suffix.size() && name.ends_with(suffix)) {
+            return stem_path.parent_path() / name.substr(0, name.size() - suffix.size());
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<std::filesystem::path> ResolveGameRoot(const std::filesystem::path& root) {
@@ -118,9 +141,30 @@ void MntPoints::Mount(const std::filesystem::path& host_folder, const std::strin
         m_mnt_pairs.erase(it);
     }
 
-    // Build the backend stack for this mount. Overlays come before the base; shadPS5 has none yet.
-    // TODO: update, patch and mod overlays for /app0 and /hostapp.
+    // Build the backend stack for this mount.
     std::vector<std::shared_ptr<IBackend>> stack;
+    const bool eligible_for_overlays =
+        guest_folder_sanitized == "/app0" || guest_folder_sanitized == "/hostapp";
+
+    const auto probe_overlay = [this](const std::filesystem::path& base,
+                                      std::string_view suffix) -> std::shared_ptr<IBackend> {
+        return CreateBackend(OverlayPath(base, suffix), /*ro=*/true);
+    };
+    // check for mods , updates,patch
+    if (eligible_for_overlays) {
+        if (auto mods = probe_overlay(host_folder, "-mods")) {
+            stack.push_back(std::move(mods));
+        }
+        if (!ignore_game_patches) {
+            auto patch = probe_overlay(host_folder, "-UPDATE");
+            if (!patch) {
+                patch = probe_overlay(host_folder, "-patch");
+            }
+            if (patch) {
+                stack.push_back(std::move(patch));
+            }
+        }
+    }
 
     std::shared_ptr<IBackend> base = CreateBackend(host_folder, read_only);
     ASSERT_MSG(base, "Mount: base path does not resolve to a backend: {}", host_folder.string());
@@ -171,7 +215,8 @@ std::string_view RelativeToMount(const std::string& corrected, const MntPoints::
     return std::string_view{corrected}.substr(mount.mount.size() + 1);
 }
 
-std::filesystem::path MntPoints::GetHostPath(std::string_view path, bool* is_read_only) {
+std::filesystem::path MntPoints::GetHostPath(std::string_view path, bool* is_read_only,
+                                             HostPathType path_type) {
     const auto sanitized = SanitizeGuestPath(path);
     if (!sanitized) {
         return "";
@@ -200,18 +245,50 @@ std::filesystem::path MntPoints::GetHostPath(std::string_view path, bool* is_rea
     const auto corrected_path_sanitized = RemoveTrailingSlashes(corrected_path);
     std::filesystem::path host_path = mount->host_path;
 
+    // Update folder is either mount + "-UPDATE" or mount + "-patch"
+    std::filesystem::path patch_path = OverlayPath(mount->host_path, "-UPDATE");
+    if (!std::filesystem::exists(patch_path)) {
+        patch_path = OverlayPath(mount->host_path, "-patch");
+    }
+
+    // Mods folder can only be at mount + "-mods"
+    std::filesystem::path mods_path = OverlayPath(mount->host_path, "-mods");
+
     // If we're just retrieving the mount, return the correct mount path.
     if (corrected_path_sanitized == mount->mount) {
-        return host_path;
+        if (path_type == HostPathType::Mod) {
+            return mods_path;
+        } else if (path_type == HostPathType::Patch) {
+            return patch_path;
+        } else {
+            return host_path;
+        }
     }
 
     // Remove device (e.g /app0) from path to retrieve relative path.
     const auto rel_path = RelativeToMount(corrected_path, *mount);
     if (!rel_path.empty()) {
         host_path /= rel_path;
+        patch_path /= rel_path;
+        mods_path /= rel_path;
     }
 
-    // TODO: the mod and update/patch folders come first here in shadPS4.
+    if (path_type == HostPathType::Mod) {
+        return mods_path;
+    } else if (path_type == HostPathType::Patch) {
+        return patch_path;
+    }
+
+    if ((corrected_path.starts_with("/app0") || corrected_path.starts_with("/hostapp")) &&
+        path_type != HostPathType::Base && std::filesystem::exists(mods_path)) {
+        return mods_path;
+    }
+
+    if ((corrected_path.starts_with("/app0") || corrected_path.starts_with("/hostapp")) &&
+        path_type != HostPathType::Base && !ignore_game_patches &&
+        std::filesystem::exists(patch_path)) {
+        return patch_path;
+    }
 
     if (!NeedsCaseInsensitiveSearch || !host_backed) {
         return host_path;
@@ -280,6 +357,19 @@ std::filesystem::path MntPoints::GetHostPath(std::string_view path, bool* is_rea
         return std::optional<std::filesystem::path>(current_path);
     };
 
+    if ((corrected_path.starts_with("/app0") || corrected_path.starts_with("/hostapp")) &&
+        path_type != HostPathType::Base) {
+        if (const auto path = search(mods_path)) {
+            return *path;
+        }
+    }
+
+    if (path_type != HostPathType::Base && !ignore_game_patches) {
+        if (const auto path = search(patch_path)) {
+            return *path;
+        }
+    }
+
     if (const auto path = search(host_path)) {
         return *path;
     }
@@ -289,6 +379,28 @@ std::filesystem::path MntPoints::GetHostPath(std::string_view path, bool* is_rea
     return host_path;
 }
 
+std::vector<std::string> MntPoints::CollectChildMountSegments(std::string_view dir) {
+    while (dir.size() > 1 && dir.ends_with('/')) {
+        dir.remove_suffix(1);
+    }
+    const std::string prefix = (dir == "/") ? "/" : std::string(dir) + "/";
+    std::scoped_lock lock{m_mutex};
+    std::vector<std::string> result;
+    std::unordered_set<std::string> seen;
+    for (const auto& mount : m_mnt_pairs) {
+        if (!mount.mount.starts_with(prefix) || mount.mount.size() <= prefix.size()) {
+            continue;
+        }
+        const std::string_view rest = std::string_view{mount.mount}.substr(prefix.size());
+        const size_t slash = rest.find('/');
+        std::string seg{slash == std::string_view::npos ? rest : rest.substr(0, slash)};
+        if (!seg.empty() && seen.insert(seg).second) {
+            result.push_back(std::move(seg));
+        }
+    }
+    return result;
+}
+
 void MntPoints::IterateDirectory(std::string_view guest_directory,
                                  const IterateDirectoryCallback& callback) {
     const auto corrected_opt = SanitizeGuestPath(guest_directory);
@@ -296,24 +408,17 @@ void MntPoints::IterateDirectory(std::string_view guest_directory,
         return;
     }
     const auto& corrected = *corrected_opt;
-    if (corrected == "/") {
-        callback(std::filesystem::path("/."), false);
-        callback(std::filesystem::path("/.."), false);
-        std::scoped_lock lock{m_mutex};
-        std::unordered_set<std::string> seen;
-        for (const auto& mount : m_mnt_pairs) {
-            std::string name = mount.mount;
-            if (name.starts_with("/")) {
-                name = name.substr(1);
-            }
-            if (!name.empty() && seen.insert(name).second) {
-                callback(std::filesystem::path("/") / name, /*is_file=*/false);
+    const auto child_mounts = CollectChildMountSegments(corrected);
+    const auto mount = (corrected == "/") ? nullptr : GetMount(corrected);
+    if (!mount || mount->backends.empty()) {
+        if (corrected == "/" || !child_mounts.empty()) {
+            const std::filesystem::path base{corrected};
+            callback(base / ".", false);
+            callback(base / "..", false);
+            for (const auto& name : child_mounts) {
+                callback(base / name, /*is_file=*/false);
             }
         }
-        return;
-    }
-    const auto mount = GetMount(corrected);
-    if (!mount || mount->backends.empty()) {
         return;
     }
     const auto rel = std::string{RelativeToMount(corrected, *mount)};
@@ -370,15 +475,25 @@ void MntPoints::IterateDirectory(std::string_view guest_directory,
         if (!dir) {
             continue;
         }
+        std::unordered_set<std::string> layer_emitted;
         DirEntry entry;
         while (dir->Next(entry)) {
-            if (emitted.contains(emit_key(entry.name))) {
+            const auto key = emit_key(entry.name);
+            if (emitted.contains(key)) {
                 continue;
             }
             if (auto hit = resolve(entry.name)) {
-                emitted.insert(emit_key(entry.name));
+                layer_emitted.insert(key);
                 callback(hit->first, /*is_file=*/!hit->second);
             }
+        }
+        emitted.merge(layer_emitted);
+    }
+
+    for (const auto& child : child_mounts) {
+        const auto key = emit_key(child);
+        if (emitted.insert(key).second) {
+            callback(base_host / child, /*is_file=*/false);
         }
     }
 }
@@ -519,51 +634,55 @@ std::unique_ptr<IDirectory> MntPoints::OpenDir(std::string_view guest_path) {
     if (!corrected) {
         return nullptr;
     }
-    if (*corrected == "/") {
-        std::scoped_lock lock{m_mutex};
-        std::vector<DirEntry> entries;
+    const auto child_mounts = CollectChildMountSegments(*corrected);
+    const auto mount = (*corrected == "/") ? nullptr : GetMount(*corrected);
+    std::vector<DirEntry> entries;
+    bool found = (*corrected == "/") || !child_mounts.empty();
+
+    if (mount && !mount->backends.empty()) {
+        const auto rel = RelativeToMount(*corrected, *mount);
+        const std::string rel_copy{rel};
         std::unordered_set<std::string> seen;
-        for (const auto& mount : m_mnt_pairs) {
-            std::string name = mount.mount;
-            if (name.starts_with("/")) {
-                name = name.substr(1);
+        for (const auto& backend : mount->backends) {
+            if (!backend->Exists(rel) || !backend->IsDirectory(rel)) {
+                continue;
             }
-            if (!name.empty() && seen.insert(name).second) {
+            found = true;
+            auto dir = backend->OpenDir(rel_copy);
+            if (!dir) {
+                continue;
+            }
+            std::unordered_set<std::string> layer_seen;
+            DirEntry entry;
+            while (dir->Next(entry)) {
+                const auto key =
+                    NeedsCaseInsensitiveSearch ? Common::ToLower(entry.name) : entry.name;
+                if (seen.contains(key)) {
+                    continue;
+                }
+                layer_seen.insert(key);
+                entries.push_back(entry);
+            }
+            seen.merge(layer_seen);
+        }
+    }
+
+    if (!child_mounts.empty()) {
+        std::unordered_set<std::string_view> exact_names;
+        exact_names.reserve(entries.size());
+        for (const auto& entry : entries) {
+            exact_names.insert(entry.name);
+        }
+        for (const auto& child : child_mounts) {
+            if (!exact_names.contains(child)) {
                 entries.push_back(DirEntry{
-                    .name = std::move(name),
+                    .name = child,
                     .is_directory = true,
                 });
             }
         }
-        return std::make_unique<MergedDirectory>(std::move(entries));
     }
-    const auto mount = GetMount(*corrected);
-    if (!mount || mount->backends.empty()) {
-        return nullptr;
-    }
-    const auto rel = RelativeToMount(*corrected, *mount);
-    const std::string rel_copy{rel};
-    std::vector<DirEntry> entries;
-    std::unordered_set<std::string> seen;
-    bool found = false;
-    for (const auto& backend : mount->backends) {
-        if (!backend->Exists(rel) || !backend->IsDirectory(rel)) {
-            continue;
-        }
-        found = true;
-        auto dir = backend->OpenDir(rel_copy);
-        if (!dir) {
-            continue;
-        }
-        DirEntry entry;
-        while (dir->Next(entry)) {
-            const auto key = NeedsCaseInsensitiveSearch ? Common::ToLower(entry.name) : entry.name;
-            if (!seen.insert(key).second) {
-                continue;
-            }
-            entries.push_back(entry);
-        }
-    }
+
     if (!found) {
         return nullptr;
     }
@@ -598,11 +717,17 @@ int HandleTable::CreateHandle() {
     for (int index = 0; index < existingFilesNum; index++) {
         if (m_files.at(index) == nullptr) {
             m_files[index] = file;
+            if (static_cast<size_t>(index) < m_fd_flags.size()) {
+                m_fd_flags[index] = 0;
+            } else {
+                m_fd_flags.resize(index + 1, 0);
+            }
             return index;
         }
     }
 
     m_files.push_back(file);
+    m_fd_flags.push_back(0);
     return m_files.size() - 1;
 }
 
@@ -618,6 +743,9 @@ File* HandleTable::UnrefHandle(int d) {
             return nullptr;
         }
         m_files[d] = nullptr;
+        if (static_cast<size_t>(d) < m_fd_flags.size()) {
+            m_fd_flags[d] = 0;
+        }
         if (--file->ref_count == 0) {
             to_delete = file;
         }
@@ -627,6 +755,104 @@ File* HandleTable::UnrefHandle(int d) {
 
 void HandleTable::DeleteHandle(int d) {
     delete UnrefHandle(d);
+}
+
+int HandleTable::DuplicateHandleFrom(int old_fd, int min_fd, bool cloexec) {
+    std::scoped_lock lock{m_mutex};
+    if (old_fd < 0 || static_cast<size_t>(old_fd) >= m_files.size()) {
+        return -1;
+    }
+    auto* file = m_files[old_fd];
+    if (!file) {
+        return -1;
+    }
+    if (min_fd < 0 || min_fd >= 1024) {
+        return -1;
+    }
+
+    const s32 flags = cloexec ? 1 : 0;
+
+    for (size_t index = min_fd; index < m_files.size(); ++index) {
+        if (m_files[index] == nullptr) {
+            m_files[index] = file;
+            file->ref_count++;
+            if (index < m_fd_flags.size()) {
+                m_fd_flags[index] = flags;
+            } else {
+                m_fd_flags.resize(index + 1, 0);
+                m_fd_flags[index] = flags;
+            }
+            return static_cast<int>(index);
+        }
+    }
+
+    if (static_cast<size_t>(min_fd) > m_files.size()) {
+        if (min_fd >= 1024) {
+            return -1;
+        }
+        m_files.resize(min_fd, nullptr);
+        m_fd_flags.resize(min_fd, 0);
+    }
+    if (m_files.size() >= 1024) {
+        return -1;
+    }
+    m_files.push_back(file);
+    m_fd_flags.push_back(flags);
+    file->ref_count++;
+    return static_cast<int>(m_files.size() - 1);
+}
+
+int HandleTable::DuplicateHandleTo(int old_fd, int target_fd, bool cloexec) {
+    File* to_delete = nullptr;
+    {
+        std::scoped_lock lock{m_mutex};
+        if (old_fd < 0 || static_cast<size_t>(old_fd) >= m_files.size()) {
+            return -1;
+        }
+        auto* file = m_files[old_fd];
+        if (!file) {
+            return -1;
+        }
+        if (target_fd < 0 || target_fd >= 1024) {
+            return -1;
+        }
+        if (old_fd == target_fd) {
+            return target_fd;
+        }
+
+        if (static_cast<size_t>(target_fd) >= m_files.size()) {
+            m_files.resize(target_fd + 1, nullptr);
+            m_fd_flags.resize(target_fd + 1, 0);
+        } else if (auto* old_file = m_files[target_fd]) {
+            if (--old_file->ref_count == 0) {
+                to_delete = old_file;
+            }
+        }
+        m_files[target_fd] = file;
+        m_fd_flags[target_fd] = cloexec ? 1 : 0;
+        file->ref_count++;
+    }
+    delete to_delete;
+    return target_fd;
+}
+
+s32 HandleTable::GetFdFlags(int d) {
+    std::scoped_lock lock{m_mutex};
+    if (d < 0 || static_cast<size_t>(d) >= m_fd_flags.size()) {
+        return 0;
+    }
+    return m_fd_flags[d];
+}
+
+void HandleTable::SetFdFlags(int d, s32 flags) {
+    std::scoped_lock lock{m_mutex};
+    if (d < 0 || static_cast<size_t>(d) >= m_files.size() || m_files[d] == nullptr) {
+        return;
+    }
+    if (static_cast<size_t>(d) >= m_fd_flags.size()) {
+        m_fd_flags.resize(d + 1, 0);
+    }
+    m_fd_flags[d] = flags & 1;
 }
 
 File* HandleTable::GetFile(int d) {
@@ -693,6 +919,7 @@ void HandleTable::Reset() {
     {
         std::scoped_lock lock{m_mutex};
         files.swap(m_files);
+        m_fd_flags.clear();
     }
     for (auto* file : files) {
         if (file != nullptr && --file->ref_count == 0) {

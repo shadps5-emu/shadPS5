@@ -9,6 +9,7 @@
 //   2026-12-07  As in libkernel: an event's data is signed, and the process descriptor, Ampr,
 //               external trigger and Ampr system filters and three more flags are named. Short
 //               HR timers are waited on with the other events.
+//   2026-12-11  shadPS4's CloseEqueue and FstatEqueue, for closing and stat'ing a queue's handle.
 
 #pragma once
 
@@ -198,6 +199,12 @@ private:
 
 /// The queue with this handle, kept while it's used; null if there's none.
 std::shared_ptr<EqueueInternal> GetEqueue(ProsperoKernelEqueue eq);
+
+// Removes a queue, waking its waiters: deleting it, or closing its handle.
+bool CloseEqueue(ProsperoKernelEqueue eq);
+
+// fstat on a queue's handle: a FIFO.
+s32 FstatEqueue(s32 fd, struct ProsperoKernelStat* sb);
 /// Deletes every queue, as a game that ends leaves them.
 void ResetEqueues();
 
