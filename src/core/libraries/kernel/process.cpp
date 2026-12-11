@@ -9,7 +9,11 @@
 //               bad flags is an error, not a write to it, and the info keeps its size. Each call
 //               is logged at Debug with its module.
 //   2026-12-10  exit logs the stub calls before it ends the emulator.
+//   2026-12-11  sceKernelGetCurrentCpu. libkernel reads the CPU from rdtscp; here, the host's CPU
+//               is folded onto the seven CPUs, 0 to 6, a game's threads run on by default, as
+//               threads don't keep their affinity yet.
 
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include "common/logging/log.h"
@@ -19,6 +23,12 @@
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
 #include "core/linker.h"
+
+#ifdef _WIN64
+#include <windows.h>
+#elif defined(__linux__)
+#include <sched.h>
+#endif
 
 namespace Libraries::Kernel {
 
@@ -66,6 +76,26 @@ s32 PS5_SYSV_ABI sceKernelGetModuleInfoForUnwind(VAddr addr, s32 flags,
     return PROSPERO_OK;
 }
 
+// The CPUs a game's threads run on by default.
+constexpr u64 DefaultAffinityMask = 0x7F;
+
+s32 PS5_SYSV_ABI sceKernelGetCurrentCpu() {
+#ifdef _WIN64
+    const u32 host_cpu = GetCurrentProcessorNumber();
+#elif defined(__linux__)
+    const s32 cpu = sched_getcpu();
+    const u32 host_cpu = cpu < 0 ? 0 : static_cast<u32>(cpu);
+#else
+    const u32 host_cpu = 0;
+#endif
+    // The n-th CPU of the mask, so games that keep a queue per CPU get one they run on.
+    u64 mask = DefaultAffinityMask;
+    for (u32 n = host_cpu % std::popcount(mask); n > 0; --n) {
+        mask &= mask - 1;
+    }
+    return std::countr_zero(mask);
+}
+
 void PS5_SYSV_ABI exit(s32 status) {
     // TODO: end the game, and not the emulator, once every guest thread can be stopped.
     LOG_INFO(Lib_Kernel, "The game exited with code {}", status);
@@ -78,6 +108,7 @@ void RegisterProcess(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("959qrazPIrg", "libkernel", 1, "libkernel", sceKernelGetProcParam);
     LIB_FUNCTION("6Z83sYWFlA8", "libkernel", 1, "libkernel", exit);
     LIB_FUNCTION("RpQJJVKTiFM", "libkernel", 1, "libkernel", sceKernelGetModuleInfoForUnwind);
+    LIB_FUNCTION("g0VTBxfJyu0", "libkernel", 1, "libkernel", sceKernelGetCurrentCpu);
 }
 
 } // namespace Libraries::Kernel

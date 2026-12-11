@@ -15,10 +15,22 @@
 //               clock; sceKernelSleep returns unsigned.
 //   2026-12-08  the conversions between UTC and local time. They use the host's offsets at the
 //               time converted, not at the current time, and a daylight saving offset of an hour.
+//   2026-12-11  The TSC, as libkernel: sceKernelReadTsc, sceKernelGetTscFrequency and the process
+//               time counter, which counts from the TSC at the libraries' start, and its
+//               frequency. The host's TSC is scaled to the PS5's frequency, 1,594,023,850 Hz,
+//               which both frequencies are, so games that time with it don't run at the host's
+//               speed. The host's frequency is measured once, on first use.
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <ctime>
+#include <thread>
+#ifdef _MSC_VER
+#include <intrin.h>
+#else
+#include <x86intrin.h>
+#endif
 
 #include "common/logging/log.h"
 #include "core/libraries/kernel/kernel.h"
@@ -39,6 +51,7 @@ namespace Libraries::Kernel {
 
 static std::chrono::system_clock::time_point network_boottime;
 static std::chrono::steady_clock::time_point initial_uptime;
+static u64 initial_tsc;
 
 namespace {
 
@@ -139,6 +152,59 @@ static u64 ProcessTimeNs() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now() - initial_uptime)
                                 .count());
+}
+
+// The host's TSC frequency: the median of three measurements against the steady clock.
+static u64 MeasureHostTscFrequency() {
+    using namespace std::chrono;
+    std::array<u64, 3> samples{};
+    for (auto& sample : samples) {
+        const auto start = steady_clock::now();
+        const u64 start_tsc = __rdtsc();
+        std::this_thread::sleep_for(50ms);
+        const u64 end_tsc = __rdtsc();
+        const auto ns = duration_cast<nanoseconds>(steady_clock::now() - start).count();
+        sample = static_cast<u64>(static_cast<double>(end_tsc - start_tsc) * 1e9 /
+                                  static_cast<double>(ns));
+    }
+    std::ranges::sort(samples);
+    return samples[1];
+}
+
+// The host's TSC to the PS5's, as a 32.32 fixed point ratio.
+static u64 TscMultiplier() {
+    static const u64 multiplier = [] {
+        const u64 host = MeasureHostTscFrequency();
+        return ((PROSPERO_TSC_FREQUENCY << 32) + host / 2) / host;
+    }();
+    return multiplier;
+}
+
+static u64 ScaleTsc(u64 tsc) {
+    const u64 multiplier = TscMultiplier();
+#ifdef _MSC_VER
+    u64 high;
+    const u64 low = _umul128(tsc, multiplier, &high);
+    return (high << 32) | (low >> 32);
+#else
+    return static_cast<u64>((static_cast<unsigned __int128>(tsc) * multiplier) >> 32);
+#endif
+}
+
+u64 PS5_SYSV_ABI sceKernelReadTsc() {
+    return ScaleTsc(__rdtsc());
+}
+
+u64 PS5_SYSV_ABI sceKernelGetTscFrequency() {
+    return PROSPERO_TSC_FREQUENCY;
+}
+
+u64 PS5_SYSV_ABI sceKernelGetProcessTimeCounter() {
+    return ScaleTsc(__rdtsc()) - ScaleTsc(initial_tsc);
+}
+
+u64 PS5_SYSV_ABI sceKernelGetProcessTimeCounterFrequency() {
+    return PROSPERO_TSC_FREQUENCY;
 }
 
 u64 PS5_SYSV_ABI sceKernelGetProcessTime() {
@@ -686,6 +752,7 @@ s32 PS5_SYSV_ABI sceKernelConvertLocaltimeToUtc(s64 local_time, s64 /*reserved*/
 void RegisterTime(Core::Loader::SymbolsResolver* sym) {
     network_boottime = std::chrono::system_clock::now();
     initial_uptime = std::chrono::steady_clock::now();
+    initial_tsc = __rdtsc();
 
     LIB_FUNCTION("NhpspxdjEKU", "libkernel", 1, "libkernel", posix_nanosleep);
     LIB_FUNCTION("yS8U2TGCe1A", "libkernel", 1, "libkernel", posix_nanosleep);
@@ -701,6 +768,11 @@ void RegisterTime(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("n88vx3C5nW8", "libkernel", 1, "libkernel", posix_gettimeofday);
     LIB_FUNCTION("n88vx3C5nW8", "libScePosix", 1, "libkernel", posix_gettimeofday);
     LIB_FUNCTION("4J2sUJmuHZQ", "libkernel", 1, "libkernel", sceKernelGetProcessTime);
+    LIB_FUNCTION("-2IRUCO--PM", "libkernel", 1, "libkernel", sceKernelReadTsc);
+    LIB_FUNCTION("1j3S3n-tTW4", "libkernel", 1, "libkernel", sceKernelGetTscFrequency);
+    LIB_FUNCTION("fgxnMeTNUtY", "libkernel", 1, "libkernel", sceKernelGetProcessTimeCounter);
+    LIB_FUNCTION("BNowx2l588E", "libkernel", 1, "libkernel",
+                 sceKernelGetProcessTimeCounterFrequency);
     LIB_FUNCTION("QvsZxomvUHs", "libkernel", 1, "libkernel", sceKernelNanosleep);
     LIB_FUNCTION("1jfXLRVzisc", "libkernel", 1, "libkernel", sceKernelUsleep);
     LIB_FUNCTION("-ZR+hG7aDHw", "libkernel", 1, "libkernel", sceKernelSleep);

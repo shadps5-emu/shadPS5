@@ -2,6 +2,13 @@
 
 ## 2026-12-11
 
+* The TSC and the process time counter, as libkernel has them: `sceKernelReadTsc`,
+  `sceKernelGetTscFrequency`, `sceKernelGetProcessTimeCounter`, which counts from the start, and
+  `sceKernelGetProcessTimeCounterFrequency`. They count at the PS5's TSC frequency,
+  1,594,023,850 Hz, the host's TSC scaled to it, so games that time themselves with it don't run
+  at the host's speed. Before, both frequencies were 0, and Puyo Puyo Tetris 2 divided by zero.
+* `sceKernelGetCurrentCpu` is the host's CPU folded onto CPUs 0 to 6, the ones a game's threads
+  run on by default, so a game keeping a queue per CPU gets one of its own.
 * Tiled images are detiled and tiled on the GPU by shadPS4's tile manager, with a compute shader
   for each of the PS5's block families: 256 B, 4 KB and 64 KB standard blocks, partially resident
   blocks, render targets and depth, 2D and 3D, any element size from 1 to 16 bytes, mips with

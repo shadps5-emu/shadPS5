@@ -8,6 +8,7 @@
 //               time setting or local time conversion yet.
 //   2026-12-07  The boot time and process CPU time clocks.
 //   2026-12-08  The local time conversions.
+//   2026-12-11  The TSC and the process time counter, at the PS5's TSC frequency.
 
 #pragma once
 
@@ -69,7 +70,14 @@ constexpr int PROSPERO_CLOCK_EXT_RAW_NETWORK = 19;
 constexpr int PROSPERO_CLOCK_BOOTTIME = 20;
 constexpr int PROSPERO_CLOCK_PROCESS_CPUTIME_ID = 21;
 
+// The PS5's TSC frequency, which the TSC and the process time counter count at.
+constexpr u64 PROSPERO_TSC_FREQUENCY = 1'594'023'850;
+
 u64 PS5_SYSV_ABI sceKernelGetProcessTime();
+u64 PS5_SYSV_ABI sceKernelReadTsc();
+u64 PS5_SYSV_ABI sceKernelGetTscFrequency();
+u64 PS5_SYSV_ABI sceKernelGetProcessTimeCounter();
+u64 PS5_SYSV_ABI sceKernelGetProcessTimeCounterFrequency();
 s32 PS5_SYSV_ABI sceKernelClockGettime(u32 clock_id, ProsperoKernelTimespec* tp);
 s32 PS5_SYSV_ABI sceKernelGettimezone(ProsperoKernelTimezone* tz);
 s32 PS5_SYSV_ABI sceKernelUsleep(u32 microseconds);

@@ -4,6 +4,7 @@
 // History:
 //   2026-11-24  From shadPS4's process.h: sceKernelGetProcParam, exit and RegisterProcess.
 //   2026-12-10  shadPS4's sceKernelGetModuleInfoForUnwind and its info.
+//   2026-12-11  sceKernelGetCurrentCpu.
 
 #pragma once
 
@@ -31,6 +32,8 @@ void* PS5_SYSV_ABI sceKernelGetProcParam();
 
 s32 PS5_SYSV_ABI sceKernelGetModuleInfoForUnwind(VAddr addr, s32 flags,
                                                  ProsperoModuleInfoForUnwind* info);
+
+s32 PS5_SYSV_ABI sceKernelGetCurrentCpu();
 
 [[noreturn]] void PS5_SYSV_ABI exit(s32 status);
 
