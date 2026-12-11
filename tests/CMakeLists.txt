@@ -29,8 +29,8 @@ set(TEST_TARGETS
     shadps5_shader_test
 )
 
-# Every test program needs the log, and the log reads the emulator settings. path_util finds
-# games through the file system, which needs the file helpers.
+# Every test program needs the log, which names threads and reads the emulator settings.
+# path_util finds games through the file system, which needs the file helpers.
 # The game backends read .pkg files, whose install metadata is zipped.
 link_libraries(libdeflate::libdeflate_static)
 
@@ -44,6 +44,7 @@ set(SETTINGS_AND_LOG_SOURCES
     ${CMAKE_SOURCE_DIR}/src/common/ntapi.cpp
     ${CMAKE_SOURCE_DIR}/src/common/path_util.cpp
     ${CMAKE_SOURCE_DIR}/src/common/string_util.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/thread.cpp
     ${CMAKE_SOURCE_DIR}/src/core/emulator_settings.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/backends/host_fs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/backends/pkg_fs.cpp
@@ -69,9 +70,6 @@ set(LOG_TEST_SOURCES
     # Under test, with what it needs
     ${SETTINGS_AND_LOG_SOURCES}
 
-    # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
-
     # Tests
     test_log.cpp
 )
@@ -83,9 +81,6 @@ target_link_libraries(shadps5_log_test PRIVATE GTest::gtest_main spdlog::spdlog 
 set(PATH_UTIL_TEST_SOURCES
     # Under test (path_util.cpp), with what it needs
     ${SETTINGS_AND_LOG_SOURCES}
-
-    # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
 
     # Tests
     test_path_util.cpp
@@ -102,9 +97,6 @@ set(CLI_TEST_SOURCES
     # Needed by command_line
     ${SETTINGS_AND_LOG_SOURCES}
 
-    # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
-
     # Tests
     test_cli.cpp
 )
@@ -116,9 +108,6 @@ target_link_libraries(shadps5_cli_test PRIVATE GTest::gtest_main spdlog::spdlog 
 set(EMULATOR_SETTINGS_TEST_SOURCES
     # Under test (emulator_settings.cpp), with what it needs
     ${SETTINGS_AND_LOG_SOURCES}
-
-    # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
 
     # Tests
     test_emulator_settings.cpp
@@ -134,9 +123,6 @@ set(PARAM_TEST_SOURCES
 
     # Needed by param
     ${SETTINGS_AND_LOG_SOURCES}
-
-    # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
 
     # Tests
     test_param.cpp
@@ -244,7 +230,6 @@ add_library(shadps5_test_recompiler STATIC
 )
 target_include_directories(shadps5_test_recompiler PRIVATE
     ${CMAKE_SOURCE_DIR}/src
-    ${CMAKE_SOURCE_DIR}/stubs/include
 )
 target_link_libraries(shadps5_test_recompiler PRIVATE spdlog::spdlog fmt::fmt sirit
                       nlohmann_json::nlohmann_json tsl::robin_map xbyak::xbyak Zydis::Zydis
@@ -327,9 +312,6 @@ set(FILE_SYS_TEST_SOURCES
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
 
-    # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
-
     # Tests
     test_file_sys.cpp
 )
@@ -349,9 +331,6 @@ set(ADDRESS_SPACE_TEST_SOURCES
     ${SETTINGS_AND_LOG_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
 
-    # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
-
     # Tests
     test_address_space.cpp
 )
@@ -370,9 +349,6 @@ set(ELF_TEST_SOURCES
     # Needed by the loader: reading through the file system, from folders and archives
     ${SETTINGS_AND_LOG_SOURCES}
 
-    # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
-
     # Tests
     test_elf.cpp
 )
@@ -388,7 +364,6 @@ set(MEMORY_TEST_SOURCES
     ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
@@ -407,7 +382,6 @@ set(MODULE_TEST_SOURCES
     ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
@@ -426,7 +400,6 @@ set(LINKER_TEST_SOURCES
     ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # The devtools, drawn by their tests
@@ -445,7 +418,6 @@ add_executable(shadps5_pthread_test
     ${GAME_CODE_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
     test_pthread.cpp
 )
@@ -459,7 +431,6 @@ set(SIGNALS_TEST_SOURCES
     ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
@@ -477,7 +448,6 @@ set(TLS_TEST_SOURCES
     ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
@@ -495,7 +465,6 @@ set(AGC_TEST_SOURCES
     ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
@@ -514,7 +483,6 @@ set(EQUEUE_TEST_SOURCES
     ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
@@ -532,7 +500,6 @@ set(TIME_TEST_SOURCES
     ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
@@ -550,7 +517,6 @@ set(VIDEOOUT_TEST_SOURCES
     ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
@@ -567,9 +533,6 @@ set(PRESENTER_TEST_SOURCES
     ${GAME_CODE_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
-
-    # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
 
     # Tests
     test_presenter.cpp
@@ -591,7 +554,6 @@ set(USERSERVICE_TEST_SOURCES
     ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
@@ -609,7 +571,6 @@ set(LIBC_INTERNAL_TEST_SOURCES
     ${SETTINGS_AND_LOG_SOURCES}
 
     # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
@@ -629,7 +590,6 @@ set(PAD_TEST_SOURCES
     ${CMAKE_SOURCE_DIR}/src/input/default_bindings.cpp
 
     # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
 
     # Tests
@@ -646,9 +606,6 @@ set(SHADER_TEST_SOURCES
     ${GAME_CODE_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
-
-    # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
 
     # Tests
     test_shader_decode.cpp
@@ -669,7 +626,6 @@ shadps5_host_shaders(shadps5_shader_test)
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE
         ${CMAKE_SOURCE_DIR}/src
-        ${CMAKE_SOURCE_DIR}/stubs/include
     )
     # The pad's controller lights and closes SDL's gamepads.
     target_link_libraries(${target} PRIVATE SDL3::SDL3)

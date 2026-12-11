@@ -20,6 +20,7 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "common/singleton.h"
+#include "common/thread.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
@@ -467,10 +468,13 @@ void* PS5_SYSV_ABI Identity(void* arg) {
     char name[33]{};
     EXPECT_EQ(GetName()(self, name), PROSPERO_OK);
     EXPECT_STREQ(name, "GAME_MainThread");
-    EXPECT_EQ(Rename()(self, "Renamed"), PROSPERO_OK);
+    EXPECT_EQ(Common::GetCurrentThreadName(), "GAME_MainThread") << "the log's name for it";
+    // Longer than Linux keeps for a thread: the log has it whole.
+    EXPECT_EQ(Rename()(self, "Renamed_PastFifteenChars"), PROSPERO_OK);
     std::memset(name, 0, sizeof(name));
     GetName()(self, name);
-    EXPECT_STREQ(name, "Renamed");
+    EXPECT_STREQ(name, "Renamed_PastFifteenChars");
+    EXPECT_EQ(Common::GetCurrentThreadName(), "Renamed_PastFifteenChars");
 #if defined(__x86_64__) || defined(_M_X64)
     *static_cast<u32*>(arg) = _mm_getcsr();
 #else

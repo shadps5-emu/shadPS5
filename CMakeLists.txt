@@ -127,11 +127,6 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/common/scm_rev.cpp.in" "${CMAKE_
 message("-- end git things, remote: ${GIT_REMOTE_NAME}, branch: ${GIT_BRANCH}, link: ${GIT_REMOTE_URL}")
 
 
-# STUBS for logging lib,to be removed when the logging lib is fully implemented and integrated into the emulator
-set(STUBS stubs/src/stubs.cpp
-          stubs/include/common/thread.h
-)
-
 set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/alignment.h
            src/common/arch.h
@@ -190,6 +185,8 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/spin_lock.h
            src/common/string_util.cpp
            src/common/string_util.h
+           src/common/thread.cpp
+           src/common/thread.h
            src/common/types.h
 )
 
@@ -679,11 +676,9 @@ add_executable(shadPS5
     ${IMGUI}
     ${INPUT}
     ${EMULATOR}
-    ${STUBS}
 )
 
 target_include_directories(shadPS5 PRIVATE src)
-target_include_directories(shadPS5 PRIVATE stubs/include) #remove when stubs are removed
 target_link_libraries(shadPS5 PRIVATE spdlog::spdlog)
 target_link_libraries(shadPS5 PRIVATE fmt::fmt)
 target_link_libraries(shadPS5 PRIVATE CLI11::CLI11)

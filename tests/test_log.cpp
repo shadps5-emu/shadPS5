@@ -9,12 +9,18 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "common/logging/classes.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "common/thread.h"
 #include "core/emulator_settings.h"
+
+#ifdef __linux__
+#include <pthread.h>
+#endif
 
 namespace fs = std::filesystem;
 using Common::Log::Class;
@@ -132,6 +138,7 @@ TEST_F(LogTest, NothingBeforeSetup) {
 // Setup opens <log folder>/<name>, a line is
 // "[<class>] <<level>> (<thread>) <file>:<line> <function>: <message>".
 TEST_F(LogTest, LineFormat) {
+    Common::SetCurrentThreadName("main");
     Start();
     EXPECT_TRUE(fs::exists(log_dir / MAIN_LOG));
     EXPECT_TRUE(MainLines().empty());
@@ -147,6 +154,38 @@ TEST_F(LogTest, LineFormat) {
     [] { LOG_WARNING(Loader, "from a lambda"); }();
     EXPECT_TRUE(MainLines().back().ends_with(" lambda: from a lambda"));
     EXPECT_TRUE(MainLines().back().starts_with("[Loader] <Warning> (main) test_log.cpp:"));
+}
+
+// A line names its thread by the name it was given, whole, though Linux keeps 15 characters
+// of it; a thread without one by the system's.
+TEST_F(LogTest, ThreadNames) {
+    Start();
+    std::thread named([] {
+        Common::SetCurrentThreadName("LogTest:ANameOfMoreThan15");
+        EXPECT_EQ(Common::GetCurrentThreadName(), "LogTest:ANameOfMoreThan15");
+#ifdef __linux__
+        // The system's, for debuggers, is what Linux keeps of it.
+        char system_name[64]{};
+        pthread_getname_np(pthread_self(), system_name, sizeof(system_name));
+        EXPECT_STREQ(system_name, "LogTest:ANameOf");
+#endif
+        LOG_INFO(Log, "named");
+    });
+    named.join();
+    std::thread unnamed([] {
+#ifdef __linux__
+        pthread_setname_np(pthread_self(), "SystemName");
+        EXPECT_EQ(Common::GetCurrentThreadName(), "SystemName");
+#endif
+        LOG_INFO(Log, "unnamed");
+    });
+    unnamed.join();
+    const auto lines = MainLines();
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_TRUE(lines[0].starts_with("[Log] <Info> (LogTest:ANameOfMoreThan15) ")) << lines[0];
+#ifdef __linux__
+    EXPECT_TRUE(lines[1].starts_with("[Log] <Info> (SystemName) ")) << lines[1];
+#endif
 }
 
 // The six levels and the names they print with. LOG_TRACE is compiled out of

@@ -14,6 +14,7 @@
 //   2026-12-06  The guest's cleanup push and pop; pthread_once and pthread_exit use them. POSIX
 //               sched_yield returns 0. No stack unwinding on exit.
 //   2026-12-10  An exiting thread's thread-specific data is cleaned up first, as in libkernel.
+//   2026-12-11  A thread renaming itself is named so in the log too.
 
 #include <algorithm>
 #include <bit>
@@ -457,10 +458,12 @@ int PS5_SYSV_ABI posix_pthread_rename_np(PthreadT thread, const char* name) {
     auto* thread_state = ThrState::Instance();
     auto* memory = Core::Memory::Instance();
 
-    // TODO: the host thread's name, with Common::SetThreadName.
+    // TODO: another thread's host name, with Common::SetThreadName.
     if (thread == g_curthread) {
         // If the requested thread is curthread, skip locking and reference logic.
         thread->name = name ? name : std::string{""};
+        // The log names the thread by its new name.
+        Common::SetCurrentThreadName(thread->name.c_str());
         if (name && False(thread->attr.flags & PthreadAttrFlags::StackUser)) {
             VAddr stack_addr = std::bit_cast<VAddr>(thread->attr.stackaddr_attr);
             memory->NameVirtualRange(stack_addr, thread->attr.stacksize_attr, name);

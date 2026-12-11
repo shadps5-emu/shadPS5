@@ -20,6 +20,10 @@
 * Closing the window no longer destroys the presenter and its rasterizer while the GPU and the
   game still run, which could fail page_manager's "Not enough watchers" assertion: the pads are
   let go and the emulator exits.
+* The log names each thread: the game's threads by the names they're created or renamed with,
+  the emulator's by theirs, whole even past the 15 characters Linux keeps for a thread. Before,
+  every line said `(main)`. `common/thread.cpp` has shadPS4's thread naming, in place of the
+  stubs.
 
 ## 2026-12-10
 
