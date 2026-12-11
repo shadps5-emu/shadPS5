@@ -31,9 +31,13 @@
 //               flip from the CPU is sent there. The presenter makes the draw scheduler and
 //               runtime the rasterizer uses, the frames are allocated with VMA, and the submits
 //               take the scheduler's submit lock, as both use the graphics queue.
+//   2026-12-11  The game frame's present fence is reset, submitted and handed to the frame under a
+//               lock, and the GPU thread polls it under that lock, as the two threads may not use
+//               the fence at once.
 
 #include <algorithm>
-#include <limits>
+#include <chrono>
+#include <thread>
 #include <utility>
 #include <SDL3/SDL_thread.h>
 #include <imgui.h>
@@ -337,7 +341,11 @@ bool Presenter::DrawFrame(bool flipped) {
         // Out of date: recreated at the next frame.
         return false;
     }
-    const auto reset_result = device.resetFences(frame.fence);
+    vk::Result reset_result{};
+    {
+        std::scoped_lock lock{fence_mutex};
+        reset_result = device.resetFences(frame.fence);
+    }
     ASSERT_MSG(reset_result == vk::Result::eSuccess, "Failed to reset the frame's fence: {}",
                vk::to_string(reset_result));
 
@@ -355,7 +363,10 @@ bool Presenter::DrawFrame(bool flipped) {
         game_frame = shown_frame;
     }
     if (game_frame) {
-        game_frame->present_done = frame.fence;
+        {
+            std::scoped_lock lock{fence_mutex};
+            game_frame->present_done = frame.fence;
+        }
         if (!game_frame->shader_read) {
             const vk::ImageMemoryBarrier2 to_read = {
                 .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
@@ -504,6 +515,7 @@ bool Presenter::DrawFrame(bool flipped) {
     };
     // The rasterizer submits to the graphics queue too.
     std::unique_lock submit_lock{Scheduler::submit_mutex};
+    std::unique_lock fence_lock{fence_mutex};
     const auto submit_result = instance->GetGraphicsQueue().submit2(
         vk::SubmitInfo2{
             .waitSemaphoreInfoCount = num_waits,
@@ -514,6 +526,7 @@ bool Presenter::DrawFrame(bool flipped) {
             .pSignalSemaphoreInfos = &signal_info,
         },
         frame.fence);
+    fence_lock.unlock();
     ASSERT_MSG(submit_result == vk::Result::eSuccess, "Failed to submit the frame: {}",
                vk::to_string(submit_result));
 
@@ -622,17 +635,24 @@ Frame* Presenter::GetRenderFrame() {
         free_frames.pop_back();
     }
 
-    // Wait for the presentation to be finished so all frame resources are free
-    if (frame->present_done) {
-        const vk::Device device = instance->GetDevice();
-        vk::Result result{};
-        while ((result = device.waitForFences(frame->present_done, false,
-                                              std::numeric_limits<u64>::max())) !=
-               vk::Result::eSuccess) {
+    // Wait for the presentation to be finished so all frame resources are free. The fence is
+    // polled under the lock the present thread resets and submits it under.
+    const vk::Device device = instance->GetDevice();
+    for (;;) {
+        {
+            std::scoped_lock lock{fence_mutex};
+            if (!frame->present_done) {
+                break;
+            }
+            const vk::Result result = device.getFenceStatus(frame->present_done);
             ASSERT_MSG(result != vk::Result::eErrorDeviceLost,
                        "Device lost during waiting for a frame");
+            if (result == vk::Result::eSuccess) {
+                frame->present_done = nullptr;
+                break;
+            }
         }
-        frame->present_done = nullptr;
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
 
     const u32 width = expected_frame_width;

@@ -55,6 +55,47 @@ alignas(256) constexpr std::array<u32, 27> PsTexture = {
     0xBF810000,             // s_endpgm
 };
 
+// PsTexture with the sample's y in v9, an NSA address of its own, as the PS5's compiler puts
+// them: v5, where the y would be in a row, is zero.
+alignas(256) constexpr std::array<u32, 29> PsTextureNsa = {
+    0xBEFC0310,                         // s_mov_b32 m0, s16
+    0xF42C0406, 0xFA000000,             // s_buffer_load_dwordx8 s[16:23], s[12:15], 0x0
+    0xBEEA047E,                         // s_mov_b64 vcc, exec
+    0xBEFE0A7E,                         // s_wqm_b64 exec, exec
+    0xC8100000,                         // v_interp_p1_f32 v4, v0, attr0.x
+    0xC8240100,                         // v_interp_p1_f32 v9, v0, attr0.y
+    0xC8110001,                         // v_interp_p2_f32 v4, v1, attr0.x
+    0xC8250101,                         // v_interp_p2_f32 v9, v1, attr0.y
+    0x7E0A0280,                         // v_mov_b32 v5, 0
+    0xF0800F0A, 0x00400004, 0x00000009, // image_sample v[0:3], [v4, v9], s[0:7], s[8:11] 2D
+    0xBF8C0070,                         // s_waitcnt vmcnt(0) lgkmcnt(0)
+    0xD5410000, 0x00520010,             // v_mad_f32 v0, s16, v0, s20
+    0xD5410001, 0x00542301,             // v_mad_f32 v1, v1, s17, s21
+    0xD5410003, 0x005C2703,             // v_mad_f32 v3, v3, s19, s23
+    0xD5410002, 0x00582502,             // v_mad_f32 v2, v2, s18, s22
+    0x5E000300,                         // v_cvt_pkrtz_f16_f32 v0, v0, v1
+    0x5E020702,                         // v_cvt_pkrtz_f16_f32 v1, v2, v3
+    0xBEFE046A,                         // s_mov_b64 exec, vcc
+    0xF8001C0F, 0x00000100,             // exp mrt0 v0, v0, v1, v1 done compr vm
+    0xBF810000,                         // s_endpgm
+};
+
+// A texel load at (0, 3) in every pixel, the 3 in v9, an NSA address of its own: v5, where
+// the y would be in a row, is zero.
+alignas(256) constexpr std::array<u32, 15> PsLoadNsa = {
+    0xBEEA047E,                         // s_mov_b64 vcc, exec
+    0x7E080280,                         // v_mov_b32 v4, 0
+    0x7E0A0280,                         // v_mov_b32 v5, 0
+    0x7E120283,                         // v_mov_b32 v9, 3
+    0xF0001F0A, 0x00000004, 0x00000009, // image_load v[0:3], [v4, v9], s[0:7] 2D unorm
+    0xBF8C0070,                         // s_waitcnt vmcnt(0) lgkmcnt(0)
+    0x5E000300,                         // v_cvt_pkrtz_f16_f32 v0, v0, v1
+    0x5E020702,                         // v_cvt_pkrtz_f16_f32 v1, v2, v3
+    0xBEFE046A,                         // s_mov_b64 exec, vcc
+    0xF8001C0F, 0x00000100,             // exp mrt0 v0, v0, v1, v1 done compr vm
+    0xBF810000,                         // s_endpgm
+};
+
 // The PS5's instructions the PS4 doesn't have, and V_CMPX, in a pixel shader.
 alignas(256) constexpr std::array<u32, 24> PsAlu = {
     0xBFA00003,             // s_inst_prefetch 0x3
@@ -144,6 +185,27 @@ alignas(256) constexpr std::array<u32, 13> PsScalarAlu = {
     0x7E020216,             // v_mov_b32 v1, s22
     0x7E040217,             // v_mov_b32 v2, s23
     0x7E06021A,             // v_mov_b32 v3, s26
+    0xF800180F, 0x03020100, // exp mrt0 v0, v1, v2, v3 done vm
+    0xBF810000,             // s_endpgm
+};
+
+// gfx10's scheduling hints, which do nothing, and the branches taken only with a debugger,
+// which never are: every v_mov from s1 after a branch runs.
+alignas(256) constexpr std::array<u32, 17> PsHints = {
+    0xBFA10002,             // s_clause 0x2
+    0xBFA3FFE3,             // s_waitcnt_depctr 0xffe3
+    0x7E000200,             // v_mov_b32 v0, s0
+    0x7E020200,             // v_mov_b32 v1, s0
+    0x7E040200,             // v_mov_b32 v2, s0
+    0x7E060200,             // v_mov_b32 v3, s0
+    0xBF970001,             // s_cbranch_cdbgsys 1
+    0x7E000201,             // v_mov_b32 v0, s1
+    0xBF980001,             // s_cbranch_cdbguser 1
+    0x7E020201,             // v_mov_b32 v1, s1
+    0xBF990001,             // s_cbranch_cdbgsys_or_user 1
+    0x7E040201,             // v_mov_b32 v2, s1
+    0xBF9A0001,             // s_cbranch_cdbgsys_and_user 1
+    0x7E060201,             // v_mov_b32 v3, s1
     0xF800180F, 0x03020100, // exp mrt0 v0, v1, v2, v3 done vm
     0xBF810000,             // s_endpgm
 };

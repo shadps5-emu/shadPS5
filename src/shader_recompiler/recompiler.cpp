@@ -6,6 +6,8 @@
 //   2026-12-10  The translator looks for the PS5's vertex fetch before translating.
 //   2026-12-10  Dead code goes before the resource passes in a vertex shader with the PS5's vertex
 //               fetch, whose tables' and V#s' loads its loads of the vertex inputs leave dead.
+//   2026-12-11  The PS4's first instruction missing is logged at Debug: the PS5's shaders don't
+//               start with it.
 
 #include <unordered_map>
 
@@ -147,10 +149,10 @@ IR::Program CloneProgram(const IR::Program& program, Pools& pools) {
 
 IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Info& info,
                              RuntimeInfo& runtime_info, const Profile& profile) {
-    // Ensure first instruction is expected.
+    // Ensure first instruction is expected. The PS4's shaders start with it; the PS5's don't.
     constexpr u32 token_mov_vcchi = 0xBEEB03FF;
     if (code[0] != token_mov_vcchi) {
-        LOG_WARNING(Render_Recompiler, "First instruction is not s_mov_b32 vcc_hi, #imm");
+        LOG_DEBUG(Render_Recompiler, "First instruction is not s_mov_b32 vcc_hi, #imm");
     }
 
     Gcn::GcnCodeSlice slice(code.data(), code.data() + code.size());

@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstring>
 #include <memory>
+#include <set>
 #include <span>
 
 #include <SDL3/SDL_hints.h>
@@ -395,6 +396,50 @@ TEST_F(RasterizerTest, BigTiledTargetsAreNotReadBack) {
     EXPECT_EQ(rasterizer->GetPipelineCache().NumModules(), 2u) << "drawn";
     EXPECT_EQ(Pixel(0, 0), Cleared);
     EXPECT_EQ(Pixel(Width - 1, Height - 1), Cleared);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The PS5's NSA image addresses, each in its VGPR: the sample's y is v9's, not v5's, which is
+// next to the x. The texture's rows are each a color, repeated over the screen.
+TEST_F(RasterizerTest, SamplesWithNsaAddresses) {
+    SetTarget();
+    SetPixelShader(PsTextureNsa, 16, AmdGpu::ShaderExportFormat::ABGR_FP16);
+    SetTexture(0);
+    u32* texels = At<u32>(TextureOffset);
+    constexpr std::array<u32, 8> Rows = {0xFF000000, 0xFF000020, 0xFF002000, 0xFF200000,
+                                         0xFF002020, 0xFF200020, 0xFF202000, 0xFF202020};
+    for (u32 row = 0; row < 8; row++) {
+        std::fill_n(texels + row * 64, 64, Rows[row]);
+    }
+    constexpr std::array<float, 9> Screen = {-1.0f, -1.0f, 0.0f, 3.0f, -1.0f,
+                                             0.0f,  -1.0f, 3.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Screen);
+    Submit(DrawAuto());
+    std::set<u32> colors;
+    for (u32 y = 0; y < Height; y++) {
+        const u32 color = Pixel(5, y);
+        EXPECT_NE(std::ranges::find(Rows, color), Rows.end())
+            << "row " << y << ": " << std::hex << color;
+        EXPECT_EQ(Pixel(Width - 5, y), color) << "row " << y << ": a texture row is one color";
+        colors.insert(color);
+    }
+    EXPECT_EQ(colors.size(), Rows.size()) << "every texture row, down the screen";
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// An NSA texel load: its y is v9's.
+TEST_F(RasterizerTest, LoadsWithNsaAddresses) {
+    SetTarget();
+    SetPixelShader(PsLoadNsa, 16, AmdGpu::ShaderExportFormat::ABGR_FP16);
+    SetTexture(0xFF000000);
+    u32* texels = At<u32>(TextureOffset);
+    std::fill_n(texels + 3 * 64, 64, 0xFF200020u);
+    constexpr std::array<float, 9> Screen = {-1.0f, -1.0f, 0.0f, 3.0f, -1.0f,
+                                             0.0f,  -1.0f, 3.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Screen);
+    Submit(DrawAuto());
+    EXPECT_EQ(Pixel(5, 5), 0xFF200020u);
+    EXPECT_EQ(Pixel(Width - 1, Height - 1), 0xFF200020u);
     EXPECT_TRUE(NoValidationErrors());
 }
 

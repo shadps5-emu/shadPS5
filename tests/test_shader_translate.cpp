@@ -7,6 +7,8 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <span>
@@ -14,6 +16,8 @@
 
 #include <SDL3/SDL_hints.h>
 
+#include "common/logging/log.h"
+#include "common/path_util.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/agc/agc.h"
 #include "sdl_window.h"
@@ -759,6 +763,40 @@ TEST_F(ShaderCompileTest, RunsScalarInstructions) {
     EXPECT_EQ((*pixel)[2], static_cast<u32>(field >> 32));
     // ~0 & EXEC leaves the lanes on: SCC is set.
     EXPECT_EQ((*pixel)[3], 7u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The hints and debugger branches compile, and run as if they weren't there. The program
+// doesn't start with the PS4's s_mov_b32 vcc_hi, which is logged at Debug: the PS5's don't.
+TEST_F(ShaderCompileTest, RunsPastHintsAndDebuggerBranches) {
+    const std::array<u32, 2> user_data = {0x11111111, 0x22222222};
+    SetRenderShaders(PsHints, user_data);
+    const auto saved_log_dir = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
+    const auto log_dir = std::filesystem::temp_directory_path() / "shadps5_shader_hints";
+    // A run that crashed may have left its log, which would be appended to.
+    std::filesystem::remove_all(log_dir);
+    std::filesystem::create_directories(log_dir);
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, log_dir);
+    Common::Log::Setup("shader.txt");
+    const bool compiled = Compile();
+    Common::Log::Shutdown();
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, saved_log_dir);
+    std::ifstream log_file(log_dir / "shader.txt");
+    const std::string log{std::istreambuf_iterator<char>{log_file}, {}};
+    log_file.close();
+    std::filesystem::remove_all(log_dir);
+    ASSERT_TRUE(compiled);
+    const auto first = log.find("First instruction is not");
+    ASSERT_NE(first, std::string::npos) << log;
+    const auto newline = log.rfind('\n', first);
+    const auto line_start = newline == std::string::npos ? 0 : newline;
+    const auto line = log.substr(line_start, first - line_start);
+    EXPECT_NE(line.find("<Debug>"), std::string::npos) << line;
+    const auto pixel = Render();
+    ASSERT_TRUE(pixel.has_value());
+    for (u32 i = 0; i < 4; i++) {
+        EXPECT_EQ((*pixel)[i], user_data[1]) << i;
+    }
     EXPECT_TRUE(NoValidationErrors());
 }
 

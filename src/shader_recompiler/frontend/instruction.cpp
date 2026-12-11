@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-11  The S_CBRANCH_CDBG branches are never taken, as no debugger is attached, so they
+//               don't split the program.
 
 #include "common/assert.h"
 #include "shader_recompiler/frontend/instruction.h"
@@ -42,8 +44,8 @@ bool GcnInst::IsConditionalBranch() const {
     case Opcode::S_CBRANCH_CDBGUSER:
     case Opcode::S_CBRANCH_CDBGSYS_OR_USER:
     case Opcode::S_CBRANCH_CDBGSYS_AND_USER:
-        UNIMPLEMENTED();
-        return true;
+        // They branch when a debugger is attached, which it never is: never taken.
+        return false;
     default:
         break;
     }

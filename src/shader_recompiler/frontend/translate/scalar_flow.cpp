@@ -6,6 +6,8 @@
 //   2026-12-10  GS_ALLOC_REQ does nothing: Vulkan assembles the primitives of the PS5's NGG vertex
 //               shader.
 //   2026-12-10  S_INST_PREFETCH and S_CODE_END, the PS5's, do nothing, as S_NOP.
+//   2026-12-11  S_CLAUSE and S_WAITCNT_DEPCTR, the PS5's scheduling hints, and the S_CBRANCH_CDBG
+//               branches, which wait for a debugger that is never attached, do nothing.
 
 #include "shader_recompiler/frontend/opcodes.h"
 #include "shader_recompiler/frontend/translate/translate.h"
@@ -38,6 +40,12 @@ void Translator::EmitFlowControl(const GcnInst& inst) {
     case Opcode::S_NOP:
     case Opcode::S_INST_PREFETCH:
     case Opcode::S_CODE_END:
+    case Opcode::S_CLAUSE:
+    case Opcode::S_WAITCNT_DEPCTR:
+    case Opcode::S_CBRANCH_CDBGSYS:
+    case Opcode::S_CBRANCH_CDBGUSER:
+    case Opcode::S_CBRANCH_CDBGSYS_OR_USER:
+    case Opcode::S_CBRANCH_CDBGSYS_AND_USER:
     case Opcode::S_CBRANCH_EXECZ:
     case Opcode::S_CBRANCH_SCC0:
     case Opcode::S_CBRANCH_SCC1:

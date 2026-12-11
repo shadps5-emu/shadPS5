@@ -21,6 +21,9 @@
 //   2026-12-10  The game frames come from the texture cache, drawn on the GPU's thread. The
 //               presenter makes the draw scheduler and runtime the rasterizer uses, as shadPS4's
 //               does, and the frames are allocated with VMA.
+//   2026-12-11  The game frame's present fence is reset, submitted and handed to the frame under a
+//               lock, and the GPU thread polls it under that lock, as the two threads may not use
+//               the fence at once.
 
 #pragma once
 
@@ -180,6 +183,9 @@ private:
     u64 next_frame_tag{1};
     std::mutex frames_mutex;
     std::condition_variable free_cv;
+    // The present thread resets and submits the frames' fences while the GPU thread waits on
+    // them for its game frames.
+    std::mutex fence_mutex;
     std::atomic<u64> game_frames_prepared{0};
     std::atomic<float> expected_ratio{1920.0f / 1080.0f};
     std::atomic<u32> expected_frame_width{1920};

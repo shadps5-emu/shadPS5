@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-10  Copied from shadPS4 Emulator Project.
+//   2026-12-11  The PS5's MIMG addresses come from the VGPRs the decoder found for them, so NSA
+//               addresses, each in its own VGPR, are read where they are, not in a row from the
+//               first.
 
 #include "shader_recompiler/frontend/translate/translate.h"
 
@@ -438,6 +441,23 @@ void Translator::BUFFER_ATOMIC(AtomicOp op, const GcnInst& inst) {
 // Image Memory
 // MIMG
 
+// The PS5's: address index of a MIMG instruction, from the VGPR the decoder found for it. NSA
+// addresses each name their own; past them there are none. Others are in a row from vaddr.
+template <typename T = IR::U32>
+T GetMimgAddress(IR::IREmitter& ir, const GcnInst& inst, u32 index) {
+    if (index < inst.mimg_num_vaddr) {
+        return ir.GetVectorReg<T>(IR::VectorReg(inst.mimg_vaddr[index]));
+    }
+    if (inst.mimg_nsa) {
+        if constexpr (std::is_same_v<T, IR::F32>) {
+            return ir.Imm32(0.f);
+        } else {
+            return ir.Imm32(0u);
+        }
+    }
+    return ir.GetVectorReg<T>(IR::VectorReg(inst.src[0].code) + index);
+}
+
 void Translator::IMAGE_LOAD(bool has_mip, const GcnInst& inst) {
     const auto& mimg = inst.control.mimg;
     IR::VectorReg addr_reg{inst.src[0].code};
@@ -454,8 +474,8 @@ void Translator::IMAGE_LOAD(bool has_mip, const GcnInst& inst) {
                                                               ir.GetScalarReg(tsharp_reg + 6),
                                                               ir.GetScalarReg(tsharp_reg + 7));
     const IR::Value body =
-        ir.CompositeConstruct(ir.GetVectorReg(addr_reg), ir.GetVectorReg(addr_reg + 1),
-                              ir.GetVectorReg(addr_reg + 2), ir.GetVectorReg(addr_reg + 3));
+        ir.CompositeConstruct(GetMimgAddress(ir, inst, 0), GetMimgAddress(ir, inst, 1),
+                              GetMimgAddress(ir, inst, 2), GetMimgAddress(ir, inst, 3));
 
     IR::TextureInstInfo info{};
     info.has_lod.Assign(has_mip);
@@ -489,8 +509,8 @@ void Translator::IMAGE_STORE(bool has_mip, const GcnInst& inst) {
                                                               ir.GetScalarReg(tsharp_reg + 6),
                                                               ir.GetScalarReg(tsharp_reg + 7));
     const IR::Value body =
-        ir.CompositeConstruct(ir.GetVectorReg(addr_reg), ir.GetVectorReg(addr_reg + 1),
-                              ir.GetVectorReg(addr_reg + 2), ir.GetVectorReg(addr_reg + 3));
+        ir.CompositeConstruct(GetMimgAddress(ir, inst, 0), GetMimgAddress(ir, inst, 1),
+                              GetMimgAddress(ir, inst, 2), GetMimgAddress(ir, inst, 3));
 
     IR::TextureInstInfo info{};
     info.has_lod.Assign(has_mip);
@@ -569,8 +589,8 @@ void Translator::IMAGE_ATOMIC(AtomicOp op, const GcnInst& inst) {
                                                               ir.GetScalarReg(tsharp_reg + 7));
     const IR::Value handle = ir.ImageHandle(tsharp_low, tsharp_high);
     const IR::Value body =
-        ir.CompositeConstruct(ir.GetVectorReg(addr_reg), ir.GetVectorReg(addr_reg + 1),
-                              ir.GetVectorReg(addr_reg + 2), ir.GetVectorReg(addr_reg + 3));
+        ir.CompositeConstruct(GetMimgAddress(ir, inst, 0), GetMimgAddress(ir, inst, 1),
+                              GetMimgAddress(ir, inst, 2), GetMimgAddress(ir, inst, 3));
     const IR::Value prev = [&] {
         switch (op) {
         case AtomicOp::Swap:
@@ -678,7 +698,7 @@ IR::Value EmitImageSample(IR::IREmitter& ir, const GcnInst& inst, const IR::Scal
         if (index >= num_addr_regs) {
             return ir.Imm32(0.f);
         }
-        return ir.GetVectorReg<IR::F32>(addr_reg + index);
+        return GetMimgAddress<IR::F32>(ir, inst, static_cast<u32>(index));
     };
     const IR::Value address1 =
         ir.CompositeConstruct(get_addr_reg(0), get_addr_reg(1), get_addr_reg(2), get_addr_reg(3));
@@ -762,8 +782,8 @@ void Translator::IMAGE_GET_LOD(const GcnInst& inst) {
                                                               ir.GetScalarReg(tsharp_reg + 6),
                                                               ir.GetScalarReg(tsharp_reg + 7));
     const IR::Value body = ir.CompositeConstruct(
-        ir.GetVectorReg<IR::F32>(addr_reg), ir.GetVectorReg<IR::F32>(addr_reg + 1),
-        ir.GetVectorReg<IR::F32>(addr_reg + 2), ir.GetVectorReg<IR::F32>(addr_reg + 3));
+        GetMimgAddress<IR::F32>(ir, inst, 0), GetMimgAddress<IR::F32>(ir, inst, 1),
+        GetMimgAddress<IR::F32>(ir, inst, 2), GetMimgAddress<IR::F32>(ir, inst, 3));
     const IR::Value lod = ir.ImageQueryLod(ir.ImageHandle(tsharp_low, tsharp_high), body, info);
     if (mimg.dmask & 1) {
         ir.SetVectorReg(dst_reg++, IR::F32{ir.CompositeExtract(lod, 0)});

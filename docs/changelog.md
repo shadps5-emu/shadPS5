@@ -8,6 +8,15 @@
   their tails, and layers. The texture cache uploads every tiled image the tile manager can do,
   reads it back tiled, and a texel buffer that reads a tiled image gets it tiled. This replaces
   the CPU's detiling of 32-bit render targets, and `display_buffer.cpp` is gone.
+* The PS5's NSA image instructions read each address from the VGPR the instruction names for
+  it, instead of from consecutive VGPRs after the first.
+* `s_clause` and `s_waitcnt_depctr`, gfx10's scheduling hints, are no-ops, and the
+  `s_cbranch_cdbg*` branches, which branch only with a debugger attached, are never taken.
+  Before, a shader with them stopped the emulator.
+* A PS5 shader not starting with the PS4's `s_mov_b32 vcc_hi` is logged at Debug instead of
+  as a warning for every shader.
+* The presenter's game frame fences are reset, submitted and polled under one lock, as the
+  present thread and the GPU thread both use them.
 
 ## 2026-12-10
 
