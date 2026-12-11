@@ -1,0 +1,32 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-11  The PS5's 64 KB partially resident volume blocks, tiled and detiled. The bit
+//               positions by element size are picked with a switch, as lavapipe got the ?: of
+//               vectors on the specialization constant wrong.
+
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(constant_id = 0) const uint ELEMENT_BYTES = 4u;
+layout(constant_id = 1) const uint TILE = 0u;
+const uint BLOCK_BYTES = 65536u;
+#include "tiling_standard64_3d.glsl"
+uvec3 block_extent() { return standard64_3d_extent(); }
+// Which coordinate bits go where, by element size: a switch, where the ?: of vectors on the
+// specialization constant came out wrong on lavapipe.
+uvec4 prt_3d_bits() {
+	switch (ELEMENT_BYTES) {
+	case 1: return uvec4(4, 5, 4, 4);
+	case 2: return uvec4(4, 4, 3, 4);
+	case 4: return uvec4(4, 4, 3, 3);
+	case 8: return uvec4(3, 4, 3, 3);
+	default: return uvec4(3, 3, 2, 3);
+	}
+}
+uint block_offset(uvec3 p) {
+	uvec4 s = prt_3d_bits();
+	uint delta = (((p.y >> s.x) & 1u) << 10) ^ (((p.x >> s.y) & 1u) << 10) ^
+	             (((p.x >> s.z) & 1u) << 11) ^ (((p.z >> s.w) & 1u) << 11);
+	return standard64_3d_offset(p) ^ delta;
+}
+#include "tiling_common.glsl"

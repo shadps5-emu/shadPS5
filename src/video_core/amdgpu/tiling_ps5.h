@@ -4,6 +4,8 @@
 //   2026-12-10  The sizes and mip layouts of the PS5's (gfx10) surfaces:
 //               the swizzle modes' blocks, the mip tail, linear pitches, and the render and depth
 //               targets' sizes. The addressing inside a block comes with detiling.
+//   2026-12-11  The block family of a swizzle mode, and the offsets inside a block and the XOR
+//               between blocks.
 
 #pragma once
 
@@ -77,6 +79,17 @@ bool GetSurfaceLayout(SwizzleMode mode, const SurfaceElement& element, u32 width
                       u32 depth, u32 levels, u32 layers, bool volume, SurfaceLayout& layout);
 
 bool GetBlockLayout(TileBlockFamily family, u32 bytes_per_element, TileBlockLayout& layout);
+
+// The block family a swizzle mode uses, Count for none.
+TileBlockFamily GetBlockFamily(SwizzleMode mode, bool volume);
+
+// Where an element at x, y, z inside a block is, in bytes from the block's start.
+bool GetBlockOffset(const TileBlockLayout& layout, u32 x, u32 y, u32 z, u32& byte_offset);
+
+// What a block at block_x, block_y, block_z XORs into its elements' offsets: render and depth
+// targets rotate their blocks, the rest don't.
+bool GetBlockXor(const TileBlockLayout& layout, u32 block_x, u32 block_y, u32 block_z,
+                 u32& byte_offset);
 
 // A render target's pitch in elements, and its size, which counts its fragments.
 u32 GetRenderTargetPitch(u32 width, u32 bytes_per_element, u32 num_fragments_log2 = 0);

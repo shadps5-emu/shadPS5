@@ -487,8 +487,6 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/buffer_cache/range_set.h
                src/video_core/buffer_cache/region_definitions.h
                src/video_core/buffer_cache/region_manager.h
-               src/video_core/display_buffer.cpp
-               src/video_core/display_buffer.h
                src/video_core/page_manager.cpp
                src/video_core/page_manager.h
                src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
@@ -539,6 +537,8 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/texture_cache/sampler.h
                src/video_core/texture_cache/texture_cache.cpp
                src/video_core/texture_cache/texture_cache.h
+               src/video_core/texture_cache/tile_manager.cpp
+               src/video_core/texture_cache/tile_manager.h
                src/video_core/texture_cache/types.h
 )
 
@@ -621,7 +621,8 @@ set(SHADPS4_RENDERER_SOURCES src/common/number_utils.cpp
                              src/video_core/texture_cache/image_info.cpp
                              src/video_core/texture_cache/image_view.cpp
                              src/video_core/texture_cache/sampler.cpp
-                             src/video_core/texture_cache/texture_cache.cpp)
+                             src/video_core/texture_cache/texture_cache.cpp
+                             src/video_core/texture_cache/tile_manager.cpp)
 set_source_files_properties(${SHADPS4_RENDERER_SOURCES} PROPERTIES COMPILE_OPTIONS
                             "${SHADPS4_CODE_WARNINGS}")
 

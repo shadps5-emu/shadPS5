@@ -278,6 +278,7 @@ set(RASTERIZER_SOURCES
     ${CMAKE_SOURCE_DIR}/src/video_core/texture_cache/image_view.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/texture_cache/sampler.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/texture_cache/texture_cache.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/texture_cache/tile_manager.cpp
 
 )
 # shadPS4's renderer, the files that call its rasterizer and the shader and rasterizer tests
@@ -304,7 +305,6 @@ set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/imgui/renderer/imgui_impl_vulkan.cpp
     ${CMAKE_SOURCE_DIR}/src/input/default_bindings.cpp
     ${CMAKE_SOURCE_DIR}/src/sdl_window.cpp
-    ${CMAKE_SOURCE_DIR}/src/video_core/display_buffer.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_platform.cpp
@@ -548,7 +548,6 @@ set(VIDEOOUT_TEST_SOURCES
     ${GAME_CODE_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
-    ${CMAKE_SOURCE_DIR}/src/video_core/display_buffer.cpp
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
@@ -656,6 +655,7 @@ set(SHADER_TEST_SOURCES
     test_shader_translate.cpp
     test_rasterizer.cpp
     test_gpu_layouts.cpp
+    test_tiling.cpp
 )
 
 add_executable(shadps5_shader_test ${SHADER_TEST_SOURCES})

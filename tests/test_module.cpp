@@ -1086,10 +1086,22 @@ TEST_F(ModuleTest, EhFrame) {
     EXPECT_EQ(module->eh_frame_size, 0x3F00u);
     module.reset();
 
-    // A header outside the segments, or of another version, isn't read.
+    // A header outside the segments, or of another version, isn't read; the first is logged.
+    const auto saved_log_dir = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
+    const auto log_dir = std::filesystem::temp_directory_path() / "shadps5_eh_frame_outside";
+    std::filesystem::create_directories(log_dir);
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, log_dir);
+    Common::Log::Setup("module.txt");
     module = Load(ModuleWithEhFrame(0x100, 0x20000));
+    Common::Log::Shutdown();
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, saved_log_dir);
+    std::ifstream log_file(log_dir / "module.txt");
+    const std::string log{std::istreambuf_iterator<char>{log_file}, {}};
+    log_file.close();
+    std::filesystem::remove_all(log_dir);
     ASSERT_TRUE(module->IsValid());
     EXPECT_EQ(module->eh_frame_size, 0u);
+    EXPECT_NE(log.find("The EH frame header of"), std::string::npos) << log;
     module.reset();
     module = Load(ModuleWithEhFrame(0x100, 0x4000, 2));
     ASSERT_TRUE(module->IsValid());

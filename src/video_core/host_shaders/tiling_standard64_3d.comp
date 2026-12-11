@@ -1,0 +1,14 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-11  The PS5's 64 KB volume blocks, tiled and detiled.
+
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(constant_id = 0) const uint ELEMENT_BYTES = 4u;
+layout(constant_id = 1) const uint TILE = 0u;
+const uint BLOCK_BYTES = 65536u;
+#include "tiling_standard64_3d.glsl"
+uvec3 block_extent() { return standard64_3d_extent(); }
+uint block_offset(uvec3 p) { return standard64_3d_offset(p); }
+#include "tiling_common.glsl"

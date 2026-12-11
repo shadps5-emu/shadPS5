@@ -3,6 +3,8 @@
 // History:
 //   2026-12-10  The PS5's (gfx10) block and mip tail tables and surface layouts: the
 //               tiled textures', the linear ones', and the render and depth targets' sizes.
+//   2026-12-11  The offsets inside a block and the XOR between blocks, for the tests' reference,
+//               and the block family of a swizzle mode for the tile manager.
 
 #include <algorithm>
 #include <bit>
@@ -246,7 +248,7 @@ bool GetBlockLayout(TileBlockFamily family, u32 bytes_per_element, TileBlockLayo
     return true;
 }
 
-static TileBlockFamily GetBlockFamily(SwizzleMode mode, bool volume) {
+TileBlockFamily GetBlockFamily(SwizzleMode mode, bool volume) {
     switch (mode) {
     case SwizzleMode::Standard256B:
         return volume ? TileBlockFamily::Count : TileBlockFamily::Standard256B;
@@ -263,6 +265,245 @@ static TileBlockFamily GetBlockFamily(SwizzleMode mode, bool volume) {
     default:
         return TileBlockFamily::Count;
     }
+}
+
+// The byte offsets inside a block, as gfx10 swizzles them. Each is a XOR of the coordinates'
+// bits, so an axis's share can be taken alone.
+
+static constexpr u32 Standard4KBOffsetInBlock(u32 x, u32 y, u32 bytes_per_element) {
+    switch (bytes_per_element) {
+    case 1:
+        return ((y << 4u) & 0x1f0u) ^ ((y << 5u) & 0x400u) ^ (x & 0x00fu) ^ ((x << 5u) & 0x200u) ^
+               ((x << 6u) & 0x800u);
+    case 2:
+        return ((y << 4u) & 0x070u) ^ ((y << 5u) & 0x100u) ^ ((y << 6u) & 0x400u) ^
+               ((x << 1u) & 0x00eu) ^ ((x << 4u) & 0x080u) ^ ((x << 5u) & 0x200u) ^
+               ((x << 6u) & 0x800u);
+    case 4:
+        return ((y << 4u) & 0x070u) ^ ((y << 5u) & 0x100u) ^ ((y << 6u) & 0x400u) ^
+               ((x << 2u) & 0x00cu) ^ ((x << 5u) & 0x080u) ^ ((x << 6u) & 0x200u) ^
+               ((x << 7u) & 0x800u);
+    case 8:
+        return ((y << 4u) & 0x030u) ^ ((y << 6u) & 0x100u) ^ ((y << 7u) & 0x400u) ^
+               ((x << 3u) & 0x008u) ^ ((x << 5u) & 0x0c0u) ^ ((x << 6u) & 0x200u) ^
+               ((x << 7u) & 0x800u);
+    default:
+        return ((y << 4u) & 0x030u) ^ ((y << 6u) & 0x100u) ^ ((y << 7u) & 0x400u) ^
+               ((x << 6u) & 0x0c0u) ^ ((x << 7u) & 0x200u) ^ ((x << 8u) & 0x800u);
+    }
+}
+
+static constexpr u32 Standard4KBVolumeOffsetInBlock(u32 x, u32 y, u32 z, u32 bytes_per_element) {
+    switch (bytes_per_element) {
+    case 1:
+        return (x & 0x3u) ^ ((x << 4u) & 0x40u) ^ ((x << 6u) & 0x200u) ^ ((y << 3u) & 0x8u) ^
+               ((y << 4u) & 0x20u) ^ ((y << 6u) & 0x100u) ^ ((y << 8u) & 0x800u) ^
+               ((z << 2u) & 0x4u) ^ ((z << 3u) & 0x10u) ^ ((z << 5u) & 0x80u) ^
+               ((z << 7u) & 0x400u);
+    case 2:
+        return ((x << 1u) & 0x2u) ^ ((x << 5u) & 0x40u) ^ ((x << 7u) & 0x200u) ^
+               ((y << 3u) & 0x8u) ^ ((y << 4u) & 0x20u) ^ ((y << 6u) & 0x100u) ^
+               ((y << 8u) & 0x800u) ^ ((z << 2u) & 0x4u) ^ ((z << 3u) & 0x10u) ^
+               ((z << 5u) & 0x80u) ^ ((z << 7u) & 0x400u);
+    case 4:
+        return ((x << 2u) & 0x4u) ^ ((x << 5u) & 0x40u) ^ ((x << 7u) & 0x200u) ^
+               ((y << 3u) & 0x8u) ^ ((y << 4u) & 0x20u) ^ ((y << 6u) & 0x100u) ^
+               ((y << 8u) & 0x800u) ^ ((z << 4u) & 0x10u) ^ ((z << 6u) & 0x80u) ^
+               ((z << 8u) & 0x400u);
+    case 8:
+        return ((x << 3u) & 0x8u) ^ ((x << 5u) & 0x40u) ^ ((x << 7u) & 0x200u) ^
+               ((y << 5u) & 0x20u) ^ ((y << 7u) & 0x100u) ^ ((y << 9u) & 0x800u) ^
+               ((z << 4u) & 0x10u) ^ ((z << 6u) & 0x80u) ^ ((z << 8u) & 0x400u);
+    default:
+        return ((x << 6u) & 0x40u) ^ ((x << 8u) & 0x200u) ^ ((y << 5u) & 0x20u) ^
+               ((y << 7u) & 0x100u) ^ ((y << 9u) & 0x800u) ^ ((z << 4u) & 0x10u) ^
+               ((z << 6u) & 0x80u) ^ ((z << 8u) & 0x400u);
+    }
+}
+
+static constexpr u32 Bit(u32 value, u32 source, u32 destination) {
+    return ((value >> source) & 1u) << destination;
+}
+
+// The row of a table by element size, 1 to 16 bytes; the callers have checked the size.
+static constexpr u32 SizeIndex(u32 bytes_per_element) {
+    return std::min<u32>(std::countr_zero(bytes_per_element), 4);
+}
+
+static u32 Standard64KBVolumeOffsetInBlock(u32 x, u32 y, u32 z, u32 bytes_per_element) {
+    static constexpr u8 SOURCES[5][4] = {
+        {4, 4, 4, 5}, {3, 4, 4, 4}, {3, 3, 4, 4}, {3, 3, 3, 4}, {2, 3, 3, 3}};
+    const auto* bits = SOURCES[SizeIndex(bytes_per_element)];
+    return Standard4KBVolumeOffsetInBlock(x, y, z, bytes_per_element) ^ Bit(x, bits[0], 12) ^
+           Bit(z, bits[1], 13) ^ Bit(y, bits[2], 14) ^ Bit(x, bits[3], 15);
+}
+
+// Standard64KB keeps the Standard4KB swizzle and takes block-address bits 12-15 from Y, X, Y
+// and X.
+static u32 Standard64KBOffsetInBlock(u32 x, u32 y, u32 bytes_per_element) {
+    static constexpr u8 SOURCES[5][4] = {
+        {6, 6, 7, 7}, {5, 6, 6, 7}, {5, 5, 6, 6}, {4, 5, 5, 6}, {4, 4, 5, 5}};
+    const auto* bits = SOURCES[SizeIndex(bytes_per_element)];
+    return Standard4KBOffsetInBlock(x, y, bytes_per_element) ^ Bit(y, bits[0], 12) ^
+           Bit(x, bits[1], 13) ^ Bit(y, bits[2], 14) ^ Bit(x, bits[3], 15);
+}
+
+static constexpr u32 RenderTargetOffsetInBlock(u32 x, u32 y, u32 bytes_per_element) {
+    switch (bytes_per_element) {
+    case 1:
+        return ((y << 2u) & 0x0008u) ^ ((y << 4u) & 0x0010u) ^ ((y << 3u) & 0x00a0u) ^
+               ((y << 5u) & 0x0f00u) ^ ((y << 6u) & 0x1000u) ^ ((y << 7u) & 0x4000u) ^
+               (x & 0x0007u) ^ ((x << 3u) & 0x0040u) ^ ((x << 5u) & 0x0300u) ^
+               ((x << 4u) & 0x0400u) ^ ((x << 6u) & 0x0800u) ^ ((x << 7u) & 0x2000u) ^
+               ((x << 8u) & 0x8000u);
+    case 2:
+        return ((y << 4u) & 0x0070u) ^ ((y << 5u) & 0x0f00u) ^ ((y << 8u) & 0x5000u) ^
+               ((x << 1u) & 0x000eu) ^ ((x << 4u) & 0x0480u) ^ ((x << 5u) & 0x0300u) ^
+               ((x << 6u) & 0x0800u) ^ ((x << 7u) & 0x2000u) ^ ((x << 8u) & 0x8000u);
+    case 4:
+        return ((y << 4u) & 0x0070u) ^ ((y << 5u) & 0x0f00u) ^ ((y << 9u) & 0x1000u) ^
+               ((y << 8u) & 0x4000u) ^ ((x << 2u) & 0x000cu) ^ ((x << 5u) & 0x0380u) ^
+               ((x << 4u) & 0x0400u) ^ ((x << 6u) & 0x0800u) ^ ((x << 9u) & 0xa000u);
+    case 8:
+        return ((y << 4u) & 0x0010u) ^ ((y << 6u) & 0x0080u) ^ ((y << 5u) & 0x0f00u) ^
+               ((y << 10u) & 0x5000u) ^ ((x << 3u) & 0x0008u) ^ ((x << 4u) & 0x0460u) ^
+               ((x << 5u) & 0x0300u) ^ ((x << 6u) & 0x0800u) ^ ((x << 10u) & 0x2000u) ^
+               ((x << 9u) & 0x8000u);
+    default:
+        return ((x << 4u) & 0x0410u) ^ ((x << 5u) & 0x0340u) ^ ((x << 6u) & 0x0800u) ^
+               ((x << 11u) & 0xa000u) ^ ((y << 5u) & 0x0f20u) ^ ((y << 6u) & 0x0080u) ^
+               ((y << 10u) & 0x1000u) ^ ((y << 11u) & 0x4000u);
+    }
+}
+
+static constexpr u32 DepthXOffset(u32 x, u32 bytes_per_element) {
+    switch (bytes_per_element) {
+    case 1:
+        return (x & 0x0001u) ^ ((x << 1u) & 0x0004u) ^ ((x << 2u) & 0x0010u) ^
+               ((x << 3u) & 0x0040u) ^ ((x << 5u) & 0x0300u) ^ ((x << 4u) & 0x0400u) ^
+               ((x << 6u) & 0x0800u) ^ ((x << 7u) & 0x2000u) ^ ((x << 8u) & 0x8000u);
+    case 2:
+        return ((x << 1u) & 0x0002u) ^ ((x << 2u) & 0x0008u) ^ ((x << 3u) & 0x0020u) ^
+               ((x << 4u) & 0x0480u) ^ ((x << 5u) & 0x0300u) ^ ((x << 6u) & 0x0800u) ^
+               ((x << 7u) & 0x2000u) ^ ((x << 8u) & 0x8000u);
+    case 4:
+        return ((x << 2u) & 0x0004u) ^ ((x << 3u) & 0x0010u) ^ ((x << 4u) & 0x0440u) ^
+               ((x << 5u) & 0x0300u) ^ ((x << 6u) & 0x0800u) ^ ((x << 9u) & 0xa000u);
+    default:
+        return ((x << 3u) & 0x0008u) ^ ((x << 4u) & 0x0420u) ^ ((x << 5u) & 0x0380u) ^
+               ((x << 6u) & 0x0800u) ^ ((x << 10u) & 0x2000u) ^ ((x << 9u) & 0x8000u);
+    }
+}
+
+static constexpr u32 DepthYOffset(u32 y, u32 bytes_per_element) {
+    switch (bytes_per_element) {
+    case 1:
+        return ((y << 1u) & 0x0002u) ^ ((y << 2u) & 0x0008u) ^ ((y << 3u) & 0x00a0u) ^
+               ((y << 5u) & 0x0f00u) ^ ((y << 6u) & 0x1000u) ^ ((y << 7u) & 0x4000u);
+    case 2:
+        return ((y << 2u) & 0x0004u) ^ ((y << 3u) & 0x0010u) ^ ((y << 4u) & 0x0040u) ^
+               ((y << 5u) & 0x0f00u) ^ ((y << 8u) & 0x5000u);
+    case 4:
+        return ((y << 3u) & 0x0008u) ^ ((y << 4u) & 0x0020u) ^ ((y << 5u) & 0x0f80u) ^
+               ((y << 9u) & 0x1000u) ^ ((y << 8u) & 0x4000u);
+    default:
+        return ((y << 4u) & 0x0010u) ^ ((y << 5u) & 0x0f40u) ^ ((y << 10u) & 0x5000u);
+    }
+}
+
+static_assert(DepthXOffset(2, 1) == 0x0004u);
+static_assert(DepthYOffset(1, 1) == 0x0002u);
+static_assert((DepthXOffset(3, 1) ^ DepthYOffset(5, 1)) == 0x0027u);
+static_assert(DepthXOffset(2, 2) == 0x0008u);
+static_assert(DepthYOffset(1, 2) == 0x0004u);
+
+static bool IsBlockLayout(const TileBlockLayout& layout) {
+    TileBlockLayout expected{};
+    return GetBlockLayout(layout.family, layout.bytes_per_element, expected) &&
+           layout.block_size == expected.block_size && layout.block_width == expected.block_width &&
+           layout.block_height == expected.block_height &&
+           layout.block_depth == expected.block_depth;
+}
+
+bool GetBlockOffset(const TileBlockLayout& layout, u32 x, u32 y, u32 z, u32& byte_offset) {
+    if (!IsBlockLayout(layout) || x >= layout.block_width || y >= layout.block_height ||
+        z >= layout.block_depth) {
+        return false;
+    }
+    const u32 bytes = layout.bytes_per_element;
+    u32 offset = 0;
+    switch (layout.family) {
+    case TileBlockFamily::Standard256B:
+        offset = Standard4KBOffsetInBlock(x, y, bytes) & 0xffu;
+        break;
+    case TileBlockFamily::Standard4KB:
+        offset = Standard4KBOffsetInBlock(x, y, bytes);
+        break;
+    case TileBlockFamily::Standard4KB3D:
+        offset = Standard4KBVolumeOffsetInBlock(x, y, z, bytes);
+        break;
+    case TileBlockFamily::Standard64KB3D:
+    case TileBlockFamily::Prt64KB3D:
+        offset = Standard64KBVolumeOffsetInBlock(x, y, z, bytes);
+        if (layout.family == TileBlockFamily::Prt64KB3D) {
+            static constexpr u8 SOURCES[5][4] = {
+                {4, 5, 4, 4}, {4, 4, 3, 4}, {4, 4, 3, 3}, {3, 4, 3, 3}, {3, 3, 2, 3}};
+            const auto* bits = SOURCES[SizeIndex(bytes)];
+            offset ^= Bit(y, bits[0], 10) ^ Bit(x, bits[1], 10) ^ Bit(x, bits[2], 11) ^
+                      Bit(z, bits[3], 11);
+        }
+        break;
+    case TileBlockFamily::Standard64KB:
+    case TileBlockFamily::Prt64KB:
+        offset = Standard64KBOffsetInBlock(x, y, bytes);
+        if (layout.family == TileBlockFamily::Prt64KB) {
+            static constexpr u8 SOURCES[5][4] = {
+                {7, 7, 6, 6}, {7, 6, 6, 5}, {6, 6, 5, 5}, {6, 5, 5, 4}, {5, 5, 4, 4}};
+            const auto* bits = SOURCES[SizeIndex(bytes)];
+            offset ^=
+                Bit(x, bits[0], 8) ^ Bit(y, bits[1], 9) ^ Bit(x, bits[2], 10) ^ Bit(y, bits[3], 11);
+        }
+        break;
+    case TileBlockFamily::RenderTarget64KB:
+        offset = RenderTargetOffsetInBlock(x, y, bytes);
+        break;
+    case TileBlockFamily::Depth64KB:
+        offset = DepthXOffset(x, bytes) ^ DepthYOffset(y, bytes);
+        break;
+    case TileBlockFamily::Count:
+        return false;
+    }
+    if (offset >= layout.block_size || offset % bytes != 0) {
+        return false;
+    }
+    byte_offset = offset;
+    return true;
+}
+
+bool GetBlockXor(const TileBlockLayout& layout, u32 block_x, u32 block_y, u32 block_z,
+                 u32& byte_offset) {
+    if (!IsBlockLayout(layout) || block_x > UINT32_MAX / layout.block_width ||
+        block_y > UINT32_MAX / layout.block_height) {
+        return false;
+    }
+    const u32 x = block_x * layout.block_width;
+    const u32 y = block_y * layout.block_height;
+    u32 offset = 0;
+    if (layout.family == TileBlockFamily::Depth64KB && layout.bytes_per_element == 8) {
+        offset = DepthXOffset(x, 8) ^ DepthYOffset(y, 8);
+    } else if (layout.family == TileBlockFamily::RenderTarget64KB) {
+        offset = RenderTargetOffsetInBlock(x, y, layout.bytes_per_element);
+    }
+    if (layout.family == TileBlockFamily::RenderTarget64KB ||
+        layout.family == TileBlockFamily::Depth64KB) {
+        offset ^= ((block_z & 8u) << 5u) ^ ((block_z & 4u) << 7u) ^ ((block_z & 2u) << 9u) ^
+                  ((block_z & 1u) << 11u);
+    }
+    if (offset >= layout.block_size || offset % layout.bytes_per_element != 0) {
+        return false;
+    }
+    byte_offset = offset;
+    return true;
 }
 
 // Linear mips are padded to 256 bytes a row; the smaller mips come first, mip 0 is last.

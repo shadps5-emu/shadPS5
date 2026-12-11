@@ -19,6 +19,7 @@
 #include "video_core/amdgpu/oberon.h"
 #include "video_core/amdgpu/pixel_format.h"
 #include "video_core/amdgpu/shader_map.h"
+#include "video_core/amdgpu/tiling_ps5.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -211,12 +212,12 @@ protected:
         AmdGpu::ShaderMapAdd(address, entry);
     }
 
-    // The textured pixel shader's 8x8 8_8_8_8 unorm texture of one color, its sampler, and
-    // the constant buffer that scales its sample by one. The PS5's linear rows are 256
-    // bytes apart.
-    void SetTexture(u32 color) {
+    // The textured pixel shader's 8x8 8_8_8_8 unorm texture of one color, in the swizzle mode,
+    // its sampler, and the constant buffer that scales its sample by one. The PS5's linear rows
+    // are 256 bytes apart; a tiled texture fills its 64 KB block.
+    void SetTexture(u32 color, u32 swizzle_mode = 0) {
         u32* texels = At<u32>(TextureOffset);
-        std::fill_n(texels, 8 * 64, color);
+        std::fill_n(texels, swizzle_mode != 0 ? 64_KB / 4 : 8 * 64, color);
         float* constants = At<float>(ConstantsOffset + 0x100);
         std::fill_n(constants, 4, 1.0f);
         std::fill_n(constants + 4, 4, 0.0f);
@@ -226,7 +227,7 @@ protected:
         tsharp[0] = static_cast<u32>(address >> 8);
         tsharp[1] = static_cast<u32>(address >> 40) | (Format8_8_8_8Unorm << 20) | (3u << 30);
         tsharp[2] = 1u | (7u << 14) | (1u << 31);
-        tsharp[3] = 0xFAC | (9u << 28);
+        tsharp[3] = 0xFAC | (swizzle_mode << 20) | (9u << 28);
         Put(ud, 0, tsharp);
         Put(ud, 8, std::array<u32, 4>{});
         Put(ud, 12, MakeBuffer(constants, 0, 32, Format32Float));
@@ -384,9 +385,8 @@ TEST_F(RasterizerTest, FilteredDrawsAreSkipped) {
     EXPECT_EQ(Pixel(0, 0), Cleared);
 }
 
-// A tiled target isn't uploaded, nor read back, until the PS5's tiling is there: the game's
-// memory stays as it was.
-TEST_F(RasterizerTest, TiledTargetsAreNotReadBack) {
+// A tiled target as big as this one isn't read back: the game's memory stays as it was.
+TEST_F(RasterizerTest, BigTiledTargetsAreNotReadBack) {
     SetTarget(27);
     SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
     Regs().num_interp = 0;
@@ -395,6 +395,65 @@ TEST_F(RasterizerTest, TiledTargetsAreNotReadBack) {
     EXPECT_EQ(rasterizer->GetPipelineCache().NumModules(), 2u) << "drawn";
     EXPECT_EQ(Pixel(0, 0), Cleared);
     EXPECT_EQ(Pixel(Width - 1, Height - 1), Cleared);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A tiled 8x8 target the game filled is detiled into the image, drawn over in its top left
+// half, and tiled back into the game's memory, as targets this small are read back: drawn
+// pixels and the game's, each at its tiled place.
+TEST_F(RasterizerTest, SmallTiledTargetsGoThroughTheTileManager) {
+    SetTarget(27);
+    auto& regs = Regs();
+    regs.color_attrib2[0].mip0_width = 7;
+    regs.color_attrib2[0].mip0_height = 7;
+    regs.viewports[0].xscale = 4.0f;
+    regs.viewports[0].xoffset = 4.0f;
+    regs.viewports[0].yscale = 4.0f;
+    regs.viewports[0].yoffset = 4.0f;
+    AmdGpu::TileBlockLayout block{};
+    ASSERT_TRUE(AmdGpu::GetBlockLayout(AmdGpu::TileBlockFamily::RenderTarget64KB, 4, block));
+    const auto tiled = [&](u32 x, u32 y) {
+        u32 offset = 0;
+        EXPECT_TRUE(AmdGpu::GetBlockOffset(block, x, y, 0, offset));
+        return At<u32>(TargetOffset + offset);
+    };
+    std::fill_n(Target(), 64_KB / 4, 0u);
+    for (u32 y = 0; y < 8; y++) {
+        for (u32 x = 0; x < 8; x++) {
+            *tiled(x, y) = 0x0A000000u | (y << 8) | x;
+        }
+    }
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    constexpr std::array<float, 9> Corner = {-1.0f, -1.0f, 0.0f, 1.0f, -1.0f,
+                                             0.0f,  -1.0f, 1.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Corner);
+    Submit(DrawAuto());
+    for (u32 y = 0; y < 8; y++) {
+        for (u32 x = 0; x < 8; x++) {
+            SCOPED_TRACE(testing::Message() << x << ", " << y);
+            if (x + y < 6) {
+                EXPECT_EQ(Rgba(*tiled(x, y))[0], 0xFFu) << "drawn";
+                EXPECT_EQ(Rgba(*tiled(x, y))[3], 0xFFu) << "drawn";
+            } else if (x + y > 8) {
+                EXPECT_EQ(*tiled(x, y), 0x0A000000u | (y << 8) | x) << "the game's";
+            }
+        }
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A tiled texture is detiled from the game's memory: its color is sampled, not the cleared
+// image's.
+TEST_F(RasterizerTest, SamplesTiledTexturesFromTheGamesMemory) {
+    SetTarget();
+    SetPixelShader(PsTexture, 16, AmdGpu::ShaderExportFormat::ABGR_FP16);
+    SetTexture(0x40302010, 9);
+    constexpr std::array<float, 9> Screen = {-1.0f, -1.0f, 0.0f, 3.0f, -1.0f,
+                                             0.0f,  -1.0f, 3.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Screen);
+    Submit(DrawAuto());
+    EXPECT_EQ(Pixel(5, 5), 0x40302010u);
+    EXPECT_EQ(Pixel(Width - 1, Height - 1), 0x40302010u);
     EXPECT_TRUE(NoValidationErrors());
 }
 

@@ -8,6 +8,8 @@
 //               does for one; a tiled one isn't written until the PS5's tiling comes. The
 //               destructor frees the memory backing the arenas, which shadPS4 leaves to the device.
 //   2026-12-10  Boost's containers, as in shadPS4.
+//   2026-12-11  A texel buffer that reads a tiled image gets it tiled by the tile manager, as in
+//               shadPS4.
 
 #include <algorithm>
 #include <vector>
@@ -550,16 +552,20 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
     if (buffer_copies.empty()) {
         return false;
     }
-    // A tiled image is stored as the guest's until the PS5's tiling comes.
+    // A tiled image is tiled into the arena from packed copies.
     if (image.info.props.is_tiled) {
-        LOG_WARNING(Render_Vulkan, "Texel buffer at {:#x} reads tiled image {:#x}: not written",
-                    device_addr, image.info.guest_address);
-        return false;
+        if (!TileManager::CanTile(image.info) ||
+            arena_offset + image.info.guest_size > arena->size_bytes) {
+            LOG_WARNING(Render_Vulkan, "Texel buffer at {:#x} reads tiled image {:#x}: not written",
+                        device_addr, image.info.guest_address);
+            return false;
+        }
+        buffer_copies.clear();
+        TileManager::LinearCopies(
+            image.info, image.aspect_mask & ~vk::ImageAspectFlagBits::eStencil, buffer_copies);
     }
-    for (auto& copy : buffer_copies) {
-        copy.bufferOffset += arena_offset;
-    }
-    runtime.DownloadImage(&image, arena, buffer_copies);
+    auto& tile_manager = texture_cache.GetTileManager();
+    tile_manager.TileImage(image, buffer_copies, arena, arena_offset);
     return true;
 }
 

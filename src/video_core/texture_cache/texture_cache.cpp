@@ -10,6 +10,10 @@
 //   2026-12-10  Until then a 32-bit render target, as display buffers are, is detiled on the CPU
 //               and uploaded, so frames the CPU writes are shown.
 //   2026-12-10  Boost's small vectors where shadPS4 has them; guest copies go into either.
+//   2026-12-11  Tiled images go through shadPS4's tile manager, with the PS5's tiling: detiled on
+//               upload and tiled on read back, a mip of all layers at a time, in place of the CPU's
+//               detiling of 32-bit render targets. One the tile manager can't do is left cleared,
+//               with one warning for each address.
 
 #include <algorithm>
 #include <limits>
@@ -21,7 +25,6 @@
 #include "core/emulator_settings.h"
 #include "core/memory.h"
 #include "video_core/buffer_cache/buffer_cache.h"
-#include "video_core/display_buffer.h"
 #include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/oberon_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -60,29 +63,6 @@ static u64 HashBackingMemory(VAddr virtual_addr, u64 size) {
 
 // The copies between an image and its guest memory: the PS5 keeps each layer's mip chain
 // together, a layer stride apart, so each mip of each layer is one copy.
-// Whether the image is one the CPU can detile: a single 32-bit render target surface.
-static bool IsCpuDetiled(const ImageInfo& info) {
-    return info.swizzle_mode == AmdGpu::SwizzleMode::RenderTarget && info.num_bits == 32 &&
-           info.num_samples == 1 && info.resources.levels == 1 && info.resources.layers == 1 &&
-           !info.props.is_volume && !info.props.is_block;
-}
-
-// Copies a render target's pixels into out, row after row, from its 64 KiB blocks.
-static void DetileRenderTarget(const ImageInfo& info, u32* out) {
-    constexpr u32 BlockSize = 128;
-    constexpr u32 BlockElements = BlockSize * BlockSize;
-    const auto* source = std::bit_cast<const u32*>(info.guest_address);
-    const u32 blocks_per_row = Common::DivCeil(info.pitch, BlockSize);
-    for (u32 y = 0; y < info.size.height; y++) {
-        const size_t row_base = static_cast<size_t>(y / BlockSize) * blocks_per_row * BlockElements;
-        u32* row = out + static_cast<size_t>(y) * info.size.width;
-        for (u32 x = 0; x < info.size.width; x++) {
-            const size_t block = row_base + static_cast<size_t>(x / BlockSize) * BlockElements;
-            row[x] = source[block + RenderTargetElement(x, y)];
-        }
-    }
-}
-
 template <typename Copies>
 static void GuestCopies(const Image& image, Copies& copies) {
     const auto& info = image.info;
@@ -118,6 +98,7 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     : instance{instance_}, scheduler{scheduler_}, runtime{runtime_}, oberon{oberon_},
       buffer_cache{buffer_cache_}, page_manager{page_manager_}, slot_images{MAX_IMAGES},
       slot_image_views{MAX_IMAGE_VIEWS}, slot_samplers{MAX_SAMPLERS},
+      tile_manager{instance, scheduler, runtime, buffer_cache.GetStreamBuffer()},
       blit_helper{instance, scheduler},
       readback_linear_images{EmulatorSettings.IsReadbackLinearImagesEnabled()} {
 
@@ -180,22 +161,25 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
     const auto discard_buffer_cache = True(flags & DownloadMemoryFlags::DiscardBufferCache);
     ASSERT(!(is_sync && is_priority));
 
-    // A tiled image would be tiled back by the PS5's tiling, which isn't there yet.
-    if (image.info.props.is_tiled) {
-        return;
-    }
+    // A tiled image is read back packed and tiled into the download.
     boost::container::small_vector<vk::BufferImageCopy, 8> buffer_copies;
-    GuestCopies(image, buffer_copies);
+    if (image.info.props.is_tiled) {
+        if (!TileManager::CanTile(image.info)) {
+            return;
+        }
+        TileManager::LinearCopies(
+            image.info, image.aspect_mask & ~vk::ImageAspectFlagBits::eStencil, buffer_copies);
+    } else {
+        GuestCopies(image, buffer_copies);
+    }
     if (buffer_copies.empty()) {
         return;
     }
     const u32 copy_size = image_size;
     const auto download =
         runtime.GetStagingPool().Request(copy_size, MemoryType::HostCached, 16, !is_sync);
-    for (auto& copy : buffer_copies) {
-        copy.bufferOffset += download.offset;
-    }
-    runtime.DownloadImage(&image, download.buffer, buffer_copies);
+
+    tile_manager.TileImage(image, buffer_copies, download.buffer, download.offset);
 
     const auto write_data = [this, image_addr, copy_size, download, discard_buffer_cache, is_sync] {
         download.Invalidate();
@@ -926,49 +910,28 @@ void TextureCache::RefreshImage(Image& image) {
 
     image.gpu_hash = 0;
 
-    // A tiled image needs the PS5's detiling, which isn't there yet. Until it comes a render
-    // target the CPU wrote is detiled here; others are left cleared.
-    if (image.info.props.is_tiled && IsCpuDetiled(image.info) &&
-        !buffer_cache.IsRegionGpuModified(image.info.guest_address, image.info.guest_size)) {
-        const u32 width = image.info.size.width;
-        const u32 height = image.info.size.height;
-        auto& stream = buffer_cache.GetStreamBuffer();
-        const auto [data, offset] = stream.Map(u64{width} * height * sizeof(u32), sizeof(u32));
-        if (data != nullptr) {
-            DetileRenderTarget(image.info, reinterpret_cast<u32*>(data));
-            stream.Commit();
-            scheduler.EndRendering();
-            const vk::BufferImageCopy copy{
-                .bufferOffset = offset,
-                .bufferRowLength = width,
-                .bufferImageHeight = height,
-                .imageSubresource{
-                    .aspectMask = vk::ImageAspectFlagBits::eColor,
-                    .mipLevel = 0,
-                    .baseArrayLayer = 0,
-                    .layerCount = 1,
-                },
-                .imageOffset = {0, 0, 0},
-                .imageExtent = {width, height, 1},
-            };
-            runtime.UploadImage(&image, &stream, {&copy, 1});
-            image.flags &= ~ImageFlagBits::Dirty;
-            return;
-        }
-    }
-    if (image.info.props.is_tiled) {
+    // A tiled image the tile manager can't detile is left cleared.
+    if (image.info.props.is_tiled && !TileManager::CanTile(image.info)) {
         if (warned_tiled_images.insert(image.info.guest_address).second) {
             LOG_WARNING(
-                Render_Vulkan, "Not uploading tiled image at {:#x}: {}x{}, swizzle mode {:#x}, {}",
+                Render_Vulkan,
+                "Not uploading tiled image at {:#x}: {}x{}, swizzle mode {:#x}, {}, {} bits, "
+                "{} samples",
                 image.info.guest_address, image.info.size.width, image.info.size.height,
-                static_cast<u32>(image.info.swizzle_mode), vk::to_string(image.info.pixel_format));
+                static_cast<u32>(image.info.swizzle_mode), vk::to_string(image.info.pixel_format),
+                image.info.num_bits, image.info.num_samples);
         }
         image.flags &= ~ImageFlagBits::Dirty;
         return;
     }
 
     SmallVector<vk::BufferImageCopy, 14> image_copies;
-    GuestCopies(image, image_copies);
+    if (image.info.props.is_tiled) {
+        TileManager::LinearCopies(
+            image.info, image.aspect_mask & ~vk::ImageAspectFlagBits::eStencil, image_copies);
+    } else {
+        GuestCopies(image, image_copies);
+    }
     if (image_copies.empty()) {
         image.flags &= ~ImageFlagBits::Dirty;
         return;
@@ -976,8 +939,9 @@ void TextureCache::RefreshImage(Image& image) {
 
     scheduler.EndRendering();
 
-    const auto [buffer, offset] =
+    const auto [in_buffer, in_offset] =
         buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);
+    const auto [buffer, offset] = tile_manager.DetileImage(in_buffer, in_offset, image.info);
     for (auto& copy : image_copies) {
         copy.bufferOffset += offset;
     }

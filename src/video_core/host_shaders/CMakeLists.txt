@@ -5,6 +5,7 @@
 #   2026-12-08  copied from shadPS4 Emulator Project, with the presenter's
 #               post-process shaders only: no blit, tiling, FSR or fault buffer ones yet.
 #   2026-12-10  The blit helper's shaders.
+#   2026-12-11  The tiling shaders, one a block family, for the tile manager.
 
 if (TARGET glslang-standalone)
     set(GLSLANG_COMPILER glslang-standalone)
@@ -48,6 +49,15 @@ add_host_shader(ms_image_blit.frag ms_image_blit_frag)
 add_host_shader(ms_image_blit.frag ms_image_blit_msaa_frag SRC_MSAA=1)
 add_host_shader(fs_tri.vert fs_tri_vert)
 add_host_shader(post_process.frag post_process_frag)
+add_host_shader(tiling_depth.comp tiling_depth_comp)
+add_host_shader(tiling_prt.comp tiling_prt_comp)
+add_host_shader(tiling_prt_3d.comp tiling_prt_3d_comp)
+add_host_shader(tiling_render_target.comp tiling_render_target_comp)
+add_host_shader(tiling_standard256.comp tiling_standard256_comp)
+add_host_shader(tiling_standard4.comp tiling_standard4_comp)
+add_host_shader(tiling_standard4_3d.comp tiling_standard4_3d_comp)
+add_host_shader(tiling_standard64.comp tiling_standard64_comp)
+add_host_shader(tiling_standard64_3d.comp tiling_standard64_3d_comp)
 
 list(REMOVE_DUPLICATES SHADER_FILES)
 add_custom_target(host_shaders DEPENDS ${SHADER_HEADERS} SOURCES ${SHADER_FILES})

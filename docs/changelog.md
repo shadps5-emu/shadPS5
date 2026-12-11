@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-11
+
+* Tiled images are detiled and tiled on the GPU by shadPS4's tile manager, with a compute shader
+  for each of the PS5's block families: 256 B, 4 KB and 64 KB standard blocks, partially resident
+  blocks, render targets and depth, 2D and 3D, any element size from 1 to 16 bytes, mips with
+  their tails, and layers. The texture cache uploads every tiled image the tile manager can do,
+  reads it back tiled, and a texel buffer that reads a tiled image gets it tiled. This replaces
+  the CPU's detiling of 32-bit render targets, and `display_buffer.cpp` is gone.
+
 ## 2026-12-10
 
 * Boost containers: the buffer cache's range sets are shadPS4's again, on Boost's interval sets

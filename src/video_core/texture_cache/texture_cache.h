@@ -7,6 +7,7 @@
 //               addresses of the tiled images that weren't uploaded, warned about once. No tile
 //               manager.
 //   2026-12-10  Boost's small_vector header, as in shadPS4.
+//   2026-12-11  shadPS4's tile manager, for the PS5's tiling.
 
 #pragma once
 
@@ -28,6 +29,7 @@
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/sampler.h"
+#include "video_core/texture_cache/tile_manager.h"
 
 namespace AmdGpu {
 struct Oberon;
@@ -122,6 +124,10 @@ public:
                  Vulkan::Runtime& runtime, AmdGpu::Oberon* oberon, BufferCache& buffer_cache,
                  PageManager& page_manager);
     ~TextureCache();
+
+    TileManager& GetTileManager() noexcept {
+        return tile_manager;
+    }
 
     /// Invalidates any image in the logical page range.
     void InvalidateMemory(VAddr addr, size_t size);
@@ -414,10 +420,11 @@ private:
     Common::SlotVector<Image> slot_images;
     Common::SlotVector<ImageView> slot_image_views;
     Common::SlotVector<Sampler> slot_samplers;
+    TileManager tile_manager;
     BlitHelper blit_helper;
     tsl::robin_map<u64, SamplerId> samplers;
     tsl::robin_set<ImageId> download_images;
-    // The tiled images that weren't uploaded, warned about once.
+    // The tiled images the tile manager can't do, warned about once.
     tsl::robin_set<VAddr> warned_tiled_images;
     u64 total_used_memory = 0;
     u64 trigger_gc_memory = 0;
