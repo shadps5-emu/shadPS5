@@ -2041,6 +2041,8 @@ TEST_F(RunGameTest, ClosingTheWindowEndsTheEmulator) {
     SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
     // The game's second thread never ends: only the window's closing ends the emulator.
     Write("eboot.bin", SecondThreadOutlivesTheFirst());
+    const auto imgui_ini = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "imgui.ini";
+    fs::remove(imgui_ini);
     EXPECT_EXIT(
         {
             SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
@@ -2070,6 +2072,9 @@ TEST_F(RunGameTest, ClosingTheWindowEndsTheEmulator) {
     }
     const auto closed = log.find("The window was closed");
     ASSERT_NE(closed, std::string::npos) << log;
+    // The GPU and the game still run: the presenter and its rasterizer stay until the exit, so
+    // ImGui, which saves its settings when the presenter goes, didn't.
+    EXPECT_FALSE(fs::exists(imgui_ini)) << "the presenter went while the GPU could still use it";
     EXPECT_EQ(log.find("The game ended"), std::string::npos);
     EXPECT_NE(log.find("No stubs were called", closed), std::string::npos) << log;
 }

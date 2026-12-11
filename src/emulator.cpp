@@ -20,6 +20,8 @@
 //               forgotten when it's released.
 //   2026-12-10  The GPU stops on release, before video out.
 //   2026-12-10  The presenter gets the GPU, for its rasterizer to get the draws.
+//   2026-12-11  Closing the window no longer destroys the presenter while the GPU uses it: the
+//               pads are let go and the emulator exits.
 
 #include <algorithm>
 #include <array>
@@ -161,7 +163,9 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         if (!game_ended) {
             // TODO: end the game, and not the emulator, once every guest thread can be stopped.
             LOG_INFO(Frontend, "The window was closed");
-            CloseWindow();
+            // The GPU and the game still run, so the presenter and its rasterizer stay: only the
+            // pads are let go before the exit, as shadPS4 quick_exits.
+            Input::Shutdown();
             Core::AeroLib::LogStubCalls();
             Common::Log::Flush();
             std::_Exit(0);

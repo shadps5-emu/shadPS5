@@ -17,6 +17,9 @@
   as a warning for every shader.
 * The presenter's game frame fences are reset, submitted and polled under one lock, as the
   present thread and the GPU thread both use them.
+* Closing the window no longer destroys the presenter and its rasterizer while the GPU and the
+  game still run, which could fail page_manager's "Not enough watchers" assertion: the pads are
+  let go and the emulator exits.
 
 ## 2026-12-10
 
