@@ -828,6 +828,240 @@ TEST(AgcTest, EventWritesAndAcquireMem) {
     EXPECT_EQ(acquire(&full.buf, 0, 0, 0, nullptr, 0x100, 0), nullptr) << "no room";
 }
 
+using NopFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32);
+using NopSizeFn = u32(PS5_SYSV_ABI*)(u32);
+using ReleaseMemFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u8, u16, u8, u8, const volatile u64*, u8,
+                                         u64, u16, u16, u8, u32);
+using DmaDataFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u8, u8, u8, u64, u8, u8, u64, u32, u8, u8,
+                                      u8);
+using WaitRegMemFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u8, u8, u8, u8, const volatile void*, u64,
+                                         u64, u32);
+using PushMarkerFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, const char*, u32);
+using PopMarkerFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*);
+using PatchDmaFn = s32(PS5_SYSV_ABI*)(u32*, u64);
+using PatchWaitFn = s32(PS5_SYSV_ABI*)(u32*, const volatile void*);
+using PatchReleaseFn = s32(PS5_SYSV_ABI*)(u32*, const volatile u64*);
+
+const volatile u64* AsLabel(u64 address) {
+    return reinterpret_cast<const volatile u64*>(address);
+}
+
+TEST(AgcTest, NopsAndMarkers) {
+    TestCommandBuffer cb{32};
+    const auto nop = Agc<NopFn>("LtTouSCZjHM");
+    u32* cmd = nop(&cb.buf, 4);
+    ASSERT_EQ(cmd, cb.memory.data());
+    EXPECT_EQ(cmd[0], Header(4, 0x10));
+    EXPECT_EQ(cmd[1], 0xDEADBEEFu) << "the payload is the game's";
+    EXPECT_EQ(nop(&cb.buf, 1)[0], 0xFFFF1000u) << "one dword: the largest count";
+    EXPECT_EQ(Pm4PacketSizeDw(cb.memory[4]), 1u);
+    EXPECT_EQ(nop(&cb.buf, 0), nullptr);
+    EXPECT_EQ(nop(nullptr, 2), nullptr);
+    EXPECT_EQ(Agc<NopSizeFn>("t7PlZ9nt5Lc")(5), 20u);
+    EXPECT_EQ(cb.Used(), 5u);
+    // Its payload is after the header.
+    u32* payload = nullptr;
+    EXPECT_EQ(Agc<PayloadFn>("V++UgBtQhn0")(&payload, cmd, 0), PROSPERO_OK);
+    EXPECT_EQ(payload, cmd + 1);
+
+    // The string and its terminator, padded with zeros to whole dwords.
+    const auto push = Agc<PushMarkerFn>("+kSrjIVxKFE");
+    cmd = push(&cb.buf, "Frame", 0xFF00FF);
+    ASSERT_EQ(cmd, cb.memory.data() + 5);
+    EXPECT_EQ(cmd[0], Header(3, 0x10, 0x0B));
+    EXPECT_EQ(std::memcmp(cmd + 1, "Frame\0\0", 8), 0);
+    cmd = push(&cb.buf, "abc", 0);
+    EXPECT_EQ(cmd[0], Header(2, 0x10, 0x0B));
+    EXPECT_EQ(std::memcmp(cmd + 1, "abc", 4), 0);
+    cmd = push(&cb.buf, nullptr, 0);
+    EXPECT_EQ(cmd[0], Header(2, 0x10, 0x0B));
+    EXPECT_EQ(cmd[1], 0u);
+    const auto pop = Agc<PopMarkerFn>("H7uZqCoNuWk");
+    cmd = pop(&cb.buf);
+    EXPECT_EQ(cmd[0], Header(2, 0x10, 0x0C));
+    EXPECT_EQ(cmd[1], 0u);
+    EXPECT_EQ(cb.Used(), 5u + 3 + 2 + 2 + 2);
+    EXPECT_EQ(push(nullptr, "x", 0), nullptr);
+    EXPECT_EQ(pop(nullptr), nullptr);
+    TestCommandBuffer full{2};
+    EXPECT_EQ(push(&full.buf, "four", 0), nullptr) << "no room";
+    EXPECT_EQ(nop(&full.buf, 3), nullptr);
+    EXPECT_NE(pop(&full.buf), nullptr);
+    EXPECT_EQ(pop(&full.buf), nullptr);
+}
+
+TEST(AgcTest, ReleaseMemAndDmaData) {
+    TestCommandBuffer cb{80};
+    const auto release = Agc<ReleaseMemFn>("wr23dPKyWc0");
+    // The game's end-of-pipe write of 1, 32 bits.
+    u32* cmd = release(&cb.buf, 0x14, 0, 1, 3, AsLabel(0x1234'5678'9ABFull), 1, 0x1'0000'0001ull, 0,
+                       1, 0, 0);
+    ASSERT_EQ(cmd, cb.memory.data());
+    EXPECT_EQ(cmd[0], Header(8, 0x49));
+    EXPECT_EQ(cmd[1], 0x14u | (5u << 8) | (3u << 25));
+    EXPECT_EQ(cmd[2], (1u << 16) | (1u << 29));
+    EXPECT_EQ(cmd[3], 0x56789ABCu) << "4-byte aligned";
+    EXPECT_EQ(cmd[4], 0x1234u);
+    EXPECT_EQ(cmd[5], 1u);
+    EXPECT_EQ(cmd[6], 1u);
+    EXPECT_EQ(cmd[7], 0u);
+    // From event 0x2F, event index 6; GL2 writeback alone also invalidates.
+    cmd = release(&cb.buf, 0x2F, 0x1123, 0, 0, AsLabel(0x1000), 2, 7, 0, 0, 2, 0xFFFFFFFF);
+    EXPECT_EQ(cmd[1], 0x2Fu | (6u << 8) | (0x323u << 12));
+    EXPECT_EQ(cmd[2], (2u << 24) | (2u << 29));
+    EXPECT_EQ(cmd[7], 0x07FFFFFFu);
+    // An interrupt with the context only has no address or data; GDS data is its range.
+    cmd = release(&cb.buf, 0x28, 0x200, 0, 0, AsLabel(0x1000), 1, 7, 0, 0, 4, 5);
+    EXPECT_EQ(cmd[1] >> 12 & 0xFFF, 0x200u);
+    EXPECT_EQ(cmd[3], 0u);
+    EXPECT_EQ(cmd[5], 0u);
+    EXPECT_EQ(cmd[7], 5u);
+    cmd = release(&cb.buf, 0x28, 0, 0, 0, AsLabel(0x1000), 5, 7, 0x40, 3, 0, 0);
+    EXPECT_EQ(cmd[5], 0x30040u);
+    EXPECT_EQ(cmd[6], 0u);
+    EXPECT_EQ(cb.Used(), 32u);
+
+    // The game's fill of a 32-bit zero, its address patched later.
+    const auto dma = Agc<DmaDataFn>("WmAc2MEj6Io");
+    cmd = dma(&cb.buf, 0, 0, 0, 0, 2, 0, 0, 4, 0, 0, 1);
+    ASSERT_EQ(cmd, cb.memory.data() + 32);
+    EXPECT_EQ(cmd[0], Header(7, 0x50));
+    EXPECT_EQ(cmd[1], (2u << 29) | (1u << 31));
+    EXPECT_EQ(cmd[2], 0u);
+    EXPECT_EQ(cmd[4], 0u);
+    EXPECT_EQ(cmd[6], 4u);
+    const auto patch = Agc<PatchDmaFn>("IxYiarKlXxM");
+    EXPECT_EQ(patch(cmd, 0x12'3456'7890ull), PROSPERO_OK);
+    EXPECT_EQ(cmd[4], 0x34567890u);
+    EXPECT_EQ(cmd[5], 0x12u);
+    // Every field, and a source that's one of the engine's registers.
+    cmd = dma(&cb.buf, 1, 0xF, 2, 0xAB'CDEF'0123ull, 0x14, 3, 0x55, 0x7FFFFFF, 1, 1, 0);
+    EXPECT_EQ(cmd[1], 1u | (3u << 13) | (3u << 20) | (2u << 25));
+    EXPECT_EQ(cmd[2], 0x30148u);
+    EXPECT_EQ(cmd[3], 0u);
+    EXPECT_EQ(cmd[4], 0xCDEF0123u);
+    EXPECT_EQ(cmd[5], 0xABu);
+    EXPECT_EQ(cmd[6], 0x03FFFFFFu | (1u << 26) | (1u << 27) | (1u << 29) | (1u << 30) | (1u << 31));
+    EXPECT_EQ(dma(&cb.buf, 0, 0, 0, 0, 0x24, 0, 1, 4, 0, 0, 0)[2], 0x3017Cu);
+    EXPECT_EQ(dma(&cb.buf, 1, 0, 0, 0, 0x64, 0, 1, 4, 0, 0, 0)[2], 0x30158u);
+    EXPECT_EQ(dma(&cb.buf, 0, 0, 0, 0, 0, 0, 0x9'0000'0008ull, 4, 0, 0, 0)[3], 9u);
+    EXPECT_EQ(cb.Used(), 32u + 5 * 7);
+    EXPECT_EQ(dma(nullptr, 0, 0, 0, 0, 2, 0, 0, 4, 0, 0, 0), nullptr);
+
+    // The end of pipe's address, which keeps the low bits.
+    const auto patch_release = Agc<PatchReleaseFn>("0fWWK5uG9rQ");
+    u32* eop = cb.memory.data();
+    eop[3] |= 1;
+    EXPECT_EQ(patch_release(eop, AsLabel(0xFE'DCBA'9878ull)), PROSPERO_OK);
+    EXPECT_EQ(eop[3], 0xDCBA9879u);
+    EXPECT_EQ(eop[4], 0xFEu);
+    u32* ctx_only = cb.memory.data() + 16;
+    EXPECT_EQ(patch_release(ctx_only, AsLabel(0x1000)), PROSPERO_OK);
+    EXPECT_EQ(ctx_only[3], 0u) << "no address";
+    // Another packet isn't patched.
+    const u32 before = cmd[4];
+    EXPECT_EQ(patch_release(cmd, AsLabel(0x1000)), PROSPERO_AGC_ERROR_INVALID_PACKET);
+    EXPECT_EQ(patch(eop, 0x1000), PROSPERO_AGC_ERROR_INVALID_PACKET);
+    EXPECT_EQ(eop[4], 0xFEu);
+    EXPECT_EQ(cmd[4], before);
+    EXPECT_EQ(patch(nullptr, 0), PROSPERO_AGC_ERROR_INVALID_PACKET);
+
+    // The source, as the game patches it to a NOP's payload after building the copy.
+    const auto patch_src = Agc<PatchDmaFn>("cdDRpqcFGbU");
+    u32* copy = cb.memory.data() + 32;
+    EXPECT_EQ(patch_src(copy, 0xAB'1234'5678ull), PROSPERO_OK);
+    EXPECT_EQ(copy[2], 0x12345678u);
+    EXPECT_EQ(copy[3], 0xABu);
+    EXPECT_EQ(copy[4], 0x34567890u) << "the destination kept";
+    EXPECT_EQ(patch_src(eop, 0x1000), PROSPERO_AGC_ERROR_INVALID_PACKET);
+    EXPECT_EQ(eop[2], (1u << 16) | (1u << 29));
+    EXPECT_EQ(patch_src(nullptr, 0), PROSPERO_AGC_ERROR_INVALID_PACKET);
+    EXPECT_EQ(patch_release(nullptr, nullptr), PROSPERO_AGC_ERROR_INVALID_PACKET);
+}
+
+TEST(AgcTest, WaitRegMem) {
+    TestCommandBuffer cb{64};
+    const auto wait = Agc<WaitRegMemFn>("VmW0Tdpy420");
+    // The game's: 32 bits, equal to 1, its address patched later.
+    u32* cmd = wait(&cb.buf, 0, 3, 0, 3, nullptr, 1, 0xFFFFFFFF, 0x190);
+    ASSERT_EQ(cmd, cb.memory.data());
+    const u32 expected32[14] = {Header(4, 0x79, 1),
+                                0x342,
+                                0xC8010000u,
+                                0,
+                                Header(7, 0x3C),
+                                0x10u | 3u | (3u << 25),
+                                0,
+                                0,
+                                1,
+                                0xFFFFFFFFu,
+                                0x19,
+                                Header(3, 0x79, 1),
+                                0x342,
+                                0xC8000000u};
+    for (u32 i = 0; i < 14; i++) {
+        EXPECT_EQ(cmd[i], expected32[i]) << i;
+    }
+    const auto patch = Agc<PatchWaitFn>("3KDcnM3lrcU");
+    EXPECT_EQ(patch(cmd, AsAddress(0xFF'FFFF'1234'5678ull)), PROSPERO_OK);
+    EXPECT_EQ(cmd[2], 0xC801FFFFu) << "the address's high 16 bits";
+    EXPECT_EQ(cmd[3], 0x12345678u);
+    EXPECT_EQ(cmd[6], 0x12345678u);
+    EXPECT_EQ(cmd[7], 0x3FFFFu) << "18 bits";
+
+    // 64 bits: the reference and mask in two dwords each, 8-byte aligned.
+    cmd = wait(&cb.buf, 1, 4, 7, 1, AsAddress(0x12'3456'789Full), 0x1'0000'0002ull,
+               0x3'0000'0004ull, 0x2000000);
+    ASSERT_EQ(cmd, cb.memory.data() + 14);
+    EXPECT_EQ(cmd[2], 0xC8020012u);
+    EXPECT_EQ(cmd[3], 0x3456789Fu);
+    EXPECT_EQ(cmd[4], Header(9, 0x93));
+    EXPECT_EQ(cmd[5], 0x10u | 4u | (1u << 8) | (6u << 5) | (1u << 25));
+    EXPECT_EQ(cmd[6], 0x34567898u);
+    EXPECT_EQ(cmd[7], 0x12u);
+    EXPECT_EQ(cmd[8], 2u);
+    EXPECT_EQ(cmd[9], 1u);
+    EXPECT_EQ(cmd[10], 4u);
+    EXPECT_EQ(cmd[11], 3u);
+    EXPECT_EQ(cmd[12], 0xFFFFu) << "the longest poll";
+    EXPECT_EQ(cmd[13], Header(3, 0x79, 1));
+    EXPECT_EQ(cmd[15], 0xC8000000u);
+    cmd[6] |= 0x5;
+    EXPECT_EQ(patch(cmd, AsAddress(0x8'0000'1000ull)), PROSPERO_OK);
+    EXPECT_EQ(cmd[6], 0x1005u) << "the low bits kept";
+    EXPECT_EQ(cmd[7], 8u);
+    EXPECT_EQ(cb.Used(), 14u + 16);
+    // The 32-bit op's high bits, and the address's 18 high bits.
+    cmd = wait(&cb.buf, 0, 2, 0xD, 0, AsAddress(0xFF'FFFF'0000'0004ull), 0, 0, 16);
+    EXPECT_EQ(cmd[2], 0xC801FFFFu);
+    EXPECT_EQ(cmd[5], 0x10u | 2u | (1u << 8) | (0xCu << 4));
+    EXPECT_EQ(cmd[6], 4u);
+    EXPECT_EQ(cmd[7], 0x3FFFFu);
+    EXPECT_EQ(cmd[10], 1u);
+
+    // Not a wait, or a broken one, isn't patched.
+    EXPECT_EQ(patch(nullptr, nullptr), PROSPERO_AGC_ERROR_INVALID_PACKET);
+    u32* waited = cb.memory.data();
+    for (const u32 i : {0u, 1u, 2u, 4u}) {
+        const u32 saved = waited[i];
+        waited[i] ^= i == 2 ? 0x30000u : 0x100u;
+        EXPECT_EQ(patch(waited, AsAddress(0x1000)), PROSPERO_AGC_ERROR_INVALID_PACKET) << i;
+        waited[i] = saved;
+    }
+    waited[4] |= 1 << 2;
+    EXPECT_EQ(patch(waited, AsAddress(0x1000)), PROSPERO_AGC_ERROR_INVALID_PACKET) << "R bits";
+    waited[4] = Header(9, 0x3C);
+    EXPECT_EQ(patch(waited, AsAddress(0x1000)), PROSPERO_AGC_ERROR_INVALID_PACKET) << "length";
+    waited[4] = Header(7, 0x3C);
+    EXPECT_EQ(waited[6], 0x12345678u);
+    EXPECT_EQ(patch(waited, AsAddress(0x1000)), PROSPERO_OK);
+
+    EXPECT_EQ(wait(&cb.buf, 2, 3, 0, 0, nullptr, 0, 0, 0), nullptr) << "no such size";
+    TestCommandBuffer full{15};
+    EXPECT_EQ(wait(&full.buf, 1, 3, 0, 0, nullptr, 0, 0, 0), nullptr) << "no room";
+    EXPECT_NE(wait(&full.buf, 0, 3, 0, 0, nullptr, 0, 0, 0), nullptr);
+}
+
 TEST(AgcTest, BadDrawPacketsStop) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     TestCommandBuffer cb{16};
@@ -851,8 +1085,16 @@ TEST(AgcTest, BadDrawPacketsStop) {
     EXPECT_DEATH(event_write(&cb.buf, 0x40, nullptr), "");
     EXPECT_DEATH(event_write(&full.buf, 0x38, nullptr), "");
     EXPECT_DEATH(acquire(nullptr, 0, 0, 0, nullptr, 0, 0), "");
+    const auto release = Agc<ReleaseMemFn>("wr23dPKyWc0");
+    EXPECT_DEATH(release(nullptr, 0x14, 0, 1, 0, nullptr, 1, 0, 0, 0, 0, 0), "");
+    EXPECT_DEATH(release(&cb.buf, 0x14, 0, 2, 0, nullptr, 1, 0, 0, 0, 0, 0), "");
+    EXPECT_DEATH(release(&cb.buf, 0x14, 0, 1, 0, nullptr, 4, 0, 0, 0, 0, 0), "");
+    EXPECT_DEATH(release(&cb.buf, 0x14, 0, 1, 0, nullptr, 6, 0, 0, 0, 0, 0), "");
+    EXPECT_DEATH(release(&cb.buf, 0x14, 0, 1, 0, nullptr, 1, 0, 0, 0, 5, 0), "");
+    EXPECT_DEATH(Agc<WaitRegMemFn>("VmW0Tdpy420")(nullptr, 0, 3, 0, 0, nullptr, 0, 0, 0), "");
     EXPECT_EQ(cb.Used(), 0u) << "nothing written here";
     ASSERT_NE(event_write(&cb.buf, 0x3F, nullptr), nullptr);
+    ASSERT_NE(release(&cb.buf, 0x14, 0, 1, 0, nullptr, 5, 0, 0, 0, 4, 0), nullptr);
     ASSERT_NE(index_buffer(&cb.buf, 0x1002), nullptr);
 }
 

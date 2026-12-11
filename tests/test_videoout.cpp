@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <iterator>
@@ -15,6 +16,7 @@
 #include "core/libraries/videoout/video_out.h"
 #include "core/libraries/videoout/videoout_error.h"
 #include "guest_test.h"
+#include "video_core/amdgpu/oberon.h"
 
 using namespace Guest;
 using namespace Libraries::VideoOut;
@@ -563,8 +565,80 @@ void* PS5_SYSV_ABI VideoOutPorts(void*) {
     return nullptr;
 }
 
+using WaitUntilSafeFn = u32*(PS5_SYSV_ABI*)(Libraries::Agc::CommandBuffer*, u32, s32);
+
+void* PS5_SYSV_ABI WaitsUntilSafeForRendering(void*) {
+    const s32 handle = Open()(255, BusTypeMain, 0, nullptr);
+    EXPECT_GT(handle, 0);
+    std::vector<u32> memory(80, 0xDEADBEEF);
+    Libraries::Agc::CommandBuffer cb{};
+    cb.bottom = memory.data();
+    cb.top = memory.data() + memory.size();
+    cb.cursor_up = cb.bottom;
+    cb.cursor_down = cb.top;
+    const auto wait = Hle<WaitUntilSafeFn>("MWiElSNE8j8", "libSceAgc");
+    EXPECT_EQ(wait(&cb, 2, 0), nullptr) << "not open";
+    EXPECT_EQ(wait(&cb, handle, 16), nullptr);
+    EXPECT_EQ(wait(&cb, handle, -3), nullptr);
+    EXPECT_EQ(cb.cursor_up, cb.bottom) << "nothing written";
+
+    // The block: tags around a wait until the buffer's label is 0, then filler.
+    s32 bus = -1;
+    u64* labels = GetBufferLabels(handle, &bus);
+    const u64 label = reinterpret_cast<u64>(labels + 3);
+    u32* cmd = wait(&cb, handle, 3);
+    EXPECT_EQ(cmd, memory.data());
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    EXPECT_EQ(cb.cursor_up - cb.bottom, 32);
+    const u32 expected[16] = {
+        0xC0017900u | (1 << 2),
+        0x342,
+        0xCB000003,
+        0xC0079300u,
+        0x10u | 3u | (1u << 8) | (3u << 25),
+        static_cast<u32>(label),
+        static_cast<u32>(label >> 32),
+        0,
+        0,
+        0xFFFFFFFF,
+        0xFFFFFFFF,
+        0x40,
+        0xC0017900u | (1 << 2),
+        0x342,
+        0xCB000023,
+        0xC00F1000u,
+    };
+    for (size_t i = 0; i < std::size(expected); i++) {
+        EXPECT_EQ(cmd[i], expected[i]) << i;
+    }
+    // No buffer: a NOP in the wait's place.
+    cmd = wait(&cb, handle, BufferIndexBlank);
+    EXPECT_EQ(cmd[2], 0xCB00001Fu);
+    EXPECT_EQ(cmd[3], 0xC0071000u);
+    EXPECT_EQ(cmd[14], 0xCB00003Fu);
+
+    // The GPU waits while the label isn't 0, and goes on once it is.
+    labels[3] = 1;
+    const Libraries::Agc::Packet packet{memory.data(), 64, 0, {}};
+    const auto submit_dcb = Hle<SubmitDcbFn>("UglJIZjGssM", "libSceAgcDriver");
+    EXPECT_EQ(submit_dcb(&packet), PROSPERO_OK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_FALSE(Libraries::Agc::Gpu().IsGpuIdle());
+    std::atomic_ref<u64>{labels[3]}.store(0);
+    Libraries::Agc::WaitGpuIdle();
+    EXPECT_EQ(Close()(handle), PROSPERO_OK);
+    EXPECT_EQ(wait(&cb, handle, BufferIndexBlank), nullptr) << "closed: no label needed";
+    return nullptr;
+}
+
 } // namespace
 
 TEST_F(VideoOutTest, Ports) {
     RunMain(VideoOutPorts);
+}
+
+TEST_F(VideoOutTest, WaitsUntilSafeForRendering) {
+    RunMain(WaitsUntilSafeForRendering);
 }

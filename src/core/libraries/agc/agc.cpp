@@ -24,6 +24,12 @@
 //   2026-12-10  AgcDcbContextStateOp and its size: the PS5's packet sizes and allocations, with
 //               the operation as a USERDATA_2 tag in the first and NOPs after.
 //   2026-12-10  ResetGpu forgets the game's shaders.
+//   2026-12-11  AgcCbNop and its size, AgcCbReleaseMem, AgcDcbDmaData, AgcDcbWaitRegMem,
+//               AgcDcbPushMarker, AgcDcbPopMarker and AgcDcbWaitUntilSafeForRendering, as
+//               libSceAgc writes them: a wait sits between USERDATA_2 tags that hold its
+//               address. AgcDmaDataPatchSetDstAddressOrOffset, AgcWaitRegMemPatchAddress and
+//               AgcQueueEndOfPipeActionPatchAddress. A packet of another kind is an error.
+//   2026-12-11  AgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate.
 
 #include <algorithm>
 #include <array>
@@ -947,6 +953,349 @@ u32 PS5_SYSV_ABI sceAgcDcbAcquireMemGetSize() {
     return 8 * 4;
 }
 
+namespace {
+
+// The driver's own data: a tag written to USERDATA_2. R is 1 in a DCB.
+void WriteInternalDataPacket(u32* cmd, u32 tag, u32 r = 1) {
+    cmd[0] = Pm4Header(Pm4::INTERNAL_DATA_PACKET_DW, Pm4::IT_SET_UCONFIG_REG, r);
+    cmd[1] = Pm4::SQ_THREAD_TRACE_USERDATA_2;
+    cmd[2] = tag;
+}
+
+u32 PacketOpcode(const u32* cmd) {
+    return (cmd[0] >> 8) & 0xFFu;
+}
+
+u32 PollCyclesToPacket(u32 poll_cycles) {
+    return std::min(poll_cycles >> 4, 0xFFFFu);
+}
+
+u32 WaitRegMem32Control(u8 compare_function, u8 op, u8 cache_policy) {
+    return 0x10u | (compare_function & 0x7u) | ((op & 0x3u) << 8) | ((op & 0xCu) << 4) |
+           ((cache_policy & 0x3u) << 25);
+}
+
+u32 WaitRegMem64Control(u8 compare_function, u8 op, u8 cache_policy) {
+    return 0x10u | (compare_function & 0x7u) | ((op & 0x1u) << 8) | ((op & 0x6u) << 5) |
+           ((cache_policy & 0x3u) << 25);
+}
+
+// The wait in a block AgcDcbWaitRegMem wrote, or null if the block isn't one.
+u32* WaitPacket(u32* cmd) {
+    if (cmd == nullptr || Pm4PacketSizeDw(cmd[0]) != Pm4::WAIT_BEGIN_DW ||
+        PacketOpcode(cmd) != Pm4::IT_SET_UCONFIG_REG || cmd[1] != Pm4::SQ_THREAD_TRACE_USERDATA_2) {
+        return nullptr;
+    }
+    u32* wait = cmd + Pm4::WAIT_BEGIN_DW;
+    const u32 tag = cmd[2] & 0xFFFF0000u;
+    const u32 op = PacketOpcode(wait);
+    const u32 length = Pm4PacketSizeDw(wait[0]);
+    const bool wait32 =
+        op == Pm4::IT_WAIT_REG_MEM && length == 7 && tag == Pm4::USERDATA_TAG_WAIT_BEGIN_32;
+    const bool wait64 =
+        op == Pm4::IT_WAIT_REG_MEM_64 && length == 9 && tag == Pm4::USERDATA_TAG_WAIT_BEGIN_64;
+    if (((wait[0] >> 2) & 0x3Fu) != 0 || !(wait32 || wait64)) {
+        return nullptr;
+    }
+    return wait;
+}
+
+} // namespace
+
+u32* PS5_SYSV_ABI sceAgcCbNop(CommandBuffer* buf, u32 size_in_dwords) {
+    LOG_TRACE(Lib_Agc, "size_in_dwords = {}", size_in_dwords);
+    if (buf == nullptr || size_in_dwords == 0) {
+        LOG_ERROR(Lib_Agc, "Can't write a NOP: buf = {}, size = {}", fmt::ptr(buf), size_in_dwords);
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, size_in_dwords);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    // A NOP of one dword has the largest count.
+    cmd[0] = Pm4Header(size_in_dwords, Pm4::IT_NOP, 0);
+    return cmd;
+}
+
+u32 PS5_SYSV_ABI sceAgcCbNopGetSize(u32 size_in_dwords) {
+    return 4 * size_in_dwords;
+}
+
+u32* PS5_SYSV_ABI sceAgcCbReleaseMem(CommandBuffer* buf, u8 action, u16 gcr_cntl, u8 dst,
+                                     u8 cache_policy, const volatile u64* address, u8 data_sel,
+                                     u64 data, u16 gds_offset, u16 gds_size, u8 interrupt,
+                                     u32 interrupt_ctx_id) {
+    LOG_TRACE(Lib_Agc,
+              "action = {:#x}, gcr_cntl = {:#x}, dst = {}, cache_policy = {}, address = {}, "
+              "data_sel = {}, data = {:#x}, gds = {:#x}+{}, interrupt = {}, ctx = {:#x}",
+              action, gcr_cntl, dst, cache_policy, fmt::ptr(const_cast<const u64*>(address)),
+              data_sel, data, gds_offset, gds_size, interrupt, interrupt_ctx_id);
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    ASSERT_MSG(dst <= 1, "Unknown destination {}", dst);
+    ASSERT_MSG(data_sel <= 3 || data_sel == 5, "Unknown data select {}", data_sel);
+    ASSERT_MSG(interrupt <= 4, "Unknown interrupt select {}", interrupt);
+    u32* cmd = AllocateDW(buf, 8);
+    if (cmd == nullptr) {
+        LOG_ERROR(Lib_Agc, "Can't allocate a release mem packet");
+        return nullptr;
+    }
+    u32 packet_gcr_cntl = gcr_cntl;
+    if ((packet_gcr_cntl & 0x300u) == 0x100u) {
+        packet_gcr_cntl |= 0x200u;
+    }
+    auto address_value = reinterpret_cast<u64>(address);
+    u64 packet_data = data;
+    if ((interrupt & 0x7u) == 4) {
+        // An interrupt with the context id only: no address or data.
+        address_value = 0;
+        packet_data = 0;
+    } else if ((data_sel & 0x7u) == 5) {
+        packet_data = gds_offset | (static_cast<u64>(gds_size) << 16);
+    }
+    const u32 event_index = action >= 0x2F ? 6u : 5u;
+    cmd[0] = Pm4Header(8, Pm4::IT_RELEASE_MEM, 0);
+    cmd[1] = (action & 0x3Fu) | (event_index << 8) | ((packet_gcr_cntl & 0xFFFu) << 12) |
+             ((cache_policy & 0x3u) << 25);
+    cmd[2] = ((dst & 0x3u) << 16) | ((interrupt & 0x7u) << 24) | ((data_sel & 0x7u) << 29);
+    cmd[3] = static_cast<u32>(address_value) & 0xFFFFFFFCu;
+    cmd[4] = static_cast<u32>(address_value >> 32);
+    cmd[5] = static_cast<u32>(packet_data);
+    cmd[6] = static_cast<u32>(packet_data >> 32);
+    cmd[7] = interrupt_ctx_id & 0x07FFFFFFu;
+    return cmd;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbDmaData(CommandBuffer* buf, u8 engine, u8 dst, u8 dst_cache_policy,
+                                   u64 dst_address_or_offset, u8 src, u8 src_cache_policy,
+                                   u64 src_address_or_offset_or_immediate, u32 num_bytes,
+                                   u8 wait_for_previous, u8 write_confirm, u8 block_engine) {
+    LOG_TRACE(Lib_Agc,
+              "engine = {}, dst = {:#x}, dst_address = {:#x}, src = {:#x}, src_address = {:#x}, "
+              "num_bytes = {:#x}",
+              engine, dst, dst_address_or_offset, src, src_address_or_offset_or_immediate,
+              num_bytes);
+    if (buf == nullptr) {
+        LOG_ERROR(Lib_Agc, "No command buffer");
+        return nullptr;
+    }
+    // Some sources are the PFP's or the ME's registers.
+    u64 src_address = src_address_or_offset_or_immediate;
+    switch (src) {
+    case 0x14:
+        src_address = engine == 1 ? 0x30148u : 0x30174u;
+        break;
+    case 0x24:
+        src_address = engine == 1 ? 0x30150u : 0x3017Cu;
+        break;
+    case 0x64:
+        src_address = engine == 1 ? 0x30158u : 0x30184u;
+        break;
+    default:
+        break;
+    }
+    u32* cmd = AllocateDW(buf, 7);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    cmd[0] = Pm4Header(7, Pm4::IT_DMA_DATA, 0);
+    cmd[1] = (engine & 0x1u) | ((src_cache_policy & 0x3u) << 13) | ((dst & 0x3u) << 20) |
+             ((dst_cache_policy & 0x3u) << 25) | ((src & 0x3u) << 29) |
+             ((block_engine & 0x1u) << 31);
+    cmd[2] = static_cast<u32>(src_address);
+    cmd[3] = static_cast<u32>(src_address >> 32);
+    cmd[4] = static_cast<u32>(dst_address_or_offset);
+    cmd[5] = static_cast<u32>(dst_address_or_offset >> 32);
+    cmd[6] = (num_bytes & 0x03FFFFFFu) | ((src & 0x4u) << 24) | ((dst & 0x4u) << 25) |
+             ((src & 0x8u) << 25) | ((dst & 0x8u) << 26) | ((wait_for_previous & 0x1u) << 30) |
+             ((write_confirm & 0x1u) << 31);
+    return cmd;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbWaitRegMem(CommandBuffer* buf, u8 size, u8 compare_function, u8 op,
+                                      u8 cache_policy, const volatile void* address, u64 reference,
+                                      u64 mask, u32 poll_cycles) {
+    LOG_TRACE(Lib_Agc,
+              "size = {}, compare_function = {}, op = {}, cache_policy = {}, address = {}, "
+              "reference = {:#x}, mask = {:#x}, poll_cycles = {}",
+              size, compare_function, op, cache_policy, fmt::ptr(const_cast<const void*>(address)),
+              reference, mask, poll_cycles);
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    if (size > 1) {
+        LOG_ERROR(Lib_Agc, "A wait of size {}: 0 is 32 bits, 1 is 64", size);
+        return nullptr;
+    }
+    if (cache_policy > 3) {
+        LOG_WARNING(Lib_Agc, "Unknown cache policy {}", cache_policy);
+    }
+    const auto address_value = reinterpret_cast<u64>(address);
+    const bool wait32 = size == 0;
+    const u32 wait_dw = wait32 ? 7 : 9;
+    u32* cmd = AllocateDW(buf, Pm4::WAIT_BEGIN_DW + wait_dw + Pm4::INTERNAL_DATA_PACKET_DW);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    cmd[0] = Pm4Header(Pm4::WAIT_BEGIN_DW, Pm4::IT_SET_UCONFIG_REG, 1);
+    cmd[1] = Pm4::SQ_THREAD_TRACE_USERDATA_2;
+    cmd[2] = (wait32 ? Pm4::USERDATA_TAG_WAIT_BEGIN_32 : Pm4::USERDATA_TAG_WAIT_BEGIN_64) |
+             static_cast<u32>((address_value >> 32) & 0xFFFFu);
+    cmd[3] = static_cast<u32>(address_value);
+    u32* wait = cmd + Pm4::WAIT_BEGIN_DW;
+    WriteInternalDataPacket(wait + wait_dw, Pm4::USERDATA_TAG_WAIT_END);
+    const u32 poll = PollCyclesToPacket(poll_cycles);
+    if (wait32) {
+        wait[0] = Pm4Header(7, Pm4::IT_WAIT_REG_MEM, 0);
+        wait[1] = WaitRegMem32Control(compare_function, op, cache_policy);
+        wait[2] = static_cast<u32>(address_value) & ~0x3u;
+        wait[3] = static_cast<u32>(address_value >> 32) & 0x3FFFFu;
+        wait[4] = static_cast<u32>(reference);
+        wait[5] = static_cast<u32>(mask);
+        wait[6] = poll;
+        return cmd;
+    }
+    wait[0] = Pm4Header(9, Pm4::IT_WAIT_REG_MEM_64, 0);
+    wait[1] = WaitRegMem64Control(compare_function, op, cache_policy);
+    wait[2] = static_cast<u32>(address_value) & ~0x7u;
+    wait[3] = static_cast<u32>(address_value >> 32) & 0x3FFFFu;
+    wait[4] = static_cast<u32>(reference);
+    wait[5] = static_cast<u32>(reference >> 32);
+    wait[6] = static_cast<u32>(mask);
+    wait[7] = static_cast<u32>(mask >> 32);
+    wait[8] = poll;
+    return cmd;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbPushMarker(CommandBuffer* buf, const char* str, u32 /*color*/) {
+    LOG_TRACE(Lib_Agc, "str = {}", str ? str : "(null)");
+    if (buf == nullptr) {
+        LOG_ERROR(Lib_Agc, "No command buffer");
+        return nullptr;
+    }
+    if (str == nullptr) {
+        str = "";
+    }
+    // The string and its terminator, in whole dwords.
+    const auto length = std::strlen(str) + 1;
+    const auto size = static_cast<u32>(1 + (length + 3) / 4);
+    u32* cmd = AllocateDW(buf, size);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    cmd[0] = Pm4Header(size, Pm4::IT_NOP, Pm4::R_PUSH_MARKER);
+    std::memset(cmd + 1, 0, (size - 1) * sizeof(u32));
+    std::memcpy(cmd + 1, str, length);
+    return cmd;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbPopMarker(CommandBuffer* buf) {
+    LOG_TRACE(Lib_Agc, "called");
+    if (buf == nullptr) {
+        LOG_ERROR(Lib_Agc, "No command buffer");
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, 2);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    cmd[0] = Pm4Header(2, Pm4::IT_NOP, Pm4::R_POP_MARKER);
+    cmd[1] = 0;
+    return cmd;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbWaitUntilSafeForRendering(CommandBuffer* buf, u32 video_out_handle,
+                                                     s32 display_buffer_index) {
+    LOG_TRACE(Lib_Agc, "video_out_handle = {}, display_buffer_index = {}", video_out_handle,
+              display_buffer_index);
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    s32 bus = 0;
+    u64* labels = VideoOut::GetBufferLabels(static_cast<s32>(video_out_handle), &bus);
+    const bool shown = display_buffer_index >= 0;
+    if ((shown && labels == nullptr) || display_buffer_index < -2 || display_buffer_index > 15) {
+        LOG_ERROR(Lib_Agc, "Can't wait for handle {}, index {}", video_out_handle,
+                  display_buffer_index);
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, Pm4::WAIT_FLIP_DONE_PACKET_DW);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    const u32 index = static_cast<u32>(display_buffer_index) & 0x1Fu;
+    WriteInternalDataPacket(cmd, Pm4::USERDATA_TAG_WAIT_FLIP_DONE | index);
+    if (shown) {
+        // The PFP waits until the buffer's label is 0.
+        const auto label = reinterpret_cast<u64>(labels + display_buffer_index);
+        cmd[3] = Pm4Header(9, Pm4::IT_WAIT_REG_MEM_64, 0);
+        cmd[4] = WaitRegMem64Control(3, 1, 3);
+        cmd[5] = static_cast<u32>(label) & ~0x7u;
+        cmd[6] = static_cast<u32>(label >> 32) & 0x3FFFFu;
+        cmd[7] = 0;
+        cmd[8] = 0;
+        cmd[9] = 0xFFFFFFFFu;
+        cmd[10] = 0xFFFFFFFFu;
+        cmd[11] = 0x40u;
+    } else {
+        cmd[3] = Pm4Header(9, Pm4::IT_NOP, 0);
+    }
+    WriteInternalDataPacket(cmd + 12, Pm4::USERDATA_TAG_WAIT_FLIP_DONE | 0x20u | index);
+    cmd[15] = Pm4Header(Pm4::WAIT_FLIP_DONE_PACKET_DW - 15, Pm4::IT_NOP, 0);
+    return cmd;
+}
+
+s32 PS5_SYSV_ABI sceAgcDmaDataPatchSetDstAddressOrOffset(u32* cmd, u64 dst_address_or_offset) {
+    LOG_TRACE(Lib_Agc, "cmd = {}, dst = {:#x}", fmt::ptr(cmd), dst_address_or_offset);
+    if (cmd == nullptr || PacketOpcode(cmd) != Pm4::IT_DMA_DATA) {
+        LOG_ERROR(Lib_Agc, "Not a DMA packet: {}", fmt::ptr(cmd));
+        return PROSPERO_AGC_ERROR_INVALID_PACKET;
+    }
+    cmd[4] = static_cast<u32>(dst_address_or_offset);
+    cmd[5] = static_cast<u32>(dst_address_or_offset >> 32);
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate(
+    u32* cmd, u64 src_address_or_offset_or_immediate) {
+    LOG_TRACE(Lib_Agc, "cmd = {}, src = {:#x}", fmt::ptr(cmd), src_address_or_offset_or_immediate);
+    if (cmd == nullptr || PacketOpcode(cmd) != Pm4::IT_DMA_DATA) {
+        LOG_ERROR(Lib_Agc, "Not a DMA packet: {}", fmt::ptr(cmd));
+        return PROSPERO_AGC_ERROR_INVALID_PACKET;
+    }
+    cmd[2] = static_cast<u32>(src_address_or_offset_or_immediate);
+    cmd[3] = static_cast<u32>(src_address_or_offset_or_immediate >> 32);
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceAgcWaitRegMemPatchAddress(u32* cmd, const volatile void* address) {
+    LOG_TRACE(Lib_Agc, "cmd = {}, address = {}", fmt::ptr(cmd),
+              fmt::ptr(const_cast<const void*>(address)));
+    u32* wait = WaitPacket(cmd);
+    if (wait == nullptr) {
+        LOG_ERROR(Lib_Agc, "Not a wait: {}", fmt::ptr(cmd));
+        return PROSPERO_AGC_ERROR_INVALID_PACKET;
+    }
+    const auto vaddr = reinterpret_cast<u64>(address);
+    const u32 align_mask = PacketOpcode(wait) == Pm4::IT_WAIT_REG_MEM ? 0x3u : 0x7u;
+    cmd[2] = (cmd[2] & 0xFFFF0000u) | static_cast<u32>((vaddr >> 32) & 0xFFFFu);
+    cmd[3] = static_cast<u32>(vaddr);
+    wait[2] = (wait[2] & align_mask) | (static_cast<u32>(vaddr) & ~align_mask);
+    wait[3] = (wait[3] & 0xFFFC0000u) | (static_cast<u32>(vaddr >> 32) & 0x3FFFFu);
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceAgcQueueEndOfPipeActionPatchAddress(u32* cmd, const volatile u64* address) {
+    LOG_TRACE(Lib_Agc, "cmd = {}, address = {}", fmt::ptr(cmd),
+              fmt::ptr(const_cast<const u64*>(address)));
+    if (cmd == nullptr || PacketOpcode(cmd) != Pm4::IT_RELEASE_MEM) {
+        LOG_ERROR(Lib_Agc, "Not an end-of-pipe action: {}", fmt::ptr(cmd));
+        return PROSPERO_AGC_ERROR_INVALID_PACKET;
+    }
+    // An interrupt with the context id only has no address.
+    if (((cmd[2] >> 24) & 0x7u) != 4) {
+        const auto vaddr = reinterpret_cast<u64>(address);
+        cmd[3] = (cmd[3] & 0x3u) | (static_cast<u32>(vaddr) & ~0x3u);
+        cmd[4] = static_cast<u32>(vaddr >> 32);
+    }
+    return PROSPERO_OK;
+}
+
 const char* Pm4OpcodeName(u32 opcode) {
     switch (opcode) {
     case 0x10:
@@ -1175,6 +1524,21 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("C4l9fB17t8w", "libSceAgc", 1, "libSceAgc", sceAgcDcbEventWriteGetSize);
     LIB_FUNCTION("57labkp+rSQ", "libSceAgc", 1, "libSceAgc", sceAgcDcbAcquireMem);
     LIB_FUNCTION("-vnlTPPXPrw", "libSceAgc", 1, "libSceAgc", sceAgcDcbAcquireMemGetSize);
+    LIB_FUNCTION("LtTouSCZjHM", "libSceAgc", 1, "libSceAgc", sceAgcCbNop);
+    LIB_FUNCTION("t7PlZ9nt5Lc", "libSceAgc", 1, "libSceAgc", sceAgcCbNopGetSize);
+    LIB_FUNCTION("wr23dPKyWc0", "libSceAgc", 1, "libSceAgc", sceAgcCbReleaseMem);
+    LIB_FUNCTION("WmAc2MEj6Io", "libSceAgc", 1, "libSceAgc", sceAgcDcbDmaData);
+    LIB_FUNCTION("VmW0Tdpy420", "libSceAgc", 1, "libSceAgc", sceAgcDcbWaitRegMem);
+    LIB_FUNCTION("+kSrjIVxKFE", "libSceAgc", 1, "libSceAgc", sceAgcDcbPushMarker);
+    LIB_FUNCTION("H7uZqCoNuWk", "libSceAgc", 1, "libSceAgc", sceAgcDcbPopMarker);
+    LIB_FUNCTION("MWiElSNE8j8", "libSceAgc", 1, "libSceAgc", sceAgcDcbWaitUntilSafeForRendering);
+    LIB_FUNCTION("IxYiarKlXxM", "libSceAgc", 1, "libSceAgc",
+                 sceAgcDmaDataPatchSetDstAddressOrOffset);
+    LIB_FUNCTION("cdDRpqcFGbU", "libSceAgc", 1, "libSceAgc",
+                 sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate);
+    LIB_FUNCTION("3KDcnM3lrcU", "libSceAgc", 1, "libSceAgc", sceAgcWaitRegMemPatchAddress);
+    LIB_FUNCTION("0fWWK5uG9rQ", "libSceAgc", 1, "libSceAgc",
+                 sceAgcQueueEndOfPipeActionPatchAddress);
 }
 
 } // namespace Libraries::Agc

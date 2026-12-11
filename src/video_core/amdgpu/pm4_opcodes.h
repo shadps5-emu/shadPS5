@@ -5,6 +5,7 @@
 //   2026-12-10  Copied from shadPS4 Emulator Project. The PS5's register indirect packets and
 //               SET_UCONFIG_REG_INDEX: its SET_CONTEXT_REG_INDIRECT is 0x9F, where the PS4's is
 //               0x73.
+//   2026-12-11  The PS5's WAIT_REG_MEM_64.
 
 #pragma once
 
@@ -79,6 +80,7 @@ enum class PM4ItOpcode : u32 {
     WaitOnCeCounter = 0x86,
     WaitOnDeCounterDiff = 0x88,
     GetLodStats = 0x8E,
+    WaitRegMem64 = 0x93,
     DrawIndirectCountMulti = 0x9C,
     DrawIndexIndirectCountMulti = 0x9D,
     SetContextRegIndirect = 0x9F,

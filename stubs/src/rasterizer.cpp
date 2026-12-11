@@ -18,6 +18,9 @@ public:
   void UnmapMemory(VAddr addr, u64 size);
   u64 Flush();
   void OnSubmit();
+  void OnFence();
+  void FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds);
+  void CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, bool src_gds);
 };
 
 void Rasterizer::Draw(bool, u32) {}
@@ -27,5 +30,8 @@ void Rasterizer::RegisterMemory(VAddr, u64) {}
 void Rasterizer::UnmapMemory(VAddr, u64) {}
 u64 Rasterizer::Flush() { return 0; }
 void Rasterizer::OnSubmit() {}
+void Rasterizer::OnFence() {}
+void Rasterizer::FillBuffer(VAddr, u32, u32, bool) {}
+void Rasterizer::CopyBuffer(VAddr, VAddr, u32, bool, bool) {}
 
 } // namespace Vulkan

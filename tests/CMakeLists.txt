@@ -20,6 +20,7 @@ set(TEST_TARGETS
     shadps5_tls_test
     shadps5_agc_test
     shadps5_equeue_test
+    shadps5_ampr_test
     shadps5_time_test
     shadps5_videoout_test
     shadps5_presenter_test
@@ -155,6 +156,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/exception_log.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/shader_dump.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/ampr/ampr.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/shader_map.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/equeue.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/random_device.cpp
@@ -499,6 +501,23 @@ set(EQUEUE_TEST_SOURCES
 add_executable(shadps5_equeue_test ${EQUEUE_TEST_SOURCES})
 target_link_libraries(shadps5_equeue_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 shadps5_guest_address_space(shadps5_equeue_test)
+
+set(AMPR_TEST_SOURCES
+    # Under test, with what it needs
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+
+    # Tests
+    test_ampr.cpp
+)
+
+add_executable(shadps5_ampr_test ${AMPR_TEST_SOURCES})
+target_link_libraries(shadps5_ampr_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+shadps5_guest_address_space(shadps5_ampr_test)
 
 set(TIME_TEST_SOURCES
     # Under test, with what it needs

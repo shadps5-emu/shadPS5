@@ -6,11 +6,18 @@
 //               so far: the headers, register sets, index base and size, instances, the indexed
 //               and auto draws, event writes and the base addresses. The PS5's register
 //               indirect packets.
+//   2026-12-11  shadPS4's DMA_DATA, WAIT_REG_MEM and RELEASE_MEM, and the PS5's
+//               WAIT_REG_MEM_64. A release's performance counter and interrupts aren't kept:
+//               the command processor is told of an interrupt. One with the context id only
+//               writes nothing.
 
 #pragma once
 
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <cstring>
+#include <span>
 #include "common/assert.h"
 #include "common/bit_field.h"
 #include "common/types.h"
@@ -288,6 +295,303 @@ struct PM4CmdSetRegIndirect {
     template <typename T>
     T Address() const {
         return std::bit_cast<T>(u64(address_lo & 0xFFFFFFFCu) | (u64(address_hi) << 32u));
+    }
+};
+
+enum class DmaDataDst : u32 {
+    Memory = 0,
+    Gds = 1,
+    MemoryUsingL2 = 3,
+};
+
+enum class DmaDataSrc : u32 {
+    Memory = 0,
+    Gds = 1,
+    Data = 2,
+    MemoryUsingL2 = 3,
+};
+
+struct PM4DmaData {
+    PM4Type3Header header;
+    struct {
+        u32 engine : 1;
+        u32 reserved1 : 11;
+        u32 src_atc : 1;
+        u32 src_cache_policy : 2;
+        u32 src_volatile : 1;
+        u32 reserved2 : 4;
+        DmaDataDst dst_sel : 2;
+        u32 reserved3 : 2;
+        u32 dst_atc : 1;
+        u32 dst_cache_policy : 2;
+        u32 dst_volatile : 1;
+        u32 reserved4 : 1;
+        DmaDataSrc src_sel : 2;
+        u32 cp_sync : 1;
+    };
+    union {
+        u32 src_addr_lo;
+        u32 data;
+    };
+    u32 src_addr_hi;
+    u32 dst_addr_lo;
+    u32 dst_addr_hi;
+    struct {
+        u32 num_bytes : 21;
+        u32 dis_wc : 1;
+        u32 src_swap : 2;
+        u32 dst_swap : 2;
+        u32 sas : 1;
+        u32 das : 1;
+        u32 saic : 1;
+        u32 daic : 1;
+        u32 raw_wait : 1;
+        u32 reserved5 : 1;
+    } command;
+
+    template <typename T>
+    T SrcAddress() const {
+        return std::bit_cast<T>(src_addr_lo | u64(src_addr_hi) << 32);
+    }
+
+    template <typename T>
+    T DstAddress() const {
+        return std::bit_cast<T>(dst_addr_lo | u64(dst_addr_hi) << 32);
+    }
+
+    u32 NumBytes() const noexcept {
+        return command.num_bytes;
+    }
+};
+
+enum class WaitFunction : u32 {
+    Always = 0u,
+    LessThan = 1u,
+    LessThanEqual = 2u,
+    Equal = 3u,
+    NotEqual = 4u,
+    GreaterThanEqual = 5u,
+    GreaterThan = 6u,
+    Reserved = 7u
+};
+
+// shadPS4's comparison of a wait's value, under its mask, with its reference.
+template <typename T>
+bool WaitTest(WaitFunction function, T value, T mask, T ref) {
+    switch (function) {
+    case WaitFunction::Always: {
+        return true;
+    }
+    case WaitFunction::LessThan: {
+        return (value & mask) < ref;
+    }
+    case WaitFunction::LessThanEqual: {
+        return (value & mask) <= ref;
+    }
+    case WaitFunction::Equal: {
+        return (value & mask) == ref;
+    }
+    case WaitFunction::NotEqual: {
+        return (value & mask) != ref;
+    }
+    case WaitFunction::GreaterThanEqual: {
+        return (value & mask) >= ref;
+    }
+    case WaitFunction::GreaterThan: {
+        return (value & mask) > ref;
+    }
+    case WaitFunction::Reserved:
+        [[fallthrough]];
+    default: {
+        UNREACHABLE();
+    }
+    }
+}
+
+struct PM4CmdWaitRegMem {
+    enum class Engine : u32 { Me = 0u, Pfp = 1u };
+    enum class MemSpace : u32 { Register = 0u, Memory = 1u };
+    using Function = WaitFunction;
+
+    PM4Type3Header header;
+    union {
+        BitField<0, 3, Function> function;
+        BitField<4, 1, MemSpace> mem_space;
+        BitField<8, 1, Engine> engine;
+        u32 raw;
+    };
+    union {
+        BitField<0, 16, u32> reg;
+        BitField<2, 30, u32> poll_addr_lo;
+        BitField<0, 2, u32> swap;
+        u32 poll_addr_lo_raw;
+    };
+    u32 poll_addr_hi;
+    u32 ref;
+    u32 mask;
+    u32 poll_interval;
+
+    template <typename T = u32*>
+    T Address() const {
+        return std::bit_cast<T>((uintptr_t(poll_addr_hi) << 32) | (poll_addr_lo << 2));
+    }
+
+    u32 Reg() const {
+        return reg.Value();
+    }
+
+    bool Test(std::span<const u32> regs) const {
+        const u32 value = mem_space.Value() == MemSpace::Memory
+                              ? std::atomic_ref<const u32>{*Address()}.load()
+                              : regs[Reg()];
+        return WaitTest<u32>(function.Value(), value, mask, ref);
+    }
+};
+
+// The PS5's: a wait on a 64-bit value in memory, 8-byte aligned.
+struct PM4CmdWaitRegMem64 {
+    PM4Type3Header header;
+    union {
+        BitField<0, 3, WaitFunction> function;
+        BitField<4, 1, u32> mem_space;
+        u32 raw;
+    };
+    u32 poll_addr_lo;
+    u32 poll_addr_hi;
+    u32 ref_lo;
+    u32 ref_hi;
+    u32 mask_lo;
+    u32 mask_hi;
+    u32 poll_interval;
+
+    const u64* Address() const {
+        return std::bit_cast<const u64*>(u64(poll_addr_lo & ~0x7u) |
+                                         (u64(poll_addr_hi & 0x3FFFFu) << 32));
+    }
+
+    bool Test() const {
+        const u64 value = std::atomic_ref<const u64>{*Address()}.load();
+        return WaitTest<u64>(function.Value(), value, mask_lo | u64(mask_hi) << 32,
+                             ref_lo | u64(ref_hi) << 32);
+    }
+};
+
+enum class DataSelect : u32 {
+    None = 0,
+    Data32Low = 1,
+    Data64 = 2,
+    GpuClock64 = 3,
+    PerfCounter = 4,
+    GdsMemStore = 5,
+};
+
+enum class InterruptSelect : u32 {
+    None = 0,
+    IrqOnly = 1,
+    IrqWhenWriteConfirm = 2,
+    DataAfterWriteConfirm = 3,
+};
+
+static u64 GetGpuClock64() {
+    auto now = std::chrono::high_resolution_clock::now();
+    auto duration = now.time_since_epoch();
+    auto ticks = std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count();
+    return static_cast<u64>(ticks);
+}
+
+struct PM4CmdReleaseMem {
+    PM4Type3Header header;
+    union {
+        BitField<0, 6, u32> event_type;  ///< Event type written to VGT_EVENT_INITIATOR
+        BitField<8, 4, u32> event_index; ///< Event index
+        BitField<12, 1, u32> tcl1_vol_action_ena;
+        BitField<13, 1, u32> tc_vol_action_ena;
+        BitField<15, 1, u32> tc_wb_action_ena;
+        BitField<16, 1, u32> tcl1__action_ena;
+        BitField<17, 1, u32> tc_action_ena;
+        BitField<25, 2, u32> cache_policy; ///< Cache Policy setting used for writing fences and
+                                           ///< timestamps to the TCL2
+        u32 dw1;
+    };
+    union {
+        BitField<16, 2, u32> dst_sel;             ///< destination select
+        BitField<24, 3, InterruptSelect> int_sel; ///< selects interrupt action for end-of-pipe
+        BitField<29, 3, DataSelect> data_sel;     ///< selects source of data
+        u32 dw2;
+    };
+    u32 address_lo; ///< low bits of address
+    u32 address_hi; ///< high bits of address
+    union {
+        struct {
+            u16 gds_index; ///< Byte offset into GDS to copy from
+            u16 num_dw;    ///< Number of DWORDS of GDS to copy
+        };
+        u32 data_lo; ///< value that will be written to memory when event occurs
+    };
+    u32 data_hi;
+
+    template <typename T>
+    T Address() const {
+        u64 full_address = address_lo | (u64(address_hi) << 32);
+        return std::bit_cast<T>(full_address);
+    }
+
+    u32 DataDWord() const {
+        return data_lo;
+    }
+
+    u64 DataQWord() const {
+        return data_lo | u64(data_hi) << 32;
+    }
+
+    void SignalFence(auto&& signal_irq, auto&& gds_to_mem) const {
+        // The PS5's 4, an interrupt with the context id only, writes nothing.
+        const bool context_only = static_cast<u32>(int_sel.Value()) == 4;
+        switch (context_only ? DataSelect::None : data_sel.Value()) {
+        case DataSelect::None: {
+            break;
+        }
+        case DataSelect::Data32Low: {
+            std::atomic_ref<u32>{*Address<u32*>()}.store(DataDWord());
+            break;
+        }
+        case DataSelect::Data64: {
+            std::atomic_ref<u64>{*Address<u64*>()}.store(DataQWord());
+            break;
+        }
+        case DataSelect::GpuClock64: {
+            std::atomic_ref<u64>{*Address<u64*>()}.store(GetGpuClock64());
+            break;
+        }
+        case DataSelect::GdsMemStore: {
+            gds_to_mem(Address<VAddr>(), gds_index, num_dw);
+            break;
+        }
+        default: {
+            UNREACHABLE_MSG("RELEASE_MEM data select {}", static_cast<u32>(data_sel.Value()));
+        }
+        }
+
+        switch (int_sel.Value()) {
+        case InterruptSelect::None:
+            [[fallthrough]];
+        case InterruptSelect::DataAfterWriteConfirm: {
+            // No interrupt
+            break;
+        }
+        case InterruptSelect::IrqOnly:
+            ASSERT(data_sel == DataSelect::None);
+            [[fallthrough]];
+        case InterruptSelect::IrqWhenWriteConfirm: {
+            signal_irq();
+            break;
+        }
+        default: {
+            // The PS5's 4: an interrupt with the context id only.
+            signal_irq();
+            break;
+        }
+        }
     }
 };
 

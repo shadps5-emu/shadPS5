@@ -13,6 +13,9 @@
 //               and drops what's queued, and WaitGpuIdle.
 //   2026-12-10  The context state operations, the tag that carries them and the queue reset's
 //               PopContext bit.
+//   2026-12-11  The opcodes, R bits and USERDATA_2 tags of the NOP, DMA, end-of-pipe and wait
+//               packets, and their writers and patch functions, as libSceAgc has them.
+//   2026-12-11  sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate.
 
 #pragma once
 
@@ -182,14 +185,17 @@ constexpr u32 IT_DRAW_INDEX_AUTO = 0x2D;
 constexpr u32 IT_NUM_INSTANCES = 0x2F;
 constexpr u32 IT_DRAW_INDEX_OFFSET_2 = 0x35;
 constexpr u32 IT_WRITE_DATA = 0x37;
+constexpr u32 IT_WAIT_REG_MEM = 0x3C;
 constexpr u32 IT_EVENT_WRITE = 0x46;
 constexpr u32 IT_RELEASE_MEM = 0x49;
+constexpr u32 IT_DMA_DATA = 0x50;
 constexpr u32 IT_ACQUIRE_MEM = 0x58;
 constexpr u32 IT_SET_SH_REG_INDIRECT = 0x63;
 constexpr u32 IT_SET_UCONFIG_REG_INDIRECT = 0x64;
 constexpr u32 IT_SET_SH_REG = 0x76;
 constexpr u32 IT_SET_UCONFIG_REG = 0x79;
 constexpr u32 IT_SET_UCONFIG_REG_INDEX = 0x7A;
+constexpr u32 IT_WAIT_REG_MEM_64 = 0x93;
 constexpr u32 IT_SET_CONTEXT_REG_INDIRECT = 0x9F;
 
 constexpr u32 SPI_PS_INPUT_CNTL_0 = 0x191;
@@ -207,6 +213,22 @@ constexpr u32 USERDATA_TAG_RESET_QUEUE = 0xCE000000;
 // sceAgcDcbContextStateOp's operation is in bits 0 to 7.
 constexpr u32 USERDATA_TAG_CONTEXT_STATE = 0xCA000000;
 constexpr u32 FLIP_PACKET_DW = 64;
+// A wait for a flip to be done opens a block of fixed size; bits 0 to 4 hold the buffer index,
+// and the closing tag has bit 5 set too.
+constexpr u32 USERDATA_TAG_WAIT_FLIP_DONE = 0xCB000000;
+constexpr u32 WAIT_FLIP_DONE_PACKET_DW = 32;
+// A wait on memory sits between a 4-dword tag, which holds the address's high 16 bits and the
+// low 32 after it, and a 3-dword closing tag.
+constexpr u32 USERDATA_TAG_WAIT_BEGIN_32 = 0xC8010000;
+constexpr u32 USERDATA_TAG_WAIT_BEGIN_64 = 0xC8020000;
+constexpr u32 USERDATA_TAG_WAIT_END = 0xC8000000;
+constexpr u32 WAIT_BEGIN_DW = 4;
+// The driver's own data: a SET_UCONFIG_REG of a tag to USERDATA_2.
+constexpr u32 INTERNAL_DATA_PACKET_DW = 3;
+
+// The R bits of a NOP that pushes or pops a debug marker.
+constexpr u32 R_PUSH_MARKER = 0x0B;
+constexpr u32 R_POP_MARKER = 0x0C;
 
 // What sceAgcDcbResetQueue resets.
 namespace ResetQueueOp {
@@ -281,6 +303,28 @@ u64 PS5_SYSV_ABI sceAgcDcbEventWriteGetSize(u8 event_type);
 u32* PS5_SYSV_ABI sceAgcDcbAcquireMem(CommandBuffer* buf, u8 engine, u32 cb_db_op, u32 gcr_cntl,
                                       const volatile void* base, u64 size_bytes, u32 poll_cycles);
 u32 PS5_SYSV_ABI sceAgcDcbAcquireMemGetSize();
+u32* PS5_SYSV_ABI sceAgcCbNop(CommandBuffer* buf, u32 size_in_dwords);
+u32 PS5_SYSV_ABI sceAgcCbNopGetSize(u32 size_in_dwords);
+u32* PS5_SYSV_ABI sceAgcCbReleaseMem(CommandBuffer* buf, u8 action, u16 gcr_cntl, u8 dst,
+                                     u8 cache_policy, const volatile u64* address, u8 data_sel,
+                                     u64 data, u16 gds_offset, u16 gds_size, u8 interrupt,
+                                     u32 interrupt_ctx_id);
+u32* PS5_SYSV_ABI sceAgcDcbDmaData(CommandBuffer* buf, u8 engine, u8 dst, u8 dst_cache_policy,
+                                   u64 dst_address_or_offset, u8 src, u8 src_cache_policy,
+                                   u64 src_address_or_offset_or_immediate, u32 num_bytes,
+                                   u8 wait_for_previous, u8 write_confirm, u8 block_engine);
+u32* PS5_SYSV_ABI sceAgcDcbWaitRegMem(CommandBuffer* buf, u8 size, u8 compare_function, u8 op,
+                                      u8 cache_policy, const volatile void* address, u64 reference,
+                                      u64 mask, u32 poll_cycles);
+u32* PS5_SYSV_ABI sceAgcDcbPushMarker(CommandBuffer* buf, const char* str, u32 color);
+u32* PS5_SYSV_ABI sceAgcDcbPopMarker(CommandBuffer* buf);
+u32* PS5_SYSV_ABI sceAgcDcbWaitUntilSafeForRendering(CommandBuffer* buf, u32 video_out_handle,
+                                                     s32 display_buffer_index);
+s32 PS5_SYSV_ABI sceAgcDmaDataPatchSetDstAddressOrOffset(u32* cmd, u64 dst_address_or_offset);
+s32 PS5_SYSV_ABI sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate(
+    u32* cmd, u64 src_address_or_offset_or_immediate);
+s32 PS5_SYSV_ABI sceAgcWaitRegMemPatchAddress(u32* cmd, const volatile void* address);
+s32 PS5_SYSV_ABI sceAgcQueueEndOfPipeActionPatchAddress(u32* cmd, const volatile u64* address);
 
 void RegisterLib(Core::Loader::SymbolsResolver* sym);
 

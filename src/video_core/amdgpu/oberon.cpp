@@ -18,6 +18,10 @@
 //               draw state is in the registers, as shadPS4 keeps it.
 //   2026-12-10  The registers start at the PS5's context defaults, and a context
 //               reset goes back to them.
+//   2026-12-11  shadPS4's DMA_DATA, WAIT_REG_MEM and RELEASE_MEM, and the PS5's
+//               WAIT_REG_MEM_64. A wait gives the GPU's thread back until its test passes. With no
+//               rasterizer, a DMA to or from memory is done on the CPU and one with GDS is
+//               skipped. Interrupts are logged, as nothing takes them yet.
 
 #include <algorithm>
 #include <cstring>
@@ -113,6 +117,10 @@ void Oberon::Process(std::stop_token stoken) {
             }
             task.resume();
             submitted = true;
+            if (!task.done()) {
+                // A wait: other threads run before it's tested again.
+                std::this_thread::yield();
+            }
 
             if (task.done()) {
                 task.destroy();
@@ -233,6 +241,54 @@ void Oberon::Draw(bool is_indexed, u32 index_offset) {
     std::scoped_lock lock{rasterizer_mutex};
     if (rasterizer) {
         rasterizer->Draw(is_indexed, index_offset);
+    }
+}
+
+void Oberon::DmaData(const PM4DmaData* dma_data) {
+    // shadPS4's: a DMA to this register is skipped.
+    if (dma_data->dst_addr_lo == 0x3022C) {
+        return;
+    }
+    if (dma_data->command.das != 0 || dma_data->command.sas != 0) {
+        LOG_ERROR(Render, "A DMA to or from a register: src_sel = {}, dst_sel = {}",
+                  u32(dma_data->src_sel), u32(dma_data->dst_sel));
+        return;
+    }
+    const bool src_memory =
+        dma_data->src_sel == DmaDataSrc::Memory || dma_data->src_sel == DmaDataSrc::MemoryUsingL2;
+    const bool dst_memory =
+        dma_data->dst_sel == DmaDataDst::Memory || dma_data->dst_sel == DmaDataDst::MemoryUsingL2;
+    std::scoped_lock lock{rasterizer_mutex};
+    if (!rasterizer) {
+        if (dma_data->src_sel == DmaDataSrc::Data && dst_memory) {
+            u32* buffer = dma_data->DstAddress<u32*>();
+            std::fill(buffer, buffer + dma_data->NumBytes() / sizeof(u32), dma_data->data);
+        } else if (src_memory && dst_memory) {
+            std::memmove(dma_data->DstAddress<void*>(), dma_data->SrcAddress<const void*>(),
+                         dma_data->NumBytes());
+        } else {
+            LOG_WARNING(Render, "No GDS for a DMA: src_sel = {}, dst_sel = {}",
+                        u32(dma_data->src_sel), u32(dma_data->dst_sel));
+        }
+        return;
+    }
+    if (dma_data->src_sel == DmaDataSrc::Data && dma_data->dst_sel == DmaDataDst::Gds) {
+        rasterizer->FillBuffer(dma_data->dst_addr_lo, dma_data->NumBytes(), dma_data->data, true);
+    } else if (src_memory && dma_data->dst_sel == DmaDataDst::Gds) {
+        rasterizer->CopyBuffer(dma_data->dst_addr_lo, dma_data->SrcAddress<VAddr>(),
+                               dma_data->NumBytes(), true, false);
+    } else if (dma_data->src_sel == DmaDataSrc::Data && dst_memory) {
+        rasterizer->FillBuffer(dma_data->DstAddress<VAddr>(), dma_data->NumBytes(), dma_data->data,
+                               false);
+    } else if (dma_data->src_sel == DmaDataSrc::Gds && dst_memory) {
+        rasterizer->CopyBuffer(dma_data->DstAddress<VAddr>(), dma_data->src_addr_lo,
+                               dma_data->NumBytes(), false, true);
+    } else if (src_memory && dst_memory) {
+        rasterizer->CopyBuffer(dma_data->DstAddress<VAddr>(), dma_data->SrcAddress<VAddr>(),
+                               dma_data->NumBytes(), false, false);
+    } else {
+        UNREACHABLE_MSG("DmaData src_sel = {}, dst_sel = {}", u32(dma_data->src_sel),
+                        u32(dma_data->dst_sel));
     }
 }
 
@@ -407,6 +463,48 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
             }
             case PM4ItOpcode::AcquireMem: {
                 // const auto* acquire_mem = reinterpret_cast<PM4CmdAcquireMem*>(header);
+                break;
+            }
+            case PM4ItOpcode::DmaData: {
+                const auto* dma_data = reinterpret_cast<const PM4DmaData*>(header);
+                DmaData(dma_data);
+                break;
+            }
+            case PM4ItOpcode::WaitRegMem: {
+                const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
+                while (!wait_reg_mem->Test(regs.reg_array)) {
+                    co_yield {};
+                }
+                break;
+            }
+            case PM4ItOpcode::WaitRegMem64: {
+                const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem64*>(header);
+                ASSERT_MSG(wait_reg_mem->mem_space == 1, "A 64-bit wait on a register");
+                while (!wait_reg_mem->Test()) {
+                    co_yield {};
+                }
+                break;
+            }
+            case PM4ItOpcode::ReleaseMem: {
+                const auto* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(header);
+                std::scoped_lock lock{rasterizer_mutex};
+                if (rasterizer) {
+                    rasterizer->OnFence();
+                }
+                release_mem->SignalFence(
+                    [header] {
+                        // The PS5's: the context id is the packet's last dword.
+                        LOG_DEBUG(Render, "End-of-pipe interrupt, context {:#x}",
+                                  reinterpret_cast<const u32*>(header)[7]);
+                    },
+                    [this](VAddr dst, u16 gds_index, u16 num_dwords) {
+                        if (rasterizer) {
+                            rasterizer->CopyBuffer(dst, gds_index, num_dwords * sizeof(u32), false,
+                                                   true);
+                        } else {
+                            LOG_WARNING(Render, "No GDS to copy {} dwords from", num_dwords);
+                        }
+                    });
                 break;
             }
             default:

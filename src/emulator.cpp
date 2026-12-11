@@ -22,6 +22,7 @@
 //   2026-12-10  The presenter gets the GPU, for its rasterizer to get the draws.
 //   2026-12-11  Closing the window no longer destroys the presenter while the GPU uses it: the
 //               pads are let go and the emulator exits.
+//   2026-12-11  APR's resolved files and AMPR's command buffers are forgotten on release.
 
 #include <algorithm>
 #include <array>
@@ -45,6 +46,7 @@
 #include "core/file_format/param.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/agc/agc.h"
+#include "core/libraries/ampr/ampr.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/thread_state.h"
@@ -98,6 +100,7 @@ void Emulator::ReleaseGame() {
         Libraries::VideoOut::Reset();
         Libraries::UserService::Reset();
         Libraries::Pad::Reset();
+        Libraries::Ampr::Reset();
         Libraries::Kernel::ResetEqueues();
         Libraries::Kernel::ThrState::Instance()->Reset();
         // Once no game thread is left to write to libc's heap tracing.

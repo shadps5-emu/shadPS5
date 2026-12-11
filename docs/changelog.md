@@ -34,6 +34,25 @@
 * shadPS4's update, patch and mod overlays: a game's `-mods` folder, then its `-UPDATE` or
   `-patch` folder, come before the game in `/app0` and `/hostapp`, unless game patches are
   ignored. A folder's listing has the mounts under it.
+* A minimal libSceAmpr and libkernel APR, the PS5's file reads through command buffers, for the
+  games that load their data with them: paths resolve to IDs through the mount points, with their
+  sizes and stats, file reads are recorded in a command buffer, and a submission reads them into the
+  game's memory, writes its result and gives an ID that can be waited on. Submissions run at once,
+  on the submitting thread. No gather or scatter reads, waits, writes or events on completion,
+  markers or AMM yet.
+* libSceAgc's synchronisation packets, laid out as the library writes them: `sceAgcCbNop`,
+  `sceAgcCbReleaseMem`, `sceAgcDcbDmaData`, `sceAgcDcbWaitRegMem` (its wait between USERDATA_2
+  tags that hold its address), `sceAgcDcbPushMarker` and `sceAgcDcbPopMarker`,
+  `sceAgcDcbWaitUntilSafeForRendering`, and the patch functions
+  `sceAgcDmaDataPatchSetDstAddressOrOffset`,
+  `sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate`, `sceAgcWaitRegMemPatchAddress` and
+  `sceAgcQueueEndOfPipeActionPatchAddress`. Before, they were stubs returning null, and a game
+  that builds these packets in a scratch buffer, moves them and patches them crashed in
+  `sceAgcGetDataPacketPayloadAddress`.
+* The GPU's command processor runs shadPS4's `DMA_DATA`, `WAIT_REG_MEM` and `RELEASE_MEM`, and
+  the PS5's `WAIT_REG_MEM_64`. A wait hands the GPU's thread back until its test passes, and an
+  end-of-pipe write lands at once. Without a rasterizer, a DMA to or from memory is done on the
+  CPU. End-of-pipe interrupts are only logged for now.
 
 ## 2026-12-10
 

@@ -272,6 +272,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/agc/shader_dump.h
          src/core/libraries/agc/agc.h
          src/core/libraries/agc/agc_register_defaults.inc
+         src/core/libraries/ampr/ampr.cpp
+         src/core/libraries/ampr/ampr.h
          src/core/libraries/error_codes.h
          src/core/libraries/kernel/equeue.cpp
          src/core/libraries/kernel/equeue.h

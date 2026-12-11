@@ -12,6 +12,7 @@
 //   2026-12-10  shadPS4's SendCommand, which runs a command on the GPU's thread, and the thread's
 //               ID. The draw state is in the registers again, as shadPS4 keeps it, now that they
 //               have the PS5's offsets. The last color and depth target extents, which stay zero.
+//   2026-12-11  DmaData, shadPS4's DMA_DATA.
 
 #pragma once
 
@@ -152,6 +153,8 @@ private:
     void ResetContext();
     // The PS5's: a tag in USERDATA_2 clears, pushes or pops the context registers.
     void ContextState(u32 op);
+    // shadPS4's DMA_DATA: to the rasterizer's buffers, or memory on the CPU if there's none.
+    void DmaData(const PM4DmaData* dma_data);
     // The PS5's register indirect packets.
     void SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 num_regs,
                          const char* space);
