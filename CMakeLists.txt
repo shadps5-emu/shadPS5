@@ -151,6 +151,7 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/decoder.h
            src/common/elf_info.h
            src/common/enum.h
+           src/common/fixed_value.h
            src/common/string_literal.h
            src/common/error.cpp
            src/common/error.h
@@ -318,6 +319,23 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/videoout/video_out.cpp
          src/core/libraries/videoout/video_out.h
          src/core/libraries/videoout/videoout_error.h
+         src/core/libraries/rtc/rtc.cpp
+         src/core/libraries/rtc/rtc.h
+         src/core/libraries/rtc/rtc_error.h
+         src/core/libraries/save_data/savedata.cpp
+         src/core/libraries/save_data/savedata.h
+         src/core/libraries/save_data/savedata_error.h
+         src/core/libraries/save_data/savedatadialog.cpp
+         src/core/libraries/save_data/savedatadialog.h
+         src/core/libraries/system/commondialog.cpp
+         src/core/libraries/system/commondialog.h
+         src/core/libraries/system/msgdialog.cpp
+         src/core/libraries/system/msgdialog.h
+         src/core/libraries/system/msgdialog_ui.cpp
+         src/core/libraries/system/msgdialog_ui.h
+         src/core/libraries/system/systemservice.cpp
+         src/core/libraries/system/systemservice.h
+         src/core/libraries/system/systemservice_error.h
          src/core/libraries/system/userservice.cpp
          src/core/libraries/system/userservice.h
          src/core/libraries/system/userservice_error.h

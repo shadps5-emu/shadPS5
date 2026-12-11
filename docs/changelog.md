@@ -53,6 +53,18 @@
   the PS5's `WAIT_REG_MEM_64`. A wait hands the GPU's thread back until its test passes, and an
   end-of-pipe write lands at once. Without a rasterizer, a DMA to or from memory is done on the
   CPU. End-of-pipe interrupts are only logged for now.
+* System dialogs: shadPS4's libSceCommonDialog and libSceMsgDialog, whose message dialog is drawn
+  in an ImGui window over the game with its text and buttons, and answered with the mouse, the
+  keyboard or a pad. A game waiting for its dialog to finish no longer waits forever.
+  libSceSaveDataDialog's status: an opened save data dialog isn't drawn yet, and finishes with OK.
+* libSceSaveData's PS5 functions: the directory name search, `sceSaveDataMount3` and
+  `sceSaveDataUmount2`, the parameters, icon, delete and transactions. A save is a folder of the
+  user's `savedata_prospero/<title ID>` in the PS5's `/user/home`, mounted at `/savedata<n>`.
+* `sceRtcGetCurrentTick` and `sceRtcGetTickResolution`, from shadPS4. Before, the tick was left
+  unwritten.
+* libSceSystemService's status, parameters, splash screen and events, from shadPS4: nothing is
+  shown over the game, the language and enter button are the settings', and there are no events
+  yet. Before, the status the game reads every frame was left unwritten.
 
 ## 2026-12-10
 

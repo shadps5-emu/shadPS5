@@ -23,6 +23,8 @@
 //   2026-12-11  Closing the window no longer destroys the presenter while the GPU uses it: the
 //               pads are let go and the emulator exits.
 //   2026-12-11  APR's resolved files and AMPR's command buffers are forgotten on release.
+//   2026-12-11  On release, the dialogs close, the saves are unmounted and the splash screen
+//               shows again.
 
 #include <algorithm>
 #include <array>
@@ -53,6 +55,11 @@
 #include "core/libraries/libc_internal/libc_internal.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/pad/pad.h"
+#include "core/libraries/save_data/savedata.h"
+#include "core/libraries/save_data/savedatadialog.h"
+#include "core/libraries/system/commondialog.h"
+#include "core/libraries/system/msgdialog.h"
+#include "core/libraries/system/systemservice.h"
 #include "core/libraries/system/userservice.h"
 #include "core/libraries/videoout/video_out.h"
 #include "core/linker.h"
@@ -101,6 +108,11 @@ void Emulator::ReleaseGame() {
         Libraries::UserService::Reset();
         Libraries::Pad::Reset();
         Libraries::Ampr::Reset();
+        Libraries::MsgDialog::Reset();
+        Libraries::SaveData::Dialog::Reset();
+        Libraries::CommonDialog::Reset();
+        Libraries::SaveData::Reset();
+        Libraries::SystemService::Reset();
         Libraries::Kernel::ResetEqueues();
         Libraries::Kernel::ThrState::Instance()->Reset();
         // Once no game thread is left to write to libc's heap tracing.

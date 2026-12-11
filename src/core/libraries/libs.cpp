@@ -10,6 +10,8 @@
 //   2026-12-10  libSceLibcInternal's sceLibcHeapGetTraceInfo.
 //   2026-12-10  libScePad.
 //   2026-12-11  libSceAmpr's command buffers and libkernel's APR.
+//   2026-12-11  libSceCommonDialog, libSceMsgDialog, libSceRtc, libSceSaveData,
+//               libSceSaveDataDialog and libSceSystemService.
 
 #include "common/logging/log.h"
 #include "core/libraries/agc/agc.h"
@@ -18,6 +20,12 @@
 #include "core/libraries/libc_internal/libc_internal.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/pad/pad.h"
+#include "core/libraries/rtc/rtc.h"
+#include "core/libraries/save_data/savedata.h"
+#include "core/libraries/save_data/savedatadialog.h"
+#include "core/libraries/system/commondialog.h"
+#include "core/libraries/system/msgdialog.h"
+#include "core/libraries/system/systemservice.h"
 #include "core/libraries/system/userservice.h"
 #include "core/libraries/videoout/video_out.h"
 
@@ -44,6 +52,12 @@ void InitHLELibs(Core::Loader::SymbolsResolver* sym) {
     Libraries::LibcInternal::RegisterLib(sym);
     Libraries::Pad::RegisterLib(sym);
     Libraries::Ampr::RegisterLib(sym);
+    Libraries::CommonDialog::RegisterLib(sym);
+    Libraries::MsgDialog::RegisterLib(sym);
+    Libraries::Rtc::RegisterLib(sym);
+    Libraries::SaveData::RegisterLib(sym);
+    Libraries::SaveData::Dialog::RegisterLib(sym);
+    Libraries::SystemService::RegisterLib(sym);
 
     // TODO: the other libraries' RegisterLib, as they're ported.
 }

@@ -12,6 +12,8 @@
 //   2026-12-10  shadPS4's Lib_Pad, for libScePad.
 //   2026-12-10  shadPS4's Render_Recompiler, for the shader recompiler.
 //   2026-12-10  shadPS4's Common_Memory.
+//   2026-12-11  shadPS4's Lib_CommonDlg, Lib_MsgDlg, Lib_Rtc, Lib_SaveData, Lib_SaveDataDialog and
+//               Lib_SystemService.
 
 #include "common/logging/classes.h"
 
@@ -49,12 +51,24 @@ std::string_view NameOf(Class log_class) {
         return "Kernel.Vmm";
     case Class::Lib_Agc:
         return "Lib.Agc";
+    case Class::Lib_CommonDlg:
+        return "Lib.CommonDlg";
     case Class::Lib_Kernel:
         return "Lib.Kernel";
     case Class::Lib_LibcInternal:
         return "Lib.LibcInternal";
+    case Class::Lib_MsgDlg:
+        return "Lib.MsgDlg";
     case Class::Lib_Pad:
         return "Lib.Pad";
+    case Class::Lib_Rtc:
+        return "Lib.Rtc";
+    case Class::Lib_SaveData:
+        return "Lib.SaveData";
+    case Class::Lib_SaveDataDialog:
+        return "Lib.SaveDataDialog";
+    case Class::Lib_SystemService:
+        return "Lib.SystemService";
     case Class::Lib_UserService:
         return "Lib.UserService";
     case Class::Lib_VideoOut:

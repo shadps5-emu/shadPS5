@@ -28,6 +28,7 @@ set(TEST_TARGETS
     shadps5_libc_internal_test
     shadps5_pad_test
     shadps5_shader_test
+    shadps5_system_test
 )
 
 # Every test program needs the log, which names threads and reads the emulator settings.
@@ -184,6 +185,13 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libc_internal/libc_internal.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/pad/pad.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/rtc/rtc.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/save_data/savedata.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/save_data/savedatadialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/system/commondialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/system/msgdialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/system/msgdialog_ui.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/system/systemservice.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/system/userservice.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/videoout/video_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
@@ -392,6 +400,7 @@ set(MODULE_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/imgui_layer.cpp
 
     # Tests
     test_module.cpp
@@ -410,6 +419,7 @@ set(LINKER_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/imgui_layer.cpp
 
     # The devtools, drawn by their tests
     ${DEVTOOLS_SOURCES}
@@ -428,6 +438,7 @@ add_executable(shadps5_pthread_test
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/imgui_layer.cpp
     test_pthread.cpp
 )
 target_link_libraries(shadps5_pthread_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
@@ -441,6 +452,7 @@ set(SIGNALS_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/imgui_layer.cpp
 
     # Tests
     test_signals.cpp
@@ -458,6 +470,7 @@ set(TLS_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/imgui_layer.cpp
 
     # Tests
     test_tls.cpp
@@ -475,6 +488,7 @@ set(AGC_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/imgui_layer.cpp
 
     # Tests
     test_agc.cpp
@@ -493,6 +507,7 @@ set(EQUEUE_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/imgui_layer.cpp
 
     # Tests
     test_equeue.cpp
@@ -510,6 +525,7 @@ set(AMPR_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/imgui_layer.cpp
 
     # Tests
     test_ampr.cpp
@@ -527,6 +543,7 @@ set(TIME_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/imgui_layer.cpp
 
     # Tests
     test_time.cpp
@@ -544,6 +561,7 @@ set(VIDEOOUT_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/imgui_layer.cpp
 
     # Tests
     test_videoout.cpp
@@ -581,6 +599,7 @@ set(USERSERVICE_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/imgui_layer.cpp
 
     # Tests
     test_userservice.cpp
@@ -598,6 +617,7 @@ set(LIBC_INTERNAL_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/imgui_layer.cpp
 
     # Tests
     test_libc_internal.cpp
@@ -617,6 +637,7 @@ set(PAD_TEST_SOURCES
 
     # Stubs that replace dependencies
     ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/imgui_layer.cpp
 
     # Tests
     test_pad.cpp
@@ -648,6 +669,34 @@ target_link_libraries(shadps5_shader_test PRIVATE GTest::gtest_main spdlog::spdl
 
 shadps5_guest_address_space(shadps5_shader_test)
 shadps5_host_shaders(shadps5_shader_test)
+
+set(SYSTEM_TEST_SOURCES
+    # Under test, with what it needs
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/stubs/src/imgui_layer.cpp
+
+    # Tests
+    test_system.cpp
+)
+
+add_executable(shadps5_system_test ${SYSTEM_TEST_SOURCES})
+target_link_libraries(shadps5_system_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+shadps5_guest_address_space(shadps5_system_test)
+
+# The game code's dialogs draw with ImGui and name their states with magic_enum.
+foreach(target shadps5_file_sys_test shadps5_module_test shadps5_linker_test shadps5_pthread_test
+               shadps5_signals_test
+               shadps5_tls_test shadps5_agc_test shadps5_equeue_test shadps5_ampr_test
+               shadps5_time_test shadps5_videoout_test shadps5_presenter_test
+               shadps5_userservice_test shadps5_libc_internal_test shadps5_pad_test
+               shadps5_shader_test shadps5_system_test)
+    target_link_libraries(${target} PRIVATE Dear_ImGui magic_enum::magic_enum)
+endforeach()
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE
