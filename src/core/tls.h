@@ -6,6 +6,7 @@
 //   2026-11-24  The TCB, and setting it per thread. macOS keeps it in a pthread key, as Windows
 //               keeps it in a TLS slot, instead of shadPS4's LDT. No InitializeTLS yet.
 //   2026-12-13  HOST_CALL moved to host_call.h, as in shadPS4.
+//   2026-12-13  InitializeTLS, for guest threads.
 
 #pragma once
 
@@ -54,6 +55,7 @@ void SetTcbBase(void* image_address);
 /// Retrieves Tcb structure for the calling thread.
 Tcb* GetTcbBase();
 
-// TODO: InitializeTLS, with guest threads.
+/// Makes sure TLS is initialized for the thread before entering guest.
+void InitializeTLS();
 
 } // namespace Core

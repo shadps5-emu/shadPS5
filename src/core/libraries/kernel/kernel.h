@@ -5,6 +5,7 @@
 //   2026-11-24  From shadPS4's kernel.h: RegisterLib and errno. No ORBIS wrapper, versions or
 //               process types yet.
 //   2026-12-13  RegisterLib takes the HLE module definition, for the new linker.
+//   2026-12-13  shadPS5's NativeToPosixErrno and SetPosixErrno, for the threads and time.
 
 #pragma once
 
@@ -20,6 +21,9 @@ namespace Libraries::Kernel {
 void ErrSceToPosix(s32 result);
 s32 ErrnoToSceKernelError(s32 e);
 s32* PS5_SYSV_ABI __Error();
+// Sets the guest's errno from the host's.
+void SetPosixErrno(s32 e);
+s32 NativeToPosixErrno(s32 const e);
 
 void RegisterLib(HleModuleDefinition& module);
 

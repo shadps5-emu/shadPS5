@@ -7,8 +7,8 @@
 //   2026-11-24  shadPS4's __tls_get_addr.
 //   2026-12-13  shadPS4's new tcb.cpp, on the new linker: every module's static TLS goes in front
 //               of the TCB, and DTVs follow modules loaded and unloaded later. The primary
-//               thread's TLS is still unmapped, not freed as heap memory. No Pthread for the
-//               primary thread yet.
+//               thread's TLS is still unmapped, not freed as heap memory.
+//   2026-12-13  The primary thread's TCB is its Pthread's, as in shadPS4.
 
 #include <algorithm>
 #include <atomic>
@@ -20,11 +20,14 @@
 #include "common/assert.h"
 #include "core/kernel/dynlib.h"
 #include "core/libraries/kernel/memory.h"
+#include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/tcb.h"
 #include "core/libraries/libs.h"
 #include "core/tls.h"
 
 namespace Libraries::Kernel {
+
+extern thread_local Pthread* g_curthread;
 
 static std::shared_mutex RtldLock;
 static std::atomic<u32> g_tls_generation{1};
@@ -114,11 +117,12 @@ Core::Tcb* TcbCtor(Pthread* thread, int initial) {
 
 void InitializePrimaryThreadTls() {
     g_tls_generation = 1;
+    auto* thread = g_curthread;
+    ASSERT_MSG(thread && !thread->tcb, "Primary thread TLS is already initialized");
     ASSERT_MSG(g_primary_tls == nullptr, "Primary thread TLS is already initialized");
-    // TODO: the primary thread's Pthread, with the pthread library.
-    auto* tcb = TcbCtor(nullptr, 1 /* primary thread TLS */);
-    ASSERT_MSG(tcb, "Unable to initialize primary thread TLS");
-    Core::SetTcbBase(tcb);
+    thread->tcb = TcbCtor(thread, 1 /* primary thread TLS */);
+    ASSERT_MSG(thread->tcb, "Unable to initialize primary thread TLS");
+    Core::InitializeTLS();
 }
 
 void TcbDtor(Core::Tcb* oldtls) {

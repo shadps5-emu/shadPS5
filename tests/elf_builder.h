@@ -340,6 +340,8 @@ struct Ps5Module {
 
     Options options{};
     std::vector<u8> code{0xC3};
+    // DATA's file bytes: UNTOUCHED by default.
+    std::vector<u8> data = std::vector<u8>(0x200, 0xAA);
     // The module's own name (DT_SCE_MODULE_INFO_1), id 0, and the libraries it exports.
     const char* name = "eboot";
     std::vector<Ps5Library> exports;
@@ -487,7 +489,7 @@ struct Ps5Module {
             {1, 5, 0, code},
             {1, 4, RODATA, rodata.bytes},
             {1, 6, RELRO, std::vector<u8>(0x40, 0xAA)},
-            {1, 6, DATA, std::vector<u8>(0x200, 0xAA), DATA_MEMSZ},
+            {1, 6, DATA, data, DATA_MEMSZ},
             {1, loader_flags, LOADER, t.bytes},
             {2 /*PT_DYNAMIC*/, 6, LOADER + dynamic_at, dynamic_bytes, 0, 8},
         };
@@ -500,7 +502,11 @@ struct Ps5Module {
             segments.push_back({0x6474e552, 4, RELRO, std::vector<u8>(0x40, 0xAA), 0x3000, 1});
         }
         if (tls_size != 0) {
-            segments.push_back({7 /*PT_TLS*/, 4, DATA, {}, tls_size, 8});
+            // Its image is the start of DATA.
+            const auto image_size = std::min<u64>(tls_size, data.size());
+            segments.push_back({7 /*PT_TLS*/, 4, DATA,
+                                std::vector<u8>(data.begin(), data.begin() + image_size), tls_size,
+                                16});
         }
         if (libversion) {
             // A record: its length, then "name:" and the SDK version's four bytes.
