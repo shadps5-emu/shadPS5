@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <regex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -18,8 +19,10 @@
 #include "common/signal_context.h"
 #include "common/singleton.h"
 #include "core/file_sys/fs.h"
+#include "core/kernel/dynlib.h"
+#include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
-#include "core/linker.h"
+#include "core/libraries/libs.h"
 #include "core/signals.h"
 #include "core/tls.h"
 #include "elf_builder.h"
@@ -91,7 +94,7 @@ bool SkipIllegal(void* context) {
     return true;
 }
 
-// The game's code in a module the emulator's linker has, and the crash handlers installed.
+// The game's code in an eboot loaded with execve, and the crash handlers installed.
 class SignalsTest : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -112,16 +115,17 @@ protected:
         fs::create_directories(root / "log");
         std::error_code ec;
         fs::remove(root / "log" / "crash.txt", ec);
-        const auto bytes = TestElf::MakeModule({
-            {1 /*PT_LOAD*/, 5 /*R X*/, 0, CODE},
-            {1, 6 /*R W*/, 0x4000, {1, 2, 3}, 0x6000},
-        });
+        TestElf::Ps5Module eboot;
+        eboot.code = CODE;
+        const auto bytes = eboot.Build();
         std::ofstream(game / "eboot.bin", std::ios::binary)
             .write(reinterpret_cast<const char*>(bytes.data()),
                    static_cast<std::streamsize>(bytes.size()));
         mnt()->Mount(game, "/app0", true);
-        ASSERT_EQ(linker()->LoadModule("/app0/eboot.bin"), 0);
-        code = linker()->GetModule(0)->GetBaseAddress();
+        Libraries::InitHLELibs(CurProc().hle_modules);
+        const std::vector<std::string> args{"/app0/eboot.bin"};
+        ASSERT_EQ(KernExecve(CurProc(), "/app0/eboot.bin", args, {}, image), KernelError::Ok);
+        code = CurProc().p_dynlib.libprogram->relocbase;
     }
 
     void TearDown() override {
@@ -129,7 +133,10 @@ protected:
             return;
         }
         g_skip_faults = false;
-        linker()->Reset();
+        CurProc().p_dynlib.AbortExec();
+        if (image.stack.stack_size != 0) {
+            memory->UnmapMemory(image.stack.stack_start, image.stack.stack_size);
+        }
         mnt()->UnmountAll();
         std::error_code ec;
         fs::remove_all(root, ec);
@@ -139,10 +146,6 @@ protected:
 
     static FileSys::MntPoints* mnt() {
         return Common::Singleton<FileSys::MntPoints>::Instance();
-    }
-
-    static Linker* linker() {
-        return Common::Singleton<Linker>::Instance();
     }
 
     u64 Call(u64 at, u64 a = 0, u64 b = 0) const {
@@ -177,6 +180,7 @@ protected:
     fs::path root;
     fs::path game;
     VAddr code = 0;
+    ExecveImage image{};
 };
 
 bool Has(const std::string& log, const std::string& text) {
@@ -225,6 +229,11 @@ TEST_F(SignalsTest, UnhandledRead) {
     EXPECT_TRUE(Has(log, "eboot.bin+0x0: mov rax, [rdi]")) << log;
     EXPECT_TRUE(Has(log, "rdi=0000000000000010")) << log;
     EXPECT_TRUE(Has(log, "eboot.bin+0x25")) << "the return address on the stack\n" << log;
+    // Only addresses in the eboot are named after it: the stack has the host's too.
+    const std::regex in_eboot{R"(eboot\.bin\+0x([0-9a-f]+))"};
+    for (std::sregex_iterator it{log.begin(), log.end(), in_eboot}, end; it != end; ++it) {
+        EXPECT_LT(std::stoull((*it)[1].str(), nullptr, 16), 0x10000u) << it->str();
+    }
 }
 
 TEST_F(SignalsTest, UnhandledWrite) {

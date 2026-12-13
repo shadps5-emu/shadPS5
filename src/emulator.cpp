@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
-
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <csignal>
 #include <cstring>
+#include <memory>
 #include <string_view>
+#include <thread>
 #include <vector>
 #include <fmt/ranges.h>
 
@@ -19,11 +22,13 @@
 #include "core/file_format/param.h"
 #include "core/file_sys/fs.h"
 #include "core/kernel/address_space.h"
+#include "core/kernel/dynlib.h"
+#include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/libs.h"
-#include "core/linker.h"
 #include "core/loader/elf.h"
 #include "core/signals.h"
+#include "core/thread.h"
 #include "emulator.h"
 
 #ifdef _WIN32
@@ -45,17 +50,25 @@ Emulator::~Emulator() {
     ReleaseGame();
 }
 
-Linker* Emulator::GetLinker() const {
-    return m_loaded ? Common::Singleton<Linker>::Instance() : nullptr;
+Proc* Emulator::GetProcess() const {
+    return m_loaded ? &CurProc() : nullptr;
 }
 
-const Module* Emulator::GetEboot() const {
-    return m_loaded ? GetLinker()->GetModule(0) : nullptr;
+const LibraryInfo* Emulator::GetEboot() const {
+    return m_loaded ? CurProc().p_dynlib.libprogram : nullptr;
 }
 
 void Emulator::ReleaseGame() {
     if (m_loaded) {
-        Common::Singleton<Linker>::Instance()->Reset();
+        auto& process = CurProc();
+        process.p_dynlib.AbortExec();
+        if (m_image.stack.stack_size != 0) {
+            process.p_dynlib.p_vmspace->UnmapMemory(m_image.stack.stack_start,
+                                                    m_image.stack.stack_size);
+        }
+        process.initial_stack_start = 0;
+        process.initial_stack_size = 0;
+        m_image = {};
         m_loaded = false;
     }
 }
@@ -338,44 +351,103 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
 
         // Faults in the game's code are reported, and the CPU patches can handle some.
         Signals::Instance();
-        auto* linker = Common::Singleton<Linker>::Instance();
-        // Whatever this game loads is let go if it can't start.
+        auto& process = CurProc();
+        Libraries::InitHLELibs(process.hle_modules);
+        // execve: the eboot, libkernel and the stack. The game's other modules are loaded by
+        // libkernel's process entry, when the game starts.
         m_loaded = true;
-        const auto fail = [this] {
-            ReleaseGame();
+        // TODO: environment variables.
+        const std::vector<std::string> env_vars;
+        if (const auto error = KernExecve(process, guest_eboot_path, args, env_vars, m_image);
+            error != KernelError::Ok) {
+            LOG_CRITICAL(Loader, "Can't load {}: {}", guest_eboot_path, error);
+            // KernExecve lets go of what it loaded.
+            m_image = {};
+            m_loaded = false;
             return false;
-        };
-        Libraries::InitHLELibs(&linker->GetHLESymbols());
-        if (linker->LoadModule(guest_eboot_path) != 0) {
-            LOG_CRITICAL(Loader, "Can't load {}", guest_eboot_path);
-            return fail();
         }
-        const Module* eboot = linker->GetModule(0);
+        const LibraryInfo* eboot = process.p_dynlib.libprogram;
         LOG_INFO(Loader, "Loaded {} at {:#x}, entry point {:#x}", guest_eboot_path,
-                 eboot->GetBaseAddress(), eboot->GetEntryAddress());
+                 eboot->image_base, m_image.entry_addr);
         std::vector<std::string_view> needed;
-        for (const auto& module : eboot->GetImportModules()) {
+        for (const auto& module : eboot->needed) {
             needed.push_back(module.name);
         }
         LOG_INFO(Loader, "It needs {} modules: {}", needed.size(), fmt::join(needed, ", "));
-        LOG_INFO(Loader, "It imports {} symbols and exports {}", eboot->import_sym.GetSize(),
-                 eboot->export_sym.GetSize());
-        if (!linker->LoadNeededModules()) {
-            return fail();
-        }
-        if (!linker->RelocateAllImports()) {
-            LOG_CRITICAL(Loader, "Can't relocate the game's modules");
-            return fail();
-        }
     } else {
         // Games can't run in these builds anyway.
         LOG_WARNING(Kernel_Vmm, "This build's sanitizer uses the guest's address ranges, so they "
                                 "are not reserved");
     }
-
-    // TODO: linker, HLE libraries, window and running the game.
-    LOG_WARNING(Loader, "Running games is not implemented yet");
     return true;
+}
+
+namespace {
+
+struct GuestProcessStart {
+    Proc* proc;
+    ExecveImage image;
+};
+
+#ifdef _WIN32
+DWORD RunGuestProcess(void* arg) {
+#else
+void* RunGuestProcess(void* arg) {
+#endif
+    std::unique_ptr<GuestProcessStart> start{static_cast<GuestProcessStart*>(arg)};
+    Proc& proc = *start->proc;
+    const ExecveImage image = start->image;
+    start.reset();
+    auto& dl = proc.p_dynlib;
+    Common::SetCurrentThreadName("Game:Main");
+
+#ifndef _WIN32
+    sigset_t emptyset;
+    sigemptyset(&emptyset);
+    pthread_sigmask(SIG_SETMASK, &emptyset, nullptr);
+#endif
+
+    if (dl.libkernel && dl.libkernel->is_hle) {
+        ASSERT_MSG(dl.libkernel->hle_process_entry,
+                   "The HLE libkernel has no process-entry implementation");
+        dl.libkernel->hle_process_entry(image.stack.stack_base);
+        UNREACHABLE_MSG("HLE libkernel process entry returned without entering the eboot");
+    }
+
+    ASSERT_MSG(image.initial_entry_addr != 0, "Exec has no initial entry address");
+    RunMainEntry(image.initial_entry_addr, image.stack.stack_base);
+}
+
+} // namespace
+
+void Emulator::Start() {
+    ASSERT_MSG(m_loaded, "No game was loaded");
+    auto& process = CurProc();
+#ifdef _WIN32
+    using StartFunc = DWORD (*)(void*);
+#else
+    using StartFunc = void* (*)(void*);
+#endif
+    auto* start = new GuestProcessStart{&process, m_image};
+    const VAddr stack_pointer = m_image.stack.stack_base & ~VAddr{0xf};
+    ASSERT_MSG(stack_pointer > m_image.stack.stack_start,
+               "Exec stack leaves no room for process startup frames");
+    const NativeStack guest_stack{
+        .stack_pointer = reinterpret_cast<void*>(stack_pointer),
+        .stack_limit = reinterpret_cast<void*>(m_image.stack.stack_start),
+        .stack_base = reinterpret_cast<void*>(m_image.stack.user_stack_top),
+    };
+    const int ret =
+        process.main_thread.Create(static_cast<StartFunc>(RunGuestProcess), start, &guest_stack);
+    if (ret != 0) {
+        delete start;
+    }
+    ASSERT_MSG(ret == 0, "Unable to start guest process thread: {}", ret);
+
+    // TODO: the window and its event loop. The game ends the process when it exits.
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::hours{1});
+    }
 }
 
 } // namespace Core

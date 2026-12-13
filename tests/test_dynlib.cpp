@@ -1,0 +1,477 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <gtest/gtest.h>
+
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "common/logging/log.h"
+#include "common/path_util.h"
+#include "common/singleton.h"
+#include "core/aerolib/stubs.h"
+#include "core/file_sys/fs.h"
+#include "core/kernel/dynlib.h"
+#include "core/kernel/exec.h"
+#include "core/kernel/kernel.h"
+#include "core/libraries/kernel/process.h"
+#include "core/libraries/libs.h"
+#include "elf_builder.h"
+
+namespace fs = std::filesystem;
+using namespace Core;
+using TestElf::Ps5Library;
+using TestElf::Ps5Module;
+using TestElf::Ps5Symbol;
+using TestElf::Rela;
+
+namespace {
+
+constexpr u64 STACK_GUARD = 0xDEADBEEF54321ABC; // libkernel's f7uOxY9mM1U
+
+// A game folder at /app0, the HLE libraries, and execve of its eboot into the process.
+class DynlibTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        if constexpr (!CAN_RESERVE_GUEST_RANGES) {
+            GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+        }
+        memory = Memory::Instance();
+        ASSERT_TRUE(memory->SetupMemoryRegions({}));
+        root = fs::temp_directory_path() / "shadps5_dynlib_test" /
+               ::testing::UnitTest::GetInstance()->current_test_info()->name();
+        fs::remove_all(root);
+        fs::create_directories(root / "game" / "sce_module");
+        fs::create_directories(root / "log");
+        saved_log = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
+        Common::FS::SetUserPath(Common::FS::PathType::LogDir, root / "log");
+        Common::Log::Setup("dynlib_test.txt");
+        Common::Singleton<FileSys::MntPoints>::Instance()->Mount(root / "game", "/app0", true);
+        Libraries::InitHLELibs(CurProc().hle_modules);
+    }
+
+    void TearDown() override {
+        if (memory == nullptr) {
+            return;
+        }
+        Release();
+        Common::Singleton<FileSys::MntPoints>::Instance()->UnmountAll();
+        Common::Log::Shutdown();
+        Common::FS::SetUserPath(Common::FS::PathType::LogDir, saved_log);
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        EXPECT_EQ(memory->GetAvailableFlexibleSize(), memory->GetTotalFlexibleSize());
+        EXPECT_TRUE(memory->SetupMemoryRegions({})) << "the test left memory in use";
+    }
+
+    static DynlibsInfo& dl() {
+        return CurProc().p_dynlib;
+    }
+
+    void Write(const fs::path& path, const std::vector<u8>& bytes) const {
+        fs::create_directories((root / "game" / path).parent_path());
+        std::ofstream(root / "game" / path, std::ios::binary)
+            .write(reinterpret_cast<const char*>(bytes.data()),
+                   static_cast<std::streamsize>(bytes.size()));
+    }
+
+    KernelError Exec(const std::vector<u8>& eboot) {
+        Write("eboot.bin", eboot);
+        const std::vector<std::string> args{"/app0/eboot.bin"};
+        return KernExecve(CurProc(), "/app0/eboot.bin", args, {}, image);
+    }
+
+    // What the game's start does first: loads what the modules need and relocates them.
+    static KernelError Link() {
+        return SysDynlibProcessNeededAndRelocate(CurProc());
+    }
+
+    void Release() {
+        dl().AbortExec();
+        if (image.stack.stack_size != 0) {
+            memory->UnmapMemory(image.stack.stack_start, image.stack.stack_size);
+        }
+        image = {};
+    }
+
+    static LibraryInfo* Find(std::string_view name) {
+        for (auto& object : dl().objects) {
+            if (object.name == name) {
+                return &object;
+            }
+        }
+        return nullptr;
+    }
+
+    static u64 Read(VAddr address) {
+        u64 value{};
+        std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(value));
+        return value;
+    }
+
+    std::string Log() const {
+        Common::Log::Flush();
+        std::ifstream in{root / "log" / "dynlib_test.txt"};
+        return {std::istreambuf_iterator<char>(in), {}};
+    }
+
+    MemoryManager* memory = nullptr;
+    fs::path root;
+    fs::path saved_log;
+    ExecveImage image{};
+};
+
+// The eboot imports from libkernel (module and library 1) and from libGame (2).
+Ps5Module Eboot() {
+    Ps5Module eboot;
+    eboot.import_modules = {{"libkernel", 1}, {"libGame", 2}};
+    eboot.import_libraries = {{"libkernel", 1}, {"libGame", 2}};
+    return eboot;
+}
+
+// A library module for sce_module: funcA at 0x20, dataB at DATA and rodataC in its read-only
+// data, in its library libGame.
+Ps5Module GameLibrary(const char* name = "libGame") {
+    Ps5Module lib;
+    lib.options.type = 0xFE18;
+    lib.name = name;
+    lib.exports = {{"libGame", 0}};
+    lib.symbols = {{"funcA", 0, 0, 2, 0x20},
+                   {"dataB", 0, 0, 1, Ps5Module::DATA},
+                   {"rodataC", 0, 0, 1, Ps5Module::RODATA + 0x60}};
+    return lib;
+}
+
+} // namespace
+
+TEST_F(DynlibTest, ExecLoadsThePs5Eboot) {
+    auto module = Eboot();
+    module.code = {0xC3, 0x11, 0x22, 0x33};
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+
+    const LibraryInfo* eboot = dl().libprogram;
+    ASSERT_NE(eboot, nullptr);
+    EXPECT_EQ(eboot->name, "eboot.bin");
+    EXPECT_EQ(eboot->image_base, 0x400000u);
+    EXPECT_EQ(eboot->relocbase, 0x400000u);
+    EXPECT_EQ(Read(eboot->relocbase) & 0xFFFFFFFF, 0x332211C3u);
+    EXPECT_EQ(image.entry_addr, eboot->relocbase + TestElf::ENTRY);
+    EXPECT_EQ(eboot->proc_param_virtual_addr, eboot->relocbase + Ps5Module::RODATA);
+    // The PS5's proc param: the PS4 SDK, then the PS5's.
+    EXPECT_EQ(dl().sdk_version, 0x02000009u);
+    EXPECT_EQ(dl().ps4_sdk_version, 0x08050001u);
+    s32 version{};
+    EXPECT_EQ(Libraries::Kernel::sceKernelGetCompiledSdkVersion(&version), 0);
+    EXPECT_EQ(version, 0x08050001);
+
+    // libkernel is HLE; there's no libSceLibcInternal without the firmware's libraries.
+    ASSERT_NE(dl().libkernel, nullptr);
+    EXPECT_TRUE(dl().libkernel->is_hle);
+    EXPECT_NE(dl().libkernel->hle_process_entry, nullptr);
+    EXPECT_EQ(dl().libc_internal, nullptr);
+}
+
+TEST_F(DynlibTest, TheInitialStack) {
+    ASSERT_EQ(Exec(Eboot().Build()), KernelError::Ok);
+    ASSERT_NE(image.stack.stack_base, 0u);
+    EXPECT_EQ(image.stack.user_stack_top, 0x7eeffc000u);
+    EXPECT_GT(image.stack.stack_base, image.stack.stack_start);
+    // argc, argv, NULL, the environment, NULL, then the aux vector with the eboot's entry.
+    const VAddr base = image.stack.stack_base;
+    ASSERT_EQ(Read(base), 1u);
+    EXPECT_STREQ(reinterpret_cast<const char*>(Read(base + 8)), "/app0/eboot.bin");
+    EXPECT_EQ(Read(base + 16), 0u);
+    EXPECT_EQ(Read(base + 24), 0u);
+    VAddr entry = 0;
+    for (VAddr aux = base + 32; Read(aux) != 0; aux += 16) {
+        if (Read(aux) == static_cast<u64>(ElfAuxType::Entry)) {
+            entry = Read(aux + 8);
+        }
+    }
+    EXPECT_EQ(entry, image.entry_addr);
+}
+
+TEST_F(DynlibTest, SelfEboot) {
+    // The SELF leaves the library version's data out, as the PS5's do.
+    auto module = Eboot();
+    module.libversion = true;
+    ASSERT_EQ(Exec(TestElf::WrapInSelf(module.Build(), true, 0x6fffff01)), KernelError::Ok);
+    ASSERT_NE(dl().libprogram, nullptr);
+    EXPECT_TRUE(dl().libprogram->elf.IsSelfFile());
+    EXPECT_EQ(dl().sdk_version, 0x02000009u);
+    EXPECT_EQ(Link(), KernelError::Ok);
+    EXPECT_EQ(Log().find("Unable to read"), std::string::npos);
+}
+
+TEST_F(DynlibTest, TheLoaderSegment) {
+    ASSERT_EQ(Exec(Eboot().Build()), KernelError::Ok);
+    const VAddr base = dl().libprogram->relocbase;
+    // Not on a page, in data's last page: data is as it was, the tables follow it.
+    EXPECT_EQ(Read(base + Ps5Module::DATA), TestElf::UNTOUCHED);
+    EXPECT_EQ(std::string_view{reinterpret_cast<const char*>(base + Ps5Module::LOADER + 1)},
+              "eboot");
+    // Its pages after data's stay readable and writable.
+    u32 prot{};
+    VAddr start{}, end{};
+    ASSERT_EQ(memory->QueryProtection(base + 0x10000, &start, &end, &prot), KernelError::Ok);
+    EXPECT_EQ(static_cast<MemoryProt>(prot), MemoryProt::CpuReadWrite);
+    EXPECT_EQ(start, base + 0x10000);
+}
+
+TEST_F(DynlibTest, Ps5Tags) {
+    auto module = GameLibrary();
+    module.options.type = 0xFE10;
+    module.needed = {"libSceSomething.prx"};
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    const LibraryInfo* eboot = dl().libprogram;
+    // DT_SCE_MODULE_INFO_1, DT_SCE_ORIGINAL_FILENAME_1 and DT_SCE_EXPORT_LIB_1.
+    EXPECT_EQ(std::string_view{eboot->info.name.data()}, "libGame.sprx");
+    EXPECT_EQ(eboot->original_filename, "libGame.prx");
+    ASSERT_NE(eboot->GetSubLib(0), nullptr);
+    EXPECT_EQ(eboot->ObjGetStr(eboot->GetSubLib(0)->name_offset), "libGame");
+    EXPECT_TRUE(eboot->GetSubLib(0)->exported);
+    ASSERT_NE(eboot->GetSubModule(0), nullptr);
+    EXPECT_EQ(eboot->ObjGetStr(eboot->GetSubModule(0)->name_offset), "libGame");
+    // DT_PLTGOT holds an address; there's no fingerprint.
+    EXPECT_EQ(eboot->pltgot, eboot->relocbase + Ps5Module::PLTGOT);
+    for (const u8 byte : eboot->info.fingerprint) {
+        EXPECT_EQ(byte, 0);
+    }
+    ASSERT_NE(eboot->needed.begin(), eboot->needed.end());
+    EXPECT_EQ(eboot->needed.begin()->name, "libSceSomething.prx");
+}
+
+TEST_F(DynlibTest, BrokenTables) {
+    const s64 required[] = {4 /*HASH*/,
+                            5 /*STRTAB*/,
+                            6 /*SYMTAB*/,
+                            7 /*RELA*/,
+                            23 /*JMPREL*/,
+                            3 /*PLTGOT*/,
+                            0x6100003f /*SYMTABSZ*/,
+                            0x6100003d /*HASHSZ*/,
+                            9 /*RELAENT*/,
+                            20 /*PLTREL*/};
+    for (const s64 tag : required) {
+        auto module = Eboot();
+        module.drop = {tag};
+        EXPECT_NE(Exec(module.Build()), KernelError::Ok) << std::hex << tag;
+        EXPECT_EQ(dl().libprogram, nullptr) << std::hex << tag;
+        Release();
+    }
+    // Tables outside the loader segment, a PLTREL that isn't RELA, an entry size that's wrong.
+    const std::pair<s64, u64> wrong[] = {
+        {5, 0x100}, {6, Ps5Module::LOADER + 0x10000}, {20, 17}, {11, 16}, {9, 16}};
+    for (const auto& [tag, value] : wrong) {
+        auto module = Eboot();
+        module.drop = {tag};
+        module.extra = {{tag, value}};
+        EXPECT_NE(Exec(module.Build()), KernelError::Ok) << std::hex << tag;
+        Release();
+    }
+}
+
+TEST_F(DynlibTest, NoLoaderSegment) {
+    // With access: it's not where the loader finds the tables, and there's no
+    // PT_SCE_DYNLIBDATA.
+    for (const u32 flags : {4u, 2u, 1u}) {
+        auto module = Eboot();
+        module.loader_flags = flags;
+        EXPECT_NE(Exec(module.Build()), KernelError::Ok) << flags;
+        EXPECT_EQ(dl().libprogram, nullptr) << flags;
+        Release();
+    }
+}
+
+TEST_F(DynlibTest, Relocations) {
+    auto module = Eboot();
+    module.symbols = {
+        {"f7uOxY9mM1U", 1, 1, 1},    // 1: libkernel's stack guard, an object
+        {"959qrazPIrg", 1, 1},       // 2: sceKernelGetProcParam
+        {"missingNid0", 2, 2},       // 3: nothing has it
+        {"local", 0, 0, 2, 0x10, 0}, // 4: the eboot's own, local
+    };
+    module.relas = {
+        {Ps5Module::DATA, TestElf::R_64, 1},
+        {Ps5Module::DATA + 8, TestElf::R_RELATIVE, 0, Ps5Module::RODATA + 0x60},
+        {Ps5Module::DATA + 16, TestElf::R_GLOB_DAT, 4},
+        {Ps5Module::RELRO, TestElf::R_RELATIVE, 0, 0x10},
+    };
+    module.jmprels = {
+        {Ps5Module::PLTGOT, TestElf::R_JUMP_SLOT, 2},
+        {Ps5Module::PLTGOT + 8, TestElf::R_JUMP_SLOT, 3},
+    };
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    ASSERT_EQ(Link(), KernelError::Ok);
+    const VAddr base = dl().libprogram->relocbase;
+
+    // An import from the HLE libkernel.
+    EXPECT_EQ(Read(Read(base + Ps5Module::DATA)), STACK_GUARD);
+    // Into read-only data, which the PS4's modules don't have.
+    EXPECT_EQ(Read(base + Ps5Module::DATA + 8), base + Ps5Module::RODATA + 0x60);
+    EXPECT_EQ(Read(base + Ps5Module::DATA + 16), base + 0x10);
+    EXPECT_EQ(Read(base + Ps5Module::RELRO), base + 0x10);
+
+    // The jump slots are bound now: an HLE function, and a stub for what nothing has.
+    using GetProcParam = void*(PS5_SYSV_ABI*)();
+    const auto get_proc_param = reinterpret_cast<GetProcParam>(Read(base + Ps5Module::PLTGOT));
+    EXPECT_EQ(reinterpret_cast<VAddr>(get_proc_param()), base + Ps5Module::RODATA);
+    EXPECT_EQ(Read(base + Ps5Module::PLTGOT + 8), AeroLib::GetStub("missingNid0"));
+}
+
+TEST_F(DynlibTest, GnuRelroIsReadOnlyOnceRelocated) {
+    auto module = Eboot();
+    module.relas = {{Ps5Module::RELRO, TestElf::R_RELATIVE, 0, 0x10}};
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    const LibraryInfo* eboot = dl().libprogram;
+    EXPECT_EQ(eboot->relro_addr, eboot->relocbase + Ps5Module::RELRO);
+    EXPECT_EQ(eboot->relro_size, 0x4000u);
+    ASSERT_EQ(Link(), KernelError::Ok);
+    u32 prot{};
+    ASSERT_EQ(memory->QueryProtection(eboot->relro_addr, nullptr, nullptr, &prot), KernelError::Ok);
+    EXPECT_EQ(static_cast<MemoryProt>(prot), MemoryProt::CpuRead);
+    EXPECT_EQ(Read(eboot->relro_addr), eboot->relocbase + 0x10);
+
+    // Without PT_GNU_RELRO it's data, and stays writable.
+    Release();
+    module.gnu_relro = false;
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    EXPECT_EQ(dl().libprogram->relro_addr, 0u);
+}
+
+TEST_F(DynlibTest, UnsupportedRelocation) {
+    auto module = Eboot();
+    module.relas = {{Ps5Module::DATA, 37 /*R_X86_64_IRELATIVE*/, 0}};
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    EXPECT_NE(Link(), KernelError::Ok);
+    EXPECT_NE(Log().find("Unsupported relocation type 37"), std::string::npos);
+}
+
+TEST_F(DynlibTest, NeededModules) {
+    auto module = Eboot();
+    module.needed = {"libGame.prx", "libSceSystem.prx", "libkernel.prx", "libRoot.prx", "a/b.prx"};
+    module.symbols = {{"funcA", 2, 2}, {"dataB", 2, 2, 1}, {"rodataC", 2, 2, 1}};
+    module.relas = {{Ps5Module::DATA, TestElf::R_64, 1},
+                    {Ps5Module::DATA + 8, TestElf::R_64, 2},
+                    {Ps5Module::DATA + 16, TestElf::R_64, 3}};
+    Write("sce_module/libGame.prx", GameLibrary().Build());
+    // sce_module comes first.
+    Write("libGame.prx", {1, 2, 3});
+    // Not in sce_module: in /app0.
+    Write("libRoot.prx", GameLibrary("libRoot").Build());
+    // libkernel is HLE, whatever the game has.
+    Write("sce_module/libkernel.prx", {1, 2, 3});
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    // execve loads only the eboot and libkernel.
+    EXPECT_EQ(Find("libGame.prx"), nullptr);
+
+    ASSERT_EQ(Link(), KernelError::Ok);
+    const LibraryInfo* game = Find("libGame.prx");
+    ASSERT_NE(game, nullptr);
+    EXPECT_EQ(game->lib_path, "/app0/sce_module/libGame.prx");
+    EXPECT_NE(game->id, 0);
+    const LibraryInfo* other = Find("libRoot.prx");
+    ASSERT_NE(other, nullptr);
+    EXPECT_EQ(other->lib_path, "/app0/libRoot.prx");
+    EXPECT_EQ(Find("libSceSystem.prx"), nullptr);
+    EXPECT_EQ(Find("libkernel.prx"), nullptr);
+    const std::string log = Log();
+    EXPECT_NE(log.find("Loaded /app0/sce_module/libGame.prx at 0x"), std::string::npos);
+    EXPECT_NE(log.find("Left to HLE: libSceSystem.prx, libkernel.prx"), std::string::npos);
+    EXPECT_NE(log.find("needs 'a/b.prx', which is not a module's name"), std::string::npos);
+
+    // The eboot's imports come from it, its read-only data too.
+    const VAddr data = dl().libprogram->relocbase + Ps5Module::DATA;
+    EXPECT_EQ(Read(data), game->relocbase + 0x20);
+    EXPECT_EQ(Read(data + 8), game->relocbase + Ps5Module::DATA);
+    EXPECT_EQ(Read(data + 16), game->relocbase + Ps5Module::RODATA + 0x60);
+
+    // They're the eboot's: in its DAG, and started with it at the game's start.
+    const auto has = [game](const Stailq<ObjListEntry>& list) {
+        return std::ranges::contains(list, game, &ObjListEntry::obj);
+    };
+    EXPECT_TRUE(has(dl().libprogram->dagmembers));
+    EXPECT_TRUE(has(dl().list_main));
+}
+
+TEST_F(DynlibTest, NeededModulesOfNeededModules) {
+    auto module = Eboot();
+    module.needed = {"libGame.prx"};
+    auto game = GameLibrary();
+    game.needed = {"libDep.prx", "libGame.prx"};
+    Write("sce_module/libGame.prx", game.Build());
+    Write("sce_module/libDep.prx", GameLibrary("libDep").Build());
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    ASSERT_EQ(Link(), KernelError::Ok);
+    EXPECT_NE(Find("libGame.prx"), nullptr);
+    EXPECT_NE(Find("libDep.prx"), nullptr);
+    int loaded = 0;
+    for (const auto& object : dl().objects) {
+        loaded += object.name == "libGame.prx" ? 1 : 0;
+    }
+    EXPECT_EQ(loaded, 1) << "loaded once";
+}
+
+TEST_F(DynlibTest, NeededModuleThatCantBeLoaded) {
+    auto module = Eboot();
+    module.needed = {"libGame.prx"};
+    Write("sce_module/libGame.prx", {1, 2, 3});
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    EXPECT_NE(Link(), KernelError::Ok);
+    EXPECT_NE(Log().find("Can't load /app0/sce_module/libGame.prx"), std::string::npos);
+}
+
+TEST_F(DynlibTest, ProcParamMagic) {
+    auto module = Eboot();
+    module.procparam_magic = 0x12345678;
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    EXPECT_EQ(Link(), KernelError::NoExec);
+}
+
+TEST_F(DynlibTest, RunAgain) {
+    for (int run = 0; run < 3; ++run) {
+        auto module = Eboot();
+        module.needed = {"libGame.prx"};
+        Write("sce_module/libGame.prx", GameLibrary().Build());
+        ASSERT_EQ(Exec(module.Build()), KernelError::Ok) << run;
+        ASSERT_EQ(Link(), KernelError::Ok) << run;
+        EXPECT_EQ(dl().libprogram->image_base, 0x400000u) << run;
+        void* heap[10]{};
+        dl().SetHeapApi(heap);
+        Release();
+        EXPECT_EQ(dl().libprogram, nullptr);
+        EXPECT_EQ(dl().objects.begin(), dl().objects.end());
+        EXPECT_EQ(dl().heap_api, nullptr);
+        EXPECT_EQ(dl().sdk_version, 0u);
+        EXPECT_EQ(dl().ps4_sdk_version, 0u);
+        EXPECT_EQ(memory->GetAvailableFlexibleSize(), memory->GetTotalFlexibleSize()) << run;
+    }
+}
+
+TEST_F(DynlibTest, HleModules) {
+    const auto& registry = CurProc().hle_modules;
+    const auto* kernel = registry.FindModule("libkernel.sprx");
+    ASSERT_NE(kernel, nullptr);
+    EXPECT_EQ(kernel->name, "libkernel");
+    EXPECT_EQ(kernel->entry, &Libraries::Kernel::HleProcessEntry);
+    EXPECT_EQ(registry.FindModule("libkernel_debug.sprx"), kernel);
+    EXPECT_EQ(registry.FindModule("libSceNgs2.sprx"), nullptr);
+    EXPECT_FALSE(Libraries::IsSystemModuleLleAllowed("libSceNgs2.sprx"));
+
+    // Every export is in libkernel's module, once per library.
+    size_t exports = 0;
+    for (const auto& library : kernel->libraries) {
+        EXPECT_EQ(library.module, "libkernel");
+        for (size_t i = 0; i < library.exports.size(); ++i) {
+            for (size_t j = i + 1; j < library.exports.size(); ++j) {
+                EXPECT_STRNE(library.exports[i].nid, library.exports[j].nid) << library.name;
+            }
+        }
+        exports += library.exports.size();
+    }
+    EXPECT_GE(exports, 80u);
+}

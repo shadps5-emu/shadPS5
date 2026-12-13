@@ -5,6 +5,8 @@
 //   2026-11-22  Started from shadPS4's emulator.h, start-up only
 //   2026-11-24  The game's modules are in shadPS4's Singleton<Linker>, the emulator resets it
 //               when it runs a game again or goes.
+//   2026-12-13  On shadPS4's new linker: Run loads the game with execve into the process, and
+//               Start runs it on its main thread, as shadPS4 does.
 
 #pragma once
 
@@ -15,11 +17,12 @@
 #include <vector>
 
 #include "core/file_format/param.h"
+#include "core/kernel/exec.h"
 
 namespace Core {
 
-class Linker;
-class Module;
+struct LibraryInfo;
+struct Proc;
 
 class Emulator {
 public:
@@ -27,7 +30,8 @@ public:
     ~Emulator();
 
     /**
-     * Prepares a game, loads its eboot and logs what will run. Running it is not implemented yet.
+     * Prepares a game and loads it, as execve does: its eboot, libkernel and the stack. Start
+     * runs it.
      *
      * @param file        The game's eboot.bin, or its folder
      * @param args        Arguments for the game; the eboot's path when empty
@@ -45,19 +49,26 @@ public:
         return m_param;
     }
 
-    // The linker with the game's modules, until the next Run or the emulator goes; null if the
-    // game wasn't loaded.
-    [[nodiscard]] Linker* GetLinker() const;
+    /**
+     * Runs the game Run loaded: libkernel's process entry links its modules and jumps to its
+     * entry, on its main thread, with the stack execve made. Doesn't return.
+     */
+    [[noreturn]] void Start();
 
-    // The loaded eboot, module 0; null if it wasn't loaded.
-    [[nodiscard]] const Module* GetEboot() const;
+    // The process with the game's modules, until the next Run or the emulator goes; null if the
+    // game wasn't loaded.
+    [[nodiscard]] Proc* GetProcess() const;
+
+    // The loaded eboot; null if it wasn't loaded.
+    [[nodiscard]] const LibraryInfo* GetEboot() const;
 
 private:
-    // Unloads the game's modules from the linker.
+    // Unloads the game's modules and stack from the process.
     void ReleaseGame();
 
     Param m_param;
     bool m_loaded = false;
+    ExecveImage m_image{};
 };
 
 } // namespace Core

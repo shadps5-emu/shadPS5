@@ -27,9 +27,8 @@
 #include "core/file_sys/backends/zarchive_fs.h"
 #include "core/file_sys/fs.h"
 #include "core/file_sys/ifile.h"
+#include "core/kernel/dynlib.h"
 #include "core/kernel/kernel.h"
-#include "core/linker.h"
-#include "core/module.h"
 #include "elf_builder.h"
 #include "emulator.h"
 
@@ -58,7 +57,16 @@ std::string Text(const std::vector<u8>& data) {
 const std::string PARAM_JSON = R"({"titleId": "PPSA99901", "contentVersion": "01.000.000",)"
                                R"( "localizedParameters": {"defaultLanguage": "en-US",)"
                                R"( "en-US": {"titleName": "Test Game"}}})";
-const std::vector<u8> EBOOT = TestElf::MakeElf();
+// A PS5 eboot, with its tables in its loader segment, as the linker wants them.
+TestElf::Ps5Module EbootModule() {
+    TestElf::Ps5Module eboot;
+    eboot.code.clear();
+    for (u64 i = 0; i < TestElf::CODE_SIZE; ++i) {
+        eboot.code.push_back(TestElf::CodeByte(i));
+    }
+    return eboot;
+}
+const std::vector<u8> EBOOT = EbootModule().Build();
 const std::vector<u8> LEVEL = Pattern(300'000, 2);
 const std::map<std::string, std::vector<u8>> FILES = {
     {"sce_sys/param.json", {PARAM_JSON.begin(), PARAM_JSON.end()}},
@@ -861,15 +869,15 @@ TEST_F(RunTest, EbootDetails) {
 }
 
 TEST_F(RunTest, EbootWithoutProcParam) {
-    TestElf::Options options;
-    options.procparam = false;
-    WriteFile(folder / "eboot.bin", TestElf::MakeElf(options));
+    auto eboot = EbootModule();
+    eboot.options.procparam = false;
+    WriteFile(folder / "eboot.bin", eboot.Build());
     ASSERT_TRUE(emulator->Run(folder, {}));
     EXPECT_EQ(Common::ElfInfo::Instance().CompiledSdkVer(), 0u);
 }
 
 TEST_F(RunTest, DecryptedSelfEboot) {
-    WriteFile(folder / "eboot.bin", TestElf::MakeSelf());
+    WriteFile(folder / "eboot.bin", TestElf::WrapInSelf(EBOOT));
     ASSERT_TRUE(emulator->Run(folder, {}));
     EXPECT_EQ(Common::ElfInfo::Instance().CompiledSdkVer(), 0x02000009u);
 }
@@ -909,18 +917,21 @@ TEST_F(RunTest, EbootIsLoaded) {
     for (int run = 0; run < 2; ++run) {
         // The second run gives back the first one's eboot before loading it again.
         ASSERT_TRUE(emulator->Run(folder, {})) << run;
-        const Core::Module* eboot = emulator->GetEboot();
+        const Core::LibraryInfo* eboot = emulator->GetEboot();
         ASSERT_NE(eboot, nullptr);
         ASSERT_TRUE(eboot->IsValid());
-        const VAddr base = eboot->GetBaseAddress();
-        EXPECT_EQ(eboot->GetEntryAddress(), base + TestElf::ENTRY);
+        const VAddr base = eboot->image_base;
+        EXPECT_EQ(eboot->GetEntryAddr(), base + TestElf::ENTRY);
         EXPECT_EQ(*reinterpret_cast<const u8*>(base + 1), TestElf::CodeByte(1));
-        EXPECT_EQ(eboot->GetProcParam(), base + 0x4000);
+        EXPECT_EQ(eboot->proc_param_virtual_addr, base + 0x4000);
         EXPECT_EQ(*reinterpret_cast<const u32*>(base + 0x4000 + 0x14), 0x02000009u);
         EXPECT_NE(GameLog().find(fmt::format("Loaded /app0/eboot.bin at {:#x}", base)),
                   std::string::npos);
-        EXPECT_NE(GameLog().find("It imports 0 symbols and exports 0"), std::string::npos);
+        EXPECT_NE(GameLog().find("It needs 0 modules"), std::string::npos);
         EXPECT_NE(GameLog().find("Initializing HLE libraries"), std::string::npos);
+        // execve loaded libkernel too.
+        ASSERT_NE(emulator->GetProcess(), nullptr);
+        EXPECT_NE(emulator->GetProcess()->p_dynlib.libkernel, nullptr);
     }
 }
 
@@ -929,10 +940,10 @@ TEST_F(RunTest, EbootThatCantBeLoaded) {
         GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
     }
     ASSERT_TRUE(emulator->Run(folder, {}));
-    auto eboot = EBOOT;
-    TestElf::Put(eboot, 0x18, 0x100000, 8); // the entry point, far outside
+    auto eboot = EbootModule();
+    eboot.drop = {6}; // DT_SYMTAB
     NewEmulator();
-    WriteFile(folder / "eboot.bin", eboot);
+    WriteFile(folder / "eboot.bin", eboot.Build());
     EXPECT_FALSE(emulator->Run(folder, {}));
     EXPECT_EQ(emulator->GetEboot(), nullptr);
     EXPECT_NE(GameLog().find("Can't load /app0/eboot.bin"), std::string::npos);
@@ -940,14 +951,19 @@ TEST_F(RunTest, EbootThatCantBeLoaded) {
               Core::Memory::Instance()->GetTotalFlexibleSize());
 }
 
+// The game's modules are loaded and linked when it starts, by libkernel's process entry: here,
+// as it does it first.
 TEST_F(RunTest, NeededModules) {
     if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
         GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
     }
-    TestElf::Options library;
-    library.type = 0xFE18;
-    const auto eboot = TestElf::MakeModuleNeeding({"libGame.prx", "libSceSystem.prx"});
-    const auto game_lib = TestElf::MakeModuleNeeding({}, library);
+    auto module = EbootModule();
+    module.needed = {"libGame.prx", "libSceSystem.prx"};
+    const auto eboot = module.Build();
+    TestElf::Ps5Module library;
+    library.options.type = 0xFE18;
+    library.name = "libGame";
+    const auto game_lib = library.Build();
 
     // From a folder and from an archive, with the name's letter case as the folder has it.
     WriteFile(folder / "eboot.bin", eboot);
@@ -956,11 +972,15 @@ TEST_F(RunTest, NeededModules) {
               PackZar({{"eboot.bin", eboot}, {"sce_module/libGame.prx", game_lib}}));
     for (const auto& game : {folder, root / "modules.zar"}) {
         ASSERT_TRUE(emulator->Run(game, {})) << game;
-        const Core::Linker* linker = emulator->GetLinker();
-        ASSERT_NE(linker, nullptr);
-        ASSERT_NE(linker->GetModule(1), nullptr) << game;
-        EXPECT_EQ(linker->GetModule(1)->file, "/app0/sce_module/libGame.prx");
-        EXPECT_EQ(linker->GetModule(2), nullptr);
+        auto* process = emulator->GetProcess();
+        ASSERT_NE(process, nullptr);
+        ASSERT_EQ(Core::SysDynlibProcessNeededAndRelocate(*process), Core::KernelError::Ok);
+        const auto& objects = process->p_dynlib.objects;
+        const auto lib = std::ranges::find(objects, "libGame.prx", &Core::LibraryInfo::name);
+        ASSERT_NE(lib, objects.end()) << game;
+        EXPECT_EQ(lib->lib_path, "/app0/sce_module/libGame.prx");
+        EXPECT_NE(GameLog().find("It needs 2 modules: libGame.prx, libSceSystem.prx"),
+                  std::string::npos);
         EXPECT_NE(GameLog().find("Loaded /app0/sce_module/libGame.prx at 0x"), std::string::npos);
         EXPECT_NE(GameLog().find("Left to HLE: libSceSystem.prx"), std::string::npos);
         NewEmulator();
@@ -971,87 +991,30 @@ TEST_F(RunTest, TheGameIsLetGo) {
     if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
         GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
     }
-    auto* linker = Common::Singleton<Core::Linker>::Instance();
     auto* memory = Core::Memory::Instance();
-    WriteFile(folder / "eboot.bin", TestElf::MakeModuleNeeding({"libGame.prx"}));
-    WriteFile(folder / "sce_module" / "libGame.prx", TestElf::MakeModuleNeeding({}));
+    auto module = EbootModule();
+    module.needed = {"libGame.prx"};
+    TestElf::Ps5Module library;
+    library.options.type = 0xFE18;
+    library.name = "libGame";
+    WriteFile(folder / "eboot.bin", module.Build());
+    WriteFile(folder / "sce_module" / "libGame.prx", library.Build());
+    const auto count = [](const Core::Proc& process) {
+        return std::ranges::distance(process.p_dynlib.objects);
+    };
     ASSERT_TRUE(emulator->Run(folder, {}));
-    EXPECT_EQ(emulator->GetLinker(), linker) << "the emulator's linker";
-    ASSERT_NE(linker->GetModule(1), nullptr);
+    auto* process = emulator->GetProcess();
+    ASSERT_EQ(process, &Core::CurProc()) << "the emulator's process";
+    ASSERT_EQ(Core::SysDynlibProcessNeededAndRelocate(*process), Core::KernelError::Ok);
+    EXPECT_EQ(count(*process), 3) << "the eboot, libkernel and libGame";
 
     // Running again starts from nothing.
     ASSERT_TRUE(emulator->Run(folder, {}));
-    EXPECT_NE(linker->GetModule(1), nullptr);
-    EXPECT_EQ(linker->GetModule(2), nullptr) << "the first run's modules are gone";
+    EXPECT_EQ(count(*process), 2) << "the first run's modules are gone";
 
     emulator.reset();
-    EXPECT_EQ(linker->GetModule(0), nullptr);
+    EXPECT_EQ(count(Core::CurProc()), 0);
     EXPECT_EQ(memory->GetAvailableFlexibleSize(), memory->GetTotalFlexibleSize());
-}
-
-TEST_F(RunTest, NeededModuleThatCantBeLoaded) {
-    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
-        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
-    }
-    WriteFile(folder / "eboot.bin", TestElf::MakeModuleNeeding({"libGame.prx"}));
-    WriteFile(folder / "sce_module" / "libGame.prx", {1, 2, 3});
-    EXPECT_FALSE(emulator->Run(folder, {}));
-    EXPECT_EQ(emulator->GetLinker(), nullptr);
-    EXPECT_NE(GameLog().find("Can't load /app0/sce_module/libGame.prx"), std::string::npos);
-    auto* memory = Core::Memory::Instance();
-    EXPECT_EQ(memory->GetAvailableFlexibleSize(), memory->GetTotalFlexibleSize());
-}
-
-TEST_F(RunTest, Relocations) {
-    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
-        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
-    }
-    using TestElf::Rela;
-    WriteFile(folder / "eboot.bin", TestElf::RelocModule({{0x4000, TestElf::R_RELATIVE, 0, 0x10},
-                                                          {0x4008, TestElf::R_64, TestElf::IMPORT}},
-                                                         {}));
-    ASSERT_TRUE(emulator->Run(folder, {}));
-    const VAddr base = emulator->GetEboot()->GetBaseAddress();
-    EXPECT_EQ(*reinterpret_cast<const u64*>(base + 0x4000), base + 0x10);
-    EXPECT_NE(GameLog().find("eboot.bin: 1 relocations applied, 0 imports resolved (0 HLE, 0 "
-                             "from modules), 1 stubbed, 0 not resolved"),
-              std::string::npos);
-
-    NewEmulator();
-    WriteFile(folder / "eboot.bin",
-              TestElf::RelocModule({{0x4000, 18 /*R_X86_64_TPOFF64*/, 0}}, {}));
-    EXPECT_FALSE(emulator->Run(folder, {}));
-    EXPECT_EQ(emulator->GetLinker(), nullptr);
-    EXPECT_NE(GameLog().find("relocation type 0x12 isn't handled"), std::string::npos);
-    EXPECT_NE(GameLog().find("Can't relocate the game's modules"), std::string::npos);
-}
-
-TEST_F(RunTest, ImportsFromGameModules) {
-    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
-        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
-    }
-    using TestElf::R_64;
-    using TestElf::R_JUMP_SLOT;
-    TestElf::Options library;
-    library.type = 0xFE18;
-    WriteFile(folder / "sce_module" / "libGame.prx",
-              TestElf::LinkModule({{"libGame", 1, 0, true}}, {{"libGame", 0, true}},
-                                  {{"funcA#A#A", 1, 2, 0x10}}, {}, {}, library));
-    // funcA twice, and two symbols nothing has.
-    WriteFile(folder / "eboot.bin",
-              TestElf::LinkModule({{"libGame", 1, 1}}, {{"libGame", 1}},
-                                  {{"funcA#B#B", 1, 2}, {"nope#B#B", 1, 2}, {"nah#B#B", 1, 2}},
-                                  {{0x4000, R_64, 1}, {0x4008, R_64, 2}},
-                                  {{0x4010, R_JUMP_SLOT, 1}, {0x4018, R_JUMP_SLOT, 3}}, {},
-                                  {"libGame.prx"}));
-    ASSERT_TRUE(emulator->Run(folder, {}));
-    const VAddr lib = emulator->GetLinker()->GetModule(1)->GetBaseAddress();
-    const VAddr data = emulator->GetEboot()->GetBaseAddress() + 0x4000;
-    EXPECT_EQ(*reinterpret_cast<const u64*>(data), lib + 0x10);
-    EXPECT_EQ(*reinterpret_cast<const u64*>(data + 0x10), lib + 0x10);
-    EXPECT_NE(GameLog().find("eboot.bin: 2 relocations applied, 1 imports resolved (0 HLE, 1 from "
-                             "modules), 2 stubbed, 0 not resolved"),
-              std::string::npos);
 }
 
 TEST_F(RunTest, NoParamJson) {

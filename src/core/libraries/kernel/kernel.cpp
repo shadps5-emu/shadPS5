@@ -5,27 +5,30 @@
 //   2026-11-24  From shadPS4's kernel.cpp: the stack guard, stack_chk_fail, errno and RegisterLib,
 //               with the runtime linker's and the memory functions only. No service thread,
 //               environment or program name yet.
+//   2026-12-13  Registered as an HLE module, with the process functions and the process entry the
+//               new linker starts the game with, as in shadPS4. stack_chk_fail finds the caller's
+//               module through the linker.
 
 #include "common/assert.h"
 #include "common/logging/log.h"
-#include "common/singleton.h"
+#include "core/kernel/dynlib.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
+#include "core/libraries/kernel/process.h"
 #include "core/libraries/kernel/threads/tcb.h"
 #include "core/libraries/libs.h"
-#include "core/linker.h"
 
 namespace Libraries::Kernel {
 
 static u64 g_stack_chk_guard = 0xDEADBEEF54321ABC; // dummy return
 
 static PS5_SYSV_ABI void stack_chk_fail() {
-    void* caller = __builtin_return_address(0);
-    auto* linker = Common::Singleton<Core::Linker>::Instance();
-    auto* mod = linker ? linker->FindByAddress(reinterpret_cast<VAddr>(caller)) : nullptr;
+    void* caller = reinterpret_cast<void*>(Core::g_guest_caller_address);
+    auto& dl = Core::CurProc().p_dynlib;
+    auto* mod = dl.GetLibByAddr(reinterpret_cast<VAddr>(caller), 1);
     if (mod) {
         LOG_CRITICAL(Lib_Kernel, "called from {:p} (module: {}, offset: {:#x})", caller, mod->name,
-                     reinterpret_cast<VAddr>(caller) - mod->GetBaseAddress());
+                     reinterpret_cast<VAddr>(caller) - mod->relocbase);
     } else {
         LOG_CRITICAL(Lib_Kernel, "called from {:p} (unknown module)", caller);
     }
@@ -46,15 +49,21 @@ s32 ErrnoToSceKernelError(s32 error) {
     return error + PROSPERO_KERNEL_ERROR_UNKNOWN;
 }
 
-void RegisterLib(Core::Loader::SymbolsResolver* sym) {
+void RegisterLib(HleModuleDefinition& module) {
+    module.entry = HleProcessEntry;
+    module.AddLibrary("libkernel", 1, "libkernel");
+    module.AddLibrary("libScePosix", 1, "libkernel");
+
     // TODO: the service thread, and the other parts of libkernel as they're ported. shadPS4
     // registers the runtime linker's functions in RegisterThreads.
-    Libraries::Kernel::RegisterRtld(sym);
-    Libraries::Kernel::RegisterMemory(sym);
+    Libraries::Kernel::RegisterRtld(module);
+    Libraries::Kernel::RegisterMemory(module);
+    Libraries::Kernel::RegisterProcess(module);
 
-    LIB_OBJ("f7uOxY9mM1U", "libkernel", 1, "libkernel", &g_stack_chk_guard);
-    LIB_FUNCTION("Ou3iL1abvng", "libkernel", 1, "libkernel", stack_chk_fail);
-    LIB_FUNCTION("9BcDykPmo1I", "libkernel", 1, "libkernel", __Error);
+    auto& lib = module.AddLibrary("libkernel", 1, "libkernel");
+    lib.Export<&g_stack_chk_guard>("f7uOxY9mM1U");
+    lib.Export<&stack_chk_fail>("Ou3iL1abvng");
+    lib.Export<&__Error>("9BcDykPmo1I");
 }
 
 } // namespace Libraries::Kernel

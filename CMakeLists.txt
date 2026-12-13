@@ -160,6 +160,8 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/path_util.cpp
            src/common/path_util.h
            src/common/scm_rev.h
+           src/common/scope_exit.h
+           src/common/sha1.h
            src/common/signal_context.cpp
            src/common/signal_context.h
            src/common/shared_first_mutex.h
@@ -185,11 +187,22 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/kernel/budget.h
          src/core/kernel/dmem_map.cpp
          src/core/kernel/dmem_map.h
+         src/core/kernel/dynlib.cpp
+         src/core/kernel/dynlib.h
+         src/core/kernel/dynlib_hle.cpp
          src/core/kernel/errno.h
          src/core/kernel/flexible_pool.h
+         src/core/kernel/exec.cpp
+         src/core/kernel/exec.h
          src/core/kernel/kernel.cpp
          src/core/kernel/kernel.h
+         src/core/kernel/nid.h
+         src/core/kernel/queue.h
          src/core/kernel/rmap_splay_tree.h
+         src/core/kernel/self.cpp
+         src/core/kernel/self.h
+         src/core/kernel/self_patches.cpp
+         src/core/kernel/self_patches.h
          src/core/kernel/splay_tree.h
          src/core/kernel/vm_map.cpp
          src/core/kernel/vm_map.h
@@ -209,25 +222,25 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/file_sys/ifile.cpp
          src/core/file_sys/ifile.h
          src/core/libraries/error_codes.h
+         src/core/libraries/host_call.h
          src/core/libraries/kernel/kernel.cpp
          src/core/libraries/kernel/kernel.h
          src/core/libraries/kernel/memory.cpp
          src/core/libraries/kernel/memory.h
+         src/core/libraries/kernel/process.cpp
+         src/core/libraries/kernel/process.h
          src/core/libraries/kernel/prospero_error.h
+         src/core/libraries/kernel/threads/stack_asm.cpp
          src/core/libraries/kernel/threads/tcb.cpp
          src/core/libraries/kernel/threads/tcb.h
          src/core/libraries/libs.cpp
          src/core/libraries/libs.h
          src/core/loader/elf.cpp
          src/core/loader/elf.h
-         src/core/loader/symbols_resolver.cpp
-         src/core/loader/symbols_resolver.h
-         src/core/linker.cpp
-         src/core/linker.h
-         src/core/module.cpp
-         src/core/module.h
          src/core/signals.cpp
          src/core/signals.h
+         src/core/thread.cpp
+         src/core/thread.h
          src/core/tls.cpp
          src/core/tls.h
 )

@@ -62,5 +62,5 @@ int main(int argc, char** argv) {
     if (!emulator.Run(*eboot_path, cli.game_args, cli.override_root, cli.log_append)) {
         return 1;
     }
-    return 0;
+    emulator.Start();
 }
