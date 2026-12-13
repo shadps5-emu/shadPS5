@@ -8,6 +8,7 @@
 //   2026-12-01  Added the memory types, batch map and memory pool batch entries, PRT aperture
 //               range and query flags.
 //   2026-12-13  The libkernel memory functions shadPS5 has.
+//   2026-12-13  RegisterMemory takes the HLE module definition, for the new linker.
 
 #pragma once
 
@@ -15,8 +16,8 @@
 
 #include "common/types.h"
 
-namespace Core::Loader {
-class SymbolsResolver;
+namespace Libraries {
+struct HleModuleDefinition;
 }
 
 namespace Libraries::Kernel {
@@ -189,6 +190,6 @@ s32 PS5_SYSV_ABI sceKernelMapDirectMemory2(void** addr, u64 len, s32 type, s32 p
 s32 PS5_SYSV_ABI sceKernelDirectMemoryQuery(s64 offset, s32 flags, ProsperoQueryInfo* query_info,
                                             u64 info_size);
 
-void RegisterMemory(Core::Loader::SymbolsResolver* sym);
+void RegisterMemory(HleModuleDefinition& module);
 
 } // namespace Libraries::Kernel

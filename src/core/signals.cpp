@@ -8,6 +8,7 @@
 //               with their code, then the process stops. Windows passes on exceptions that aren't
 //               faults, such as C++ exceptions. No guest signal handlers or thread suspension
 //               (SIGUSR1, SIGSLEEP) yet.
+//   2026-12-13  Modules are found through the new linker.
 
 #include <array>
 #include <cstdlib>
@@ -20,7 +21,7 @@
 #include "common/decoder.h"
 #include "common/logging/log.h"
 #include "common/signal_context.h"
-#include "core/linker.h"
+#include "core/kernel/dynlib.h"
 #include "core/signals.h"
 #include "core/tls.h"
 
@@ -70,11 +71,14 @@ bool SafeRead(u64 address, void* out, size_t size) {
 
 // "eboot.bin+0x1234" for an address in a module, empty otherwise.
 std::string DescribeAddress(u64 address) {
-    auto* module = Common::Singleton<Linker>::Instance()->FindByAddress(address);
-    if (module == nullptr) {
-        return {};
+    // Not locked: the process is stopping, and the fault may have come with the lock held.
+    for (const auto& module : CurProc().p_dynlib.objects) {
+        if (module.image_base != 0 && address >= module.image_base &&
+            address - module.image_base < module.mapsize) {
+            return fmt::format("{}+{:#x}", module.name, address - module.image_base);
+        }
     }
-    return fmt::format("{}+{:#x}", module->name, address - module->GetBaseAddress());
+    return {};
 }
 
 std::string DisassembleInstruction(u64 address) {
