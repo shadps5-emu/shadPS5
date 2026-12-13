@@ -13,6 +13,8 @@
 //               generator too. cmp and xor keep the flags they set.
 //   2026-12-05  macOS patches like Windows, reading the TCB from its pthread key through gs
 //               instead of shadPS4's LDT.
+//   2026-12-13  A patch made when the instruction faults makes the instruction's pages writable
+//               while it writes them: the new linker leaves a module's code read-only.
 
 #include <algorithm>
 #include <array>
@@ -37,6 +39,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
 #endif
 
 using namespace Xbyak::util;
@@ -520,6 +525,58 @@ static u64 TryPatchAot(void* code_address, u64 code_size) {
 }
 #endif
 
+// Makes the host pages of [code, code + size) writable, as well as readable and executable, for
+// as long as it lives. A module's code is read-only and executable once it's loaded.
+class CodeWriteScope {
+public:
+    CodeWriteScope(u8* code, u64 size) {
+#ifdef _WIN32
+        SYSTEM_INFO info{};
+        GetSystemInfo(&info);
+        const u64 page_size = info.dwPageSize;
+#else
+        const u64 page_size = static_cast<u64>(getpagesize());
+#endif
+        const auto first = reinterpret_cast<uintptr_t>(code) & ~(page_size - 1);
+        const auto last =
+            (reinterpret_cast<uintptr_t>(code) + size + page_size - 1) & ~(page_size - 1);
+        start = reinterpret_cast<void*>(first);
+        length = last - first;
+#ifdef _WIN32
+        writable = VirtualProtect(start, length, PAGE_EXECUTE_READWRITE, &old_protection) != 0;
+#else
+        writable = mprotect(start, length, PROT_READ | PROT_WRITE | PROT_EXEC) == 0;
+#endif
+        if (!writable) {
+            LOG_ERROR(Core, "Can't make the code at {} writable to patch it", fmt::ptr(code));
+        }
+    }
+
+    ~CodeWriteScope() {
+        if (!writable) {
+            return;
+        }
+#ifdef _WIN32
+        DWORD previous{};
+        VirtualProtect(start, length, old_protection, &previous);
+#else
+        mprotect(start, length, PROT_READ | PROT_EXEC);
+#endif
+    }
+
+    CodeWriteScope(const CodeWriteScope&) = delete;
+    CodeWriteScope& operator=(const CodeWriteScope&) = delete;
+
+    bool writable{};
+
+private:
+    void* start{};
+    u64 length{};
+#ifdef _WIN32
+    DWORD old_protection{};
+#endif
+};
+
 static bool TryPatchJit(void* code_address) {
     auto* code = static_cast<u8*>(code_address);
     std::scoped_lock modules_lock{modules_mutex};
@@ -535,6 +592,10 @@ static bool TryPatchJit(void* code_address) {
         return true;
     }
 
+    const CodeWriteScope write_scope{code, ZYDIS_MAX_INSTRUCTION_LENGTH};
+    if (!write_scope.writable) {
+        return false;
+    }
     return TryPatch(code, module).first;
 }
 

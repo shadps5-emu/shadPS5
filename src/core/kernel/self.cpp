@@ -555,10 +555,10 @@ static KernelError LoadSelfImage(Image& obj, SelfImageKind kind, bool wire = fal
                 return error;
             }
             mapped_end =
-                std::max(mapped_end, Common::AlignUp(addr + phdr.p_memsz, GUEST_PAGE_SIZE));
+                std::max<VAddr>(mapped_end, Common::AlignUp(addr + phdr.p_memsz, GUEST_PAGE_SIZE));
             continue;
         }
-        mapped_end = std::max(mapped_end, addr + GetAlignedSize(phdr));
+        mapped_end = std::max<VAddr>(mapped_end, addr + GetAlignedSize(phdr));
         const KernelError error =
             phdr.p_type == PT_SCE_RELRO && process_budget == BudgetPtype::BigApp
                 ? SelfLoadSectionRelro(obj.elf, vm_map, *obj.memory, *object, addr, phdr, obj.name)
