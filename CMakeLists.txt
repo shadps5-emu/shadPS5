@@ -168,6 +168,8 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/spin_lock.h
            src/common/string_util.cpp
            src/common/string_util.h
+           src/common/sx_lock.cpp
+           src/common/sx_lock.h
            src/common/types.h
 )
 
@@ -176,8 +178,22 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/aerolib/aerolib.inl
          src/core/aerolib/stubs.cpp
          src/core/aerolib/stubs.h
-         src/core/address_space.cpp
-         src/core/address_space.h
+         src/core/kernel/address_space.cpp
+         src/core/kernel/address_space.h
+         src/core/kernel/blockpool.cpp
+         src/core/kernel/blockpool.h
+         src/core/kernel/budget.h
+         src/core/kernel/dmem_map.cpp
+         src/core/kernel/dmem_map.h
+         src/core/kernel/errno.h
+         src/core/kernel/flexible_pool.h
+         src/core/kernel/kernel.cpp
+         src/core/kernel/kernel.h
+         src/core/kernel/rmap_splay_tree.h
+         src/core/kernel/splay_tree.h
+         src/core/kernel/vm_map.cpp
+         src/core/kernel/vm_map.h
+         src/core/kernel/vm_object.h
          src/core/cpu_patches.cpp
          src/core/cpu_patches.h
          src/core/emulator_settings.cpp
@@ -208,8 +224,6 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/loader/symbols_resolver.h
          src/core/linker.cpp
          src/core/linker.h
-         src/core/memory.cpp
-         src/core/memory.h
          src/core/module.cpp
          src/core/module.h
          src/core/signals.cpp
@@ -246,7 +260,7 @@ add_subdirectory(externals)
 
 # The guest's address ranges are reserved at the same addresses on the host, so the executable
 # must load above them, as in shadPS4. Linux loads it around 0x550000000000 already. For every
-# target that contains core/address_space.cpp.
+# target that contains core/kernel/address_space.cpp.
 function(shadps5_guest_address_space target)
     if (WIN32)
         if (MSVC)

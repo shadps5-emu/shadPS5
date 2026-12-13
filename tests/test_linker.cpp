@@ -17,11 +17,11 @@
 #include "core/aerolib/aerolib.h"
 #include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
+#include "core/kernel/kernel.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/threads/tcb.h"
 #include "core/libraries/libs.h"
 #include "core/linker.h"
-#include "core/memory.h"
 #include "core/tls.h"
 #include "elf_builder.h"
 
@@ -389,7 +389,7 @@ TEST_F(LinkerTest, HleRegistration) {
     EXPECT_EQ(hle.GetSize(), 0u);
     Libraries::InitHLELibs(&hle);
     const u32 libkernel = hle.GetSize();
-    EXPECT_EQ(libkernel, 5u) << "libkernel's, so far";
+    EXPECT_EQ(libkernel, 25u) << "libkernel's, so far";
 
     RegisterFakeLib(&hle);
     ASSERT_EQ(hle.GetSize(), libkernel + 4);

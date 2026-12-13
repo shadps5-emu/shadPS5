@@ -4,6 +4,7 @@
 // History:
 //   2026-11-19  From shadPS4's address_space.h. New PS5 layout and memory budget.The backing size
 //   is passed in abd there is an extended memory area.
+//   2026-12-13  Moved to src/core/kernel/, as shadPS4 has it.
 
 #pragma once
 

@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "core/address_space.h"
+#include "core/kernel/address_space.h"
 
 #ifdef _WIN32
 #include <windows.h>

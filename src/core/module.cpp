@@ -10,6 +10,9 @@
 //               Symbols must name a library and module the module has, and lie inside it.
 //   2026-12-05  The guest's fs accesses are patched where the host needs it, with shadPS4's
 //               trampoline area after each module.
+//   2026-12-13  On shadPS4's rewritten memory manager: the module's range is reserved with a void
+//               mapping, and memory that doesn't count as flexible memory is mapped as shadPS4's
+//               loader maps a module's pages, with a self object.
 
 #include <algorithm>
 #include <bit>
@@ -22,8 +25,7 @@
 #include "common/string_util.h"
 #include "core/aerolib/aerolib.h"
 #include "core/cpu_patches.h"
-#include "core/libraries/kernel/prospero_error.h"
-#include "core/memory.h"
+#include "core/kernel/kernel.h"
 #include "core/module.h"
 
 namespace Core {
@@ -37,6 +39,21 @@ static constexpr u64 MaxModuleSize = GUEST_MEMORY_BUDGET;
 #ifdef ARCH_X86_64
 // After each module, for the code that patched instructions jump to.
 static constexpr u64 TrampolineSize = 8_MB;
+
+// Maps [addr, addr + size) of a module: as the game's flexible memory, or with a self object, as
+// shadPS4's loader maps a module's pages, when it isn't counted.
+static KernelError MapModuleMemory(MemoryManager& memory, VAddr addr, u64 size, MemoryProt prot,
+                                   bool flexible, std::string_view name) {
+    if (flexible) {
+        return memory.MapMemory(&addr, size, prot, MemoryMapFlags::Fixed | MemoryMapFlags::Anon, -1,
+                                0, name);
+    }
+    auto object = std::make_shared<VmObject>();
+    object->type = VmObjectType::Self;
+    object->size = size;
+    return memory.GetVmMap().MapMemory(&addr, size, prot, MemoryProt::All, MemoryMapFlags::Fixed,
+                                       object, 0, name);
+}
 #else
 static constexpr u64 TrampolineSize = 0;
 #endif
@@ -180,29 +197,27 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
     const bool is_executable =
         elf_header.e_type == ET_SCE_EXEC || elf_header.e_type == ET_SCE_DYNEXEC;
     const u64 load_base = is_executable ? ExecutableLoadBase : GameModuleLoadBase;
-    void** out_addr = reinterpret_cast<void**>(&base_virtual_addr);
-    s32 result =
-        memory->MapMemory(out_addr, load_base, aligned_base_size + TrampolineSize,
-                          MemoryProt::NoAccess, MemoryMapFlags::NoFlags, VMAType::Reserved, name);
-    if (result != PROSPERO_OK) {
+    VAddr reserved_addr = load_base;
+    if (memory->MapMemory(&reserved_addr, aligned_base_size + TrampolineSize, MemoryProt::NoAccess,
+                          MemoryMapFlags::Void, -1, 0, name) != KernelError::Ok) {
         LOG_ERROR(Core_Linker, "Failed to reserve memory for module {}", name);
         base_virtual_addr = 0;
         return false;
     }
-    LOG_INFO(Core_Linker, "Loading module {} to {}", name, fmt::ptr(*out_addr));
+    base_virtual_addr = reserved_addr;
+    LOG_INFO(Core_Linker, "Loading module {} to {:#x}", name, base_virtual_addr);
 
 #ifdef ARCH_X86_64
     // Initialize trampoline generator.
     VAddr trampoline_vaddr = base_virtual_addr + aligned_base_size;
-    void* trampoline_addr = std::bit_cast<void*>(trampoline_vaddr);
-    result = memory->MapMemory(&trampoline_addr, trampoline_vaddr, TrampolineSize,
-                               MemoryProt::CpuReadWrite | MemoryProt::CpuExec,
-                               MemoryMapFlags::Fixed, VMAType::Code, name);
-    if (result != PROSPERO_OK) {
+    if (MapModuleMemory(*memory, trampoline_vaddr, TrampolineSize,
+                        MemoryProt::CpuReadWrite | MemoryProt::CpuExec, false,
+                        name) != KernelError::Ok) {
         LOG_ERROR(Core_Linker, "Failed to map trampoline area for module {}", name);
         return false;
     }
-    RegisterPatchModule(*out_addr, aligned_base_size, trampoline_addr, TrampolineSize);
+    RegisterPatchModule(std::bit_cast<void*>(base_virtual_addr), aligned_base_size,
+                        std::bit_cast<void*>(trampoline_vaddr), TrampolineSize);
 #endif
 
     LOG_INFO(Core_Linker, "======== Load Module to Memory ========");
@@ -213,7 +228,7 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
     // The pages mapped so far, as offsets in the module. A page that two segments share is mapped
     // for the first one.
     mapped_pages.clear();
-    const auto map_pages = [&](const elf_program_header& phdr, MemoryProt prot, VMAType type) {
+    const auto map_pages = [&](const elf_program_header& phdr, MemoryProt prot, bool flexible) {
         const auto [first_page, end_page] = GetPages(phdr);
         u64 at = first_page;
         while (at < end_page) {
@@ -230,9 +245,8 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
                     piece_end = std::min(piece_end, start);
                 }
             }
-            void* piece_addr = std::bit_cast<void*>(base_virtual_addr + at);
-            if (memory->MapMemory(&piece_addr, base_virtual_addr + at, piece_end - at, prot,
-                                  MemoryMapFlags::Fixed, type, name) != PROSPERO_OK) {
+            if (MapModuleMemory(*memory, base_virtual_addr + at, piece_end - at, prot, flexible,
+                                name) != KernelError::Ok) {
                 return false;
             }
             mapped_pages.emplace_back(at, piece_end);
@@ -256,8 +270,8 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
             if ((phdr.p_flags & PF_EXEC) != 0) {
                 segment_prot |= MemoryProt::CpuExec;
             }
-            // TODO: system modules' segments are VMAType::Code.
-            auto memory_type = VMAType::Flexible;
+            // TODO: system modules' segments don't count as flexible memory.
+            bool flexible = true;
             // A PS5 module's no-access segment holds what the loader reads: the dynamic info and
             // its tables. We leave it as the module's memory is, readable, writable and
             // executable, and doesn't count it as flexible memory.
@@ -265,11 +279,11 @@ bool Module::LoadModuleToMemory(u32& max_tls_index) {
                 LOG_INFO(Core_Linker, "Segment at {:#x} has no access flags, left accessible",
                          segment_vaddr);
                 segment_prot = MemoryProt::CpuReadWrite | MemoryProt::CpuExec;
-                memory_type = VMAType::Code;
+                flexible = false;
             }
 
             // Map module segments
-            if (!map_pages(phdr, segment_prot, memory_type)) {
+            if (!map_pages(phdr, segment_prot, flexible)) {
                 LOG_ERROR(Core_Linker, "Failed to map segment at {:#x} for module {}",
                           segment_vaddr, name);
                 return false;

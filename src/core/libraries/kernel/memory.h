@@ -7,6 +7,7 @@
 //               yet.
 //   2026-12-01  Added the memory types, batch map and memory pool batch entries, PRT aperture
 //               range and query flags.
+//   2026-12-13  The libkernel memory functions shadPS5 has.
 
 #pragma once
 
@@ -142,9 +143,36 @@ struct ProsperoKernelMemoryPoolBatchEntry {
 static_assert(sizeof(ProsperoKernelMemoryPoolBatchEntry) == 32,
               "ProsperoKernelMemoryPoolBatchEntry struct size is incorrect");
 
-// TODO: the sceKernel* functions.
-
 void PS5_SYSV_ABI _sceKernelRtldSetApplicationHeapAPI(void* func[]);
+
+s32 PS5_SYSV_ABI sceKernelVirtualQuery(const void* addr, s32 flags, ProsperoVirtualQueryInfo* info,
+                                       u64 infoSize);
+s32 PS5_SYSV_ABI sceKernelMapNamedFlexibleMemory(void** addr_in_out, u64 len, s32 prot, s32 flags,
+                                                 const char* name);
+s32 PS5_SYSV_ABI sceKernelMapFlexibleMemory(void** addr_in_out, u64 len, s32 prot, s32 flags);
+s32 PS5_SYSV_ABI sceKernelMprotect(const void* addr, u64 size, s32 prot);
+s32 PS5_SYSV_ABI posix_mprotect(const void* addr, u64 size, s32 prot);
+s32 PS5_SYSV_ABI sceKernelMunmap(void* addr, u64 len);
+s32 PS5_SYSV_ABI posix_munmap(void* addr, u64 len);
+s32 PS5_SYSV_ABI posix_mlock(const void* addr, u64 len);
+s32 PS5_SYSV_ABI sceKernelMlock(void* addr, u64 len);
+u64 PS5_SYSV_ABI sceKernelGetDirectMemorySize();
+s32 PS5_SYSV_ABI sceKernelAllocateDirectMemory(s64 search_start, s64 search_end, u64 len,
+                                               u64 alignment, s32 memory_type, s64* phys_addr_out);
+s32 PS5_SYSV_ABI sceKernelAllocateMainDirectMemory(u64 len, u64 alignment, s32 memory_type,
+                                                   s64* phys_addr_out);
+s32 PS5_SYSV_ABI sceKernelAvailableDirectMemorySize(s64 search_start, s64 search_end, u64 alignment,
+                                                    s64* phys_addr_out, u64* size_out);
+s32 PS5_SYSV_ABI sceKernelCheckedReleaseDirectMemory(s64 start, u64 len);
+s32 PS5_SYSV_ABI sceKernelReleaseDirectMemory(s64 start, u64 len);
+s32 PS5_SYSV_ABI sceKernelMapNamedDirectMemory(void** addr, u64 len, s32 prot, s32 flags,
+                                               s64 phys_addr, u64 alignment, const char* name);
+s32 PS5_SYSV_ABI sceKernelMapDirectMemory(void** addr, u64 len, s32 prot, s32 flags, s64 phys_addr,
+                                          u64 alignment);
+s32 PS5_SYSV_ABI sceKernelMapDirectMemory2(void** addr, u64 len, s32 type, s32 prot, s32 flags,
+                                           s64 phys_addr, u64 alignment);
+s32 PS5_SYSV_ABI sceKernelDirectMemoryQuery(s64 offset, s32 flags, ProsperoQueryInfo* query_info,
+                                            u64 info_size);
 
 void RegisterMemory(Core::Loader::SymbolsResolver* sym);
 

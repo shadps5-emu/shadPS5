@@ -10,6 +10,8 @@
 //   2026-11-24  shadPS4's TLS. TlsGetAddr finds a module by its TLS ID, not by its position, and
 //               the primary thread's TLS is unmapped, not freed as heap memory. The eboot's
 //               static TLS is set when it loads, where shadPS4 sets it in Execute.
+//   2026-12-13  The primary thread's TLS is anonymous memory of shadPS4's rewritten memory
+//               manager.
 
 #include <algorithm>
 #include <cctype>
@@ -26,9 +28,9 @@
 #include "core/aerolib/aerolib.h"
 #include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
+#include "core/kernel/kernel.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/linker.h"
-#include "core/memory.h"
 #include "core/tls.h"
 
 namespace Core {
@@ -448,14 +450,16 @@ void* Linker::AllocateTlsForThread(bool is_primary) {
     // For SDK < 1.7 it allocates both main and secondary thread blocks using libc mspace/malloc.
     // In games compiled with newer SDK, the main thread gets mapped from flexible memory,
     // with addr = 0, so system managed area. Here we will only implement the latter.
-    void* addr_out{reinterpret_cast<void*>(KernelAllocBase)};
+    void* addr_out{};
     if (is_primary && primary_tls == nullptr) {
         const size_t tls_aligned = Common::AlignUp(total_tls_size, 16_KB);
         // TODO: shadPS4 calls sceKernelMapNamedFlexibleMemory, with libkernel's memory functions.
-        const s32 ret =
-            memory->MapMemory(&addr_out, KernelAllocBase, tls_aligned, MemoryProt::CpuReadWrite,
-                              MemoryMapFlags::NoFlags, VMAType::Flexible, "SceKernelPrimaryTcbTls");
-        ASSERT_MSG(ret == 0, "Unable to allocate TLS+TCB for the primary thread");
+        VAddr tls_addr = KernelAllocBase;
+        const KernelError ret =
+            memory->MapMemory(&tls_addr, tls_aligned, MemoryProt::CpuReadWrite,
+                              MemoryMapFlags::Anon, -1, 0, "SceKernelPrimaryTcbTls");
+        ASSERT_MSG(ret == KernelError::Ok, "Unable to allocate TLS+TCB for the primary thread");
+        addr_out = reinterpret_cast<void*>(tls_addr);
         primary_tls = addr_out;
         primary_tls_size = tls_aligned;
     } else {

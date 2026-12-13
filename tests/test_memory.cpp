@@ -4,19 +4,16 @@
 #include <gtest/gtest.h>
 
 #include <cstring>
+#include <memory>
 #include <string>
 
-#include "core/libraries/kernel/prospero_error.h"
-#include "core/memory.h"
+#include "core/kernel/kernel.h"
+#include "core/libraries/kernel/memory.h"
 
 using namespace Core;
-using Libraries::Kernel::ProsperoKernelMemoryPoolBlockStats;
-using Libraries::Kernel::ProsperoQueryInfo;
 using Libraries::Kernel::ProsperoVirtualQueryInfo;
 
 namespace {
-
-constexpr PAddr NO_MEMORY = PAddr(-1);
 
 // The default split of the PS5 budget.
 constexpr u64 DEFAULT_FLEXIBLE = 448_MB;
@@ -42,52 +39,56 @@ protected:
         if (memory == nullptr) {
             return;
         }
-        // Unmap everything, committed pool memory first.
-        VAddr addr = memory->GetAddressSpace().SystemManagedVirtualBase();
-        ProsperoVirtualQueryInfo info{};
-        for (int i = 0; i < 1000 && memory->VirtualQuery(addr, 1, &info) == PROSPERO_OK; ++i) {
-            const u64 size = info.end - info.start;
-            if (info.is_pooled && info.is_committed) {
-                memory->PoolDecommit(info.start, size);
-            }
-            memory->UnmapMemory(info.start, size);
-            addr = info.end;
-        }
-        // Then free all direct memory.
-        ProsperoQueryInfo query{};
-        for (int i = 0; i < 1000 && memory->DirectMemoryQuery(0, true, &query) == PROSPERO_OK; ++i) {
-            memory->Free(query.start, query.end - query.start, false);
-        }
+        // Unmap everything, then free all direct memory.
+        auto& map = memory->GetVmMap();
+        EXPECT_EQ(memory->UnmapMemory(map.MinOffset(), map.MaxOffset() - map.MinOffset()),
+                  KernelError::Ok);
+        EXPECT_EQ(memory->GetDmemManager().Free(0, DmemManager::DMEM_MAX_ADDRESS, false),
+                  KernelError::Ok);
         EXPECT_TRUE(memory->SetupMemoryRegions({})) << "the test left memory in use";
+    }
+
+    PAddr Allocate(u64 size, s32 type = 3) {
+        PAddr phys = -1;
+        EXPECT_EQ(memory->GetDmemManager().Allocate(0, memory->GetTotalDirectSize(), size, 0, type,
+                                                    &phys),
+                  KernelError::Ok);
+        return phys;
     }
 
     // Allocates direct memory and maps it anywhere; returns the address.
     VAddr MapDirect(u64 size, PAddr* phys_out = nullptr, MemoryProt prot = MemoryProt::CpuReadWrite,
                     s32 type = 3) {
-        const PAddr phys = memory->Allocate(0, memory->GetTotalDirectSize(), size, 0, type);
-        EXPECT_NE(phys, NO_MEMORY);
-        void* addr = nullptr;
-        EXPECT_EQ(memory->MapMemory(&addr, 0, size, prot, MemoryMapFlags::NoFlags, VMAType::Direct,
-                                    "direct", false, phys),
-                  PROSPERO_OK);
+        const PAddr phys = Allocate(size, type);
+        VAddr addr = 0;
+        EXPECT_EQ(memory->MapDirectMemory(&addr, size, DmemMemoryType::Invalid, prot,
+                                          MemoryMapFlags::NoFlags, phys, 0),
+                  KernelError::Ok);
         if (phys_out != nullptr) {
             *phys_out = phys;
         }
-        return reinterpret_cast<VAddr>(addr);
+        return addr;
     }
 
-    VAddr MapFlexible(u64 size, VAddr at = 0, MemoryMapFlags flags = MemoryMapFlags::NoFlags) {
-        void* addr = nullptr;
-        EXPECT_EQ(memory->MapMemory(&addr, at, size, MemoryProt::CpuReadWrite, flags,
-                                    VMAType::Flexible, "flexible"),
-                  PROSPERO_OK);
-        return reinterpret_cast<VAddr>(addr);
+    VAddr MapFlexible(u64 size, VAddr at = 0, MemoryMapFlags flags = MemoryMapFlags::NoFlags,
+                      MemoryProt prot = MemoryProt::CpuReadWrite) {
+        VAddr addr = at;
+        EXPECT_EQ(
+            memory->MapMemory(&addr, size, prot, flags | MemoryMapFlags::Anon, -1, 0, "flexible"),
+            KernelError::Ok);
+        return addr;
     }
 
-    ProsperoVirtualQueryInfo Query(VAddr addr) {
+    ProsperoVirtualQueryInfo Query(VAddr addr, s32 flags = 0) {
         ProsperoVirtualQueryInfo info{};
-        EXPECT_EQ(memory->VirtualQuery(addr, 0, &info), PROSPERO_OK) << std::hex << addr;
+        EXPECT_EQ(memory->VirtualQuery(addr, flags, &info), KernelError::Ok) << std::hex << addr;
         return info;
+    }
+
+    u32 Prot(VAddr addr) {
+        u32 prot = 0;
+        EXPECT_EQ(memory->QueryProtection(addr, nullptr, nullptr, &prot), KernelError::Ok);
+        return prot;
     }
 
     MemoryManager* memory = nullptr;
@@ -99,6 +100,17 @@ TEST_F(MemoryTest, Regions) {
     EXPECT_EQ(memory->GetTotalDirectSize(), DEFAULT_DIRECT);
     EXPECT_EQ(memory->GetTotalFlexibleSize(), DEFAULT_FLEXIBLE);
     EXPECT_EQ(memory->GetAvailableFlexibleSize(), DEFAULT_FLEXIBLE);
+    EXPECT_EQ(memory->GetDmemManager().GetTotalSize(), DEFAULT_DIRECT);
+    // Flexible memory follows direct memory in the backing.
+    EXPECT_EQ(memory->GetFlexiblePool().GetBaseOffset(), DEFAULT_DIRECT);
+    EXPECT_EQ(memory->GetFlexiblePool().GetTotalSize(), DEFAULT_FLEXIBLE);
+    auto& budget = memory->GetBudget();
+    EXPECT_EQ(budget.GetMlockLimit(BudgetPtype::BigApp), DEFAULT_FLEXIBLE);
+    EXPECT_EQ(budget.malloc_limit[static_cast<u8>(BudgetPtype::BigApp)], DEFAULT_FLEXIBLE);
+    EXPECT_EQ(budget.dmem_limit[static_cast<u8>(BudgetPtype::BigApp)], DEFAULT_DIRECT);
+    EXPECT_EQ(budget.GetMlockLimit(BudgetPtype::System), PROSPERO_SYSTEM_MLOCK_LIMIT);
+    EXPECT_EQ(budget.malloc_limit[static_cast<u8>(BudgetPtype::System)],
+              PROSPERO_SYSTEM_MALLOC_LIMIT);
 
     // param.json's sizes: 1 GiB flexible memory, a 128 MiB CPU page table.
     Param::MemoryParams params{};
@@ -107,6 +119,9 @@ TEST_F(MemoryTest, Regions) {
     ASSERT_TRUE(memory->SetupMemoryRegions(params));
     EXPECT_EQ(memory->GetTotalFlexibleSize(), 1_GB);
     EXPECT_EQ(memory->GetTotalDirectSize(), 12736_MB - 64_MB - 1_GB);
+    EXPECT_EQ(memory->GetDmemManager().GetTotalSize(), 12736_MB - 64_MB - 1_GB);
+    EXPECT_EQ(memory->GetFlexiblePool().GetBaseOffset(), 12736_MB - 64_MB - 1_GB);
+    EXPECT_EQ(memory->GetAvailableFlexibleSize(), 1_GB);
 
     // Too much changes nothing.
     Param::MemoryParams too_much{};
@@ -116,275 +131,269 @@ TEST_F(MemoryTest, Regions) {
 }
 
 TEST_F(MemoryTest, RegionsCantChangeWhileInUse) {
-    const PAddr phys = memory->Allocate(0, DEFAULT_DIRECT, 64_KB, 0, 0);
-    ASSERT_NE(phys, NO_MEMORY);
+    PAddr phys = Allocate(64_KB);
     EXPECT_FALSE(memory->SetupMemoryRegions({}));
-    ASSERT_EQ(memory->Free(phys, 64_KB, true), PROSPERO_OK);
+    ASSERT_EQ(memory->GetDmemManager().Free(phys, 64_KB, true), KernelError::Ok);
 
     const VAddr addr = MapFlexible(64_KB);
     EXPECT_FALSE(memory->SetupMemoryRegions({}));
-    ASSERT_EQ(memory->UnmapMemory(addr, 64_KB), PROSPERO_OK);
+    ASSERT_EQ(memory->UnmapMemory(addr, 64_KB), KernelError::Ok);
 
-    void* reserved = nullptr;
-    ASSERT_EQ(memory->MapMemory(&reserved, 0, 64_KB, MemoryProt::NoAccess, MemoryMapFlags::NoFlags,
-                                VMAType::Reserved),
-              PROSPERO_OK);
+    VAddr reserved = 0;
+    ASSERT_EQ(memory->MapMemory(&reserved, 64_KB, MemoryProt::NoAccess, MemoryMapFlags::Void, -1, 0,
+                                "reserved"),
+              KernelError::Ok);
     EXPECT_FALSE(memory->SetupMemoryRegions({}));
-    ASSERT_EQ(memory->UnmapMemory(reinterpret_cast<VAddr>(reserved), 64_KB), PROSPERO_OK);
+    ASSERT_EQ(memory->UnmapMemory(reserved, 64_KB), KernelError::Ok);
+
+    // Flexible memory taken without a mapping.
+    std::vector<PhysRange> ranges;
+    ASSERT_TRUE(memory->GetFlexiblePool().Allocate(64_KB, ranges));
+    EXPECT_FALSE(memory->SetupMemoryRegions({}));
+    memory->GetFlexiblePool().Free(ranges);
 
     EXPECT_TRUE(memory->SetupMemoryRegions({}));
 }
 
-TEST_F(MemoryTest, AllocateDirectMemory) {
-    EXPECT_EQ(memory->Allocate(0, DEFAULT_DIRECT, 64_KB, 0, 1), 0u);
-    EXPECT_EQ(memory->Allocate(0, DEFAULT_DIRECT, 64_KB, 0, 2), 64_KB);
-    // Alignment, and the search range.
-    EXPECT_EQ(memory->Allocate(0, DEFAULT_DIRECT, 16_KB, 2_MB, 1), 2_MB);
-    EXPECT_EQ(memory->Allocate(100_MB, DEFAULT_DIRECT, 16_KB, 0, 1), 100_MB);
-    EXPECT_EQ(memory->Allocate(0, 1_MB, 2_MB, 0, 1), NO_MEMORY);
-    EXPECT_EQ(memory->Allocate(0, DEFAULT_DIRECT, DEFAULT_DIRECT, 0, 1), NO_MEMORY);
+TEST_F(MemoryTest, FlexiblePoolOfAnySize) {
+    // param.json's flexible memory needn't be a multiple of 1 MiB.
+    Param::MemoryParams params{};
+    params.flexible_size = 1_MB + 48_KB;
+    ASSERT_TRUE(memory->SetupMemoryRegions(params));
+    auto& pool = memory->GetFlexiblePool();
+    EXPECT_EQ(pool.GetAvailableSize(), 1_MB + 48_KB);
+    std::vector<PhysRange> ranges;
+    ASSERT_TRUE(pool.Allocate(1_MB + 48_KB, ranges));
+    EXPECT_EQ(pool.GetAvailableSize(), 0u);
+    std::vector<PhysRange> more;
+    EXPECT_FALSE(pool.Allocate(16_KB, more));
+    pool.Free(ranges);
 
-    // The two neighbours have different types, so they are reported apart.
-    ProsperoQueryInfo query{};
-    ASSERT_EQ(memory->DirectMemoryQuery(0, false, &query), PROSPERO_OK);
-    EXPECT_EQ(query.start, 0u);
-    EXPECT_EQ(query.end, 64_KB);
-    EXPECT_EQ(query.memoryType, 1);
-    ASSERT_EQ(memory->DirectMemoryQuery(64_KB, false, &query), PROSPERO_OK);
-    EXPECT_EQ(query.memoryType, 2);
-    // Find the next allocation after free memory.
-    ASSERT_EQ(memory->DirectMemoryQuery(1_MB, true, &query), PROSPERO_OK);
-    EXPECT_EQ(query.start, 2_MB);
-    EXPECT_EQ(memory->DirectMemoryQuery(1_MB, false, &query), PROSPERO_KERNEL_ERROR_EACCES);
-    EXPECT_EQ(memory->DirectMemoryQuery(DEFAULT_DIRECT, false, &query), PROSPERO_KERNEL_ERROR_EACCES);
-
-    s32 type = 0;
-    void* start = nullptr;
-    void* end = nullptr;
-    ASSERT_EQ(memory->GetDirectMemoryType(64_KB + 100, &type, &start, &end), PROSPERO_OK);
-    EXPECT_EQ(type, 2);
-    EXPECT_EQ(reinterpret_cast<PAddr>(start), 64_KB);
-    EXPECT_EQ(memory->GetDirectMemoryType(1_MB, &type, &start, &end), PROSPERO_KERNEL_ERROR_ENOENT);
-
-    // The largest free block left in a range.
-    PAddr free_start = 0;
-    u64 free_size = 0;
-    ASSERT_EQ(memory->DirectQueryAvailable(0, 2_MB, 0, &free_start, &free_size), PROSPERO_OK);
-    EXPECT_EQ(free_start, 128_KB);
-    EXPECT_EQ(free_size, 2_MB - 128_KB);
+    // Rebuilt, with all of it free again.
+    params.flexible_size = 2_MB;
+    ASSERT_TRUE(memory->SetupMemoryRegions(params));
+    EXPECT_EQ(pool.GetAvailableSize(), 2_MB);
+    ASSERT_TRUE(pool.Allocate(2_MB, ranges = {}));
+    ASSERT_EQ(ranges.size(), 1u);
+    EXPECT_EQ(ranges[0].phys_offset, memory->GetTotalDirectSize());
+    pool.Free(ranges);
 }
 
-TEST_F(MemoryTest, FreeDirectMemory) {
-    const PAddr phys = memory->Allocate(0, DEFAULT_DIRECT, 128_KB, 0, 0);
-    ASSERT_NE(phys, NO_MEMORY);
-    // A checked free fails on memory that isn't allocated; an unchecked one skips it.
-    EXPECT_EQ(memory->Free(phys, 256_KB, true), PROSPERO_KERNEL_ERROR_ENOENT);
-    EXPECT_EQ(memory->Free(DEFAULT_DIRECT + 1, 16_KB, true), PROSPERO_KERNEL_ERROR_ENOENT);
-    EXPECT_EQ(memory->Free(phys, 64_KB, true), PROSPERO_OK);
-    EXPECT_EQ(memory->Free(phys, 256_KB, false), PROSPERO_OK);
-    ProsperoQueryInfo query{};
-    EXPECT_EQ(memory->DirectMemoryQuery(phys, false, &query), PROSPERO_KERNEL_ERROR_EACCES);
-}
-
-TEST_F(MemoryTest, MapDirectMemory) {
-    PAddr phys = 0;
-    const VAddr addr = MapDirect(64_KB, &phys);
-    // Mappings without an address start at the PS5's default base.
+TEST_F(MemoryTest, FlexibleMemory) {
+    const VAddr addr = MapFlexible(64_KB);
     EXPECT_GE(addr, DEFAULT_MAPPING_BASE);
-    EXPECT_EQ(addr % GUEST_PAGE_SIZE, 0u);
-
-    // It is the direct memory: the backing and a second mapping see the same bytes.
-    Ptr(addr)[10] = 0x5A;
-    EXPECT_EQ(memory->GetAddressSpace().BackingBase()[phys + 10], 0x5A);
-    void* alias = nullptr;
-    ASSERT_EQ(memory->MapMemory(&alias, 0, 64_KB, MemoryProt::CpuRead, MemoryMapFlags::NoFlags,
-                                VMAType::Direct, "alias", false, phys),
-              PROSPERO_OK);
-    EXPECT_NE(alias, reinterpret_cast<void*>(addr));
-    EXPECT_EQ(static_cast<u8*>(alias)[10], 0x5A);
+    EXPECT_EQ(memory->GetFlexiblePool().GetUsedSize(), 64_KB);
+    EXPECT_EQ(memory->GetAvailableFlexibleSize(), DEFAULT_FLEXIBLE - 64_KB);
+    // Zeroed, and backed by flexible memory after direct memory.
+    EXPECT_EQ(Ptr(addr)[100], 0);
+    Ptr(addr)[100] = 0x5A;
+    auto* backing = memory->GetAddressSpace().BackingBase();
+    EXPECT_EQ(backing[DEFAULT_DIRECT + 100], 0x5A);
 
     const auto info = Query(addr);
     EXPECT_EQ(info.start, addr);
     EXPECT_EQ(info.end, addr + 64_KB);
-    EXPECT_EQ(info.offset, phys);
-    EXPECT_EQ(info.memory_type, 3);
-    EXPECT_EQ(info.protection, static_cast<s32>(MemoryProt::CpuReadWrite));
+    EXPECT_TRUE(info.is_flexible);
+    EXPECT_TRUE(info.is_committed);
+    EXPECT_FALSE(info.is_direct);
+    EXPECT_EQ(info.protection, 3);
+    EXPECT_EQ(info.memory_type, 0) << "write-back Onion";
+    EXPECT_EQ(std::string(info.name), "flexible");
+
+    ASSERT_EQ(memory->UnmapMemory(addr, 64_KB), KernelError::Ok);
+    EXPECT_EQ(memory->GetFlexiblePool().GetUsedSize(), 0u);
+    EXPECT_EQ(memory->GetAvailableFlexibleSize(), DEFAULT_FLEXIBLE);
+
+    // No more than there is.
+    VAddr big = 0;
+    EXPECT_EQ(memory->MapMemory(&big, DEFAULT_FLEXIBLE + 16_KB, MemoryProt::CpuReadWrite,
+                                MemoryMapFlags::Anon, -1, 0, ""),
+              KernelError::NoMem);
+}
+
+TEST_F(MemoryTest, MappingArguments) {
+    VAddr addr = 0;
+    EXPECT_EQ(
+        memory->MapMemory(&addr, 0, MemoryProt::CpuReadWrite, MemoryMapFlags::Anon, -1, 0, ""),
+        KernelError::Inval);
+    // Only dev kits have the address sanitizer.
+    EXPECT_EQ(memory->MapMemory(&addr, 64_KB, MemoryProt::CpuReadWrite,
+                                MemoryMapFlags::Anon | MemoryMapFlags::Sanitizer, -1, 0, ""),
+              KernelError::Inval);
+    // No files yet.
+    EXPECT_EQ(
+        memory->MapMemory(&addr, 64_KB, MemoryProt::CpuReadWrite, MemoryMapFlags::Shared, 3, 0, ""),
+        KernelError::BadF);
+    // The newest PS4 kernel's limit for fixed mappings, whatever the SDK.
+    addr = 0xfc00000000ULL - 16_KB;
+    EXPECT_EQ(memory->MapMemory(&addr, 32_KB, MemoryProt::CpuReadWrite,
+                                MemoryMapFlags::Fixed | MemoryMapFlags::Anon, -1, 0, ""),
+              KernelError::Inval);
+    // And for mappings placed after a hint, and stacks.
+    addr = 0xfc00000000ULL - 16_KB;
+    EXPECT_EQ(memory->MapMemory(&addr, 32_KB, MemoryProt::CpuReadWrite, MemoryMapFlags::Anon, -1,
+                                0, ""),
+              KernelError::NoMem);
+    addr = 0xfc00000000ULL + 32_KB;
+    EXPECT_EQ(memory->MapMemory(&addr, 32_KB, MemoryProt::CpuReadWrite, MemoryMapFlags::Stack, -1,
+                                0, ""),
+              KernelError::NoMem);
+    PAddr phys = 0;
+    ASSERT_EQ(memory->GetDmemManager().Allocate(0, DEFAULT_DIRECT, 32_KB, 0, 3, &phys),
+              KernelError::Ok);
+    addr = 0xfc00000000ULL - 16_KB;
+    EXPECT_EQ(memory->MapDirectMemory(&addr, 32_KB, DmemMemoryType::Invalid,
+                                      MemoryProt::CpuReadWrite, MemoryMapFlags::Fixed, phys, 0),
+              KernelError::Inval);
+    EXPECT_EQ(memory->GetFlexiblePool().GetUsedSize(), 0u) << "its flexible memory came back";
+
+    // A stack below the limit.
+    VAddr stack = DEFAULT_MAPPING_BASE + 64_MB;
+    ASSERT_EQ(memory->MapMemory(&stack, 64_KB, MemoryProt::CpuReadWrite, MemoryMapFlags::Stack, -1,
+                                0, "stack"),
+              KernelError::Ok);
+    EXPECT_TRUE(Query(stack).is_stack);
+}
+
+TEST_F(MemoryTest, FixedAndReservedMappings) {
+    // Not fixed: the address is a hint.
+    VAddr reserved = DEFAULT_MAPPING_BASE + 1_MB;
+    ASSERT_EQ(memory->MapMemory(&reserved, 256_KB, MemoryProt::NoAccess, MemoryMapFlags::Void, -1,
+                                0, "reserved"),
+              KernelError::Ok);
+    EXPECT_EQ(Query(reserved).protection, 0);
+    EXPECT_FALSE(Query(reserved).is_flexible);
+
+    // A fixed mapping replaces part of it, unless asked not to.
+    const VAddr inside = MapFlexible(64_KB, reserved + 64_KB, MemoryMapFlags::Fixed);
+    EXPECT_EQ(inside, reserved + 64_KB);
+    EXPECT_TRUE(Query(inside).is_flexible);
+    VAddr again = inside;
+    EXPECT_EQ(memory->MapMemory(&again, 64_KB, MemoryProt::CpuReadWrite,
+                                MemoryMapFlags::Fixed | MemoryMapFlags::NoOverwrite |
+                                    MemoryMapFlags::Anon,
+                                -1, 0, ""),
+              KernelError::NoMem);
+
+    // The next mapping after an address.
+    EXPECT_EQ(reserved, DEFAULT_MAPPING_BASE + 1_MB);
+    EXPECT_EQ(Query(reserved - 16_KB, 1).start, reserved);
+    ProsperoVirtualQueryInfo info{};
+    EXPECT_EQ(memory->VirtualQuery(reserved - 16_KB, 0, &info), KernelError::Acces);
+    EXPECT_EQ(memory->VirtualQuery(reserved + 256_KB, 1, &info), KernelError::Acces);
+}
+
+TEST_F(MemoryTest, DirectMemory) {
+    auto& dmem = memory->GetDmemManager();
+    PAddr phys = 0;
+    const VAddr addr = MapDirect(64_KB, &phys, MemoryProt::CpuReadWrite, 5);
+    Ptr(addr)[10] = 0x5A;
+    EXPECT_EQ(memory->GetAddressSpace().BackingBase()[phys + 10], 0x5A);
+
+    const auto info = Query(addr);
     EXPECT_TRUE(info.is_direct);
     EXPECT_TRUE(info.is_committed);
     EXPECT_FALSE(info.is_flexible);
-    EXPECT_EQ(std::string(info.name), "direct");
+    EXPECT_EQ(info.memory_type, 5);
+    EXPECT_EQ(info.offset, phys);
+    EXPECT_EQ(info.gpu_mask_id, 0);
 
-    // Mapping the same memory again with validation, or memory that isn't allocated, fails.
-    void* other = nullptr;
-    EXPECT_EQ(memory->MapMemory(&other, 0, 64_KB, MemoryProt::CpuRead, MemoryMapFlags::NoFlags,
-                                VMAType::Direct, "again", true, phys),
-              PROSPERO_KERNEL_ERROR_EBUSY);
-    EXPECT_EQ(memory->MapMemory(&other, 0, 64_KB, MemoryProt::CpuRead, MemoryMapFlags::NoFlags,
-                                VMAType::Direct, "free", false, phys + 1_MB),
-              PROSPERO_KERNEL_ERROR_ENOMEM);
-    EXPECT_EQ(memory->MapMemory(&other, 0, 64_KB, MemoryProt::CpuRead, MemoryMapFlags::NoFlags,
-                                VMAType::Direct, "outside", false, DEFAULT_DIRECT),
-              PROSPERO_KERNEL_ERROR_ENOMEM);
+    // The PS5 has no aliasing switch: direct memory may be mapped again.
+    VAddr alias = 0;
+    ASSERT_EQ(memory->MapDirectMemory(&alias, 64_KB, DmemMemoryType::Invalid,
+                                      MemoryProt::CpuReadWrite | MemoryProt::GpuReadWrite,
+                                      MemoryMapFlags::NoFlags, phys, 0),
+              KernelError::Ok);
+    EXPECT_EQ(Ptr(alias)[10], 0x5A);
+
+    // Not memory that isn't allocated.
+    VAddr unallocated = 0;
+    EXPECT_EQ(memory->MapDirectMemory(&unallocated, 64_KB, DmemMemoryType::Invalid,
+                                      MemoryProt::CpuReadWrite, MemoryMapFlags::NoFlags,
+                                      phys + 64_KB, 0),
+              KernelError::Acces);
+
+    // Freeing direct memory unmaps it.
+    ASSERT_EQ(dmem.Free(phys, 64_KB, true), KernelError::Ok);
+    ProsperoVirtualQueryInfo gone{};
+    EXPECT_EQ(memory->VirtualQuery(addr, 0, &gone), KernelError::Acces);
+    EXPECT_EQ(dmem.Free(phys, 64_KB, true), KernelError::NoEnt);
 }
 
-TEST_F(MemoryTest, FreeingDirectMemoryUnmapsIt) {
+TEST_F(MemoryTest, DirectMemoryTypes) {
+    auto& dmem = memory->GetDmemManager();
+    // The PS5's memory types end at 21.
     PAddr phys = 0;
-    const VAddr addr = MapDirect(64_KB, &phys);
-    ASSERT_EQ(memory->Free(phys, 64_KB, true), PROSPERO_OK);
-    ProsperoVirtualQueryInfo info{};
-    EXPECT_EQ(memory->VirtualQuery(addr, 0, &info), PROSPERO_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(dmem.Allocate(0, DEFAULT_DIRECT, 64_KB, 0, 20, &phys), KernelError::Ok);
+    EXPECT_EQ(dmem.Allocate(0, DEFAULT_DIRECT, 64_KB, 0, 21, &phys), KernelError::Inval);
+    EXPECT_EQ(dmem.Allocate(0, DEFAULT_DIRECT, 64_KB, 0, u32(-1), &phys), KernelError::Inval);
+    PAddr start = 0;
+    PAddr end = 0;
+    s32 mtype = 0;
+    ASSERT_EQ(dmem.Query(0, false, &start, &end, &mtype), KernelError::Ok);
+    EXPECT_EQ(mtype, 20);
+    EXPECT_EQ(end, 64_KB);
 }
 
-TEST_F(MemoryTest, FlexibleMemory) {
-    const VAddr addr = MapFlexible(1_MB);
-    EXPECT_EQ(memory->GetAvailableFlexibleSize(), DEFAULT_FLEXIBLE - 1_MB);
-    Ptr(addr)[1_MB - 1] = 7;
-    const auto info = Query(addr);
-    EXPECT_TRUE(info.is_flexible);
-    EXPECT_FALSE(info.is_direct);
+TEST_F(MemoryTest, DirectMappingsMerge) {
+    // Mappings of the same direct memory, one after the other, become one entry, for every SDK.
+    const PAddr phys = Allocate(128_KB);
+    VAddr first = 0;
+    ASSERT_EQ(memory->MapDirectMemory(&first, 64_KB, DmemMemoryType::Invalid,
+                                      MemoryProt::CpuReadWrite, MemoryMapFlags::NoFlags, phys, 0),
+              KernelError::Ok);
+    VAddr second = first + 64_KB;
+    ASSERT_EQ(memory->MapDirectMemory(&second, 64_KB, DmemMemoryType::Invalid,
+                                      MemoryProt::CpuReadWrite, MemoryMapFlags::Fixed, phys + 64_KB,
+                                      0),
+              KernelError::Ok);
+    const auto count = memory->GetVmMap().Count();
+    VAddr start = 0;
+    VAddr end = 0;
+    ASSERT_EQ(memory->QueryProtection(first, &start, &end, nullptr), KernelError::Ok);
+    EXPECT_EQ(start, first);
+    EXPECT_EQ(end, first + 128_KB);
 
-    ASSERT_EQ(memory->UnmapMemory(addr, 1_MB), PROSPERO_OK);
-    EXPECT_EQ(memory->GetAvailableFlexibleSize(), DEFAULT_FLEXIBLE);
-    // Freed flexible memory is cleared.
-    const VAddr again = MapFlexible(1_MB);
-    EXPECT_EQ(Ptr(again)[1_MB - 1], 0);
-
-    // Not more than the budget.
-    void* too_much = nullptr;
-    EXPECT_EQ(memory->MapMemory(&too_much, 0, DEFAULT_FLEXIBLE, MemoryProt::CpuReadWrite,
-                                MemoryMapFlags::NoFlags, VMAType::Flexible),
-              PROSPERO_KERNEL_ERROR_EINVAL);
+    // A name on part of it splits it, and the same name on the rest merges it again.
+    memory->NameVirtualRange(first, 64_KB, "half");
+    EXPECT_EQ(memory->GetVmMap().Count(), count + 1);
+    memory->NameVirtualRange(first + 64_KB, 64_KB, "half");
+    EXPECT_EQ(memory->GetVmMap().Count(), count);
+    EXPECT_EQ(std::string(Query(first + 64_KB).name), "half");
 }
 
-TEST_F(MemoryTest, FixedMappings) {
-    constexpr VAddr AT = 0x300000000;
-    EXPECT_EQ(MapFlexible(64_KB, AT, MemoryMapFlags::Fixed), AT);
-    Ptr(AT)[0] = 1;
+TEST_F(MemoryTest, ProsperoProtections) {
+    // AMPR and ACP access is done by the host CPU.
+    const VAddr addr = MapFlexible(64_KB, 0, MemoryMapFlags::NoFlags, MemoryProt::AmprReadWrite);
+    EXPECT_EQ(Prot(addr), u32(MemoryProt::AmprReadWrite));
+    Ptr(addr)[1] = 7;
+    EXPECT_EQ(Ptr(addr)[1], 7);
+    ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::AcpReadWrite), KernelError::Ok);
+    EXPECT_EQ(Prot(addr), u32(MemoryProt::AcpReadWrite));
+    Ptr(addr)[2] = 8;
+    EXPECT_EQ(Ptr(addr)[2], 8);
+    ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::AcpRead), KernelError::Ok);
+    EXPECT_EQ(Ptr(addr)[2], 8);
 
-    // NoOverwrite refuses to replace it, a plain fixed mapping replaces it.
-    void* addr = nullptr;
-    EXPECT_EQ(memory->MapMemory(&addr, AT, 16_KB, MemoryProt::CpuReadWrite,
-                                MemoryMapFlags::Fixed | MemoryMapFlags::NoOverwrite,
-                                VMAType::Flexible),
-              PROSPERO_KERNEL_ERROR_ENOMEM);
-    Ptr(AT + 32_KB)[0] = 3;
-    void* replaced = nullptr;
-    ASSERT_EQ(memory->MapMemory(&replaced, AT, 16_KB, MemoryProt::CpuReadWrite,
-                                MemoryMapFlags::Fixed, VMAType::Flexible, "replacement"),
-              PROSPERO_OK);
-    EXPECT_EQ(replaced, Ptr(AT));
-    EXPECT_EQ(Ptr(AT)[0], 0) << "new memory";
-    EXPECT_EQ(Ptr(AT + 32_KB)[0], 3) << "the rest of the old mapping stays";
-    EXPECT_EQ(Query(AT).end, AT + 16_KB);
-    EXPECT_EQ(Query(AT + 16_KB).start, AT + 16_KB);
-    EXPECT_EQ(std::string(Query(AT + 16_KB).name), "flexible");
-
-    // A fixed mapping outside the guest's memory.
-    EXPECT_EQ(memory->MapMemory(&addr, 0x10000, 16_KB, MemoryProt::CpuReadWrite,
-                                MemoryMapFlags::Fixed | MemoryMapFlags::NoOverwrite,
-                                VMAType::Flexible),
-              PROSPERO_KERNEL_ERROR_ENOMEM);
-}
-
-TEST_F(MemoryTest, AlignmentFromFlags) {
-    EXPECT_EQ(MapFlagsAlignmentLog2(MemoryMapFlags::Aligned16KB), 14u);
-    EXPECT_EQ(MapFlagsAlignmentLog2(MemoryMapFlags::Aligned64KB), 16u);
-    EXPECT_EQ(MapFlagsAlignmentLog2(MemoryMapFlags::Aligned2MB), 21u);
-    EXPECT_EQ(MapFlagsAlignmentLog2(MemoryMapFlags::Fixed | MemoryMapFlags::NoCoalesce), 0u);
-
-    void* addr = nullptr;
-    ASSERT_EQ(memory->MapMemory(&addr, 0, 64_KB, MemoryProt::CpuReadWrite,
-                                MemoryMapFlags::Aligned2MB, VMAType::Flexible),
-              PROSPERO_OK);
-    EXPECT_EQ(reinterpret_cast<VAddr>(addr) % 2_MB, 0u);
-    EXPECT_EQ(memory->UnmapMemory(reinterpret_cast<VAddr>(addr), 64_KB), PROSPERO_OK);
-
-    // Above the maximum alignment.
-    EXPECT_EQ(memory->MapMemory(&addr, 0, 64_KB, MemoryProt::CpuReadWrite,
-                                static_cast<MemoryMapFlags>(32u << MAP_ALIGNMENT_SHIFT),
-                                VMAType::Flexible),
-              PROSPERO_KERNEL_ERROR_EINVAL);
-}
-
-TEST_F(MemoryTest, ReservedRanges) {
-    void* addr = nullptr;
-    ASSERT_EQ(memory->MapMemory(&addr, 0, 1_MB, MemoryProt::CpuReadWrite, MemoryMapFlags::NoFlags,
-                                VMAType::Reserved, "reserved"),
-              PROSPERO_OK);
-    const VAddr base = reinterpret_cast<VAddr>(addr);
-    auto info = Query(base);
-    EXPECT_EQ(info.protection, 0) << "hidden for reserved ranges";
-    EXPECT_FALSE(info.is_committed);
-
-    // Memory can be mapped into a reservation.
-    EXPECT_EQ(MapFlexible(64_KB, base + 64_KB, MemoryMapFlags::Fixed), base + 64_KB);
-    Ptr(base + 64_KB)[0] = 2;
-    EXPECT_TRUE(Query(base + 64_KB).is_committed);
-    EXPECT_FALSE(Query(base).is_committed);
-}
-
-TEST_F(MemoryTest, PartialUnmap) {
-    PAddr phys = 0;
-    const VAddr addr = MapDirect(3 * 64_KB, &phys);
-    for (u64 i = 0; i < 3; ++i) {
-        Ptr(addr + i * 64_KB)[0] = static_cast<u8>(20 + i);
-    }
-    ASSERT_EQ(memory->UnmapMemory(addr + 64_KB, 64_KB), PROSPERO_OK);
-
-    EXPECT_EQ(Query(addr).end, addr + 64_KB);
-    ProsperoVirtualQueryInfo info{};
-    EXPECT_EQ(memory->VirtualQuery(addr + 64_KB, 0, &info), PROSPERO_KERNEL_ERROR_EACCES);
-    const auto last = Query(addr + 2 * 64_KB);
-    EXPECT_EQ(last.offset, phys + 2 * 64_KB);
-    EXPECT_EQ(Ptr(addr)[0], 20);
-    EXPECT_EQ(Ptr(addr + 2 * 64_KB)[0], 22);
-
-    // The middle is still allocated direct memory, and can be mapped back.
-    ProsperoQueryInfo query{};
-    ASSERT_EQ(memory->DirectMemoryQuery(phys + 64_KB, false, &query), PROSPERO_OK);
-    void* back = nullptr;
-    ASSERT_EQ(memory->MapMemory(&back, addr + 64_KB, 64_KB, MemoryProt::CpuReadWrite,
-                                MemoryMapFlags::Fixed, VMAType::Direct, "direct", false,
-                                phys + 64_KB),
-              PROSPERO_OK);
-    EXPECT_EQ(Ptr(addr + 64_KB)[0], 21);
-    // Same memory, protection and name in order: the three parts are one area again.
-    EXPECT_EQ(Query(addr).end, addr + 3 * 64_KB);
-}
-
-TEST_F(MemoryTest, Protect) {
-    const VAddr addr = MapDirect(2 * 64_KB);
-    ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::CpuRead), PROSPERO_OK);
-
-    void* start = nullptr;
-    void* end = nullptr;
-    u32 prot = 0;
-    ASSERT_EQ(memory->QueryProtection(addr, &start, &end, &prot), PROSPERO_OK);
-    EXPECT_EQ(prot, static_cast<u32>(MemoryProt::CpuRead));
-    EXPECT_EQ(end, reinterpret_cast<void*>(addr + 64_KB));
-    ASSERT_EQ(memory->QueryProtection(addr + 64_KB, &start, &end, &prot), PROSPERO_OK);
-    EXPECT_EQ(prot, static_cast<u32>(MemoryProt::CpuReadWrite));
-
-    // Write gets read added, as on the console.
-    ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::CpuWrite), PROSPERO_OK);
-    ASSERT_EQ(memory->QueryProtection(addr, &start, &end, &prot), PROSPERO_OK);
-    EXPECT_EQ(prot, static_cast<u32>(MemoryProt::CpuReadWrite));
-    Ptr(addr)[0] = 1;
-
-    // Free memory is skipped, and so are addresses below the guest's memory.
-    EXPECT_EQ(memory->Protect(0x10000, 64_KB, MemoryProt::CpuRead), PROSPERO_OK);
-    EXPECT_EQ(memory->Protect(addr, 0, MemoryProt::CpuRead), PROSPERO_OK);
-    EXPECT_EQ(memory->QueryProtection(0x10000, &start, &end, &prot), PROSPERO_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(ToHostPerm(MemoryProt::AmprRead), MemoryPermission::Read);
+    EXPECT_EQ(ToHostPerm(MemoryProt::AmprWrite), MemoryPermission::Write);
+    EXPECT_EQ(ToHostPerm(MemoryProt::AcpRead), MemoryPermission::Read);
+    EXPECT_EQ(ToHostPerm(MemoryProt::AcpWrite), MemoryPermission::Write);
+    EXPECT_EQ(ToHostPerm(MemoryProt::GpuRead), MemoryPermission::Read);
+    EXPECT_EQ(ToHostPerm(MemoryProt::GpuWrite), MemoryPermission::Write);
+    EXPECT_EQ(ToHostPerm(MemoryProt::CpuExec), MemoryPermission::Execute);
+    EXPECT_EQ(ToHostPerm(MemoryProt::NoAccess), MemoryPermission::None);
 }
 
 TEST_F(MemoryTest, ReadOnlyMemoryCrashesOnWrite) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     const VAddr addr = MapDirect(64_KB);
-    ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::CpuRead), PROSPERO_OK);
+    ASSERT_EQ(memory->Protect(addr, 64_KB, MemoryProt::CpuRead), KernelError::Ok);
+    EXPECT_EQ(Prot(addr), 1u);
     EXPECT_DEATH({ *reinterpret_cast<volatile u8*>(addr) = 1; }, "");
 }
 
-TEST_F(MemoryTest, TryWriteBacking) {
+TEST_F(MemoryTest, WritingAndCopyingTheBacking) {
     // Writes reach memory through the backing even where the guest can't write.
     PAddr phys = 0;
     const VAddr addr = MapDirect(64_KB, &phys, MemoryProt::CpuRead);
@@ -392,74 +401,67 @@ TEST_F(MemoryTest, TryWriteBacking) {
     ASSERT_TRUE(memory->TryWriteBacking(Ptr(addr + 100), data, sizeof(data)));
     EXPECT_EQ(std::memcmp(Ptr(addr + 100), data, sizeof(data)), 0);
 
-    void* reserved = nullptr;
-    ASSERT_EQ(memory->MapMemory(&reserved, 0, 64_KB, MemoryProt::NoAccess, MemoryMapFlags::NoFlags,
-                                VMAType::Reserved),
-              PROSPERO_OK);
-    EXPECT_FALSE(memory->TryWriteBacking(reserved, data, sizeof(data)));
+    char copy[sizeof(data)]{};
+    memory->CopySparseMemory(addr + 100, reinterpret_cast<u8*>(copy), sizeof(copy));
+    EXPECT_EQ(std::memcmp(copy, data, sizeof(data)), 0);
+
+    VAddr reserved = 0;
+    ASSERT_EQ(
+        memory->MapMemory(&reserved, 64_KB, MemoryProt::NoAccess, MemoryMapFlags::Void, -1, 0, ""),
+        KernelError::Ok);
+    EXPECT_FALSE(memory->TryWriteBacking(Ptr(reserved), data, sizeof(data)));
+    std::memset(copy, 1, sizeof(copy));
+    memory->CopySparseMemory(reserved, reinterpret_cast<u8*>(copy), sizeof(copy));
+    EXPECT_EQ(copy[0], 0) << "unbacked memory reads as zero";
 }
 
-TEST_F(MemoryTest, NamesTypesAndStacks) {
-    PAddr phys = 0;
-    const VAddr addr = MapDirect(2 * 64_KB, &phys);
-    memory->NameVirtualRange(addr, 64_KB, "first half");
-    EXPECT_EQ(std::string(Query(addr).name), "first half");
-    EXPECT_EQ(std::string(Query(addr + 64_KB).name), "direct");
+TEST_F(MemoryTest, Blockpools) {
+    // A blockpool reservation, as the blockpool device would map it, then committed blocks.
+    auto& dmem = memory->GetDmemManager();
+    const PAddr pool = Allocate(1_MB);
+    memory->GetBlockpool().Expand(pool, 1_MB);
 
-    ASSERT_EQ(memory->SetDirectMemoryType(addr, 2 * 64_KB, 5), PROSPERO_OK);
-    EXPECT_EQ(Query(addr).memory_type, 5);
-    ProsperoQueryInfo query{};
-    ASSERT_EQ(memory->DirectMemoryQuery(phys, false, &query), PROSPERO_OK);
-    EXPECT_EQ(query.memoryType, 5);
-
-    void* stack = nullptr;
-    ASSERT_EQ(memory->MapMemory(&stack, 0, 64_KB, MemoryProt::CpuReadWrite, MemoryMapFlags::NoFlags,
-                                VMAType::Stack, "stack"),
-              PROSPERO_OK);
-    void* start = nullptr;
-    void* end = nullptr;
-    ASSERT_EQ(memory->IsStack(reinterpret_cast<VAddr>(stack) + 100, &start, &end), PROSPERO_OK);
-    EXPECT_EQ(start, stack);
-    EXPECT_EQ(end, static_cast<u8*>(stack) + 64_KB);
-    EXPECT_TRUE(Query(reinterpret_cast<VAddr>(stack)).is_stack);
-    ASSERT_EQ(memory->IsStack(addr, &start, &end), PROSPERO_OK);
-    EXPECT_EQ(start, nullptr);
-}
-
-TEST_F(MemoryTest, MemoryPools) {
-    const PAddr pool = memory->PoolExpand(0, DEFAULT_DIRECT, 1_MB, 64_KB);
-    ASSERT_NE(pool, NO_MEMORY);
-    void* addr = nullptr;
-    ASSERT_EQ(memory->MapMemory(&addr, 0, 1_MB, MemoryProt::NoAccess, MemoryMapFlags::NoFlags,
-                                VMAType::PoolReserved),
-              PROSPERO_OK);
-    const VAddr base = reinterpret_cast<VAddr>(addr);
+    auto object = std::make_shared<VmObject>();
+    object->type = VmObjectType::Blockpool;
+    object->size = 2_MB;
+    object->blockpool.blocks.resize(Blockpool::ToBlocks(2_MB));
+    VAddr base = 0;
+    ASSERT_EQ(memory->GetVmMap().MapMemory(
+                  &base, 2_MB, MemoryProt::CpuReadWrite | MemoryProt::GpuReadWrite, MemoryProt::All,
+                  MemoryMapFlags::Shared | MapAlignment(21), object, 0, ""),
+              KernelError::Ok);
     EXPECT_TRUE(Query(base).is_pooled);
     EXPECT_FALSE(Query(base).is_committed);
 
-    ASSERT_EQ(memory->PoolCommit(base, 128_KB, MemoryProt::CpuReadWrite, 3), PROSPERO_OK);
+    ASSERT_EQ(memory->PoolMap(base, 128_KB, MemoryProt::CpuReadWrite, 3), KernelError::Ok);
     EXPECT_TRUE(Query(base).is_committed);
+    // The committed blocks' protection, as the newest PS4 kernel reports it.
+    VAddr start = 0;
+    VAddr end = 0;
+    u32 prot = 0;
+    ASSERT_EQ(memory->QueryProtection(base + 16_KB, &start, &end, &prot), KernelError::Ok);
+    EXPECT_EQ(start, base);
+    EXPECT_EQ(end, base + 128_KB);
+    EXPECT_EQ(prot, 3u);
     Ptr(base)[0] = 9;
-    ProsperoKernelMemoryPoolBlockStats stats{};
-    ASSERT_EQ(memory->GetMemoryPoolStats(&stats), PROSPERO_OK);
-    EXPECT_EQ(stats.allocated_flushed_blocks, 2);
+    EXPECT_EQ(memory->GetBlockpool().GetBlockStats().allocated_flushed_blocks +
+                  memory->GetBlockpool().GetBlockStats().allocated_cached_blocks,
+              2u);
+    EXPECT_EQ(memory->PoolMap(base, 64_KB, MemoryProt::CpuReadWrite, 3), KernelError::Busy);
+    EXPECT_EQ(memory->PoolMap(base + 128_KB, 2_MB - 128_KB, MemoryProt::CpuReadWrite, 3),
+              KernelError::NoMem);
+    EXPECT_EQ(memory->PoolMap(base + 16_KB, 64_KB, MemoryProt::CpuReadWrite, 3),
+              KernelError::Inval);
 
-    // Not outside the reservation, nor more than the pool has.
-    EXPECT_EQ(memory->PoolCommit(base + 1_MB - 64_KB, 128_KB, MemoryProt::CpuReadWrite, 3),
-              PROSPERO_KERNEL_ERROR_EINVAL);
+    // Not other memory.
     const VAddr flexible = MapFlexible(64_KB);
-    EXPECT_EQ(memory->PoolCommit(flexible, 64_KB, MemoryProt::CpuReadWrite, 3),
-              PROSPERO_KERNEL_ERROR_EINVAL);
-    EXPECT_EQ(memory->PoolCommit(base + 128_KB, 1_MB - 128_KB, MemoryProt::CpuReadWrite, 3),
-              PROSPERO_KERNEL_ERROR_ENOMEM);
+    EXPECT_EQ(memory->PoolMap(flexible, 64_KB, MemoryProt::CpuReadWrite, 3), KernelError::Inval);
+    EXPECT_EQ(memory->PoolUnmap(flexible, 64_KB), KernelError::Inval);
 
-    ASSERT_EQ(memory->PoolDecommit(base, 128_KB), PROSPERO_OK);
+    ASSERT_EQ(memory->PoolUnmap(base, 128_KB), KernelError::Ok);
     EXPECT_FALSE(Query(base).is_committed);
-    ASSERT_EQ(memory->GetMemoryPoolStats(&stats), PROSPERO_OK);
-    EXPECT_EQ(stats.allocated_flushed_blocks, 0);
-
-    // Pool memory isn't freed through the direct memory calls.
-    EXPECT_EQ(memory->Free(pool, 1_MB, true), PROSPERO_KERNEL_ERROR_ENOENT);
+    ASSERT_EQ(memory->UnmapMemory(base, 2_MB), KernelError::Ok);
+    ASSERT_EQ(dmem.Free(pool, 1_MB, false), KernelError::Ok);
 }
 
 TEST_F(MemoryTest, ValidMappings) {
