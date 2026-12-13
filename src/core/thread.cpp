@@ -2,8 +2,13 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
-//   2026-12-13  From shadPS4's thread.cpp: NativeThread, started on the guest's stack.
+//   2026-12-13  From shadPS4's thread.cpp: NativeThread, started on the guest's stack. The
+//               headers it needs are included, and the signal stack is disabled without
+//               designated initializers, as macOS orders stack_t's fields differently.
 
+#include <algorithm>
+#include <cerrno>
+#include <cstdlib>
 #include <memory>
 
 #include "common/alignment.h"
@@ -119,11 +124,8 @@ void NativeThread::Exit() {
     ExitThread(0);
 #else
     // Disable and free the signal stack.
-    constexpr stack_t sig_stack = {
-        .ss_sp = nullptr,
-        .ss_flags = SS_DISABLE,
-        .ss_size = 0,
-    };
+    stack_t sig_stack{};
+    sig_stack.ss_flags = SS_DISABLE;
     sigaltstack(&sig_stack, nullptr);
 
     if (sig_stack_ptr) {

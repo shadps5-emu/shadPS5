@@ -11,6 +11,7 @@
 //               mode switch, SoC id or CPU mode. The primary thread has no Pthread yet, and
 //               libSceSysmodule isn't preloaded yet.
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <mutex>
