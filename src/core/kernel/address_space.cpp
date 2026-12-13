@@ -7,6 +7,7 @@
 //               on destruction. Linux reserves with MAP_FIXED_NOREPLACE. No FreeBSD, no MapFile.
 //               The Windows backing is reserved and committed per mapping. Windows logs its
 //               ranges too.
+//   2026-12-13  Moved to src/core/kernel/, as shadPS4 has it.
 
 #include <algorithm>
 #include <bit>
@@ -21,7 +22,7 @@
 #include "common/assert.h"
 #include "common/error.h"
 #include "common/logging/log.h"
-#include "core/address_space.h"
+#include "core/kernel/address_space.h"
 
 #ifdef _WIN32
 #include <windows.h>

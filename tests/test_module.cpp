@@ -15,8 +15,9 @@
 
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "core/kernel/kernel.h"
+#include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/prospero_error.h"
-#include "core/memory.h"
 #include "core/module.h"
 #include "core/signals.h"
 #include "core/tls.h"
@@ -136,7 +137,7 @@ protected:
 
     ProsperoVirtualQueryInfo Query(VAddr addr) {
         ProsperoVirtualQueryInfo info{};
-        EXPECT_EQ(memory->VirtualQuery(addr, 0, &info), PROSPERO_OK) << std::hex << addr;
+        EXPECT_EQ(memory->VirtualQuery(addr, 0, &info), KernelError::Ok) << std::hex << addr;
         return info;
     }
 
@@ -395,19 +396,33 @@ TEST_F(ModuleTest, ModulesGetTheirOwnPlace) {
     EXPECT_EQ(FlexibleUsed(), 3 * 0xC000u);
 }
 
+TEST_F(ModuleTest, GapsStayReserved) {
+    // Between segments the module's range stays reserved, with no memory behind it.
+    auto segments = Segments();
+    segments.push_back({PT_LOAD_, R, 0x10000, DATA});
+    const auto module = Load(TestElf::MakeModule(segments));
+    ASSERT_TRUE(module->IsValid());
+    const auto gap = Query(module->GetBaseAddress() + 0xC000);
+    EXPECT_EQ(gap.start, module->GetBaseAddress() + 0xC000);
+    EXPECT_EQ(gap.end, module->GetBaseAddress() + 0x10000);
+    EXPECT_EQ(gap.protection, 0);
+    EXPECT_FALSE(gap.is_flexible);
+    EXPECT_EQ(memory->GetFlexiblePool().GetUsedSize(), 0x10000u);
+}
+
 TEST_F(ModuleTest, NotEnoughFlexibleMemory) {
     // Leave room for the code, not for the data.
     const u64 fill = memory->GetAvailableFlexibleSize() - 0x4000;
-    void* filler = nullptr;
-    ASSERT_EQ(memory->MapMemory(&filler, 0, fill, MemoryProt::CpuReadWrite, MemoryMapFlags::NoFlags,
-                                VMAType::Flexible, "filler"),
-              PROSPERO_OK);
+    VAddr filler = 0;
+    ASSERT_EQ(memory->MapMemory(&filler, fill, MemoryProt::CpuReadWrite, MemoryMapFlags::Anon, -1,
+                                0, "filler"),
+              KernelError::Ok);
 
     const auto module = Load(TestElf::MakeModule(Segments()));
     EXPECT_FALSE(module->IsValid());
     EXPECT_EQ(memory->GetAvailableFlexibleSize(), 0x4000u) << "the code's memory came back";
 
-    ASSERT_EQ(memory->UnmapMemory(reinterpret_cast<VAddr>(filler), fill), PROSPERO_OK);
+    ASSERT_EQ(memory->UnmapMemory(filler, fill), KernelError::Ok);
 }
 
 TEST_F(ModuleTest, BrokenModules) {
@@ -491,15 +506,18 @@ TEST_F(ModuleTest, NoAccessSegments) {
     const auto tables = Query(ps5->GetBaseAddress() + 0xC000);
     EXPECT_EQ(tables.protection, static_cast<s32>(MemoryProt::CpuReadWrite | MemoryProt::CpuExec))
         << "a PS5 module's no-access segment stays accessible";
-    EXPECT_FALSE(tables.is_flexible) << "and isn't flexible memory";
-    EXPECT_EQ(FlexibleUsed(), 0xC000u);
+    EXPECT_TRUE(tables.is_flexible) << "pageable, as a module's pages are";
+    EXPECT_EQ(FlexibleUsed(), 0xC000u) << "but not counted as flexible memory";
 
     TestElf::Options ps4;
     ps4.abi_version = 0;
     const auto old = Load(TestElf::MakeModule(segments, ps4));
     ASSERT_TRUE(old->IsValid());
-    EXPECT_EQ(Query(old->GetBaseAddress() + 0xC000).protection, 0);
-    EXPECT_EQ(FlexibleUsed(), 0xC000u + 0x10000u) << "a PS4 module's is";
+    const auto old_tables = Query(old->GetBaseAddress() + 0xC000);
+    EXPECT_EQ(old_tables.protection, 0);
+    EXPECT_TRUE(old_tables.is_flexible) << "a PS4 module's is flexible memory";
+    EXPECT_EQ(memory->GetFlexiblePool().GetUsedSize(), 0xC000u + 0x10000u);
+    EXPECT_EQ(FlexibleUsed(), 2 * 0xC000u) << "not counted while it has no access";
 }
 
 TEST_F(ModuleTest, SegmentsSharingAPage) {
@@ -525,7 +543,7 @@ TEST_F(ModuleTest, SegmentsSharingAPage) {
     EXPECT_EQ(own.start, base + 0xC000);
     EXPECT_EQ(own.end, base + 0x10000);
     EXPECT_EQ(own.protection, static_cast<s32>(MemoryProt::CpuReadWrite | MemoryProt::CpuExec));
-    EXPECT_FALSE(own.is_flexible);
+    EXPECT_TRUE(own.is_flexible) << "pageable, as a module's pages are";
     Ptr(base + 0xFFFF)[0] = 1; // mapped to its end
 
     const auto last = Query(base + 0x10010);
@@ -965,7 +983,8 @@ TEST_F(ModuleTest, TrampolineArea) {
     const auto info = Query(area);
     EXPECT_EQ(info.start, area) << "right after the module";
     EXPECT_EQ(info.end, area + TRAMPOLINE_SIZE);
-    EXPECT_FALSE(info.is_flexible);
+    EXPECT_TRUE(info.is_flexible) << "pageable, as a module's pages are";
+    EXPECT_EQ(memory->GetFlexiblePool().GetUsedSize(), 0xC000u) << "not flexible memory's";
     EXPECT_EQ(std::string(info.name), "eboot.bin");
     EXPECT_EQ(info.protection, 7) << "read, write, execute";
 }

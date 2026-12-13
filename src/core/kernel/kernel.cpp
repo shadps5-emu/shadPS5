@@ -1,0 +1,427 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-13  From shadPS4's kernel.cpp: the memory manager. The address space has the PS5
+//               budget: direct memory, then flexible memory, as param.json splits them, with no 64
+//               MiB system share and no loading phase (param.json is read first). The newest PS4
+//               kernel's errors apply to every game. Only anonymous and void mappings: files,
+//               devices and blockpools wait for the handle table. Mappings aren't named after their
+//               caller. ProtectType takes the PS5's memory types. Rasterizer calls are TODOs.
+
+#include "common/alignment.h"
+#include "common/assert.h"
+#include "core/kernel/kernel.h"
+#include "core/libraries/kernel/memory.h"
+
+namespace Core {
+
+MemoryManager::MemoryManager()
+    : impl{GUEST_MEMORY_BUDGET - RESERVED_CACHE_SIZE}, blockpool{impl}, dmem{impl},
+      vm_map{impl, dmem, blockpool, budget, flex_pool} {
+    // Construct vma_map using the regions reserved by the address space
+    vm_map.Init(impl.GetUsableRegions());
+
+    budget.SetMallocLimit(BudgetPtype::System, PROSPERO_SYSTEM_MALLOC_LIMIT);
+    budget.SetMlockLimit(BudgetPtype::System, PROSPERO_SYSTEM_MLOCK_LIMIT);
+
+    // The default split, until the game's param.json is read.
+    dmem.Init(0);
+    SetupMemoryRegions({});
+}
+
+MemoryManager::~MemoryManager() = default;
+
+bool MemoryManager::SetupMemoryRegions(const Param::MemoryParams& params) {
+    // On the PS5 the game gets all of its flexible memory, while shadPS4 keeps 64 MiB of the
+    // PS4's back for the system.
+    const u64 total_size = GuestMemorySize(params);
+    const u64 flexible_size = FlexibleMemorySize(params);
+    if (total_size == 0 || total_size > impl.BackingSize()) {
+        LOG_ERROR(Kernel_Vmm, "Unable to give the game {:#x} bytes of memory", total_size);
+        return false;
+    }
+
+    // param.json is read before the game's modules load, so there is no loading phase to count
+    // flexible memory in. The pools are rebuilt, so nothing may be mapped or allocated.
+    bool dmem_in_use = false;
+    dmem.ForEachEntry([&](const DmemEntry& entry) { dmem_in_use |= entry.IsAllocated(); });
+    if (!vm_map.IsEmpty() || dmem_in_use || flex_pool.GetUsedSize() != 0) {
+        LOG_ERROR(Kernel_Vmm, "Memory is in use, the memory regions can't change");
+        return false;
+    }
+
+    total_flexible_size = flexible_size;
+    total_direct_size = total_size - flexible_size;
+    budget.SetDmemLimit(BudgetPtype::BigApp, total_direct_size);
+    budget.SetMlockLimit(BudgetPtype::BigApp, total_flexible_size);
+    budget.SetMallocLimit(BudgetPtype::BigApp, total_flexible_size);
+
+    // Direct memory first, then flexible memory, in the same backing.
+    dmem.Init(total_direct_size);
+    flex_pool.Init(total_direct_size, total_flexible_size);
+
+    LOG_INFO(Kernel_Vmm, "Configured memory regions: flexible size = {:#x}, direct size = {:#x}",
+             total_flexible_size, total_direct_size);
+    return true;
+}
+
+void MemoryManager::CopySparseMemory(VAddr virtual_addr, u8* dest, u64 size) {
+    const auto& backing_pages = impl.BackingPages();
+    while (size) {
+        const u64 page = virtual_addr >> GUEST_PAGE_BITS;
+        const u64 offset_in_page = virtual_addr % GUEST_PAGE_SIZE;
+        const u64 copy_size = std::min<u64>(GUEST_PAGE_SIZE - offset_in_page, size);
+        if (auto* entry = backing_pages.find(page); entry && *entry) {
+            std::memcpy(dest, *entry + offset_in_page, copy_size);
+        } else {
+            std::memset(dest, 0, copy_size);
+        }
+        size -= copy_size;
+        virtual_addr += copy_size;
+        dest += copy_size;
+    }
+}
+
+bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {
+    const auto& backing_pages = impl.BackingPages();
+    VAddr virtual_addr = std::bit_cast<VAddr>(address);
+    const auto* src = static_cast<const u8*>(data);
+    bool written = false;
+    while (size) {
+        const u64 page = virtual_addr >> GUEST_PAGE_BITS;
+        const u64 offset_in_page = virtual_addr % GUEST_PAGE_SIZE;
+        const u64 copy_size = std::min<u64>(GUEST_PAGE_SIZE - offset_in_page, size);
+        if (auto* entry = backing_pages.find(page); entry && *entry) {
+            std::memcpy(*entry + offset_in_page, src, copy_size);
+            written = true;
+        }
+        size -= copy_size;
+        virtual_addr += copy_size;
+        src += copy_size;
+    }
+    return written;
+}
+
+KernelError MemoryManager::MapDirectMemory(VAddr* out_addr, u64 size, DmemMemoryType mtype,
+                                           MemoryProt prot, MemoryMapFlags flags, PAddr phys_addr,
+                                           u32 alignment_shift) {
+    return dmem.MapDirectMemory(vm_map, out_addr, size, mtype, prot, flags, phys_addr,
+                                alignment_shift);
+}
+
+KernelError MemoryManager::PoolMap(VAddr virtual_addr, u64 size, MemoryProt prot, s32 mtype) {
+    if (!Common::Is64KBAligned(virtual_addr) || !Common::Is64KBAligned(size)) {
+        return KernelError::Inval;
+    }
+
+    std::shared_lock lk{vm_map.lock};
+
+    auto [entry, found] = vm_map.LookupEntryReadOnly(virtual_addr);
+    if (!found || !entry->IsBlockpool() || virtual_addr + size > entry->end) {
+        LOG_ERROR(Kernel_Vmm, "Attempting to commit non-pooled memory at {:#x}", virtual_addr);
+        return KernelError::Inval;
+    }
+
+    if (blockpool.HasCommittedBlocks(*entry, virtual_addr, size)) {
+        return KernelError::Busy;
+    }
+
+    if (size && !blockpool.Map(*entry, virtual_addr, size, prot, mtype)) {
+        return KernelError::NoMem;
+    }
+
+    return KernelError::Ok;
+}
+
+KernelError MemoryManager::PoolUnmap(VAddr virtual_addr, u64 size) {
+    if (!Common::Is64KBAligned(virtual_addr) || !Common::Is64KBAligned(size)) {
+        return KernelError::Inval;
+    }
+
+    std::shared_lock lk{vm_map.lock};
+
+    auto [entry, found] = vm_map.LookupEntryReadOnly(virtual_addr);
+    if (!found || !entry->IsBlockpool() || virtual_addr + size > entry->end) {
+        LOG_ERROR(Kernel_Vmm, "Attempting to decommit non-pooled memory at {:#x}", virtual_addr);
+        return KernelError::Inval;
+    }
+
+    if (size) {
+        // TODO: unmap GPU mappings from the rasterizer.
+        blockpool.Unmap(*entry, virtual_addr, size);
+    }
+
+    return KernelError::Ok;
+}
+
+KernelError MemoryManager::MapMemory(VAddr* out_addr, u64 size, MemoryProt prot,
+                                     MemoryMapFlags flags, s32 fd, u64 offset,
+                                     std::string_view name) {
+    // Only dev kits have the address sanitizer.
+    if (True(flags & MemoryMapFlags::Sanitizer)) {
+        return KernelError::Inval;
+    }
+
+    if (size == 0) {
+        return KernelError::Inval;
+    }
+
+    if (True(flags & (MemoryMapFlags::Anon | MemoryMapFlags::Void)) && (offset != 0 || fd != -1)) {
+        return KernelError::Inval;
+    }
+
+    if (True(prot & MemoryProt::CpuWrite)) {
+        // On PS4, read is appended to write mappings.
+        prot |= MemoryProt::CpuRead;
+    }
+
+    if (True(flags & MemoryMapFlags::Stack)) {
+        if ((prot & (MemoryProt::CpuReadWrite)) != MemoryProt::CpuReadWrite || fd != -1) {
+            return KernelError::Inval;
+        }
+        flags |= MemoryMapFlags::Anon;
+        offset = 0;
+    }
+
+    VAddr addr = *out_addr;
+    const u64 page_offset = offset & PAGE_MASK;
+    offset -= page_offset;
+
+    size += page_offset;
+    size = Common::AlignUpPow2(size, PAGE_SIZE);
+
+    // Resolve the address hint.
+    if (True(flags & MemoryMapFlags::Fixed)) {
+        addr -= page_offset;
+        if ((addr & PAGE_MASK) != 0) {
+            return KernelError::Inval;
+        }
+        if (addr < vm_map.MinOffset() || addr + size > vm_map.MaxOffset()) {
+            return KernelError::Inval;
+        }
+    } else {
+        addr = (addr + PAGE_MASK) & ~PAGE_MASK;
+        if (addr == 0) {
+            addr = DEFAULT_MAPPING_BASE;
+        }
+    }
+
+    MemoryProt max_prot = MemoryProt::NoAccess;
+    std::shared_ptr<VmObject> object = nullptr;
+
+    if (True(flags & MemoryMapFlags::Void)) {
+        prot = MemoryProt::NoAccess;
+        max_prot = MemoryProt::NoAccess;
+    } else if (True(flags & MemoryMapFlags::Anon)) {
+        max_prot = MemoryProt::All;
+        const BudgetPtype budget_ptype =
+            True(flags & (MemoryMapFlags::System | MemoryMapFlags::Sanitizer))
+                ? BudgetPtype::System
+                : BudgetPtype::BigApp;
+        object = std::make_shared<VmObject>();
+        object->type = VmObjectType::Default;
+        object->budget_ptype = budget_ptype;
+        object->size = size;
+        if (!flex_pool.Allocate(size, object->anon.backing)) {
+            LOG_ERROR(
+                Kernel_Vmm,
+                "Out of flexible memory, available flexible memory = {:#x} requested size = {:#x}",
+                flex_pool.GetAvailableSize(), size);
+            return KernelError::NoMem;
+        }
+    } else {
+        // TODO: files, devices (the dmem device) and blockpools, with the file system's handle
+        // table.
+        LOG_ERROR(Kernel_Vmm, "Mapping file descriptor {} isn't supported yet", fd);
+        return KernelError::BadF;
+    }
+
+    if (const KernelError ret =
+            vm_map.MapMemory(&addr, size, prot, max_prot, flags, object, offset, name);
+        ret != Core::KernelError::Ok) {
+        if (True(flags & MemoryMapFlags::Anon)) {
+            flex_pool.Free(object->anon.backing);
+        }
+        return ret;
+    }
+
+    if (True(flags & MemoryMapFlags::Shared)) {
+        vm_map.Inherit(addr, addr + size, VmInherit::Share);
+    }
+
+    if (vm_map.IsWireFuture() &&
+        False(flags & (MemoryMapFlags::Void | MemoryMapFlags::Sanitizer))) {
+        if (const KernelError ret =
+                vm_map.Wire(addr, addr + size, VmMapWireFlags::User | VmMapWireFlags::HolesOk);
+            ret != KernelError::Ok) {
+            UnmapMemory(addr, size);
+            return ret == KernelError::Inval ? KernelError::NoMem : ret;
+        }
+    }
+
+    *out_addr = addr + page_offset;
+    return KernelError::Ok;
+}
+
+KernelError MemoryManager::UnmapMemory(VAddr addr, u64 size) {
+    std::scoped_lock lk{vm_map.lock};
+    size = Common::AlignUpPow2((addr & (PAGE_SIZE - 1)) + size, PAGE_SIZE);
+    addr = Common::AlignDownPow2(addr, PAGE_SIZE);
+    return vm_map.Delete(addr, addr + size);
+}
+
+KernelError MemoryManager::QueryProtection(VAddr addr, VAddr* out_start, VAddr* out_end,
+                                           u32* out_prot, VmEntryFlags* out_eflags) {
+    addr = Common::AlignDownPow2(addr, PAGE_SIZE);
+    if (addr > vm_map.MaxOffset()) {
+        return KernelError::Inval;
+    }
+
+    std::shared_lock lk{vm_map.lock};
+
+    auto [entry, found] = vm_map.LookupEntryReadOnly(addr);
+    if (!found) {
+        return KernelError::Acces;
+    }
+
+    VAddr start, end;
+    u32 prot;
+
+    if (!entry->IsBlockpool()) {
+        start = entry->start;
+        end = entry->end;
+        prot = static_cast<u32>(entry->max_protection & entry->protection);
+    } else {
+        ::Libraries::Kernel::ProsperoVirtualQueryInfo info;
+        blockpool.Query(addr, entry->start, entry->Size(), entry->object->blockpool.blocks.data(),
+                        &info);
+        start = info.start;
+        end = info.end;
+        prot = info.protection;
+    }
+
+    if (out_start) {
+        *out_start = start;
+    }
+    if (out_end) {
+        *out_end = end;
+    }
+    if (out_prot) {
+        *out_prot = prot;
+    }
+    if (out_eflags) {
+        *out_eflags = entry->eflags;
+    }
+
+    return KernelError::Ok;
+}
+
+KernelError MemoryManager::Protect(VAddr start, u64 size, MemoryProt new_prot) {
+    size = Common::AlignUpPow2((start & (PAGE_SIZE - 1)) + size, PAGE_SIZE);
+    start = Common::AlignDownPow2(start, PAGE_SIZE);
+    KernelError result = vm_map.Protect(dmem, start, start + size, new_prot, 0);
+    if (result == KernelError::Ok) {
+        InvalidateMemory(start, size);
+    }
+    return result;
+}
+
+KernelError MemoryManager::ProtectType(VAddr start, u64 size, DmemMemoryType new_mtype,
+                                       MemoryProt new_prot) {
+    // The PS5's memory types.
+    if (static_cast<s32>(new_mtype) >= static_cast<s32>(DmemManager::MTYPE_END) ||
+        new_mtype < DmemMemoryType::WbOnion) {
+        return KernelError::Inval;
+    }
+    if (True(new_prot & ~MemoryProt::All)) {
+        return KernelError::Inval;
+    }
+    const VAddr end = Common::AlignUpPow2(start + size, PAGE_SIZE);
+    start = Common::AlignDownPow2(start, PAGE_SIZE);
+    KernelError result = vm_map.ProtectType(dmem, start, end, new_mtype, new_prot);
+    if (result == KernelError::Ok) {
+        InvalidateMemory(start, size);
+    }
+    return result;
+}
+
+KernelError MemoryManager::VirtualQuery(VAddr addr, s32 flags,
+                                        ::Libraries::Kernel::ProsperoVirtualQueryInfo* info) {
+    std::shared_lock lk{vm_map.lock};
+
+    auto [entry, found] = vm_map.LookupEntryReadOnly(addr);
+    if (!found) {
+        if ((flags & 1) == 0 || ++entry == vm_map.GetTree().end()) {
+            return KernelError::Acces;
+        }
+        addr = entry->start;
+    }
+
+    memset(info, 0, sizeof(*info));
+    strncpy(info->name, entry->name, ::Libraries::Kernel::PROSPERO_KERNEL_MAXIMUM_NAME_LENGTH);
+
+    if (entry->IsBlockpool()) {
+        blockpool.Query(addr, entry->start, entry->Size(), entry->object->blockpool.blocks.data(),
+                        info);
+        return KernelError::Ok;
+    }
+
+    info->start = entry->start;
+    info->end = entry->end;
+    info->protection = static_cast<s32>(entry->max_protection & entry->protection);
+    info->memory_type = static_cast<s32>(DmemMemoryType::WbOnion);
+
+    if (entry->object) {
+        if (entry->IsDmem()) {
+            info->is_direct = 1;
+            info->is_committed = 1;
+
+            const u64 relofs = entry->offset - entry->start;
+            addr = std::max(addr, entry->start);
+
+            s32 memory_type;
+            PAddr dmem_start, dmem_end;
+            ASSERT(dmem.GetDirectMemoryType(addr + relofs, &memory_type, &dmem_start, &dmem_end) ==
+                   KernelError::Ok);
+
+            info->start = std::max<u64>(dmem_start - relofs, entry->start);
+            info->end = std::min<u64>(dmem_end - relofs, entry->end);
+            info->memory_type = memory_type;
+            info->offset = info->start + relofs;
+            LOG_DEBUG(Kernel_Vmm,
+                      "start={:#x}, end={:#x}, offset={:#x}, prot={:#x}, mtype={}, is_flexible={}, "
+                      "is_direct={}, is_stack={}, is_pooled={}, is_commited={}, name={}",
+                      info->start, info->end, info->offset, info->protection, info->memory_type,
+                      u32(info->is_flexible), u32(info->is_direct), u32(info->is_stack),
+                      u32(info->is_pooled), u32(info->is_committed), info->name);
+            return KernelError::Ok;
+        }
+        if (!entry->object->IsPageable()) {
+            ASSERT(entry->object->type != VmObjectType::PhysShm);
+            return KernelError::Ok;
+        }
+    }
+
+    if (entry->max_protection != MemoryProt::NoAccess) {
+        info->is_flexible = 1;
+        info->is_committed = entry->wired_count > 0;
+        info->is_stack = True(entry->eflags & (VmEntryFlags::GrowsUp | VmEntryFlags::GrowsDown));
+    }
+
+    return KernelError::Ok;
+}
+
+void MemoryManager::NameVirtualRange(VAddr start, u64 size, std::string_view name) {
+    size = Common::AlignUpPow2((start & (PAGE_SIZE - 1)) + size, PAGE_SIZE);
+    start = Common::AlignDownPow2(start, PAGE_SIZE);
+    return vm_map.NameRange(start, start + size, name);
+}
+
+void MemoryManager::InvalidateMemory(const VAddr addr, const u64 size) const {
+    // TODO: invalidate the rasterizer's copies of the range.
+    static_cast<void>(addr);
+    static_cast<void>(size);
+}
+
+} // namespace Core

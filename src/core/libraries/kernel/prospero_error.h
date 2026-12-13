@@ -1,9 +1,20 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-13  ToProsperoError, shadPS4's ToOrbisError from orbis_error.h.
 
 #pragma once
 
+#include "core/kernel/errno.h"
 #include "core/libraries/error_codes.h"
+
+constexpr s32 ToProsperoError(Core::KernelError err) noexcept {
+    if (err == Core::KernelError::Ok) {
+        return PROSPERO_OK;
+    }
+    return static_cast<s32>(0x80020000U | static_cast<u32>(Core::ToErrno(err)));
+}
 
 // Libkernel library
 constexpr int PROSPERO_KERNEL_ERROR_UNKNOWN = 0x80020000; /* Unknown error */

@@ -13,6 +13,7 @@ set(TEST_TARGETS
     shadps5_address_space_test
     shadps5_elf_test
     shadps5_memory_test
+    shadps5_kernel_memory_test
     shadps5_module_test
     shadps5_linker_test
     shadps5_signals_test
@@ -124,8 +125,17 @@ target_compile_definitions(shadps5_param_test PRIVATE
 # The guest's address space, and what it needs.
 set(ADDRESS_SPACE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/common/spin_lock.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/address_space.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/kernel/address_space.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_format/param.cpp
+)
+
+# The memory manager, on the guest's address space.
+set(MEMORY_MANAGER_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/common/sx_lock.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/kernel/blockpool.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/kernel/dmem_map.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/kernel/kernel.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/kernel/vm_map.cpp
 )
 
 # Loading and running the game's code: the modules, the linker, the HLE libraries, the CPU patches
@@ -143,7 +153,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/linker.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/symbols_resolver.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
+    ${MEMORY_MANAGER_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/core/module.cpp
     ${CMAKE_SOURCE_DIR}/src/core/signals.cpp
     ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
@@ -206,7 +216,7 @@ target_link_libraries(shadps5_elf_test PRIVATE GTest::gtest_main spdlog::spdlog 
 
 set(MEMORY_TEST_SOURCES
     # Under test, with what it needs
-    ${CMAKE_SOURCE_DIR}/src/core/memory.cpp
+    ${MEMORY_MANAGER_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
 
@@ -220,6 +230,24 @@ set(MEMORY_TEST_SOURCES
 add_executable(shadps5_memory_test ${MEMORY_TEST_SOURCES})
 target_link_libraries(shadps5_memory_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 shadps5_guest_address_space(shadps5_memory_test)
+
+
+set(KERNEL_MEMORY_TEST_SOURCES
+    # Under test: libkernel's memory functions, with what they need
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Stubs that replace dependencies
+    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
+
+    # Tests
+    test_kernel_memory.cpp
+)
+
+add_executable(shadps5_kernel_memory_test ${KERNEL_MEMORY_TEST_SOURCES})
+target_link_libraries(shadps5_kernel_memory_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+shadps5_guest_address_space(shadps5_kernel_memory_test)
 
 
 set(MODULE_TEST_SOURCES
