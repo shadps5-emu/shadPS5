@@ -4,7 +4,8 @@
 // History:
 //   2026-12-13  From shadPS4's vm_map.cpp. The newest PS4 kernel's behaviour applies to every
 //               game, where shadPS4 checks the SDK version. AMPR and ACP access is host read and
-//               write. Rasterizer calls, its lock upgrade and file mappings are TODOs.
+//               write. Wire also refuses a hole after the map's last entry. Rasterizer calls, its
+//               lock upgrade and file mappings are TODOs.
 //               Compiler warnings fixed.
 
 #include "common/assert.h"
@@ -779,7 +780,8 @@ KernelError VmMap::Wire(VAddr start, VAddr end, VmMapWireFlags flags) {
 
         if (False(flags & VmMapWireFlags::HolesOk)) {
             auto next = std::next(entry);
-            if (next != m_tree.end() && entry->end < end && next->start > entry->end) {
+            // A hole, also one after the last entry.
+            if (entry->end < end && (next == m_tree.end() || next->start > entry->end)) {
                 UnwireRange(first_entry, entry->end, flags);
                 return KernelError::Inval;
             }

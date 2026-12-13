@@ -147,15 +147,28 @@ void PS5_SYSV_ABI _sceKernelRtldSetApplicationHeapAPI(void* func[]);
 
 s32 PS5_SYSV_ABI sceKernelVirtualQuery(const void* addr, s32 flags, ProsperoVirtualQueryInfo* info,
                                        u64 infoSize);
+s32 PS5_SYSV_ABI sceKernelQueryMemoryProtection(void* addr, void** start, void** end, s32* prot);
+s32 PS5_SYSV_ABI sceKernelIsStack(void* addr, void** start, void** end);
+s32 PS5_SYSV_ABI sceKernelSetVirtualRangeName(const void* addr, u64 len, const char* name);
+s32 PS5_SYSV_ABI sceKernelClearVirtualRangeName(const void* addr, u64 len);
 s32 PS5_SYSV_ABI sceKernelMapNamedFlexibleMemory(void** addr_in_out, u64 len, s32 prot, s32 flags,
                                                  const char* name);
 s32 PS5_SYSV_ABI sceKernelMapFlexibleMemory(void** addr_in_out, u64 len, s32 prot, s32 flags);
+s32 PS5_SYSV_ABI sceKernelReserveVirtualRange(void** addr_in_out, u64 len, s32 flags,
+                                              u64 alignment);
+void* PS5_SYSV_ABI posix_mmap(void* addr, u64 len, s32 prot, s32 flags, s32 fd, s64 offset);
+s32 PS5_SYSV_ABI sceKernelMmap(void* addr, u64 len, s32 prot, s32 flags, s32 fd, s64 offset,
+                               void** res);
+s32 PS5_SYSV_ABI sceKernelMtypeprotect(const void* addr, u64 size, s32 type, s32 prot);
 s32 PS5_SYSV_ABI sceKernelMprotect(const void* addr, u64 size, s32 prot);
 s32 PS5_SYSV_ABI posix_mprotect(const void* addr, u64 size, s32 prot);
 s32 PS5_SYSV_ABI sceKernelMunmap(void* addr, u64 len);
 s32 PS5_SYSV_ABI posix_munmap(void* addr, u64 len);
 s32 PS5_SYSV_ABI posix_mlock(const void* addr, u64 len);
 s32 PS5_SYSV_ABI sceKernelMlock(void* addr, u64 len);
+s32 PS5_SYSV_ABI sceKernelReleaseFlexibleMemory(void* addr, u64 len);
+s32 PS5_SYSV_ABI sceKernelAvailableFlexibleMemorySize(u64* size_out);
+s32 PS5_SYSV_ABI sceKernelConfiguredFlexibleMemorySize(u64* size_out);
 u64 PS5_SYSV_ABI sceKernelGetDirectMemorySize();
 s32 PS5_SYSV_ABI sceKernelAllocateDirectMemory(s64 search_start, s64 search_end, u64 len,
                                                u64 alignment, s32 memory_type, s64* phys_addr_out);
@@ -165,6 +178,8 @@ s32 PS5_SYSV_ABI sceKernelAvailableDirectMemorySize(s64 search_start, s64 search
                                                     s64* phys_addr_out, u64* size_out);
 s32 PS5_SYSV_ABI sceKernelCheckedReleaseDirectMemory(s64 start, u64 len);
 s32 PS5_SYSV_ABI sceKernelReleaseDirectMemory(s64 start, u64 len);
+s32 PS5_SYSV_ABI sceKernelGetDirectMemoryType(s64 start, s32* memory_type, s64* region_start,
+                                              s64* region_end);
 s32 PS5_SYSV_ABI sceKernelMapNamedDirectMemory(void** addr, u64 len, s32 prot, s32 flags,
                                                s64 phys_addr, u64 alignment, const char* name);
 s32 PS5_SYSV_ABI sceKernelMapDirectMemory(void** addr, u64 len, s32 prot, s32 flags, s64 phys_addr,

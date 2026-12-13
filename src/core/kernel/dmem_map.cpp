@@ -5,7 +5,8 @@
 //   2026-12-13  From shadPS4's dmem_map.cpp. Allocations take the PS5's memory types, direct
 //               memory may always be mapped again (the PS5 has no aliasing switch), and the newest
 //               PS4 kernel's checks apply to every game. A checked release of memory that isn't
-//               allocated is ENOENT, also below every allocation. Rasterizer calls are TODOs.
+//               allocated is ENOENT, also below every allocation, and the available memory below
+//               every allocation is found. Rasterizer calls are TODOs.
 //               Compiler warnings fixed.
 
 #include <algorithm>
@@ -408,6 +409,16 @@ KernelError DmemManager::QueryAvailable(PAddr search_start, PAddr search_end, u6
 
     // Splay to the search end. Check the gap between entry->end and the end its free space.
     auto [it, found] = m_tree.LookupEntry(limit);
+    if (it == m_tree.end()) {
+        // The search ends below every entry: all of it is free.
+        update_best(0, m_tree.begin()->start);
+        if (best_size == 0) {
+            return KernelError::NoMem;
+        }
+        *phys_addr_out = best_addr;
+        *size_out = best_size;
+        return KernelError::Ok;
+    }
     auto* entry = std::addressof(*it);
 
     if (limit >= entry->end) {

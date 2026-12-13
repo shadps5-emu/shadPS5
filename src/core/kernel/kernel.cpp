@@ -7,7 +7,7 @@
 //               MiB system share and no loading phase (param.json is read first). The newest PS4
 //               kernel's errors apply to every game. Only anonymous and void mappings: files,
 //               devices and blockpools wait for the handle table. Mappings aren't named after their
-//               caller. Rasterizer calls are TODOs.
+//               caller. ProtectType takes the PS5's memory types. Rasterizer calls are TODOs.
 
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -329,7 +329,9 @@ KernelError MemoryManager::Protect(VAddr start, u64 size, MemoryProt new_prot) {
 
 KernelError MemoryManager::ProtectType(VAddr start, u64 size, DmemMemoryType new_mtype,
                                        MemoryProt new_prot) {
-    if (new_mtype > DmemMemoryType::WbGarlic || new_mtype < DmemMemoryType::WbOnion) {
+    // The PS5's memory types.
+    if (static_cast<s32>(new_mtype) >= static_cast<s32>(DmemManager::MTYPE_END) ||
+        new_mtype < DmemMemoryType::WbOnion) {
         return KernelError::Inval;
     }
     if (True(new_prot & ~MemoryProt::All)) {

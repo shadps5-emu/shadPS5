@@ -389,7 +389,7 @@ TEST_F(LinkerTest, HleRegistration) {
     EXPECT_EQ(hle.GetSize(), 0u);
     Libraries::InitHLELibs(&hle);
     const u32 libkernel = hle.GetSize();
-    EXPECT_EQ(libkernel, 25u) << "libkernel's, so far";
+    EXPECT_EQ(libkernel, 40u) << "libkernel's, so far";
 
     RegisterFakeLib(&hle);
     ASSERT_EQ(hle.GetSize(), libkernel + 4);
