@@ -3002,20 +3002,36 @@ TEST_F(KernelFileTest, Chmod) {
     const auto sce_fchmod = Fn<FchmodFn>("UtszJWHrDcA");
     WriteFile(data / "save.bin", Pattern(10, 1));
     const auto perms = [&] { return fs::status(data / "save.bin").permissions(); };
+    // Windows only has a read-only attribute, which the owner's write access keeps clear, so it
+    // shows every file as readable and writable by all: the rest of the mode is POSIX's.
+    const auto others = [&](fs::perms bits) {
+#ifdef _WIN32
+        return bits;
+#else
+        return perms() & bits;
+#endif
+    };
 
     // The owner keeps reading and writing, whatever the game asks.
     EXPECT_EQ(sce_chmod("/data/save.bin", 0444), 0);
-    EXPECT_EQ(perms() & fs::perms::owner_all, fs::perms::owner_read | fs::perms::owner_write);
+    EXPECT_EQ(perms() & fs::perms::owner_all & ~fs::perms::owner_exec,
+              fs::perms::owner_read | fs::perms::owner_write);
+#ifndef _WIN32
     EXPECT_EQ(perms() & fs::perms::others_write, fs::perms::none);
+#endif
     EXPECT_EQ(chmod("/data/save.bin", 0666), 0);
-    EXPECT_EQ(perms() & fs::perms::others_write, fs::perms::others_write);
+    EXPECT_EQ(others(fs::perms::others_write), fs::perms::others_write);
 
     const s32 fd = Open()("/data/save.bin", O_RDWR, 0);
     ASSERT_GE(fd, 3);
-    EXPECT_EQ(sce_fchmod(fd, 0600), 0);
+    EXPECT_EQ(sce_fchmod(fd, 0400), 0);
+    EXPECT_EQ(perms() & fs::perms::owner_write, fs::perms::owner_write) << "still writable";
+#ifndef _WIN32
     EXPECT_EQ(perms() & fs::perms::others_write, fs::perms::none);
+#endif
     EXPECT_EQ(fchmod(fd, 0644), 0);
-    EXPECT_EQ(perms() & fs::perms::others_read, fs::perms::others_read);
+    EXPECT_EQ(others(fs::perms::others_read), fs::perms::others_read);
+    EXPECT_EQ(Write()(fd, "x", 1), 1) << "the game's descriptor still writes";
     EXPECT_EQ(Close()(fd), 0);
 
     // The game is read-only, and what isn't there can't change.
