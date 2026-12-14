@@ -7,6 +7,9 @@
 //               page and may share one with data: its other pages are mapped readable and
 //               writable. Its PT_GNU_RELRO is its RELRO. PS5 SELFs without library version data
 //               load. No static patching or sandbox paths yet.
+//   2026-12-14  A module's data runs from its first writable segment that isn't relro to the end of
+//               the last: homebrew can keep its GOT in a writable segment of its own, with no relro
+//               header.
 
 #include <algorithm>
 #include <cstring>
@@ -525,8 +528,23 @@ static KernelError LoadSelfImage(Image& obj, SelfImageKind kind, bool wire = fal
         obj.text_size = GetAlignedSize(*imgp.text);
     }
     if (imgp.data) {
-        obj.data_addr = obj.relocbase + imgp.data->p_vaddr;
-        obj.data_size = GetAlignedSize(*imgp.data);
+        // Data runs from the first writable segment that isn't relro to the end of the last
+        // segment. Homebrew can keep the GOT in a writable segment of its own, with no relro
+        // header.
+        const auto in_relro = [&](VAddr addr) {
+            return std::ranges::any_of(elf_pheader, [&](const elf_program_header& relro) {
+                return (relro.p_type == PT_SCE_RELRO || relro.p_type == PT_GNU_RELRO) &&
+                       addr >= relro.p_vaddr && addr - relro.p_vaddr < relro.p_memsz;
+            });
+        };
+        VAddr data_start = imgp.data->p_vaddr;
+        for (const auto& phdr : elf_pheader) {
+            if (phdr.p_type == PT_LOAD && (phdr.p_flags & PF_WRITE) && !in_relro(phdr.p_vaddr)) {
+                data_start = std::min<VAddr>(data_start, phdr.p_vaddr);
+            }
+        }
+        obj.data_addr = obj.relocbase + data_start;
+        obj.data_size = imgp.data->p_vaddr + GetAlignedSize(*imgp.data) - data_start;
     } else if (shared) {
         obj.data_addr = obj.mapbase;
         obj.data_size = obj.text_size;

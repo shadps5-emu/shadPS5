@@ -137,11 +137,16 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/decoder.h
            src/common/elf_info.h
            src/common/enum.h
+           src/common/crypto.cpp
+           src/common/crypto.h
+           src/common/endian.h
            src/common/error.cpp
            src/common/error.h
            src/common/hash.h
            src/common/io_file.cpp
            src/common/io_file.h
+           src/common/kraken.cpp
+           src/common/kraken.h
            src/common/logging/classes.cpp
            src/common/logging/classes.h
            src/common/logging/formatter.h
@@ -209,18 +214,51 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/cpu_patches.h
          src/core/emulator_settings.cpp
          src/core/emulator_settings.h
+         src/core/file_format/npbind.cpp
+         src/core/file_format/npbind.h
          src/core/file_format/param.cpp
          src/core/file_format/param.h
+         src/core/file_format/ps5_pkg.cpp
+         src/core/file_format/ps5_pkg.h
+         src/core/file_format/ps5_pkg_extract.cpp
+         src/core/file_format/ps5_pkg_extract.h
+         src/core/file_format/ps5_pkg_image.cpp
+         src/core/file_format/ps5_pkg_image.h
+         src/core/file_format/ps5_pkg_keys.cpp
+         src/core/file_format/ps5_pkg_keys.h
          src/core/file_sys/backends/host_fs.cpp
          src/core/file_sys/backends/host_fs.h
+         src/core/file_sys/backends/pkg_fs.cpp
+         src/core/file_sys/backends/pkg_fs.h
          src/core/file_sys/backends/zarchive_fs.cpp
          src/core/file_sys/backends/zarchive_fs.h
+         src/core/file_sys/devices/base_device.cpp
+         src/core/file_sys/devices/base_device.h
+         src/core/file_sys/devices/logger.cpp
+         src/core/file_sys/devices/logger.h
+         src/core/file_sys/devices/nop_device.h
+         src/core/file_sys/devices/random_device.cpp
+         src/core/file_sys/devices/random_device.h
+         src/core/file_sys/devices/srandom_device.cpp
+         src/core/file_sys/devices/srandom_device.h
+         src/core/file_sys/devices/urandom_device.cpp
+         src/core/file_sys/devices/urandom_device.h
+         src/core/file_sys/devices/zero_device.cpp
+         src/core/file_sys/devices/zero_device.h
+         src/core/file_sys/directories/base_directory.cpp
+         src/core/file_sys/directories/base_directory.h
+         src/core/file_sys/directories/normal_directory.cpp
+         src/core/file_sys/directories/normal_directory.h
+         src/core/file_sys/directories/pfs_directory.cpp
+         src/core/file_sys/directories/pfs_directory.h
          src/core/file_sys/fs.cpp
          src/core/file_sys/fs.h
          src/core/file_sys/ifile.cpp
          src/core/file_sys/ifile.h
          src/core/libraries/error_codes.h
          src/core/libraries/host_call.h
+         src/core/libraries/kernel/file_system.cpp
+         src/core/libraries/kernel/file_system.h
          src/core/libraries/kernel/kernel.cpp
          src/core/libraries/kernel/kernel.h
          src/core/libraries/kernel/memory.cpp
@@ -324,6 +362,7 @@ target_link_libraries(shadPS5 PRIVATE fmt::fmt)
 target_link_libraries(shadPS5 PRIVATE CLI11::CLI11)
 target_link_libraries(shadPS5 PRIVATE nlohmann_json::nlohmann_json)
 target_link_libraries(shadPS5 PRIVATE tsl::robin_map ZArchive::zarchive)
+target_link_libraries(shadPS5 PRIVATE libdeflate::libdeflate_static)
 target_link_libraries(shadPS5 PRIVATE Boost::headers)
 target_link_libraries(shadPS5 PRIVATE xbyak::xbyak)
 target_link_libraries(shadPS5 PRIVATE Zydis::Zydis)

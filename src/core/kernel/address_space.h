@@ -5,6 +5,7 @@
 //   2026-11-19  From shadPS4's address_space.h. New PS5 layout and memory budget.The backing size
 //   is passed in abd there is an extended memory area.
 //   2026-12-13  Moved to src/core/kernel/, as shadPS4 has it.
+//   2026-12-14  MapFile, from shadPS4.
 
 #pragma once
 
@@ -69,6 +70,8 @@ constexpr bool CAN_RESERVE_GUEST_RANGES = false;
 #else
 constexpr bool CAN_RESERVE_GUEST_RANGES = true;
 #endif
+
+enum class MemoryMapFlags : u32;
 
 enum class MemoryPermission : u32 {
     None = 0,
@@ -166,7 +169,9 @@ public:
      */
     void* Map(VAddr virtual_addr, u64 size, PAddr phys_addr = -1, bool exec = false);
 
-    // TODO: MapFile (memory mapping a file), with the memory manager.
+    /// Memory maps a specified file descriptor.
+    void* MapFile(VAddr virtual_addr, u64 size, u64 offset, MemoryMapFlags flags, u32 prot,
+                  uintptr_t fd, u64 file_size);
 
     /// Unmaps specified virtual memory area and marks it free in the address space.
     VAddr Unmap(VAddr virtual_addr, u64* size);

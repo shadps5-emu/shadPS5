@@ -32,3 +32,6 @@
 [submodule "externals/zydis"]
 	path = externals/zydis
 	url = https://github.com/shadexternals/zydis.git
+[submodule "externals/libdeflate"]
+	path = externals/libdeflate
+	url = https://github.com/shadexternals/libdeflate.git

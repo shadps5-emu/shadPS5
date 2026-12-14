@@ -80,6 +80,18 @@ if (NOT TARGET zstd::libzstd)
     add_library(zstd::libzstd ALIAS libzstd_static)
 endif()
 
+# libdeflate
+if (NOT TARGET libdeflate::libdeflate_static)
+    set(LIBDEFLATE_BUILD_STATIC_LIB ON CACHE BOOL "" FORCE)
+    set(LIBDEFLATE_BUILD_SHARED_LIB OFF CACHE BOOL "" FORCE)
+    set(LIBDEFLATE_COMPRESSION_SUPPORT OFF CACHE BOOL "" FORCE)
+    set(LIBDEFLATE_ZLIB_SUPPORT OFF CACHE BOOL "" FORCE)
+    set(LIBDEFLATE_GZIP_SUPPORT OFF CACHE BOOL "" FORCE)
+    set(LIBDEFLATE_BUILD_GZIP OFF CACHE BOOL "" FORCE)
+    set(LIBDEFLATE_INSTALL OFF CACHE BOOL "" FORCE)
+    add_subdirectory(libdeflate EXCLUDE_FROM_ALL)
+endif()
+
 # ZArchive (.zar archive support)
 if (NOT TARGET ZArchive::zarchive)
     add_library(zarchive STATIC

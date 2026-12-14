@@ -8,9 +8,14 @@
 //               kernel's errors apply to every game. Only anonymous and void mappings: files,
 //               devices and blockpools wait for the handle table. Mappings aren't named after their
 //               caller. ProtectType takes the PS5's memory types. Rasterizer calls are TODOs.
+//   2026-12-14  MapMemory maps files and devices from the handle table, as shadPS4 does. No
+//               blockpools yet.
 
 #include "common/alignment.h"
 #include "common/assert.h"
+#include "common/singleton.h"
+#include "core/file_sys/devices/base_device.h"
+#include "core/file_sys/fs.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
 
@@ -209,6 +214,7 @@ KernelError MemoryManager::MapMemory(VAddr* out_addr, u64 size, MemoryProt prot,
 
     MemoryProt max_prot = MemoryProt::NoAccess;
     std::shared_ptr<VmObject> object = nullptr;
+    std::unique_lock<std::mutex> vnode_lock;
 
     if (True(flags & MemoryMapFlags::Void)) {
         prot = MemoryProt::NoAccess;
@@ -231,10 +237,62 @@ KernelError MemoryManager::MapMemory(VAddr* out_addr, u64 size, MemoryProt prot,
             return KernelError::NoMem;
         }
     } else {
-        // TODO: files, devices (the dmem device) and blockpools, with the file system's handle
-        // table.
-        LOG_ERROR(Kernel_Vmm, "Mapping file descriptor {} isn't supported yet", fd);
-        return KernelError::BadF;
+        ASSERT(fd != -1);
+        auto* table = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+        auto* file = table->GetFile(fd);
+        if (!file) {
+            return KernelError::BadF;
+        }
+        switch (file->type) {
+        case Core::FileSys::FileType::Device: {
+            max_prot = MemoryProt::All;
+            if (const auto ret = file->device->mmap(offset, size, prot, &max_prot, flags, &object);
+                ret != KernelError::Ok) {
+                return ret;
+            }
+            break;
+        }
+        case Core::FileSys::FileType::Regular: {
+            Core::FileSys::FileStat stat{};
+            file->handle->Stat(stat);
+            if (offset + size > Common::AlignUpPow2(stat.size, PAGE_SIZE)) {
+                return KernelError::Acces;
+            }
+            max_prot = MemoryProt::CpuReadWrite | MemoryProt::GpuReadWrite;
+            auto* host_file = file->GetHostFile();
+            if (True(flags & MemoryMapFlags::Shared) &&
+                (!host_file ||
+                 (False(host_file->GetAccessMode() & Common::FS::FileAccessMode::Write) &&
+                  False(host_file->GetAccessMode() & Common::FS::FileAccessMode::Append)))) {
+                // If the file does not have write access, ensure prot does not contain write
+                // permissions. On real hardware, shared mappings succeed, but the memory cannot be
+                // written to. Private mappings are writable copies.
+                max_prot &= ~(MemoryProt::CpuWrite | MemoryProt::GpuWrite);
+            }
+            // On real hardware, protections outside of max_prot are silently removed.
+            prot &= max_prot;
+            // Files in system folders don't count towards the budget.
+            const bool is_app_file =
+                file->m_guest_name.contains("app0/") || file->m_guest_name.contains("download0/");
+            vnode_lock = std::unique_lock{vnode_mutex};
+            auto& vnode_object = vnode_objects[file->m_host_name.generic_string()];
+            object = vnode_object.lock();
+            if (!object) {
+                object = std::make_shared<VmObject>();
+                object->type = VmObjectType::Vnode;
+                object->budget_ptype = is_app_file ? BudgetPtype::BigApp : BudgetPtype::Invalid;
+                vnode_object = object;
+            }
+            object->ExtendSize(offset + size);
+            object->vnode.file = file;
+            break;
+        }
+        case Core::FileSys::FileType::Directory:
+            return KernelError::Inval;
+        default:
+            max_prot = MemoryProt::All;
+            break;
+        }
     }
 
     if (const KernelError ret =

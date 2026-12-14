@@ -7,8 +7,10 @@
 //               write. Wire also refuses a hole after the map's last entry. Rasterizer calls, its
 //               lock upgrade and file mappings are TODOs.
 //               Compiler warnings fixed.
+//   2026-12-14  A vnode object is mapped by its file, as shadPS4 has it.
 
 #include "common/assert.h"
+#include "core/file_sys/fs.h"
 #include "core/kernel/address_space.h"
 #include "core/kernel/blockpool.h"
 #include "core/kernel/dmem_map.h"
@@ -336,9 +338,8 @@ KernelError VmMap::MapMemory(VAddr* out_addr, u64 size, MemoryProt prot, MemoryP
                 impl.Map(addr, size, offset, True(prot & MemoryProt::CpuExec));
                 break;
             case VmObjectType::Vnode:
-                // TODO: map the file, with the file system's handle table. Nothing makes vnode
-                // objects yet.
-                UNREACHABLE_MSG("File mappings aren't supported yet");
+                object->vnode.file->handle->Map(addr, size, offset, flags, prot);
+                break;
             case VmObjectType::Default: {
                 object->ForEachBacking(entry->offset, size,
                                        [&](u64 phys_addr, u64 size, u64 map_offset) {

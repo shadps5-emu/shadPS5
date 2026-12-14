@@ -21,8 +21,25 @@ set(TEST_TARGETS
     shadps5_tls_test
 )
 
+# The guest's address space, and what it needs.
+set(ADDRESS_SPACE_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/common/spin_lock.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/kernel/address_space.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/param.cpp
+)
+
+# The memory manager, on the guest's address space.
+set(MEMORY_MANAGER_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/common/sx_lock.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/kernel/blockpool.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/kernel/dmem_map.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/kernel/kernel.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/kernel/vm_map.cpp
+)
+
 # Every test program needs the log, and the log reads the emulator settings. path_util finds
-# games through the file system, which needs the file helpers.
+# games through the file system, which needs the file helpers, and maps files with the memory
+# manager.
 set(SETTINGS_AND_LOG_SOURCES
     ${CMAKE_BINARY_DIR}/src/common/scm_rev.cpp
     ${CMAKE_SOURCE_DIR}/src/common/assert.cpp
@@ -36,9 +53,28 @@ set(SETTINGS_AND_LOG_SOURCES
     ${CMAKE_SOURCE_DIR}/src/common/thread.cpp
     ${CMAKE_SOURCE_DIR}/src/core/emulator_settings.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/backends/host_fs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/backends/pkg_fs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/backends/zarchive_fs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/base_device.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/logger.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/random_device.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/srandom_device.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/urandom_device.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/devices/zero_device.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/directories/base_directory.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/directories/normal_directory.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_sys/directories/pfs_directory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/fs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_sys/ifile.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/crypto.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/kraken.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/npbind.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/ps5_pkg.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/ps5_pkg_extract.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/ps5_pkg_image.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/ps5_pkg_keys.cpp
+    ${ADDRESS_SPACE_SOURCES}
+    ${MEMORY_MANAGER_SOURCES}
 )
 
 
@@ -109,21 +145,6 @@ target_link_libraries(shadps5_param_test PRIVATE GTest::gtest_main spdlog::spdlo
 target_compile_definitions(shadps5_param_test PRIVATE
     SHADPS5_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 
-# The guest's address space, and what it needs.
-set(ADDRESS_SPACE_SOURCES
-    ${CMAKE_SOURCE_DIR}/src/common/spin_lock.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/kernel/address_space.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/file_format/param.cpp
-)
-
-# The memory manager, on the guest's address space.
-set(MEMORY_MANAGER_SOURCES
-    ${CMAKE_SOURCE_DIR}/src/common/sx_lock.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/kernel/blockpool.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/kernel/dmem_map.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/kernel/kernel.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/kernel/vm_map.cpp
-)
 
 # Loading and running the game's code: the modules, the linker, the HLE libraries, the CPU patches
 # and the signal handlers, which need each other.
@@ -138,6 +159,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/kernel/exec.cpp
     ${CMAKE_SOURCE_DIR}/src/core/kernel/self.cpp
     ${CMAKE_SOURCE_DIR}/src/core/kernel/self_patches.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/file_system.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/process.cpp
@@ -316,7 +338,8 @@ foreach(target IN LISTS TEST_TARGETS)
         ${CMAKE_SOURCE_DIR}/src
     )
     target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json tsl::robin_map
-                          ZArchive::zarchive xbyak::xbyak Zydis::Zydis)
+                          ZArchive::zarchive libdeflate::libdeflate_static xbyak::xbyak
+                          Zydis::Zydis Boost::headers)
     if (WIN32)
         target_link_libraries(${target} PRIVATE mincore)
     endif()
