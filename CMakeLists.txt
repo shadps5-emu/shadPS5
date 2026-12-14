@@ -127,11 +127,6 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/common/scm_rev.cpp.in" "${CMAKE_
 message("-- end git things, remote: ${GIT_REMOTE_NAME}, branch: ${GIT_BRANCH}, link: ${GIT_REMOTE_URL}")
 
 
-# STUBS for logging lib,to be removed when the logging lib is fully implemented and integrated into the emulator
-set(STUBS stubs/src/stubs.cpp
-          stubs/include/common/thread.h
-)
-
 set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/alignment.h
            src/common/arch.h
@@ -165,11 +160,14 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/signal_context.cpp
            src/common/signal_context.h
            src/common/shared_first_mutex.h
+           src/common/slab_heap.h
            src/common/singleton.h
            src/common/spin_lock.cpp
            src/common/spin_lock.h
            src/common/string_util.cpp
            src/common/string_util.h
+           src/common/thread.cpp
+           src/common/thread.h
            src/common/sx_lock.cpp
            src/common/sx_lock.h
            src/common/types.h
@@ -227,12 +225,30 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/kernel.h
          src/core/libraries/kernel/memory.cpp
          src/core/libraries/kernel/memory.h
+         src/core/libraries/kernel/posix_error.h
          src/core/libraries/kernel/process.cpp
          src/core/libraries/kernel/process.h
          src/core/libraries/kernel/prospero_error.h
+         src/core/libraries/kernel/sync/mutex.cpp
+         src/core/libraries/kernel/sync/mutex.h
+         src/core/libraries/kernel/sync/semaphore.h
+         src/core/libraries/kernel/threads/condvar.cpp
+         src/core/libraries/kernel/threads/mutex.cpp
+         src/core/libraries/kernel/threads/pthread.cpp
+         src/core/libraries/kernel/threads/pthread.h
+         src/core/libraries/kernel/threads/pthread_attr.cpp
+         src/core/libraries/kernel/threads/pthread_spec.cpp
+         src/core/libraries/kernel/threads/rwlock.cpp
+         src/core/libraries/kernel/threads/sleepq.cpp
+         src/core/libraries/kernel/threads/sleepq.h
+         src/core/libraries/kernel/threads/stack.cpp
          src/core/libraries/kernel/threads/stack_asm.cpp
          src/core/libraries/kernel/threads/tcb.cpp
          src/core/libraries/kernel/threads/tcb.h
+         src/core/libraries/kernel/threads/thread_state.cpp
+         src/core/libraries/kernel/threads/thread_state.h
+         src/core/libraries/kernel/time.cpp
+         src/core/libraries/kernel/time.h
          src/core/libraries/libs.cpp
          src/core/libraries/libs.h
          src/core/loader/elf.cpp
@@ -300,11 +316,9 @@ add_executable(shadPS5
     ${COMMON}
     ${CORE}
     ${EMULATOR}
-    ${STUBS}
 )
 
 target_include_directories(shadPS5 PRIVATE src)
-target_include_directories(shadPS5 PRIVATE stubs/include) #remove when stubs are removed
 target_link_libraries(shadPS5 PRIVATE spdlog::spdlog)
 target_link_libraries(shadPS5 PRIVATE fmt::fmt)
 target_link_libraries(shadPS5 PRIVATE CLI11::CLI11)

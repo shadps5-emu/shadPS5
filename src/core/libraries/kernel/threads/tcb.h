@@ -25,8 +25,7 @@ Core::Tcb* TcbCtor(Pthread* thread, int initial);
 // Frees a TCB, its static TLS and the TLS blocks other modules got on first use.
 void TcbDtor(Core::Tcb* oldtls);
 
-// Gives the calling thread, the game's main thread, its TCB. shadPS4 keeps it in the thread's
-// Pthread; there is no pthread library yet, so it's only set as the thread's TCB.
+// Gives the calling thread, the game's main thread, its TCB, in its Pthread.
 void InitializePrimaryThreadTls();
 
 // Makes threads update their DTVs, after a module with TLS was loaded or unloaded.

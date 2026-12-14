@@ -4,6 +4,7 @@
 // History:
 //   2026-12-13  From shadPS4's thread.h: NativeThread, for the game's main thread. Windows'
 //               ThreadFunc is spelled without DWORD, so this header needs no windows.h.
+//   2026-12-13  shadPS5's Join, for guest threads.
 
 #pragma once
 
@@ -34,6 +35,9 @@ public:
 
     int Create(ThreadFunc func, void* arg, const NativeStack* stack = nullptr);
     void Exit();
+
+    /// Waits for the host thread to end, once it is exiting, and lets it go.
+    void Join();
 
     void Initialize();
 

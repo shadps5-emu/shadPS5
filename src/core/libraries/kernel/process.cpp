@@ -8,8 +8,8 @@
 //               version of the proc param for sceKernelGetCompiledSdkVersion (the PS5's libkernel
 //               exports it as sceKernelGetPs4CompiledSdkVersion), neo mode and authentic neo as the
 //               PS5's libkernel reports them, a retail console and no module SDK check. No neo
-//               mode switch, SoC id or CPU mode. The primary thread has no Pthread yet, and
-//               libSceSysmodule isn't preloaded yet.
+//               mode switch, SoC id or CPU mode. libSceSysmodule isn't preloaded yet.
+//   2026-12-13  The primary thread gets its Pthread, as in shadPS4.
 
 #include <algorithm>
 #include <array>
@@ -26,6 +26,7 @@
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/kernel/prospero_error.h"
+#include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/tcb.h"
 #include "core/libraries/libs.h"
 
@@ -505,7 +506,8 @@ static VAddr ProsperoRtldEntry(Core::Proc& process, VAddr stack_base) {
         ASSERT_MSG(malloc_init() == 0, "libSceLibcInternal _malloc_init failed");
     }
 
-    // TODO: the primary thread's Pthread, with the pthread library.
+    Libraries::Kernel::InitializePrimaryThread(process.main_thread, process.initial_stack_start,
+                                               process.initial_stack_size);
     Libraries::Kernel::InitializePrimaryThreadTls();
     if (mutex_enable) {
         mutex_enable();

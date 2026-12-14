@@ -5,6 +5,7 @@
 //   2026-12-13  From shadPS4's thread.cpp: NativeThread, started on the guest's stack. The
 //               headers it needs are included, and the signal stack is disabled without
 //               designated initializers, as macOS orders stack_t's fields differently.
+//   2026-12-13  shadPS5's Join: a host thread is joined when its guest thread is collected.
 
 #include <algorithm>
 #include <cerrno>
@@ -120,7 +121,7 @@ void NativeThread::Exit() {
     tid = 0;
 
 #ifdef _WIN64
-    native_handle = nullptr;
+    // The handle stays, for Join.
     ExitThread(0);
 #else
     // Disable and free the signal stack.
@@ -133,6 +134,21 @@ void NativeThread::Exit() {
         sig_stack_ptr = nullptr;
     }
     pthread_exit(nullptr);
+#endif
+}
+
+void NativeThread::Join() {
+    if (!native_handle) {
+        return;
+    }
+#ifdef _WIN64
+    WaitForSingleObject(native_handle, INFINITE);
+    CloseHandle(native_handle);
+    native_handle = nullptr;
+#else
+    // Read as Create wrote it: pthread_t is an integer on Linux, a pointer on macOS.
+    pthread_join(*reinterpret_cast<pthread_t*>(&native_handle), nullptr);
+    native_handle = 0;
 #endif
 }
 

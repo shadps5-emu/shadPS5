@@ -8,14 +8,21 @@
 //   2026-12-13  Registered as an HLE module, with the process functions and the process entry the
 //               new linker starts the game with, as in shadPS4. stack_chk_fail finds the caller's
 //               module through the linker.
+//   2026-12-13  shadPS5's NativeToPosixErrno and SetPosixErrno, and the threads, their
+//               mutexes, condition variables, rwlocks and keys, and the time functions, as
+//               shadPS5 registers them.
 
+#include <cerrno>
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/kernel/dynlib.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
+#include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/kernel/process.h"
+#include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/tcb.h"
+#include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
 
 namespace Libraries::Kernel {
@@ -45,6 +52,57 @@ void ErrSceToPosix(s32 error) {
     g_posix_errno = error - PROSPERO_KERNEL_ERROR_UNKNOWN;
 }
 
+s32 NativeToPosixErrno(s32 const e) {
+    // Some error numbers are different between supported OSes
+    switch (e) {
+    case 0:
+        return 0;
+    case EPERM:
+        return POSIX_EPERM;
+        break;
+    case ENOENT:
+        return POSIX_ENOENT;
+        break;
+    case EINTR:
+        return POSIX_EINTR;
+        break;
+    case EDEADLK:
+        return POSIX_EDEADLK;
+        break;
+    case ENOMEM:
+        return POSIX_ENOMEM;
+        break;
+    case EACCES:
+        return POSIX_EACCES;
+        break;
+    case EFAULT:
+        return POSIX_EFAULT;
+        break;
+    case EINVAL:
+        return POSIX_EINVAL;
+        break;
+    case ENOSPC:
+        return POSIX_ENOSPC;
+        break;
+    case ERANGE:
+        return POSIX_ERANGE;
+        break;
+    case EAGAIN:
+        return POSIX_EAGAIN;
+        break;
+    case ETIMEDOUT:
+        return POSIX_ETIMEDOUT;
+        break;
+    default:
+        LOG_WARNING(Kernel, "Unhandled errno {}", e);
+        return e;
+    }
+}
+
+void SetPosixErrno(s32 e) {
+    g_posix_errno = NativeToPosixErrno(e);
+}
+
 s32 ErrnoToSceKernelError(s32 error) {
     return error + PROSPERO_KERNEL_ERROR_UNKNOWN;
 }
@@ -59,6 +117,13 @@ void RegisterLib(HleModuleDefinition& module) {
     Libraries::Kernel::RegisterRtld(module);
     Libraries::Kernel::RegisterMemory(module);
     Libraries::Kernel::RegisterProcess(module);
+    Libraries::Kernel::RegisterThreadAttr(module);
+    Libraries::Kernel::RegisterThread(module);
+    Libraries::Kernel::RegisterMutex(module);
+    Libraries::Kernel::RegisterCond(module);
+    Libraries::Kernel::RegisterRwlock(module);
+    Libraries::Kernel::RegisterSpec(module);
+    Libraries::Kernel::RegisterTime(module);
 
     auto& lib = module.AddLibrary("libkernel", 1, "libkernel");
     lib.Export<&g_stack_chk_guard>("f7uOxY9mM1U");
