@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -3055,35 +3056,35 @@ TEST_F(KernelFileTest, Utimes) {
     const auto futimes = Fn<FutimesFn>("+0EDo7YzcoU");
     const auto sce_futimes = Fn<FutimesFn>("NLq2b1jOaN0");
     WriteFile(data / "save.bin", Pattern(10, 1));
-    const auto mtime = [&] {
-        return std::chrono::duration_cast<std::chrono::seconds>(
-                   std::chrono::clock_cast<std::chrono::system_clock>(
-                       fs::last_write_time(data / "save.bin"))
-                       .time_since_epoch())
-            .count();
+    // The file clock's epoch differs between hosts, and macOS has no clock_cast: times are
+    // compared with each other, and with the file clock's now.
+    const auto mtime = [&] { return fs::last_write_time(data / "save.bin"); };
+    const auto seconds = [](fs::file_time_type::duration d) {
+        return std::chrono::duration_cast<std::chrono::seconds>(d).count();
     };
 
     // Access, then modification time.
     const Libraries::Kernel::ProsperoKernelTimeval times[2] = {{1'000'000'000, 0},
-                                                               {1'100'000'000, 500'000}};
+                                                               {1'100'000'000, 0}};
     EXPECT_EQ(sce_utimes("/data/save.bin", times), 0);
-    EXPECT_EQ(mtime(), 1'100'000'000);
+    const auto first = mtime();
+    EXPECT_GT(seconds(fs::file_time_type::clock::now() - first), 100'000'000) << "in 2004";
     const Libraries::Kernel::ProsperoKernelTimeval later[2] = {{1'200'000'000, 0},
                                                                {1'300'000'000, 0}};
     EXPECT_EQ(utimes("/data/save.bin", later), 0);
-    EXPECT_EQ(mtime(), 1'300'000'000);
+    EXPECT_EQ(seconds(mtime() - first), 200'000'000);
 
     const s32 fd = Open()("/data/save.bin", O_RDWR, 0);
     ASSERT_GE(fd, 3);
     EXPECT_EQ(sce_futimes(fd, times), 0);
-    EXPECT_EQ(mtime(), 1'100'000'000);
+    EXPECT_EQ(seconds(mtime() - first), 0);
     EXPECT_EQ(futimes(fd, later), 0);
-    EXPECT_EQ(mtime(), 1'300'000'000);
+    EXPECT_EQ(seconds(mtime() - first), 200'000'000);
     EXPECT_EQ(Close()(fd), 0);
 
     // No times: now.
     EXPECT_EQ(utimes("/data/save.bin", nullptr), 0);
-    EXPECT_GT(mtime(), 1'300'000'000);
+    EXPECT_LT(std::abs(seconds(fs::file_time_type::clock::now() - mtime())), 60);
 
     const Libraries::Kernel::ProsperoKernelTimeval bad[2] = {{1, 0}, {1, 1'000'000}};
     EXPECT_TRUE(Fails(utimes("/data/save.bin", bad), POSIX_EINVAL)) << "a microsecond too many";
