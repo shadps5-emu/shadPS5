@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project
+//   2026-12-14  Map through the memory manager, as shadPS4 has it.
 
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -17,6 +19,7 @@
 #include "common/logging/log.h"
 #include "common/thread.h"
 #include "core/file_sys/backends/zarchive_fs.h"
+#include "core/kernel/kernel.h"
 
 namespace Core::FileSys {
 
@@ -263,13 +266,17 @@ void ZArchiveFile::Stat(FileStat& out) {
     }
 }
 
-bool ZArchiveFile::Map(u8* addr, u64 size, u64 offset, u32 raw_prot, const FileMapContext& ctx) {
+bool ZArchiveFile::Map(VAddr addr, u64 size, u64 offset, [[maybe_unused]] MemoryMapFlags flags,
+                       MemoryProt raw_prot) {
     if (!IsOpen()) {
         return false;
     }
+    const auto& memory = Core::Memory::Instance();
+    auto& address_space = memory->GetAddressSpace();
+
     // Reserve writable anonymous pages, populate them from the archive at
     // the requested offset, then drop to the requested protection.
-    ctx.map_anonymous(addr, size);
+    address_space.Map(addr, size);
 
     // Read straight into the mapped region.
     struct MapJob {
@@ -278,7 +285,7 @@ bool ZArchiveFile::Map(u8* addr, u64 size, u64 offset, u32 raw_prot, const FileM
         u8* dst;
         u64 remaining;
         u64 pos;
-    } job{m_reader->reader, m_node, addr, size, offset};
+    } job{m_reader->reader, m_node, std::bit_cast<u8*>(addr), size, offset};
 
     {
         std::scoped_lock lk{m_reader->mutex};
@@ -299,7 +306,17 @@ bool ZArchiveFile::Map(u8* addr, u64 size, u64 offset, u32 raw_prot, const FileM
             &job);
     }
 
-    ctx.protect(addr, size, raw_prot);
+    Core::MemoryPermission perms{};
+    if (True(raw_prot & MemoryProt::CpuRead)) {
+        perms |= Core::MemoryPermission::Read;
+    }
+    if (True(raw_prot & MemoryProt::CpuWrite)) {
+        perms |= Core::MemoryPermission::Write;
+    }
+    if (True(raw_prot & MemoryProt::CpuExec)) {
+        perms |= Core::MemoryPermission::Execute;
+    }
+    address_space.Protect(reinterpret_cast<VAddr>(addr), size, perms);
     return true;
 }
 

@@ -71,6 +71,8 @@ void Emulator::ReleaseGame() {
         m_image = {};
         m_loaded = false;
     }
+    // The files the last game left open, the standard ones too.
+    Common::Singleton<FileSys::HandleTable>::Instance()->Reset();
 }
 
 namespace {
@@ -129,7 +131,7 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         for (const auto& comp : file) {
             if (!found) {
                 accum /= comp;
-                if (comp.extension() == ".zar") {
+                if (FileSys::HasGameArchiveExtension(comp)) {
                     found = true;
                     archive_path = accum;
                 }
@@ -137,7 +139,7 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
                 archive_inner /= comp;
             }
         }
-        // Only treat it as an archive if the .zar element is a real file.
+        // Only treat it as an archive if the .zar or .pkg element is a real file.
         if (found && !fs::is_regular_file(archive_path)) {
             found = false;
             archive_path.clear();
@@ -197,6 +199,8 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
     // Applications expect to be run from /app0 so mount the file's parent path as app0.
     auto* mnt = Common::Singleton<FileSys::MntPoints>::Instance();
     mnt->Mount(game_folder, "/app0", true);
+    // The game's stdin, stdout and stderr: descriptors 0 to 2.
+    Common::Singleton<FileSys::HandleTable>::Instance()->CreateStdHandles();
 
     // Load param.json details if it exists.
     m_param.Reset();

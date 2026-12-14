@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project
+//   2026-12-14  Map takes the guest address, flags and protection, as shadPS4's does.
 
 #pragma once
 
@@ -72,7 +73,7 @@ public:
         return MmapPolicy::Copy;
     }
 
-    bool Map(u8* addr, u64 size, u64 offset, u32 raw_prot, const FileMapContext& ctx) override;
+    bool Map(VAddr addr, u64 size, u64 offset, MemoryMapFlags flags, MemoryProt raw_prot) override;
 
     bool IsReadOnly() const override {
         return true;

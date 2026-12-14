@@ -11,11 +11,13 @@
 //   2026-12-13  shadPS5's NativeToPosixErrno and SetPosixErrno, and the threads, their
 //               mutexes, condition variables, rwlocks and keys, and the time functions, as
 //               shadPS5 registers them.
+//   2026-12-14  Registers the file system.
 
 #include <cerrno>
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/kernel/dynlib.h"
+#include "core/libraries/kernel/file_system.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/posix_error.h"
@@ -124,6 +126,7 @@ void RegisterLib(HleModuleDefinition& module) {
     Libraries::Kernel::RegisterRwlock(module);
     Libraries::Kernel::RegisterSpec(module);
     Libraries::Kernel::RegisterTime(module);
+    Libraries::Kernel::RegisterFileSystem(module);
 
     auto& lib = module.AddLibrary("libkernel", 1, "libkernel");
     lib.Export<&g_stack_chk_guard>("f7uOxY9mM1U");

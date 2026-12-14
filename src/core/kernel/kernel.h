@@ -4,13 +4,17 @@
 // History:
 //   2026-12-13  From shadPS4's kernel.h: the memory manager. SetupMemoryRegions takes
 //               param.json's memory sizes. No rasterizer, SDK version, loading phase or devtools.
+//   2026-12-14  The vnode objects of mapped files, from shadPS4.
 
 #pragma once
 
 #include <bit>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <string>
 #include <string_view>
+#include <unordered_map>
 
 #include "common/singleton.h"
 #include "common/types.h"
@@ -136,6 +140,8 @@ private:
     DmemManager dmem;
     VmMap vm_map;
     FlexibleMemoryPool flex_pool;
+    std::mutex vnode_mutex;
+    std::unordered_map<std::string, std::weak_ptr<VmObject>> vnode_objects;
     u64 total_direct_size{};
     u64 total_flexible_size{};
 };

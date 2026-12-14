@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project
+//   2026-12-08  .pkg game roots, opened with the package backend.
 
 #include <fstream>
 #include <mutex>
@@ -12,7 +13,10 @@
 #include "common/hash.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "common/string_util.h"
+#include "core/file_format/ps5_pkg.h"
 #include "core/file_sys/backends/host_fs.h"
+#include "core/file_sys/backends/pkg_fs.h"
 #include "core/file_sys/backends/zarchive_fs.h"
 #include "core/file_sys/fs.h"
 #include "core/file_sys/ifile.h"
@@ -57,6 +61,30 @@ bool IsZArchiveFile(const std::filesystem::path& path) {
     return path.extension() == ".zar" && std::filesystem::is_regular_file(path, ec) && !ec;
 }
 
+bool HasGameArchiveExtension(const std::filesystem::path& path) {
+    const auto ext = path.extension();
+    return ext == ".zar" || Common::ToLower(ext.string()) == ".pkg";
+}
+
+bool IsPkgFile(const std::filesystem::path& path) {
+    std::error_code ec;
+    return Common::ToLower(path.extension().string()) == ".pkg" &&
+           std::filesystem::is_regular_file(path, ec) && !ec && PS5Pkg::LooksLikePackage(path);
+}
+
+bool IsGameArchiveFile(const std::filesystem::path& path) {
+    return IsZArchiveFile(path) || IsPkgFile(path);
+}
+
+std::filesystem::path StripGameArchiveExtension(const std::filesystem::path& path) {
+    if (HasGameArchiveExtension(path)) {
+        std::filesystem::path stripped = path;
+        stripped.replace_extension();
+        return stripped;
+    }
+    return path;
+}
+
 std::filesystem::path StripZArchiveExtension(const std::filesystem::path& path) {
     if (path.extension() == ".zar") {
         std::filesystem::path stripped = path;
@@ -74,6 +102,13 @@ std::unique_ptr<IBackend> OpenGameBackend(const std::filesystem::path& root) {
 
     if (IsZArchiveFile(*resolved)) {
         auto backend = std::make_unique<ZArchiveBackend>(*resolved);
+        if (!backend->IsOpen()) {
+            return nullptr;
+        }
+        return backend;
+    }
+    if (IsPkgFile(*resolved)) {
+        auto backend = std::make_unique<PkgBackend>(*resolved);
         if (!backend->IsOpen()) {
             return nullptr;
         }
@@ -149,7 +184,7 @@ std::optional<std::filesystem::path> ResolveGameFilePath(const std::filesystem::
 u64 GetGameRootSize(const std::filesystem::path& game_root) {
     std::error_code ec;
 
-    if (IsZArchiveFile(game_root)) {
+    if (IsGameArchiveFile(game_root)) {
         const auto size = std::filesystem::file_size(game_root, ec);
         return ec ? 0ull : static_cast<u64>(size);
     }

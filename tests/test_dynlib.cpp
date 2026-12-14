@@ -343,6 +343,36 @@ TEST_F(DynlibTest, GnuRelroIsReadOnlyOnceRelocated) {
     EXPECT_EQ(dl().libprogram->relro_addr, 0u);
 }
 
+TEST_F(DynlibTest, DataSpansEveryWritableSegment) {
+    // With PT_GNU_RELRO, data is the last segment only.
+    auto module = Eboot();
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    const LibraryInfo* eboot = dl().libprogram;
+    EXPECT_EQ(eboot->data_addr, eboot->relocbase + Ps5Module::DATA);
+    EXPECT_EQ(eboot->data_size, 0x4000u);
+
+    // Without it, as homebrew has it, the GOT and what's relocated can be in the first writable
+    // segment: data runs from there to the end of the last one.
+    Release();
+    module.gnu_relro = false;
+    module.drop = {3 /*DT_PLTGOT*/};
+    module.extra = {{3, Ps5Module::RELRO + 0x10}};
+    module.relas = {{Ps5Module::RELRO + 0x20, TestElf::R_RELATIVE, 0, 0x40}};
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    eboot = dl().libprogram;
+    EXPECT_EQ(eboot->data_addr, eboot->relocbase + Ps5Module::RELRO);
+    EXPECT_EQ(eboot->data_size, Ps5Module::DATA + 0x4000 - Ps5Module::RELRO);
+    EXPECT_EQ(eboot->pltgot, eboot->relocbase + Ps5Module::RELRO + 0x10);
+    ASSERT_EQ(Link(), KernelError::Ok);
+    EXPECT_EQ(Read(eboot->relocbase + Ps5Module::RELRO + 0x20), eboot->relocbase + 0x40);
+
+    // A GOT outside every writable segment is still refused.
+    Release();
+    module.extra = {{3, Ps5Module::RODATA + 0x10}};
+    module.relas = {};
+    EXPECT_EQ(Exec(module.Build()), KernelError::NoExec);
+}
+
 TEST_F(DynlibTest, UnsupportedRelocation) {
     auto module = Eboot();
     module.relas = {{Ps5Module::DATA, 37 /*R_X86_64_IRELATIVE*/, 0}};

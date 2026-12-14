@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project
+//   2026-12-08  .pkg game roots, beside .zar ones.
+//   2026-12-14  IFile::Map takes the guest address, flags and protection, as shadPS4's does: no
+//               FileMapContext.
 
 #pragma once
 
@@ -17,6 +20,11 @@
 #include "common/concepts.h"
 #include "common/io_file.h"
 #include "common/types.h"
+
+namespace Core {
+enum class MemoryMapFlags : u32;
+enum class MemoryProt : u16;
+} // namespace Core
 
 namespace Core::FileSys {
 
@@ -57,20 +65,6 @@ struct FileStat {
     bool is_directory{false};
 };
 
-struct FileMapContext {
-    // Map the host file (identified by mapping_handle) natively at
-    // addr with the given raw guest protection bits.
-    std::function<void(u8* addr, u64 size, u64 offset, u32 prot, uintptr_t mapping_handle)>
-        map_native;
-    // Reserve size bytes of anonymous, writable memory at addr so
-    // the backend can populate it from Read().
-    std::function<void(u8* addr, u64 size)> map_anonymous;
-    // Apply final protection to a populated region.
-    std::function<void(u8* addr, u64 size, u32 prot)> protect;
-    // Native mapping handle for the host file (0 for non-host backends).
-    uintptr_t mapping_handle{0};
-};
-
 class IFile {
 public:
     virtual ~IFile() = default;
@@ -104,8 +98,9 @@ public:
         return MmapPolicy::Unsupported;
     }
 
-    virtual bool Map(u8* addr, u64 size, u64 offset, u32 raw_prot, const FileMapContext& ctx) {
-        ctx.map_native(addr, size, offset, raw_prot, ctx.mapping_handle);
+    virtual bool Map([[maybe_unused]] VAddr addr, [[maybe_unused]] u64 size,
+                     [[maybe_unused]] u64 offset, [[maybe_unused]] MemoryMapFlags flags,
+                     [[maybe_unused]] MemoryProt raw_prot) {
         return true;
     }
 
@@ -230,12 +225,26 @@ public:
 // True if path is a regular file with a ".zar" extension
 [[nodiscard]] bool IsZArchiveFile(const std::filesystem::path& path);
 
+// True if path is a regular file with a ".pkg" extension (any case) that starts with a PS5
+// package header
+[[nodiscard]] bool IsPkgFile(const std::filesystem::path& path);
+
+// True if path is a single-file game root (.zar or .pkg) rather than a folder
+[[nodiscard]] bool IsGameArchiveFile(const std::filesystem::path& path);
+
+// True if the last part of path is named like a single-file game root: ".zar", or ".pkg" in any
+// case. Nothing is checked on disk.
+[[nodiscard]] bool HasGameArchiveExtension(const std::filesystem::path& path);
+
 // Strips a trailing ".zar" extension so overlay suffixes ("-UPDATE", "-patch")
 // can be appended to the game's stem regardless of the container type.
 [[nodiscard]] std::filesystem::path StripZArchiveExtension(const std::filesystem::path& path);
 
-// Resolves a candidate game/overlay root to an existing directory or .zar
-// archive file
+// The same for ".zar" and ".pkg" (any case). Other paths are returned unchanged.
+[[nodiscard]] std::filesystem::path StripGameArchiveExtension(const std::filesystem::path& path);
+
+// Resolves a candidate game/overlay root to an existing directory, .zar archive or .pkg package.
+// A bare root also matches "<root>.zar", then "<root>.pkg".
 [[nodiscard]] std::optional<std::filesystem::path> ResolveGameRoot(
     const std::filesystem::path& root);
 
@@ -252,7 +261,7 @@ public:
 [[nodiscard]] std::optional<std::filesystem::path> ResolveGameFilePath(
     const std::filesystem::path& game_root, std::string_view rel_path);
 
-// Total size in bytes of a game root: the archive's own file size for .zar,
+// Total size in bytes of a game root: the file's own size for .zar and .pkg,
 // otherwise the recursive size of the directory.
 [[nodiscard]] u64 GetGameRootSize(const std::filesystem::path& game_root);
 

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project
+//   2026-12-14  HostFile::Map, from shadPS4.
 
 #pragma once
 
@@ -53,6 +54,8 @@ public:
     }
 
     void Stat(FileStat& out) override;
+
+    bool Map(VAddr addr, u64 size, u64 offset, MemoryMapFlags flags, MemoryProt raw_prot) override;
 
 private:
     std::filesystem::path m_path;
