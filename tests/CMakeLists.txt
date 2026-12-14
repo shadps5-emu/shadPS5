@@ -197,7 +197,6 @@ set(FILE_SYS_TEST_SOURCES
 
 add_executable(shadps5_file_sys_test ${FILE_SYS_TEST_SOURCES})
 target_link_libraries(shadps5_file_sys_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
-shadps5_guest_address_space(shadps5_file_sys_test)
 
 
 set(ADDRESS_SPACE_TEST_SOURCES
@@ -211,7 +210,6 @@ set(ADDRESS_SPACE_TEST_SOURCES
 
 add_executable(shadps5_address_space_test ${ADDRESS_SPACE_TEST_SOURCES})
 target_link_libraries(shadps5_address_space_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
-shadps5_guest_address_space(shadps5_address_space_test)
 
 
 
@@ -242,7 +240,6 @@ set(MEMORY_TEST_SOURCES
 
 add_executable(shadps5_memory_test ${MEMORY_TEST_SOURCES})
 target_link_libraries(shadps5_memory_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
-shadps5_guest_address_space(shadps5_memory_test)
 
 
 set(KERNEL_MEMORY_TEST_SOURCES
@@ -257,7 +254,6 @@ set(KERNEL_MEMORY_TEST_SOURCES
 
 add_executable(shadps5_kernel_memory_test ${KERNEL_MEMORY_TEST_SOURCES})
 target_link_libraries(shadps5_kernel_memory_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
-shadps5_guest_address_space(shadps5_kernel_memory_test)
 
 
 set(DYNLIB_TEST_SOURCES
@@ -272,7 +268,6 @@ set(DYNLIB_TEST_SOURCES
 
 add_executable(shadps5_dynlib_test ${DYNLIB_TEST_SOURCES})
 target_link_libraries(shadps5_dynlib_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
-shadps5_guest_address_space(shadps5_dynlib_test)
 
 
 set(PTHREAD_TEST_SOURCES
@@ -288,7 +283,6 @@ set(PTHREAD_TEST_SOURCES
 
 add_executable(shadps5_pthread_test ${PTHREAD_TEST_SOURCES})
 target_link_libraries(shadps5_pthread_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
-shadps5_guest_address_space(shadps5_pthread_test)
 
 
 set(TIME_TEST_SOURCES
@@ -303,7 +297,6 @@ set(TIME_TEST_SOURCES
 
 add_executable(shadps5_time_test ${TIME_TEST_SOURCES})
 target_link_libraries(shadps5_time_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
-shadps5_guest_address_space(shadps5_time_test)
 
 set(SIGNALS_TEST_SOURCES
     # Under test, with what it needs
@@ -317,7 +310,6 @@ set(SIGNALS_TEST_SOURCES
 
 add_executable(shadps5_signals_test ${SIGNALS_TEST_SOURCES})
 target_link_libraries(shadps5_signals_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
-shadps5_guest_address_space(shadps5_signals_test)
 
 set(TLS_TEST_SOURCES
     # Under test, with what it needs: InitializeTLS sets the guest thread's TCB
@@ -331,7 +323,6 @@ set(TLS_TEST_SOURCES
 
 add_executable(shadps5_tls_test ${TLS_TEST_SOURCES})
 target_link_libraries(shadps5_tls_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
-shadps5_guest_address_space(shadps5_tls_test)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE
@@ -344,6 +335,9 @@ foreach(target IN LISTS TEST_TARGETS)
         target_link_libraries(${target} PRIVATE mincore)
     endif()
     target_compile_options(${target} PRIVATE ${SHADPS5_WARNINGS})
+    # Every test program has core/kernel/address_space.cpp, as the file system maps files with
+    # the memory manager. On macOS its zerofill sections only load with these link options.
+    shadps5_guest_address_space(${target})
     gtest_discover_tests(${target}
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
         DISCOVERY_TIMEOUT 60
