@@ -48,21 +48,22 @@ u32 started = 0;
 u32 last_argc = 0;
 
 // A module named name, whose DT_INIT and DT_FINI count in started, keep their argc in last_argc
-// and return 0x77.
-std::vector<u8> SystemModule(const char* name) {
+// and return start_result.
+std::vector<u8> SystemModule(const char* name, s32 start_result = 0x77) {
     std::vector<u8> code(0x10, 0xCC);
     const std::vector<u8> start = {
         0x48, 0xB8, 0,    0,    0,    0,    0, 0, 0, 0, // mov rax, started
         0xFF, 0x00,                                     // inc dword [rax]
         0x48, 0xB8, 0,    0,    0,    0,    0, 0, 0, 0, // mov rax, last_argc
         0x89, 0x38,                                     // mov [rax], edi
-        0xB8, 0x77, 0x00, 0x00, 0x00, 0xC3,             // return 0x77
+        0xB8, 0x77, 0x00, 0x00, 0x00, 0xC3,             // return start_result
     };
     code.insert(code.end(), start.begin(), start.end());
     const u64 counter = reinterpret_cast<u64>(&started);
     const u64 argc = reinterpret_cast<u64>(&last_argc);
     std::memcpy(code.data() + 0x12, &counter, sizeof(counter));
     std::memcpy(code.data() + 0x1E, &argc, sizeof(argc));
+    std::memcpy(code.data() + 0x29, &start_result, sizeof(start_result));
     Ps5Module module;
     module.options.type = 0xFE18;
     module.name = name;
@@ -259,6 +260,11 @@ TEST_F(SysmoduleTest, CountsLoadsAndUnloads) {
     // Debug modules, such as libScePerf (5), only load on a development kit, which shadPS5 isn't.
     EXPECT_EQ(load(5), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(is_loaded(5), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    // Nor unload with arguments, as shadPS4 checks the id as its load does.
+    s32 debug_result = -1;
+    EXPECT_EQ(unload_with_arg(5, 0, nullptr, 0, &debug_result),
+              PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
+    EXPECT_EQ(debug_result, -1);
 
     // Internal id 0x80000096 is libSceVideoCoreInterface (0xae).
     EXPECT_EQ(load_internal(0x80000096), PROSPERO_OK);
@@ -347,9 +353,14 @@ TEST_F(SysmoduleTest, LoadsSystemModulesFromTheFolder) {
     EXPECT_EQ(last_argc, 0u);
     EXPECT_EQ(result, 0) << "libSceSsl's, which counts as loaded";
 
-    // One that can't be loaded is an error.
+    // One that can't be loaded is libkernel's error, as shadPS4 returns it.
     std::ofstream(sys / "libSceXml.sprx") << "not a module";
-    EXPECT_EQ(load(0x17), PROSPERO_SYSMODULE_ERROR_FATAL);
+    EXPECT_EQ(load(0x17), PROSPERO_KERNEL_ERROR_ENOEXEC);
+    EXPECT_EQ(handle_of(0x17, &handle), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+
+    // So is one whose start fails: EINVAL, as libkernel loads it with no flags, never ESTART.
+    Write(sys / "libSceXml.sprx", SystemModule("libSceXml", -1));
+    EXPECT_EQ(load(0x17), PROSPERO_KERNEL_ERROR_EINVAL);
     EXPECT_EQ(handle_of(0x17, &handle), PROSPERO_SYSMODULE_ERROR_UNLOADED);
 }
 
@@ -424,7 +435,7 @@ TEST_F(SysmoduleTest, LoadsTheGamesOwnLibraries) {
     ASSERT_TRUE(load && handle_of && unwind);
 
     // libSceFace (0x38) is in /app0/sce_module.
-    EXPECT_EQ(load(0x38), PROSPERO_SYSMODULE_ERROR_FATAL) << "the game doesn't have it";
+    EXPECT_EQ(load(0x38), PROSPERO_KERNEL_ERROR_ENOENT) << "the game doesn't have it";
     Write(root / "game" / "sce_module" / "libSceFace.prx", SystemModule("libSceFace"));
     EXPECT_EQ(load(0x38), PROSPERO_OK);
     s32 handle = -1;

@@ -39,6 +39,8 @@
 //               a failed unload is the error. Its PS4 libSceDiscMap and libSceGpuException cases
 //               don't apply.
 //   2026-12-15  Calls libkernel through g_libkernel, as shadPS4 does.
+//   2026-12-15  A module that can't be loaded returns libkernel's error, as shadPS4's does, in
+//               place of PROSPERO_SYSMODULE_ERROR_FATAL.
 
 #include <array>
 #include <cstring>
@@ -174,7 +176,7 @@ s32 loadModuleInternal(s32 index, s32 argc, const void* argv, s32* res_out) {
         // We'll just log an error.
         if (result < 0) {
             LOG_ERROR(Lib_SysModule, "Failed to load game library {}", guest_path);
-            return PROSPERO_SYSMODULE_ERROR_FATAL;
+            return result;
         }
         // libkernel validated the module parameters and ran its DT_INIT entrypoint.
         mod.handle = result;
@@ -200,7 +202,7 @@ s32 loadModuleInternal(s32 index, s32 argc, const void* argv, s32* res_out) {
             start_result = PROSPERO_OK;
         } else {
             LOG_ERROR(Lib_SysModule, "Failed to load system library {}: {:#x}", mod_name, handle);
-            return PROSPERO_SYSMODULE_ERROR_FATAL;
+            return handle;
         }
 
         // Mark module as loaded.

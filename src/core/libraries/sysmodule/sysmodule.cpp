@@ -13,6 +13,9 @@
 //               the emulator: libkernel runs the preload, as on the PS5.
 //   2026-12-15  Calls libkernel through its imports, g_libkernel, as shadPS4 does, in place of
 //               calling its functions directly.
+//   2026-12-15  sceSysmoduleUnloadModuleInternalWithArg checks the id as its load does, debug
+//               modules included, as shadPS4's does. A failed start is EINVAL from libkernel, never
+//               ESTART.
 
 #include <algorithm>
 #include <mutex>
@@ -98,9 +101,9 @@ s32 PS5_SYSV_ABI sceSysmoduleLoadModule(ProsperoSysModule id) {
         result = loadModule(id, 0, nullptr, nullptr);
     }
 
-    // The PS5 library maps a module whose start function failed (0x80020064, ESTART) to
-    // 0x80020016 (EINVAL) for titles built before PS5 SDK 9.00. loadModule never returns ESTART,
-    // as shadPS4's doesn't: a start result only goes to res_out, which this call doesn't pass.
+    // shadPS4 maps ESTART, a module whose start function failed, to EINVAL for old titles. A failed
+    // start never comes back as ESTART here: libkernel only returns it for the 0x10000 flag, and
+    // modules are loaded with no flags, so it's EINVAL already, as in shadPS4.
     return result;
 }
 
@@ -182,7 +185,12 @@ s32 PS5_SYSV_ABI sceSysmoduleUnloadModuleInternal(ProsperoSysModuleInternal id) 
 s32 PS5_SYSV_ABI sceSysmoduleUnloadModuleInternalWithArg(ProsperoSysModuleInternal id, s32 argc,
                                                          const void* argv, u64 unk, s32* res_out) {
     LOG_INFO(Lib_SysModule, "called, id = {:#x}", id);
-    if ((id & 0x7fffffff) == 0 || unk != 0) {
+    s32 result = validateModuleId(id);
+    if (result < PROSPERO_OK) {
+        return result;
+    }
+
+    if (unk != 0) {
         return PROSPERO_SYSMODULE_ERROR_INVALID_VALUE;
     }
 
