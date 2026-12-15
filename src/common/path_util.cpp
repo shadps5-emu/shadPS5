@@ -29,6 +29,53 @@ namespace Common::FS {
 
 namespace fs = std::filesystem;
 
+void CreatePs5Folders(const fs::path& root) {
+    // The PS5's folders that are there before a game or a user is. /data and /devlog are mounts
+    // of /user's folders, and the games' and the users' folders are made when they are.
+    static constexpr const char* folders[] = {
+        "dev",
+        "mnt/disc",
+        "mnt/ext0",
+        "mnt/sandbox",
+        "mnt/usb0",
+        "preinst",
+        "system/common/lib",
+        "system/priv/lib",
+        "system/vsh/app",
+        "system_ex/app",
+        "system_ex/common_ex/lib",
+        "system_ex/priv_ex/lib",
+        "system_data/nobackup/temp",
+        "system_data/priv/appmeta",
+        "system_data/priv/home",
+        "system_data/priv/license",
+        "system_data/priv/mms",
+        "system_data/savedata_prospero",
+        "system_data/settings",
+        "system_tmp",
+        "update",
+        "user/addcont",
+        "user/app",
+        "user/appmeta/addcont",
+        "user/av_contents/photo",
+        "user/av_contents/thumbnails",
+        "user/av_contents/video",
+        "user/data",
+        "user/download",
+        "user/home",
+        "user/license",
+        "user/patch",
+        "user/system",
+        "user/temp/common_temp",
+        "user/temp/fsroot_temp",
+        "user/trophy2/nobackup/conf",
+    };
+    for (const char* folder : folders) {
+        std::error_code ec;
+        fs::create_directories((root / folder).make_preferred(), ec);
+    }
+}
+
 static auto UserPaths = [] {
     // Always use the portable user directory next to the working directory.
     const auto user_dir = std::filesystem::current_path() / PORTABLE_DIR;
@@ -44,6 +91,8 @@ static auto UserPaths = [] {
     create_path(PathType::UserDir, user_dir);
     create_path(PathType::LogDir, user_dir / LOG_DIR);
     create_path(PathType::CacheDir, user_dir / CACHE_DIR);
+    CreatePs5Folders(user_dir / PS5_DIR);
+    create_path(PathType::Ps5Dir, user_dir / PS5_DIR);
 
     return paths;
 }();
@@ -90,6 +139,13 @@ void SetUserPath(PathType shad_path, const fs::path& new_path) {
     }
 
     UserPaths.insert_or_assign(shad_path, new_path);
+}
+
+fs::path GetPs5Path(std::string_view ps5_path) {
+    while (ps5_path.starts_with('/')) {
+        ps5_path.remove_prefix(1);
+    }
+    return (GetUserPath(PathType::Ps5Dir) / ps5_path).make_preferred();
 }
 
 std::optional<fs::path> FindGameByID(const fs::path& dir, const std::string& game_id,

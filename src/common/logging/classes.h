@@ -26,6 +26,7 @@ enum class Class {
     Kernel_Fs,         ///< The filesystem implementation of the kernel.
     Kernel_Vmm,        ///< The virtual memory implementation of the kernel.
     Lib_Kernel,        ///< The LibKernel implementation.
+    Lib_SysModule,     ///< The libSceSysmodule implementation.
     Loader,            ///< ROM loader
     Tty,               ///< Debug output from emu
     Count              ///< Total number of logging classes

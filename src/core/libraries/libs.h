@@ -6,6 +6,7 @@
 //   2026-12-13  shadPS4's HLE module definitions and registry, for the new linker, in place of
 //               LIB_FUNCTION and the symbols resolver. No AddImports yet: it needs Boost.PFR,
 //               which the bundled Boost doesn't have.
+//   2026-12-15  AddImports, from shadPS4, with Boost.PFR.
 
 #pragma once
 
@@ -19,6 +20,8 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <boost/pfr/core.hpp>
 
 #include "common/assert.h"
 #include "common/types.h"
@@ -132,8 +135,25 @@ struct HleModuleDefinition {
 
     explicit HleModuleDefinition(std::string_view name_) : name{name_} {}
 
-    // TODO: AddImports, for HLE modules that call into the game's modules. shadPS4 fills an
-    // import table from a struct of Symbol slots with Boost.PFR.
+    template <typename Table>
+    Table& AddImports(std::string_view module, std::string_view library, u16 version) {
+        auto table = std::make_unique<Table>();
+        auto& result = *table;
+        std::vector<HleImport> entries;
+        boost::pfr::for_each_field(result, [&](auto& slot) {
+            using Slot = std::remove_reference_t<decltype(slot)>;
+            entries.push_back({Slot::nid.value, &slot.target, Slot::type});
+        });
+        imports.push_back({
+            .module = module,
+            .library = library,
+            .version = version,
+            .storage = {table.release(),
+                        +[](void* storage) { delete static_cast<Table*>(storage); }},
+            .entries = std::move(entries),
+        });
+        return result;
+    }
 
     HleLibraryDefinition& AddLibrary(std::string_view name, u16 version, std::string_view module) {
         const auto it = std::ranges::find_if(libraries, [&](const auto& library) {

@@ -11,6 +11,12 @@
 //               point into any of a PS5 module's segments. libSceLibcInternal is optional. No
 //               custom modules folder, header dumps, sandbox paths, devtools or sysmodule flags
 //               yet.
+//   2026-12-15  A system module that a program needs and doesn't ship loads from /system/common/lib
+//               when it may load from there and is there, else as its HLE module, once.
+//               SysDynlibLoadPrx skips the game's own folder of system modules when there's no
+//               game.
+//   2026-12-15  /system_ex/ is a system folder too, as libSceSysmodule loads modules from
+//               /system_ex/common_ex/lib.
 
 #include <algorithm>
 #include <array>
@@ -905,7 +911,7 @@ void* DynlibsInfo::Dlsym(s32 handle, std::string_view name, bool encoded) {
     return DoDlsym(*object, name, encoded);
 }
 
-KernelError DynlibsInfo::LoadNeededSharedObjects() {
+KernelError DynlibsInfo::LoadNeededSharedObjects(Libraries::HleModuleRegistry& hle_modules) {
     // shadPS5's: the PS5's libkernel loads the modules the game's modules need, from
     // /app0/sce_module, then /app0. Libraries the game doesn't have are left to the HLE modules,
     // and symbols nothing defines go to the stubs.
@@ -945,6 +951,47 @@ KernelError DynlibsInfo::LoadNeededSharedObjects() {
                         path = folder + name;
                         break;
                     }
+                }
+            }
+            if (path.empty() && !lower.starts_with("libkernel")) {
+                // A system module the game doesn't ship, which the console loads from
+                // /system/common/lib: from there when it may load from there and is there, else
+                // its HLE module, as libSceSysmodule's loads have them.
+                std::string_view base = name;
+                for (const std::string_view ext : {".sprx", ".prx"}) {
+                    if (base.ends_with(ext)) {
+                        base.remove_suffix(ext.size());
+                        break;
+                    }
+                }
+                const std::string system_name = std::string{base} + ".sprx";
+                const std::string system_path = "/system/common/lib/" + system_name;
+                if (Libraries::IsSystemModuleLleAllowed(system_name) &&
+                    mounts->Exists(system_path)) {
+                    path = system_path;
+                } else if (const auto* definition =
+                               Libraries::FindOrRegisterHleModule(hle_modules, system_name)) {
+                    KernelError error{};
+                    auto* object = CreateHleModule(*definition, error);
+                    if (!object) {
+                        LOG_CRITICAL(Core_Linker, "Can't load the HLE {}: {}", name, error);
+                        return error;
+                    }
+                    if (const auto bind_error = BindHleImports(definition);
+                        bind_error != KernelError::Ok) {
+                        return bind_error;
+                    }
+                    needed.obj = object;
+                    // A module that two others need is loaded once.
+                    if (std::ranges::contains(list_main, object, &ObjListEntry::obj)) {
+                        continue;
+                    }
+                    if (object->id == 0) {
+                        object->id = AllocHandle();
+                    }
+                    LOG_INFO(Core_Linker, "Loaded the HLE {}", name);
+                    list_main.push_back(*new ObjListEntry{}).obj = object;
+                    continue;
                 }
             }
             if (path.empty()) {
@@ -2617,7 +2664,7 @@ KernelError SysDynlibDlsym(Proc& process, s32 handle, const char* symbol, void**
 static bool IsSystemModulePath(std::string_view module_path) {
     // TODO: the sandbox's /<random word>/common/lib and /<random word>/priv/lib, once the file
     // system has a sandbox random word.
-    return module_path.starts_with("/system/");
+    return module_path.starts_with("/system/") || module_path.starts_with("/system_ex/");
 }
 
 KernelError SysDynlibLoadPrx(Proc& process, const char* path, u32 flags, s32* handle) {
@@ -2649,7 +2696,9 @@ KernelError SysDynlibLoadPrx(Proc& process, const char* path, u32 flags, s32* ha
     bool allow_lle = !is_system;
 
     if (is_system) {
-        const auto& game_serial = Common::ElfInfo::Instance().GameSerial();
+        // No game, no game's folder of modules.
+        const auto& elf_info = Common::ElfInfo::Instance();
+        const auto game_serial = elf_info.IsInitialized() ? elf_info.GameSerial() : "";
         if (!game_serial.empty()) {
             const std::string override_guest_path =
                 fmt::format("/system/common/lib/{}/{}", game_serial, filename);
@@ -2975,7 +3024,7 @@ KernelError SysDynlibProcessNeededAndRelocate(Proc& process) {
     KernelError error = KernelError::Ok;
     {
         std::scoped_lock lk{dl.sx_bind};
-        error = dl.LoadNeededSharedObjects();
+        error = dl.LoadNeededSharedObjects(process.hle_modules);
         if (error == KernelError::Ok) {
             error = dl.LoadRelocate();
         }
