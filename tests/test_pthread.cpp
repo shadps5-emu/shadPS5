@@ -67,12 +67,25 @@ constexpr u64 TLS_SIZE = 0x30;
 // What a test's guest threads share.
 struct Shared {
     VAddr code = 0;
+    u64 names = 0; // bytes of GuestName's copies
     std::atomic<int> count = 0;
     std::atomic<int> ended = 0;
     std::vector<PthreadT> threads;
     std::vector<VAddr> stacks;
 };
 Shared* g_shared = nullptr;
+
+// A copy of name in the game's own memory, where a game's names are: the second half of its
+// data, past the TLS image.
+const char* GuestName(const char* name) {
+    constexpr u64 Names = 0xC100, NamesEnd = 0xC200;
+    const u64 size = std::strlen(name) + 1;
+    EXPECT_LE(Names + g_shared->names + size, NamesEnd);
+    char* copy = reinterpret_cast<char*>(g_shared->code + Names + g_shared->names);
+    std::memcpy(copy, name, size);
+    g_shared->names += size;
+    return copy;
+}
 
 // The libkernel function with this NID, as the HLE libkernel exports it to the game.
 template <typename F>
@@ -296,7 +309,8 @@ void* PS5_SYSV_ABI MainCreatesChildren(void*) {
     std::vector<Tcb*> tcbs(4);
     std::vector<PthreadT> threads(4);
     for (size_t i = 0; i < threads.size(); i++) {
-        EXPECT_EQ(create(&threads[i], nullptr, ChildRecordsTcb, &tcbs[i], "child"), PROSPERO_OK);
+        EXPECT_EQ(create(&threads[i], nullptr, ChildRecordsTcb, &tcbs[i], GuestName("child")),
+                  PROSPERO_OK);
     }
     for (size_t i = 0; i < threads.size(); i++) {
         void* ret = nullptr;
@@ -1265,7 +1279,7 @@ void* PS5_SYSV_ABI MutexBetweenThreads(void*) {
     }
     std::vector<PthreadT> threads(4);
     for (auto& thread : threads) {
-        EXPECT_EQ(Create()(&thread, nullptr, Counts, nullptr, "counter"), PROSPERO_OK);
+        EXPECT_EQ(Create()(&thread, nullptr, Counts, nullptr, GuestName("counter")), PROSPERO_OK);
     }
     for (auto& thread : threads) {
         EXPECT_EQ(Join()(thread, nullptr), PROSPERO_OK);
@@ -1275,7 +1289,7 @@ void* PS5_SYSV_ABI MutexBetweenThreads(void*) {
 
     // Held by another thread.
     PthreadT holder = nullptr;
-    EXPECT_EQ(Create()(&holder, nullptr, Holds, nullptr, "holder"), PROSPERO_OK);
+    EXPECT_EQ(Create()(&holder, nullptr, Holds, nullptr, GuestName("holder")), PROSPERO_OK);
     while (g_counting->locked == 0) {
         std::this_thread::yield();
     }
@@ -1393,7 +1407,7 @@ void* PS5_SYSV_ABI MutexAttributes(void*) {
     counting.mutex = m;
     g_counting = &counting;
     PthreadT holder = nullptr;
-    EXPECT_EQ(Create()(&holder, nullptr, Holds, nullptr, "holder"), PROSPERO_OK);
+    EXPECT_EQ(Create()(&holder, nullptr, Holds, nullptr, GuestName("holder")), PROSPERO_OK);
     while (counting.locked == 0) {
         std::this_thread::yield();
     }
@@ -1534,7 +1548,7 @@ std::vector<PthreadT> PS5_SYSV_ABI StartWaiters(int count) {
     std::vector<PthreadT> threads(count);
     for (int i = 0; i < count; i++) {
         EXPECT_EQ(Create()(&threads[i], nullptr, TakesAToken,
-                           reinterpret_cast<void*>(static_cast<intptr_t>(i)), "waiter"),
+                           reinterpret_cast<void*>(static_cast<intptr_t>(i)), GuestName("waiter")),
                   PROSPERO_OK);
         while (w.waiting <= i) {
             std::this_thread::yield();
@@ -1733,7 +1747,7 @@ void* PS5_SYSV_ABI CondTimedWaits(void*) {
     g_signalled = false;
     g_woken = false;
     PthreadT later = nullptr;
-    EXPECT_EQ(Create()(&later, nullptr, SignalsLater, &c, "signaller"), PROSPERO_OK);
+    EXPECT_EQ(Create()(&later, nullptr, SignalsLater, &c, GuestName("signaller")), PROSPERO_OK);
     start = std::chrono::steady_clock::now();
     s32 ret = 0;
     do {
@@ -1842,7 +1856,8 @@ void* PS5_SYSV_ABI RecordsItsSleepQueue(void*) {
 void* PS5_SYSV_ABI ThreadsOneAfterAnother(void*) {
     for (u32 i = 0; i < ThreadState::GcThreshold * 3; i++) {
         PthreadT thread = nullptr;
-        EXPECT_EQ(Create()(&thread, nullptr, RecordsItsSleepQueue, nullptr, "short"), PROSPERO_OK);
+        EXPECT_EQ(Create()(&thread, nullptr, RecordsItsSleepQueue, nullptr, GuestName("short")),
+                  PROSPERO_OK);
         EXPECT_EQ(Join()(thread, nullptr), PROSPERO_OK);
     }
     return nullptr;
@@ -2047,7 +2062,7 @@ void* PS5_SYSV_ABI KeysPerThread(void*) {
     EXPECT_EQ(GetSpecific()(g_keys->key), nullptr);
     EXPECT_EQ(SetSpecific()(g_keys->key, &mine), PROSPERO_OK);
     PthreadT child = nullptr;
-    EXPECT_EQ(Create()(&child, nullptr, SetsItsOwnValue, &theirs, "child"), PROSPERO_OK);
+    EXPECT_EQ(Create()(&child, nullptr, SetsItsOwnValue, &theirs, GuestName("child")), PROSPERO_OK);
     EXPECT_EQ(Join()(child, nullptr), PROSPERO_OK);
     EXPECT_EQ(g_keys->destroyed, std::vector<void*>{&theirs}) << "the child's, at its exit";
     EXPECT_EQ(GetSpecific()(g_keys->key), &mine);
@@ -2316,7 +2331,9 @@ void* PS5_SYSV_ABI WaitOnSema(void* arg) {
 
 PthreadT StartWaiter(SemaWaiter& waiter) {
     PthreadT thread = nullptr;
-    EXPECT_EQ(posix_pthread_create_name_np(&thread, nullptr, WaitOnSema, &waiter, "SemaWaiter"), 0);
+    EXPECT_EQ(posix_pthread_create_name_np(&thread, nullptr, WaitOnSema, &waiter,
+                                           GuestName("SemaWaiter")),
+              0);
     waiter.waiting.wait(false);
     // Past the flag, into the wait.
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -2533,4 +2550,40 @@ TEST_F(PthreadTest, SemaWakeOrder) {
     Join(tbig);
     Join(tsmall);
     EXPECT_EQ(big.result.load(), PROSPERO_OK);
+}
+
+TEST_F(PthreadTest, SemaDeletedIsGone) {
+    // Signals, polls, waits and cancels on a deleted semaphore are ESRCH.
+    ProsperoKernelSema sema = 0;
+    ASSERT_EQ(sceKernelCreateSema(&sema, "gone", 1, 1, 1, nullptr), PROSPERO_OK);
+    ASSERT_EQ(sceKernelDeleteSema(sema), PROSPERO_OK);
+    EXPECT_EQ(sceKernelSignalSema(sema, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(sceKernelCancelSema(sema, 0, nullptr), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(sceKernelPollSema(sema, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+    u32 timeout = 1000;
+    EXPECT_EQ(sceKernelWaitSema(sema, 1, &timeout), PROSPERO_KERNEL_ERROR_ESRCH);
+}
+
+TEST_F(PthreadTest, CreateRefusesANameOutsideTheGame) {
+    struct Result {
+        int code = -1;
+        PthreadT thread = reinterpret_cast<PthreadT>(1);
+    };
+    static Result result;
+    // From a guest thread: EFAULT, and no thread.
+    RunMain([](void*) PS5_SYSV_ABI -> void* {
+        result.code = posix_pthread_create_name_np(&result.thread, nullptr, Guest(RETURN_ARG),
+                                                   nullptr, reinterpret_cast<const char*>(0x1000));
+        return nullptr;
+    });
+    EXPECT_EQ(result.code, POSIX_EFAULT);
+    EXPECT_EQ(result.thread, reinterpret_cast<PthreadT>(1)) << "untouched";
+
+    // The emulator names the game's first thread from the host.
+    PthreadT thread = nullptr;
+    ASSERT_EQ(posix_pthread_create_name_np(&thread, nullptr, Guest(RETURN_ARG), nullptr,
+                                           "GAME_MainThread"),
+              0);
+    EXPECT_EQ(thread->name, "GAME_MainThread");
+    Join(thread);
 }

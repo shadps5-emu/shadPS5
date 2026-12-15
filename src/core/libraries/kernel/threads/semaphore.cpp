@@ -10,6 +10,11 @@
 //               and polls, a cancel past the maximum is EINVAL, a null handle pointer or an
 //               option parameter is EINVAL, and a wait's remaining time doesn't go below 0.
 //               ResetSemaphores clears them between games.
+//   2026-12-15  From shadPS4's fix for deleting a semaphore in use (04d96a9), which holding the
+//               semaphore already covers here: a wait, signal or cancel that found the semaphore
+//               just before it was deleted returns ESRCH, as its handle does, instead of waiting on
+//               a semaphore nobody can signal (in shadPS4, that late waiter also keeps the delete
+//               from returning).
 
 #include <atomic>
 #include <chrono>
@@ -37,6 +42,10 @@ public:
 
     s32 Wait(bool can_block, s32 need_count, u32* timeout) {
         std::unique_lock lk{mutex};
+        // Found just before it was deleted: gone, as its handle is.
+        if (is_deleted) {
+            return PROSPERO_KERNEL_ERROR_ESRCH;
+        }
         if (need_count < 1 || need_count > max_count) {
             return PROSPERO_KERNEL_ERROR_EINVAL;
         }
@@ -64,10 +73,13 @@ public:
         return result;
     }
 
-    bool Signal(s32 signal_count) {
+    s32 Signal(s32 signal_count) {
         std::scoped_lock lk{mutex};
+        if (is_deleted) {
+            return PROSPERO_KERNEL_ERROR_ESRCH;
+        }
         if (token_count + signal_count > max_count) {
-            return false;
+            return PROSPERO_KERNEL_ERROR_EINVAL;
         }
         token_count += signal_count;
 
@@ -84,11 +96,14 @@ public:
             waiter->sem.release();
         }
 
-        return true;
+        return PROSPERO_OK;
     }
 
     s32 Cancel(s32 set_count, s32* num_waiters) {
         std::scoped_lock lk{mutex};
+        if (is_deleted) {
+            return PROSPERO_KERNEL_ERROR_ESRCH;
+        }
         if (set_count > max_count) {
             return PROSPERO_KERNEL_ERROR_EINVAL;
         }
@@ -106,6 +121,7 @@ public:
 
     void Delete() {
         std::scoped_lock lk{mutex};
+        is_deleted = true;
         for (auto* waiter : wait_list) {
             waiter->was_deleted = true;
             waiter->sem.release();
@@ -193,6 +209,7 @@ public:
     s32 max_count;
     s32 init_count;
     bool is_fifo;
+    bool is_deleted{};
 };
 
 static constexpr u32 MAX_PROSPERO_SEMAPHORES = std::numeric_limits<u16>::max();
@@ -252,10 +269,7 @@ s32 PS5_SYSV_ABI sceKernelSignalSema(ProsperoKernelSema sem, s32 signalCount) {
     if (!found) {
         return PROSPERO_KERNEL_ERROR_ESRCH;
     }
-    if (!found->Signal(signalCount)) {
-        return PROSPERO_KERNEL_ERROR_EINVAL;
-    }
-    return PROSPERO_OK;
+    return found->Signal(signalCount);
 }
 
 s32 PS5_SYSV_ABI sceKernelPollSema(ProsperoKernelSema sem, s32 needCount) {
