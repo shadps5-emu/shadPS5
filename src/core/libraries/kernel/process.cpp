@@ -10,6 +10,13 @@
 //               PS5's libkernel reports them, a retail console and no module SDK check. No neo
 //               mode switch, SoC id or CPU mode. libSceSysmodule isn't preloaded yet.
 //   2026-12-13  The primary thread gets its Pthread, as in shadPS4.
+//   2026-12-15  The process entry loads libSceSysmodule and runs its preload, as the PS5's
+//               libkernel does for a PS5 process.
+//   2026-12-15  sceKernelGetProsperoCompiledSdkVersion, and the two exports libSceSysmodule imports
+//               whose names aren't known: whether an address is in a module, and a module SDK check
+//               against the game's SDK, which stands in for the system software's. A failed start
+//               is ESTART for a game built with PS5 SDK 9.00 or newer, as the PS5's libkernel has
+//               it. The dynlib load and object-member wrappers are declared for libSceSysmodule.
 
 #include <algorithm>
 #include <array>
@@ -73,6 +80,14 @@ s32 PS5_SYSV_ABI sceKernelGetCompiledSdkVersion(s32* ver) {
         return PROSPERO_KERNEL_ERROR_EINVAL;
     }
     *ver = static_cast<s32>(Core::CurProc().p_dynlib.ps4_sdk_version);
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceKernelGetProsperoCompiledSdkVersion(s32* ver) {
+    if (!ver) {
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    *ver = static_cast<s32>(Core::CurProc().p_dynlib.sdk_version);
     return PROSPERO_OK;
 }
 
@@ -183,7 +198,11 @@ static s32 LoadStartModuleImpl(const char* module_filename, u64 args, const void
                 fini_addr != 0) {
                 reinterpret_cast<InitProc>(fini_addr)(0, nullptr, nullptr);
             }
-            return (flags & 0x10000) ? PROSPERO_KERNEL_ERROR_ESTART : PROSPERO_KERNEL_ERROR_EINVAL;
+            // ESTART when asked for, or for a game built with PS5 SDK 9.00 or newer; EINVAL for
+            // older ones, as the PS5's libkernel has it.
+            return (flags & 0x10000) != 0 || dl.sdk_version >= 0x09000000
+                       ? PROSPERO_KERNEL_ERROR_ESTART
+                       : PROSPERO_KERNEL_ERROR_EINVAL;
         }
     }
     object->started = true;
@@ -201,7 +220,7 @@ s32 PS5_SYSV_ABI sceKernelLoadStartModuleForSysmodule(const char* moduleFileName
     return LoadStartModuleImpl(moduleFileName, args, argp, flags, pOpt, pRes, false);
 }
 
-static s32 PS5_SYSV_ABI SysDynlibLoadPrx(const char* path, u32 flags, s32* handle, u32) {
+s32 PS5_SYSV_ABI SysDynlibLoadPrx(const char* path, u32 flags, s32* handle, u32) {
     return SyscallResult(Core::SysDynlibLoadPrx(Core::CurProc(), path, flags, handle));
 }
 
@@ -209,8 +228,22 @@ static s32 PS5_SYSV_ABI SysDynlibUnloadPrx(s32 handle) {
     return SyscallResult(Core::SysDynlibUnloadPrx(Core::CurProc(), handle));
 }
 
-static s32 PS5_SYSV_ABI SysDynlibGetObjMember(s32 handle, u32 member, VAddr* value) {
+s32 PS5_SYSV_ABI SysDynlibGetObjMember(s32 handle, u32 member, VAddr* value) {
     return SyscallResult(Core::SysDynlibGetObjMember(Core::CurProc(), handle, member, value));
+}
+
+bool PS5_SYSV_ABI KernelIsAddressInModule(s32 handle, VAddr addr) {
+    const auto* object = Core::CurProc().p_dynlib.FindObjByHandle(handle);
+    return object && addr >= object->mapbase && addr - object->mapbase < object->mapsize;
+}
+
+s32 PS5_SYSV_ABI KernelCheckModuleSdkVersion(u32 sdk_version) {
+    // The system software stands in as the version the game was built for: the PS5 runs nothing
+    // built for newer system software, and shadPS5 has no system software version of its own.
+    const u32 system_version = Core::CurProc().p_dynlib.sdk_version;
+    return (sdk_version & 0xffff0000) <= (system_version & 0xffff0000)
+               ? PROSPERO_OK
+               : PROSPERO_KERNEL_ERROR_EOPNOTSUPP;
 }
 
 static void PS5_SYSV_ABI _sceKernelSetThreadAtexitCount(ThreadAtexitCountFn fn) {
@@ -532,8 +565,21 @@ static VAddr ProsperoRtldEntry(Core::Proc& process, VAddr stack_base) {
     ASSERT_MSG(Core::SysDynlibDoCopyRelocations(process) == Core::KernelError::Ok,
                "libkernel copy-relocation check failed");
 
-    // TODO: preloading libSceSysmodule and its preload modules, once the system modules load.
-    LOG_WARNING(Lib_Kernel, "libSceSysmodule preload not implemented yet");
+    // libSceSysmodule loads the modules libkernel preloads for every game, as on the PS5.
+    const s32 sysmodule_handle = sceKernelLoadStartModuleForSysmodule(
+        "/system/common/lib/libSceSysmodule.sprx", 0, nullptr, 0, nullptr, nullptr);
+    ASSERT_MSG(sysmodule_handle >= 0, "Unable to load libSceSysmodule.sprx: {:#x}",
+               sysmodule_handle);
+
+    void* preload_module{};
+    const s32 dlsym_result =
+        sceKernelDlsym(sysmodule_handle, "sceSysmodulePreloadModuleForLibkernel", &preload_module);
+    ASSERT_MSG(dlsym_result == PROSPERO_OK && preload_module,
+               "Unable to resolve sceSysmodulePreloadModuleForLibkernel: {:#x}", dlsym_result);
+    using PreloadProc = PS5_SYSV_ABI s32 (*)();
+    const s32 preload_result = reinterpret_cast<PreloadProc>(preload_module)();
+    ASSERT_MSG(preload_result == PROSPERO_OK, "sceSysmodulePreloadModuleForLibkernel failed: {:#x}",
+               preload_result);
 
     return main_entry;
 }
@@ -557,6 +603,9 @@ void RegisterProcess(HleModuleDefinition& module) {
     lib.Export<&sceKernelSetProcessProperty>("-W4xI5aVI8w");
     lib.Export<&sceKernelIsInSandbox>("xeu-pV8wkKs");
     lib.Export<&sceKernelGetCompiledSdkVersion>("WB66evu8bsU");
+    lib.Export<&sceKernelGetProsperoCompiledSdkVersion>("GGeRJk1XdWc");
+    lib.Export<&KernelIsAddressInModule>("2xg4JXvaJ6k");
+    lib.Export<&KernelCheckModuleSdkVersion>("cvFtKaAYbHE");
     lib.Export<&sceKernelHasNeoMode>("rNRtm1uioyY");
     lib.Export<&sceKernelIsAuthenticNeo>("cbn9Di01j0k");
     lib.Export<&sceKernelIsDevkit>("QNjGUdj1HPM");

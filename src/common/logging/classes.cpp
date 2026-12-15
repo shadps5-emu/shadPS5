@@ -34,6 +34,8 @@ std::string_view NameOf(Class log_class) {
         return "Lib.Agc";
     case Class::Lib_Kernel:
         return "Lib.Kernel";
+    case Class::Lib_SysModule:
+        return "Lib.SysModule";
     case Class::Loader:
         return "Loader";
     case Class::Tty:

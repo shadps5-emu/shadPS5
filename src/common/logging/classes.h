@@ -27,6 +27,7 @@ enum class Class {
     Kernel_Vmm,        ///< The virtual memory implementation of the kernel.
     Lib_Agc,           ///< The LibSceAgc implementation.
     Lib_Kernel,        ///< The LibKernel implementation.
+    Lib_SysModule,     ///< The libSceSysmodule implementation.
     Loader,            ///< ROM loader
     Tty,               ///< Debug output from emu
     Count              ///< Total number of logging classes

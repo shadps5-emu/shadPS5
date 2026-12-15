@@ -17,6 +17,7 @@ enum class PathType {
     UserDir,  // Where shadPS5 stores its data.
     LogDir,   // Where log files are stored.
     CacheDir, // Where pipeline,shader cache,zar meta is stored.
+    Ps5Dir,   // The PS5's root folder, "/".
 };
 
 constexpr auto PORTABLE_DIR = "user";
@@ -24,6 +25,7 @@ constexpr auto PORTABLE_DIR = "user";
 // Sub-directories contained within a user data directory
 constexpr auto LOG_DIR = "log";
 constexpr auto CACHE_DIR = "cache";
+constexpr auto PS5_DIR = "ps5";
 
 // Filenames
 constexpr auto LOG_FILE = "shad_log.txt";
@@ -76,6 +78,23 @@ constexpr auto LOG_FILE = "shad_log.txt";
  * @param new_path New filesystem path
  */
 void SetUserPath(PathType user_path, const std::filesystem::path& new_path);
+
+/**
+ * Creates the PS5's folders that are there before any game or user is: /system, /system_ex,
+ * /system_data, /user and the others.
+ *
+ * @param root The PS5's root folder
+ */
+void CreatePs5Folders(const std::filesystem::path& root);
+
+/**
+ * Gets the host path of a PS5 path, in the PS5's root folder.
+ *
+ * @param ps5_path A PS5 path, such as /system/common/lib
+ *
+ * @returns The host path, under the Ps5Dir path.
+ */
+[[nodiscard]] std::filesystem::path GetPs5Path(std::string_view ps5_path);
 
 /**
  * Recursively searches for an installed game by its ID.

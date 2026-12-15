@@ -15,6 +15,7 @@ set(TEST_TARGETS
     shadps5_memory_test
     shadps5_kernel_memory_test
     shadps5_dynlib_test
+    shadps5_sysmodule_test
     shadps5_pthread_test
     shadps5_time_test
     shadps5_signals_test
@@ -178,6 +179,8 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/thread_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/time.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule_internal.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
     ${MEMORY_MANAGER_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/core/signals.cpp
@@ -269,6 +272,20 @@ set(DYNLIB_TEST_SOURCES
 
 add_executable(shadps5_dynlib_test ${DYNLIB_TEST_SOURCES})
 target_link_libraries(shadps5_dynlib_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+
+
+set(SYSMODULE_TEST_SOURCES
+    # Under test: libSceSysmodule, and the system modules a game needs, with what they need
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_sysmodule.cpp
+)
+
+add_executable(shadps5_sysmodule_test ${SYSMODULE_TEST_SOURCES})
+target_link_libraries(shadps5_sysmodule_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 
 
 set(PTHREAD_TEST_SOURCES

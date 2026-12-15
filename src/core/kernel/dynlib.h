@@ -6,6 +6,9 @@
 //               PS5 SDK versions where the PS4's has one, and no memory param (param.json gives
 //               the memory sizes). A PS5 module's tables are in its loader segment. SymDef is
 //               defined here, for MSVC.
+//   2026-12-15  LoadNeededSharedObjects takes the HLE modules.
+//   2026-12-15  The module param's fields named as the PS5 has them: entry count, then the PS4 and
+//               PS5 SDK versions.
 
 #pragma once
 
@@ -79,9 +82,9 @@ struct ProsperoModuleParam {
 
     u64 size;
     u32 magic;
-    u32 version;
+    u32 entry_count;
+    u32 ps4_sdk_version;
     u32 sdk_version;
-    u32 reserved;
 };
 
 using ExitFunc = PS5_SYSV_ABI void (*)();
@@ -358,7 +361,7 @@ public:
     DynlibsInfo(const DynlibsInfo&) = delete;
     DynlibsInfo& operator=(const DynlibsInfo&) = delete;
 
-    KernelError LoadNeededSharedObjects();
+    KernelError LoadNeededSharedObjects(Libraries::HleModuleRegistry& hle_modules);
     KernelError LoadRelocate();
     KernelError LoadHleModule(const Libraries::HleModuleDefinition& definition,
                               LibraryInfo*& object, u32 flags);
