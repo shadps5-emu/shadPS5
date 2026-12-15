@@ -20,9 +20,10 @@
 
 namespace Libraries {
 
-static constexpr HleSysModule HLE_LIBRARIES[] = {{"libkernel.sprx", Libraries::Kernel::RegisterLib},
-                                                 {"libSceAgc.sprx", Libraries::Agc::RegisterLib},
-                                                 {"libSceSysmodule.sprx", Libraries::SysModule::RegisterLib}};
+static constexpr HleSysModule HLE_LIBRARIES[] = {
+    {"libkernel.sprx", Libraries::Kernel::RegisterLib},
+    {"libSceAgc.sprx", Libraries::Agc::RegisterLib},
+    {"libSceSysmodule.sprx", Libraries::SysModule::RegisterLib}};
 
 // System modules that load as LLE when the game ships them or the firmware has them, with the HLE
 // module to use when they don't: shadPS4's list, by the PS5 sysmodule table's names, less the

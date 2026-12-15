@@ -3,14 +3,15 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <utility>
 #include <fmt/format.h>
 
 #include "core/libraries/agc/agc.h"
 #include "core/libraries/error_codes.h"
 #include "core/libraries/libs.h"
-#include "core/loader/symbols_resolver.h"
 
 using namespace Libraries::Agc;
 
@@ -80,18 +81,23 @@ const volatile void* const CODE = reinterpret_cast<const volatile void*>(0x12'34
 } // namespace
 
 TEST(AgcTest, Registered) {
-    Core::Loader::SymbolsResolver sym;
-    RegisterLib(&sym);
+    // The HLE module exports its functions from library libSceAgc, version 1, of module
+    // libSceAgc.
+    Libraries::HleModuleDefinition module{"libSceAgc"};
+    RegisterLib(module);
+    ASSERT_EQ(module.libraries.size(), 1u);
+    const auto& lib = module.libraries.front();
+    EXPECT_EQ(lib.name, "libSceAgc");
+    EXPECT_EQ(lib.module, "libSceAgc");
+    EXPECT_EQ(lib.version, 1);
+    EXPECT_EQ(lib.exports.size(), 4u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
-        Core::Loader::SymbolResolver wanted{};
-        wanted.name = nid;
-        wanted.library = "libSceAgc";
-        wanted.module = "libSceAgc";
-        wanted.library_version = 1;
-        const auto* record = sym.FindSymbol(wanted);
-        ASSERT_NE(record, nullptr) << nid;
-        EXPECT_EQ(record->symbol.type, Core::Loader::SymbolType::Function) << nid;
-        EXPECT_NE(record->virtual_address, 0u) << nid;
+        const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
+            return std::strcmp(e.nid, nid) == 0;
+        });
+        ASSERT_NE(entry, lib.exports.end()) << nid;
+        EXPECT_EQ(entry->type, Libraries::HleExportType::Function) << nid;
+        EXPECT_NE(entry->address, 0u) << nid;
     }
 }
 
