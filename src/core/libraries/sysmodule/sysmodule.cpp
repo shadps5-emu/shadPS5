@@ -11,6 +11,8 @@
 //   2026-12-15  On the new linker: libSceSysmodule is an HLE module, and calls libkernel's
 //               functions directly, as libkernel is always HLE. No PreloadModulesForLibkernel for
 //               the emulator: libkernel runs the preload, as on the PS5.
+//   2026-12-15  Calls libkernel through its imports, g_libkernel, as shadPS4 does, in place of
+//               calling its functions directly.
 
 #include <algorithm>
 #include <mutex>
@@ -19,11 +21,14 @@
 #include "core/libraries/error_codes.h"
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/sysmodule/libkernel_imports.h"
 #include "core/libraries/sysmodule/sysmodule.h"
 #include "core/libraries/sysmodule/sysmodule_error.h"
 #include "core/libraries/sysmodule/sysmodule_internal.h"
 
 namespace Libraries::SysModule {
+
+const LibkernelImports* g_libkernel{};
 
 static std::mutex g_mutex{};
 
@@ -40,7 +45,7 @@ s32 PS5_SYSV_ABI sceSysmoduleGetModuleHandleInternal(ProsperoSysModuleInternal i
 s32 PS5_SYSV_ABI sceSysmoduleGetModuleInfoForUnwind(VAddr addr, s32 flags,
                                                     Kernel::ProsperoModuleInfoForUnwind* info) {
     LOG_TRACE(Lib_SysModule, "sceSysmoduleGetModuleInfoForUnwind called");
-    s32 res = Kernel::sceKernelGetModuleInfoForUnwind(addr, flags, info);
+    s32 res = g_libkernel->sceKernelGetModuleInfoForUnwind(addr, flags, info);
     if (res != PROSPERO_OK) {
         return res;
     }
@@ -191,6 +196,8 @@ void Reset() {
 }
 
 void RegisterLib(HleModuleDefinition& module) {
+    g_libkernel = &module.AddImports<LibkernelImports>("libkernel", "libkernel", 1);
+
     auto& lib = module.AddLibrary("libSceSysmodule", 1, "libSceSysmodule");
     lib.Export<&sceSysmoduleGetModuleHandleInternal>("D8cuU4d72xM");
     lib.Export<&sceSysmoduleGetModuleInfoForUnwind>("4fU5yvOkVG4");

@@ -133,8 +133,9 @@ protected:
                    static_cast<std::streamsize>(bytes.size()));
     }
 
-    // Loads an eboot that needs these modules, and links it.
-    KernelError Start(std::vector<const char*> needed = {}) {
+    // Loads an eboot that needs these modules, and links it. By default it needs libSceSysmodule,
+    // as games do, so its HLE module is loaded and its libkernel imports are bound.
+    KernelError Start(std::vector<const char*> needed = {"libSceSysmodule.prx"}) {
         Ps5Module eboot;
         eboot.import_modules = {{"libkernel", 1}};
         eboot.import_libraries = {{"libkernel", 1}};
@@ -533,4 +534,32 @@ TEST_F(SysmoduleTest, NeededModulesThatMayNotLoadFromTheFolder) {
     ASSERT_EQ(Start({"libSceMsgDialog.native.prx"}), KernelError::Ok);
     EXPECT_EQ(Find("libSceMsgDialog.native.prx"), nullptr);
     EXPECT_NE(Log().find("Left to HLE: libSceMsgDialog.native.prx"), std::string::npos);
+}
+
+TEST_F(SysmoduleTest, ImportsAreTheLoadedLibkernels) {
+    // Loading libSceSysmodule binds its libkernel imports to libkernel's functions.
+    ASSERT_EQ(Start(), KernelError::Ok);
+    const auto* definition = CurProc().hle_modules.FindModule("libSceSysmodule");
+    ASSERT_NE(definition, nullptr);
+    EXPECT_TRUE(definition->imports_bound);
+    ASSERT_EQ(definition->imports.size(), 1u);
+    const auto& table = definition->imports[0];
+    EXPECT_EQ(table.module, "libkernel");
+    EXPECT_EQ(table.library, "libkernel");
+    EXPECT_EQ(table.version, 1);
+    ASSERT_EQ(table.entries.size(), 3u);
+    const auto* libkernel = CurProc().hle_modules.FindModule("libkernel");
+    ASSERT_NE(libkernel, nullptr);
+    for (const auto& import : table.entries) {
+        VAddr exported = 0;
+        for (const auto& lib : libkernel->libraries) {
+            for (const auto& entry : lib.exports) {
+                if (lib.name == "libkernel" && import.nid == entry.nid) {
+                    exported = entry.address;
+                }
+            }
+        }
+        EXPECT_NE(exported, 0u) << import.nid;
+        EXPECT_EQ(*import.target, exported) << import.nid;
+    }
 }

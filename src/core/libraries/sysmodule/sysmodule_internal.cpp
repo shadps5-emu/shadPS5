@@ -38,6 +38,7 @@
 //               requested module with its arguments and result, the modules it needs with neither;
 //               a failed unload is the error. Its PS4 libSceDiscMap and libSceGpuException cases
 //               don't apply.
+//   2026-12-15  Calls libkernel through g_libkernel, as shadPS4 does.
 
 #include <array>
 #include <cstring>
@@ -49,6 +50,7 @@
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/sysmodule/libkernel_imports.h"
 #include "core/libraries/sysmodule/sysmodule_error.h"
 #include "core/libraries/sysmodule/sysmodule_internal.h"
 #include "core/libraries/sysmodule/sysmodule_table.h"
@@ -166,7 +168,7 @@ s32 loadModuleInternal(s32 index, s32 argc, const void* argv, s32* res_out) {
     if ((mod.flags & ProsperoSysmoduleModuleInternalFlags::IsGame) != 0) {
         std::string guest_path = std::string("/app0/sce_module/").append(mod.name);
         guest_path.append(".prx");
-        const s32 result = Kernel::sceKernelLoadStartModuleForSysmodule(
+        const s32 result = g_libkernel->sceKernelLoadStartModuleForSysmodule(
             guest_path.c_str(), argc, argv, 0, nullptr, &start_result);
         // If the module is missing, the library prints a very helpful message for developers.
         // We'll just log an error.
@@ -182,7 +184,7 @@ s32 loadModuleInternal(s32 index, s32 argc, const void* argv, s32* res_out) {
         // load from there and is there, and otherwise its HLE module, when there is one.
         const std::string mod_name = std::string(mod.name).append(".sprx");
         const std::string guest_path = std::string(SystemLibDir).append("/").append(mod_name);
-        const s32 handle = Kernel::sceKernelLoadStartModuleForSysmodule(
+        const s32 handle = g_libkernel->sceKernelLoadStartModuleForSysmodule(
             guest_path.c_str(), argc, argv, 0, nullptr, &start_result);
         if (handle >= 0) {
             mod.handle = handle;
@@ -306,15 +308,15 @@ s32 unloadModule(s32 id, s32 argc, const void* argv, s32* res_out, bool /*is_int
             s32 unload_ret = 0;
             if (i == 0) {
                 // Unloading the module this was called on, apply args and save return.
-                ret = Kernel::sceKernelStopUnloadModule(dep_mod.handle, argc, argv, 0, nullptr,
-                                                        &unload_ret);
+                ret = g_libkernel->sceKernelStopUnloadModule(dep_mod.handle, argc, argv, 0, nullptr,
+                                                             &unload_ret);
                 if (res_out) {
                     *res_out = unload_ret;
                 }
             } else {
                 // Unloading a dependency, arguments are skipped and the unload result is ignored.
-                ret = Kernel::sceKernelStopUnloadModule(dep_mod.handle, 0, nullptr, 0, nullptr,
-                                                        &unload_ret);
+                ret = g_libkernel->sceKernelStopUnloadModule(dep_mod.handle, 0, nullptr, 0, nullptr,
+                                                             &unload_ret);
             }
 
             if (ret < 0) {
