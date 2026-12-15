@@ -27,19 +27,14 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
 // System modules that load as LLE when the game ships them or the firmware has them, with the HLE
 // module to use when they don't: shadPS4's list, by the PS5 sysmodule table's names, less the
 // ones with no PS5 module. None has an HLE yet.
-static constexpr HleSysModule ALLOWED_LLE_MODULES[] = { //TODO fill the list
-    {"libSceNgs2.native.sprx", nullptr},
-    {"libSceUlt.sprx", nullptr},
-    {"libSceAvPlayer.native.sprx", nullptr},
-    {"libSceRtc.sprx", nullptr},
-    {"libSceJpegDec.sprx", nullptr},
-    {"libSceJpegEnc.sprx", nullptr},
-    {"libScePngDec.sprx", nullptr},
-    {"libScePngEnc.sprx", nullptr},
-    {"libSceJson2.sprx", nullptr},
-    {"libSceCesCs.sprx", nullptr},
-    {"libSceSystemGesture.sprx", nullptr},
-    {"libSceXml.sprx", nullptr},
+static constexpr HleSysModule ALLOWED_LLE_MODULES[] = {
+    // TODO fill the list
+    {"libSceNgs2.native.sprx", nullptr},     {"libSceUlt.sprx", nullptr},
+    {"libSceAvPlayer.native.sprx", nullptr}, {"libSceRtc.sprx", nullptr},
+    {"libSceJpegDec.sprx", nullptr},         {"libSceJpegEnc.sprx", nullptr},
+    {"libScePngDec.sprx", nullptr},          {"libScePngEnc.sprx", nullptr},
+    {"libSceJson2.sprx", nullptr},           {"libSceCesCs.sprx", nullptr},
+    {"libSceSystemGesture.sprx", nullptr},   {"libSceXml.sprx", nullptr},
 };
 
 static const HleSysModule* FindAllowedLleModule(std::string_view module_name) {
