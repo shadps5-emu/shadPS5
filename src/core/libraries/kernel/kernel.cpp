@@ -12,6 +12,7 @@
 //               mutexes, condition variables, rwlocks and keys, and the time functions, as
 //               shadPS5 registers them.
 //   2026-12-14  Registers the file system.
+//   2026-12-15  The kernel semaphores.
 
 #include <cerrno>
 #include "common/assert.h"
@@ -124,6 +125,7 @@ void RegisterLib(HleModuleDefinition& module) {
     Libraries::Kernel::RegisterMutex(module);
     Libraries::Kernel::RegisterCond(module);
     Libraries::Kernel::RegisterRwlock(module);
+    Libraries::Kernel::RegisterSemaphore(module);
     Libraries::Kernel::RegisterSpec(module);
     Libraries::Kernel::RegisterTime(module);
     Libraries::Kernel::RegisterFileSystem(module);

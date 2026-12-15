@@ -25,6 +25,7 @@
 #include "core/kernel/dynlib.h"
 #include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
+#include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/sysmodule/sysmodule.h"
 #include "core/loader/elf.h"
@@ -76,6 +77,8 @@ void Emulator::ReleaseGame() {
     Common::Singleton<FileSys::HandleTable>::Instance()->Reset();
     // The system modules the last game loaded.
     Libraries::SysModule::Reset();
+    // The kernel semaphores the last game made.
+    Libraries::Kernel::ResetSemaphores();
 }
 
 namespace {

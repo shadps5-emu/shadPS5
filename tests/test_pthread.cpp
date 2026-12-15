@@ -193,6 +193,7 @@ protected:
         if (memory == nullptr) {
             return;
         }
+        ResetSemaphores();
         ThrState::Instance()->Reset();
         CurProc().p_dynlib.AbortExec();
         if (image.stack.stack_size != 0) {
@@ -2278,4 +2279,258 @@ TEST_F(PthreadTest, PrimaryThread) {
         g_curthread = nullptr;
         EXPECT_EQ(memory->GetAvailableFlexibleSize(), flexible);
     }).join();
+}
+
+// --- Kernel semaphores --------------------------------------------------------
+
+namespace {
+
+// A guest thread waiting on a semaphore: with priority prio when set, a timeout when given.
+struct SemaWaiter {
+    ProsperoKernelSema sema{};
+    s32 need = 1;
+    int prio = -1;
+    bool timed = false;
+    u32 timeout = 0;
+    std::atomic<bool> waiting{false};
+    std::atomic<s32> result{1};
+    std::atomic<int>* order = nullptr;
+    int woke_as = -1;
+};
+
+void* PS5_SYSV_ABI WaitOnSema(void* arg) {
+    auto& waiter = *static_cast<SemaWaiter*>(arg);
+    if (waiter.prio >= 0) {
+        g_curthread->attr.prio = waiter.prio;
+    }
+    waiter.waiting = true;
+    waiter.waiting.notify_all();
+    const s32 result =
+        sceKernelWaitSema(waiter.sema, waiter.need, waiter.timed ? &waiter.timeout : nullptr);
+    if (waiter.order != nullptr) {
+        waiter.woke_as = (*waiter.order)++;
+    }
+    waiter.result = result;
+    return nullptr;
+}
+
+PthreadT StartWaiter(SemaWaiter& waiter) {
+    PthreadT thread = nullptr;
+    EXPECT_EQ(posix_pthread_create_name_np(&thread, nullptr, WaitOnSema, &waiter, "SemaWaiter"), 0);
+    waiter.waiting.wait(false);
+    // Past the flag, into the wait.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    return thread;
+}
+
+void Join(PthreadT thread) {
+    EXPECT_EQ(posix_pthread_join(thread, nullptr), 0);
+}
+
+} // namespace
+
+TEST_F(PthreadTest, SemaCreateChecks) {
+    ProsperoKernelSema sema = 0;
+    const int opt = 0;
+    EXPECT_EQ(sceKernelCreateSema(&sema, "s", 1, 0, 1, &opt), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sceKernelCreateSema(nullptr, "s", 1, 0, 1, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sceKernelCreateSema(&sema, nullptr, 1, 0, 1, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sceKernelCreateSema(&sema, "s", 3, 0, 1, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sceKernelCreateSema(&sema, "s", 1, -1, 1, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sceKernelCreateSema(&sema, "s", 1, 0, 0, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sceKernelCreateSema(&sema, "s", 1, 2, 1, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sema, 0u) << "untouched";
+
+    // Handles from 1; a deleted one's handle is reused, and gone until then.
+    ProsperoKernelSema first = 0, second = 0, third = 0;
+    EXPECT_EQ(sceKernelCreateSema(&first, "first", 1, 0, 1, nullptr), PROSPERO_OK);
+    EXPECT_EQ(sceKernelCreateSema(&second, "second", 2, 1, 1, nullptr), PROSPERO_OK);
+    EXPECT_EQ(first, 1u);
+    EXPECT_EQ(second, 2u);
+    EXPECT_EQ(sceKernelDeleteSema(first), PROSPERO_OK);
+    EXPECT_EQ(sceKernelDeleteSema(first), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(sceKernelPollSema(first, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(sceKernelCreateSema(&third, "third", 0, 0, 1, nullptr), PROSPERO_OK);
+    EXPECT_EQ(third, 1u);
+    for (const ProsperoKernelSema bad : {0u, 3u, 0xFFFFu}) {
+        EXPECT_EQ(sceKernelWaitSema(bad, 1, nullptr), PROSPERO_KERNEL_ERROR_ESRCH) << bad;
+        EXPECT_EQ(sceKernelSignalSema(bad, 1), PROSPERO_KERNEL_ERROR_ESRCH) << bad;
+        EXPECT_EQ(sceKernelPollSema(bad, 1), PROSPERO_KERNEL_ERROR_ESRCH) << bad;
+        EXPECT_EQ(sceKernelCancelSema(bad, 0, nullptr), PROSPERO_KERNEL_ERROR_ESRCH) << bad;
+        EXPECT_EQ(sceKernelDeleteSema(bad), PROSPERO_KERNEL_ERROR_ESRCH) << bad;
+    }
+
+    // Reset deletes them all.
+    ResetSemaphores();
+    EXPECT_EQ(sceKernelPollSema(second, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(sceKernelCreateSema(&first, "again", 1, 0, 1, nullptr), PROSPERO_OK);
+    EXPECT_EQ(first, 1u);
+}
+
+TEST_F(PthreadTest, SemaCountsAndPolls) {
+    ProsperoKernelSema sema = 0;
+    ASSERT_EQ(sceKernelCreateSema(&sema, "counts", 1, 2, 5, nullptr), PROSPERO_OK);
+
+    // A count below 1 or past the maximum is EINVAL, for waits too.
+    for (const s32 bad : {0, -1, 6}) {
+        EXPECT_EQ(sceKernelPollSema(sema, bad), PROSPERO_KERNEL_ERROR_EINVAL) << bad;
+        EXPECT_EQ(sceKernelWaitSema(sema, bad, nullptr), PROSPERO_KERNEL_ERROR_EINVAL) << bad;
+    }
+    EXPECT_EQ(sceKernelPollSema(sema, 3), PROSPERO_KERNEL_ERROR_EBUSY);
+    EXPECT_EQ(sceKernelPollSema(sema, 2), PROSPERO_OK);
+    EXPECT_EQ(sceKernelPollSema(sema, 1), PROSPERO_KERNEL_ERROR_EBUSY);
+
+    // Signals add up to the maximum, not past it.
+    EXPECT_EQ(sceKernelSignalSema(sema, 5), PROSPERO_OK);
+    EXPECT_EQ(sceKernelSignalSema(sema, 1), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sceKernelPollSema(sema, 5), PROSPERO_OK);
+
+    // A wait that needn't block takes what it needs at once, and so does a timed one, whose
+    // time is left alone.
+    EXPECT_EQ(sceKernelSignalSema(sema, 3), PROSPERO_OK);
+    EXPECT_EQ(sceKernelWaitSema(sema, 2, nullptr), PROSPERO_OK);
+    u32 timeout = 1000;
+    EXPECT_EQ(sceKernelWaitSema(sema, 1, &timeout), PROSPERO_OK);
+    EXPECT_EQ(timeout, 1000u);
+    EXPECT_EQ(sceKernelPollSema(sema, 1), PROSPERO_KERNEL_ERROR_EBUSY);
+
+    // Cancel sets the count, or back to the initial one when negative; past the maximum is
+    // EINVAL.
+    s32 waiters = -1;
+    EXPECT_EQ(sceKernelCancelSema(sema, 6, &waiters), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(waiters, -1);
+    EXPECT_EQ(sceKernelCancelSema(sema, 4, &waiters), PROSPERO_OK);
+    EXPECT_EQ(waiters, 0);
+    EXPECT_EQ(sceKernelPollSema(sema, 4), PROSPERO_OK);
+    EXPECT_EQ(sceKernelCancelSema(sema, -1, nullptr), PROSPERO_OK);
+    EXPECT_EQ(sceKernelPollSema(sema, 3), PROSPERO_KERNEL_ERROR_EBUSY);
+    EXPECT_EQ(sceKernelPollSema(sema, 2), PROSPERO_OK);
+}
+
+TEST_F(PthreadTest, SemaWaitsWakeAndTimeOut) {
+    ProsperoKernelSema sema = 0;
+    ASSERT_EQ(sceKernelCreateSema(&sema, "waits", 1, 0, 4, nullptr), PROSPERO_OK);
+
+    // A waiter wakes once there's enough for it.
+    SemaWaiter waiter{.sema = sema, .need = 2};
+    auto thread = StartWaiter(waiter);
+    EXPECT_EQ(sceKernelSignalSema(sema, 1), PROSPERO_OK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(waiter.result.load(), 1) << "1 isn't enough";
+    EXPECT_EQ(sceKernelSignalSema(sema, 1), PROSPERO_OK);
+    Join(thread);
+    EXPECT_EQ(waiter.result.load(), PROSPERO_OK);
+    EXPECT_EQ(sceKernelPollSema(sema, 1), PROSPERO_KERNEL_ERROR_EBUSY) << "it took both";
+
+    // Signalled in time, it keeps what's left of its time.
+    SemaWaiter timed{.sema = sema, .timed = true, .timeout = 5'000'000};
+    thread = StartWaiter(timed);
+    EXPECT_EQ(sceKernelSignalSema(sema, 1), PROSPERO_OK);
+    Join(thread);
+    EXPECT_EQ(timed.result.load(), PROSPERO_OK);
+    EXPECT_LT(timed.timeout, 5'000'000u);
+    EXPECT_GT(timed.timeout, 0u);
+
+    // Not, it times out with no time left.
+    SemaWaiter late{.sema = sema, .timed = true, .timeout = 20'000};
+    thread = StartWaiter(late);
+    Join(thread);
+    EXPECT_EQ(late.result.load(), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    EXPECT_EQ(late.timeout, 0u);
+    s32 waiters = -1;
+    EXPECT_EQ(sceKernelCancelSema(sema, 0, &waiters), PROSPERO_OK);
+    EXPECT_EQ(waiters, 0) << "a waiter that timed out is no longer waiting";
+    // A zero timeout times out at once.
+    u32 zero = 0;
+    EXPECT_EQ(sceKernelWaitSema(sema, 1, &zero), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    // The timed-out waiter is gone: a signal stays in the count.
+    EXPECT_EQ(sceKernelSignalSema(sema, 1), PROSPERO_OK);
+    EXPECT_EQ(sceKernelPollSema(sema, 1), PROSPERO_OK);
+}
+
+TEST_F(PthreadTest, SemaCancelAndDelete) {
+    ProsperoKernelSema sema = 0;
+    ASSERT_EQ(sceKernelCreateSema(&sema, "cancel", 1, 0, 3, nullptr), PROSPERO_OK);
+
+    // Cancel wakes every waiter with ECANCELED and tells how many there were.
+    SemaWaiter a{.sema = sema}, b{.sema = sema, .need = 3};
+    auto ta = StartWaiter(a);
+    auto tb = StartWaiter(b);
+    s32 waiters = -1;
+    EXPECT_EQ(sceKernelCancelSema(sema, 2, &waiters), PROSPERO_OK);
+    Join(ta);
+    Join(tb);
+    EXPECT_EQ(waiters, 2);
+    EXPECT_EQ(a.result.load(), PROSPERO_KERNEL_ERROR_ECANCELED);
+    EXPECT_EQ(b.result.load(), PROSPERO_KERNEL_ERROR_ECANCELED);
+    EXPECT_EQ(sceKernelPollSema(sema, 2), PROSPERO_OK) << "the count it was set to";
+
+    // Delete wakes them with EACCES, and the semaphore lives until they're out.
+    SemaWaiter c{.sema = sema};
+    auto tc = StartWaiter(c);
+    EXPECT_EQ(sceKernelDeleteSema(sema), PROSPERO_OK);
+    Join(tc);
+    EXPECT_EQ(c.result.load(), PROSPERO_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(sceKernelSignalSema(sema, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+
+    // So does resetting them for the next game.
+    ASSERT_EQ(sceKernelCreateSema(&sema, "reset", 1, 0, 1, nullptr), PROSPERO_OK);
+    SemaWaiter d{.sema = sema};
+    auto td = StartWaiter(d);
+    ResetSemaphores();
+    Join(td);
+    EXPECT_EQ(d.result.load(), PROSPERO_KERNEL_ERROR_EACCES);
+}
+
+TEST_F(PthreadTest, SemaWakeOrder) {
+    // FIFO (attribute 1): in the order they came, whatever their priorities.
+    std::atomic<int> order{0};
+    ProsperoKernelSema fifo = 0;
+    ASSERT_EQ(sceKernelCreateSema(&fifo, "fifo", 1, 0, 2, nullptr), PROSPERO_OK);
+    SemaWaiter low{.sema = fifo, .prio = 900, .order = &order};
+    SemaWaiter high{.sema = fifo, .prio = 100, .order = &order};
+    auto tl = StartWaiter(low);
+    auto th = StartWaiter(high);
+    EXPECT_EQ(sceKernelSignalSema(fifo, 1), PROSPERO_OK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(low.result.load(), PROSPERO_OK);
+    EXPECT_EQ(high.result.load(), 1);
+    EXPECT_EQ(sceKernelSignalSema(fifo, 1), PROSPERO_OK);
+    Join(tl);
+    Join(th);
+    EXPECT_EQ(low.woke_as, 0);
+    EXPECT_EQ(high.woke_as, 1);
+
+    // By priority (attribute 2): the higher one (the lower number) first, though it came last.
+    order = 0;
+    ProsperoKernelSema prio = 0;
+    ASSERT_EQ(sceKernelCreateSema(&prio, "prio", 2, 0, 2, nullptr), PROSPERO_OK);
+    SemaWaiter plow{.sema = prio, .prio = 900, .order = &order};
+    SemaWaiter phigh{.sema = prio, .prio = 100, .order = &order};
+    tl = StartWaiter(plow);
+    th = StartWaiter(phigh);
+    EXPECT_EQ(sceKernelSignalSema(prio, 1), PROSPERO_OK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(phigh.result.load(), PROSPERO_OK);
+    EXPECT_EQ(plow.result.load(), 1);
+    EXPECT_EQ(sceKernelSignalSema(prio, 1), PROSPERO_OK);
+    Join(tl);
+    Join(th);
+    EXPECT_EQ(phigh.woke_as, 0);
+    EXPECT_EQ(plow.woke_as, 1);
+
+    // A waiter that needs more than there is lets one that needs less go by.
+    order = 0;
+    SemaWaiter big{.sema = prio, .need = 2, .order = &order};
+    SemaWaiter small{.sema = prio, .need = 1, .order = &order};
+    auto tbig = StartWaiter(big);
+    auto tsmall = StartWaiter(small);
+    EXPECT_EQ(sceKernelSignalSema(prio, 1), PROSPERO_OK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(small.result.load(), PROSPERO_OK);
+    EXPECT_EQ(big.result.load(), 1);
+    EXPECT_EQ(sceKernelSignalSema(prio, 2), PROSPERO_OK);
+    Join(tbig);
+    Join(tsmall);
+    EXPECT_EQ(big.result.load(), PROSPERO_OK);
 }
