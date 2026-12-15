@@ -35,6 +35,6 @@
 [submodule "externals/libdeflate"]
 	path = externals/libdeflate
 	url = https://github.com/shadexternals/libdeflate.git
-[submodule "externals/pfr"]
-	path = externals/pfr
+[submodule "externals/boost-pfr"]
+	path = externals/boost-pfr
 	url = https://github.com/shadexternals/pfr.git

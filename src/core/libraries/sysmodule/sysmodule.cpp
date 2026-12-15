@@ -16,13 +16,27 @@
 //   2026-12-15  sceSysmoduleUnloadModuleInternalWithArg checks the id as its load does, debug
 //               modules included, as shadPS4's does. A failed start is EINVAL from libkernel, never
 //               ESTART.
+//   2026-12-15  Checked against the PS5's libSceSysmodule.sprx:
+//               sceSysmoduleUnloadModuleInternalWithArg checks only the id's mask and the last
+//               argument again, as the PS5 library does (shadPS4's debug-module check is the
+//               PS4's). A failed start stays ESTART for PS5 SDK 9.00 and newer, else EINVAL.
+//               sceSysmoduleIsCalledFromSysModule, sceSysmoduleMapLibcForLibkernel,
+//               sceSysmoduleLoadModuleByNameInternal and sceSysmoduleUnloadModuleByNameInternal as
+//               the library has them, the preload without the lock, and the library's other six
+//               exports: three unlocked variants and the libSceSysmodule_jvm library.
 
 #include <algorithm>
+#include <array>
 #include <mutex>
+#include <string>
+#include <string_view>
+
+#include <fmt/format.h>
 
 #include "common/logging/log.h"
 #include "core/libraries/error_codes.h"
 #include "core/libraries/kernel/process.h"
+#include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/sysmodule/libkernel_imports.h"
 #include "core/libraries/sysmodule/sysmodule.h"
@@ -59,9 +73,11 @@ s32 PS5_SYSV_ABI sceSysmoduleGetModuleInfoForUnwind(VAddr addr, s32 flags,
     return PROSPERO_OK;
 }
 
-s32 PS5_SYSV_ABI sceSysmoduleIsCalledFromSysModule() {
-    LOG_ERROR(Lib_SysModule, "(STUBBED) called");
-    return PROSPERO_OK;
+// 1 when addr is in a module this library loaded, else 0.
+s32 PS5_SYSV_ABI sceSysmoduleIsCalledFromSysModule(VAddr addr) {
+    LOG_DEBUG(Lib_SysModule, "called");
+    std::scoped_lock lk{g_mutex};
+    return isCalledFromSysModule(addr) ? 1 : 0;
 }
 
 // The PS5 library returns 0 for PS5 processes.
@@ -101,15 +117,42 @@ s32 PS5_SYSV_ABI sceSysmoduleLoadModule(ProsperoSysModule id) {
         result = loadModule(id, 0, nullptr, nullptr);
     }
 
-    // shadPS4 maps ESTART, a module whose start function failed, to EINVAL for old titles. A failed
-    // start never comes back as ESTART here: libkernel only returns it for the 0x10000 flag, and
-    // modules are loaded with no flags, so it's EINVAL already, as in shadPS4.
+    // A module whose start function failed stays ESTART for a game built with PS5 SDK 9.00 or
+    // newer, and is EINVAL for older ones, as libkernel already returns it.
+    if (result == PROSPERO_KERNEL_ERROR_ESTART) {
+        s32 sdk_version = 0;
+        const bool is_new =
+            g_libkernel->sceKernelGetProsperoCompiledSdkVersion(&sdk_version) == 0 &&
+            static_cast<u32>(sdk_version) >= 0x09000000;
+        result = is_new ? PROSPERO_KERNEL_ERROR_ESTART : PROSPERO_KERNEL_ERROR_EINVAL;
+    }
     return result;
 }
 
-s32 PS5_SYSV_ABI sceSysmoduleLoadModuleByNameInternal() {
-    LOG_ERROR(Lib_SysModule, "(STUBBED) called");
-    return PROSPERO_OK;
+// Loads a system module by its file's name, from the first system folder that has it, without
+// counting it: priv_ex, common_ex, priv and common as .sprx, then priv and common as .prx. The
+// handle, or the last folder's error.
+s32 PS5_SYSV_ABI sceSysmoduleLoadModuleByNameInternal(const char* name, s32 argc, const void* argv,
+                                                      u32 flags, s32* res_out) {
+    LOG_INFO(Lib_SysModule, "called, name = {}", name ? name : "(null)");
+    if (name == nullptr) {
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    constexpr std::array<std::string_view, 6> Folders = {
+        "/system_ex/priv_ex/lib/{}.sprx", "/system_ex/common_ex/lib/{}.sprx",
+        "/system/priv/lib/{}.sprx",       "/system/common/lib/{}.sprx",
+        "/system/priv/lib/{}.prx",        "/system/common/lib/{}.prx",
+    };
+    s32 result = 0;
+    for (const auto folder : Folders) {
+        const std::string path = fmt::format(fmt::runtime(folder), name);
+        result = g_libkernel->sceKernelLoadStartModuleForSysmodule(path.c_str(), argc, argv, flags,
+                                                                   nullptr, res_out);
+        if (result > 0) {
+            break;
+        }
+    }
+    return result;
 }
 
 s32 PS5_SYSV_ABI sceSysmoduleLoadModuleInternal(ProsperoSysModuleInternal id) {
@@ -141,14 +184,15 @@ s32 PS5_SYSV_ABI sceSysmoduleLoadModuleInternalWithArg(ProsperoSysModuleInternal
     return loadModule(id, argc, argv, res_out);
 }
 
-s32 PS5_SYSV_ABI sceSysmoduleMapLibcForLibkernel() {
-    LOG_ERROR(Lib_SysModule, "(STUBBED) called");
-    return PROSPERO_OK;
+// Maps libc for libkernel once the preload has run: the game's, else the system's.
+s32 PS5_SYSV_ABI sceSysmoduleMapLibcForLibkernel(s32* handle) {
+    LOG_DEBUG(Lib_SysModule, "called");
+    return mapLibcForLibkernel(handle);
 }
 
+// Without the lock, as the library runs it.
 s32 PS5_SYSV_ABI sceSysmodulePreloadModuleForLibkernel() {
     LOG_DEBUG(Lib_SysModule, "called");
-    std::scoped_lock lk{g_mutex};
     return preloadModulesForLibkernel();
 }
 
@@ -162,16 +206,16 @@ s32 PS5_SYSV_ABI sceSysmoduleUnloadModule(ProsperoSysModule id) {
     return unloadModule(id, 0, nullptr, nullptr, false);
 }
 
-s32 PS5_SYSV_ABI sceSysmoduleUnloadModuleByNameInternal() {
-    LOG_ERROR(Lib_SysModule, "(STUBBED) called");
-    return PROSPERO_OK;
+// Stops and unloads a module sceSysmoduleLoadModuleByNameInternal loaded, by its handle.
+s32 PS5_SYSV_ABI sceSysmoduleUnloadModuleByNameInternal(s32 handle, s32 argc, const void* argv,
+                                                        u32 flags, s32* res_out) {
+    LOG_INFO(Lib_SysModule, "called, handle = {}", handle);
+    return g_libkernel->sceKernelStopUnloadModule(handle, argc, argv, flags, nullptr, res_out);
 }
 
-// This and the WithArg variant, as the PS5 library has them: the id check of their Load
-// counterparts (without the debug-module check, which only loading makes), the lock, then the
-// same unload as sceSysmoduleUnloadModule. The PS5 library also never unloads a module it has
-// marked keep-loaded (libkernel, libSceLibcInternal) when its count is 1; those rows have no id,
-// so no request reaches them here.
+// This and the WithArg variant, as the PS5 library has them: only the internal id's mask is
+// checked (no debug-module check, which only loading makes), then the lock and the same unload as
+// sceSysmoduleUnloadModule.
 s32 PS5_SYSV_ABI sceSysmoduleUnloadModuleInternal(ProsperoSysModuleInternal id) {
     LOG_INFO(Lib_SysModule, "called, id = {:#x}", id);
     if ((id & 0x7fffffff) == 0) {
@@ -185,17 +229,85 @@ s32 PS5_SYSV_ABI sceSysmoduleUnloadModuleInternal(ProsperoSysModuleInternal id) 
 s32 PS5_SYSV_ABI sceSysmoduleUnloadModuleInternalWithArg(ProsperoSysModuleInternal id, s32 argc,
                                                          const void* argv, u64 unk, s32* res_out) {
     LOG_INFO(Lib_SysModule, "called, id = {:#x}", id);
-    s32 result = validateModuleId(id);
-    if (result < PROSPERO_OK) {
-        return result;
-    }
-
-    if (unk != 0) {
+    if ((id & 0x7fffffff) == 0 || unk != 0) {
         return PROSPERO_SYSMODULE_ERROR_INVALID_VALUE;
     }
 
     std::scoped_lock lk{g_mutex};
     return unloadModule(id, argc, argv, res_out, true);
+}
+
+// Three exports whose names aren't known: sceSysmoduleLoadModuleInternalWithArg,
+// sceSysmoduleUnloadModuleInternalWithArg and sceSysmoduleIsLoadedInternal without the lock.
+s32 PS5_SYSV_ABI LoadModuleInternalWithArgUnlocked(ProsperoSysModuleInternal id, s32 argc,
+                                                   const void* argv, u64 unk, s32* res_out) {
+    LOG_INFO(Lib_SysModule, "called, id = {:#x}", id);
+    const s32 result = validateModuleId(id);
+    if (result < PROSPERO_OK) {
+        return result;
+    }
+    if (unk != 0) {
+        return PROSPERO_SYSMODULE_ERROR_INVALID_VALUE;
+    }
+    return loadModule(id, argc, argv, res_out);
+}
+
+s32 PS5_SYSV_ABI UnloadModuleInternalWithArgUnlocked(ProsperoSysModuleInternal id, s32 argc,
+                                                     const void* argv, u64 unk, s32* res_out) {
+    LOG_INFO(Lib_SysModule, "called, id = {:#x}", id);
+    if ((id & 0x7fffffff) == 0 || unk != 0) {
+        return PROSPERO_SYSMODULE_ERROR_INVALID_VALUE;
+    }
+    return unloadModule(id, argc, argv, res_out, true);
+}
+
+s32 PS5_SYSV_ABI IsLoadedInternalUnlocked(ProsperoSysModuleInternal id) {
+    if ((id & 0x7fffffff) == 0) {
+        return PROSPERO_SYSMODULE_ERROR_INVALID_VALUE;
+    }
+    return getModuleHandle(id, nullptr);
+}
+
+// The libSceSysmodule_jvm library's three exports, whose names aren't known either: load, unload
+// and is-loaded by internal id, for the internal ids of the preload's modules alone.
+static bool isJvmModule(ProsperoSysModuleInternal id) {
+    constexpr auto Ids = std::to_array<u32>({
+        0x80000001, 0x80000002, 0x80000009, 0x8000000a, 0x8000000b, 0x8000000c, 0x8000000d,
+        0x8000000f, 0x80000010, 0x80000011, 0x80000018, 0x8000001c, 0x8000001d, 0x8000001e,
+        0x8000001f, 0x80000020, 0x80000021, 0x80000022, 0x80000023, 0x80000024, 0x80000026,
+        0x80000078, 0x8000007e, 0x80000080, 0x8000008c, 0x8000008d, 0x8000008f, 0x80000094,
+    });
+    return std::ranges::find(Ids, id) != Ids.end();
+}
+
+s32 PS5_SYSV_ABI JvmLoadModuleInternal(ProsperoSysModuleInternal id) {
+    LOG_INFO(Lib_SysModule, "called, id = {:#x}", id);
+    if (!isJvmModule(id)) {
+        return PROSPERO_SYSMODULE_ERROR_INVALID_VALUE;
+    }
+    const s32 result = validateModuleId(id);
+    if (result < PROSPERO_OK) {
+        return result;
+    }
+    std::scoped_lock lk{g_mutex};
+    return loadModule(id, 0, nullptr, nullptr);
+}
+
+s32 PS5_SYSV_ABI JvmUnloadModuleInternal(ProsperoSysModuleInternal id) {
+    LOG_INFO(Lib_SysModule, "called, id = {:#x}", id);
+    if ((id & 0x7fffffff) == 0 || !isJvmModule(id)) {
+        return PROSPERO_SYSMODULE_ERROR_INVALID_VALUE;
+    }
+    std::scoped_lock lk{g_mutex};
+    return unloadModule(id, 0, nullptr, nullptr, true);
+}
+
+s32 PS5_SYSV_ABI JvmIsLoadedInternal(ProsperoSysModuleInternal id) {
+    if ((id & 0x7fffffff) == 0 || !isJvmModule(id)) {
+        return PROSPERO_SYSMODULE_ERROR_INVALID_VALUE;
+    }
+    std::scoped_lock lk{g_mutex};
+    return getModuleHandle(id, nullptr);
 }
 
 void Reset() {
@@ -223,6 +335,14 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceSysmoduleUnloadModuleByNameInternal>("vpTHmA6Knvg");
     lib.Export<&sceSysmoduleUnloadModuleInternal>("vXZhrtJxkGc");
     lib.Export<&sceSysmoduleUnloadModuleInternalWithArg>("aKa6YfBKZs4");
+    lib.Export<&LoadModuleInternalWithArgUnlocked>("kMn8gDsKp9Y");
+    lib.Export<&UnloadModuleInternalWithArgUnlocked>("6XFxHG0KhBg");
+    lib.Export<&IsLoadedInternalUnlocked>("cbjGaiFpMeE");
+
+    auto& jvm = module.AddLibrary("libSceSysmodule_jvm", 1, "libSceSysmodule");
+    jvm.Export<&JvmLoadModuleInternal>("5gs662NWKhE");
+    jvm.Export<&JvmUnloadModuleInternal>("9Q9uHJVfB4w");
+    jvm.Export<&JvmIsLoadedInternal>("uQqnJudN5fY");
 }
 
 } // namespace Libraries::SysModule

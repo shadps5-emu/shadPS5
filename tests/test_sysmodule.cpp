@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -27,6 +28,7 @@
 #include "core/libraries/libs.h"
 #include "core/libraries/sysmodule/sysmodule.h"
 #include "core/libraries/sysmodule/sysmodule_error.h"
+#include "core/libraries/sysmodule/sysmodule_table.h"
 #include "elf_builder.h"
 
 namespace fs = std::filesystem;
@@ -43,13 +45,17 @@ using HandleFn = s32(PS5_SYSV_ABI*)(u32, s32*);
 using WithArgFn = s32(PS5_SYSV_ABI*)(u32, s32, const void*, u64, s32*);
 using UnwindFn = s32(PS5_SYSV_ABI*)(VAddr, s32, Libraries::Kernel::ProsperoModuleInfoForUnwind*);
 using VoidFn = s32(PS5_SYSV_ABI*)();
+using AddrFn = s32(PS5_SYSV_ABI*)(VAddr);
+using HandleOutFn = s32(PS5_SYSV_ABI*)(s32*);
+using ByNameFn = s32(PS5_SYSV_ABI*)(const char*, s32, const void*, u32, s32*);
+using UnloadByHandleFn = s32(PS5_SYSV_ABI*)(s32, s32, const void*, u32, s32*);
 
 u32 started = 0;
 u32 last_argc = 0;
 
 // A module named name, whose DT_INIT and DT_FINI count in started, keep their argc in last_argc
-// and return start_result.
-std::vector<u8> SystemModule(const char* name, s32 start_result = 0x77) {
+// and return start_result. With a param SDK, it has a module param built for that PS5 SDK.
+std::vector<u8> SystemModule(const char* name, s32 start_result = 0x77, u32 param_sdk = 0) {
     std::vector<u8> code(0x10, 0xCC);
     const std::vector<u8> start = {
         0x48, 0xB8, 0,    0,    0,    0,    0, 0, 0, 0, // mov rax, started
@@ -70,11 +76,24 @@ std::vector<u8> SystemModule(const char* name, s32 start_result = 0x77) {
     module.exports = {{name, 0}};
     module.code = code;
     module.extra = {{12 /*DT_INIT*/, 0x10}, {13 /*DT_FINI*/, 0x10}};
+    if (param_sdk != 0) {
+        module.param_segment = 0x61000002;
+        module.procparam_magic = 0x3C13F4BF;
+        module.param_size = 0x20;
+        module.options.ps5_sdk = param_sdk;
+    }
     return module.Build();
 }
 
-// A game folder at /app0, the PS5's /system/common/lib, the HLE libraries, and execve of an eboot
-// that needs needed, linked as the game's start links it.
+// The table row of a module, by its id.
+SysModule::ProsperoSysmoduleModuleInternal& Row(u32 id) {
+    return *std::ranges::find(SysModule::g_modules_array, id,
+                              &SysModule::ProsperoSysmoduleModuleInternal::id);
+}
+
+// A game folder at /app0, the PS5's /system/common/lib, /system/priv/lib and
+// /system_ex/common_ex/lib, the HLE libraries, and execve of an eboot that needs needed, linked as
+// the game's start links it.
 class SysmoduleTest : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -87,14 +106,20 @@ protected:
                ::testing::UnitTest::GetInstance()->current_test_info()->name();
         fs::remove_all(root);
         sys = root / "system" / "common" / "lib";
+        priv = root / "system" / "priv" / "lib";
+        common_ex = root / "system_ex" / "common_ex" / "lib";
         fs::create_directories(root / "game" / "sce_module");
         fs::create_directories(sys);
+        fs::create_directories(priv);
+        fs::create_directories(common_ex);
         fs::create_directories(root / "log");
         saved_log = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
         Common::FS::SetUserPath(Common::FS::PathType::LogDir, root / "log");
         Common::Log::Setup("sysmodule_test.txt");
         mnt()->Mount(root / "game", "/app0", true);
         mnt()->Mount(sys, "/system/common/lib", true);
+        mnt()->Mount(priv, "/system/priv/lib", true);
+        mnt()->Mount(common_ex, "/system_ex/common_ex/lib", true);
         Libraries::InitHLELibs(CurProc().hle_modules);
         SysModule::Reset();
         started = 0;
@@ -172,18 +197,20 @@ protected:
     MemoryManager* memory = nullptr;
     fs::path root;
     fs::path sys;
+    fs::path priv;
+    fs::path common_ex;
     fs::path saved_log;
     ExecveImage image{};
 };
 
-// The libSceSysmodule function with this NID, as its HLE module exports it.
+// The libSceSysmodule function with this NID, as its HLE module exports it from library.
 template <typename F>
-F Sys(const char* nid) {
+F Sys(const char* nid, std::string_view library = "libSceSysmodule") {
     const auto* module = CurProc().hle_modules.FindModule("libSceSysmodule");
     if (module != nullptr) {
         for (const auto& lib : module->libraries) {
             for (const auto& entry : lib.exports) {
-                if (lib.name == "libSceSysmodule" && std::strcmp(entry.nid, nid) == 0) {
+                if (lib.name == library && std::strcmp(entry.nid, nid) == 0) {
                     return reinterpret_cast<F>(entry.address);
                 }
             }
@@ -260,10 +287,10 @@ TEST_F(SysmoduleTest, CountsLoadsAndUnloads) {
     // Debug modules, such as libScePerf (5), only load on a development kit, which shadPS5 isn't.
     EXPECT_EQ(load(5), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(is_loaded(5), PROSPERO_SYSMODULE_ERROR_UNLOADED);
-    // Nor unload with arguments, as shadPS4 checks the id as its load does.
+    // Unloading one with arguments checks only the id's mask, as the PS5 library does, and skips
+    // it as a debug module: nothing to do.
     s32 debug_result = -1;
-    EXPECT_EQ(unload_with_arg(5, 0, nullptr, 0, &debug_result),
-              PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
+    EXPECT_EQ(unload_with_arg(5, 0, nullptr, 0, &debug_result), PROSPERO_OK);
     EXPECT_EQ(debug_result, -1);
 
     // Internal id 0x80000096 is libSceVideoCoreInterface (0xae).
@@ -333,7 +360,7 @@ TEST_F(SysmoduleTest, LoadsSystemModulesFromTheFolder) {
     EXPECT_EQ(handle_of(0x10c, &handle), PROSPERO_OK);
     EXPECT_GE(handle, 100);
     EXPECT_EQ(NumModules(), modules + 1);
-    EXPECT_NE(Log().find("libSceCesCs.sprx isn't in /system/common/lib and has no HLE"),
+    EXPECT_NE(Log().find("/system/common/lib/libSceCesCs.sprx isn't there and has no HLE"),
               std::string::npos);
 
     // With arguments, the result is what its initializer returned.
@@ -353,15 +380,39 @@ TEST_F(SysmoduleTest, LoadsSystemModulesFromTheFolder) {
     EXPECT_EQ(last_argc, 0u);
     EXPECT_EQ(result, 0) << "libSceSsl's, which counts as loaded";
 
-    // One that can't be loaded is libkernel's error, as shadPS4 returns it.
+    // One that can't be loaded is libkernel's error, as the PS5 library returns it. The result
+    // is written all the same.
     std::ofstream(sys / "libSceXml.sprx") << "not a module";
     EXPECT_EQ(load(0x17), PROSPERO_KERNEL_ERROR_ENOEXEC);
     EXPECT_EQ(handle_of(0x17, &handle), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    result = -1;
+    EXPECT_EQ(load_with_arg(0x17, 0, nullptr, 0, &result), PROSPERO_KERNEL_ERROR_ENOEXEC);
+    EXPECT_EQ(result, 0);
 
-    // So is one whose start fails: EINVAL, as libkernel loads it with no flags, never ESTART.
+    // So is one whose start fails: EINVAL for a game built before PS5 SDK 9.00, with the start's
+    // result.
     Write(sys / "libSceXml.sprx", SystemModule("libSceXml", -1));
     EXPECT_EQ(load(0x17), PROSPERO_KERNEL_ERROR_EINVAL);
     EXPECT_EQ(handle_of(0x17, &handle), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    result = 0;
+    EXPECT_EQ(load_with_arg(0x17, 0, nullptr, 0, &result), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(result, -1);
+
+    // ESTART from 9.00 on, from libkernel and the library alike.
+    dl().sdk_version = 0x09000000;
+    EXPECT_EQ(load(0x17), PROSPERO_KERNEL_ERROR_ESTART);
+    EXPECT_EQ(Libraries::Kernel::sceKernelLoadStartModuleForSysmodule(
+                  "/system/common/lib/libSceXml.sprx", 0, nullptr, 0, nullptr, nullptr),
+              PROSPERO_KERNEL_ERROR_ESTART);
+    dl().sdk_version = 0x08FFFFFF;
+    EXPECT_EQ(load(0x17), PROSPERO_KERNEL_ERROR_EINVAL);
+
+    // The library refuses a load past its count's limit.
+    Row(0xa4).is_loaded = 0x7fffffff;
+    EXPECT_EQ(load(0xa4), PROSPERO_SYSMODULE_ERROR_FATAL);
+    Row(0xa4).is_loaded = 0x7ffffffe;
+    EXPECT_EQ(load(0xa4), PROSPERO_OK);
+    EXPECT_EQ(Row(0xa4).is_loaded, 0x7fffffff);
 }
 
 TEST_F(SysmoduleTest, UnloadsWhatItLoaded) {
@@ -455,31 +506,132 @@ TEST_F(SysmoduleTest, LoadsTheGamesOwnLibraries) {
     EXPECT_STREQ(info.name.data(), "eboot.bin");
 }
 
-TEST_F(SysmoduleTest, PreloadsRtcForLibkernel) {
+TEST_F(SysmoduleTest, ChecksTheGamesOwnLibraries) {
+    ASSERT_EQ(Start(), KernelError::Ok);
+    const auto handle_of = Sys<HandleFn>("D8cuU4d72xM");
+    const auto load_with_arg = Sys<WithArgFn>("hHrGoGoNf+s");
+    ASSERT_TRUE(handle_of && load_with_arg);
+    const auto game_lib = [&](const char* name) {
+        return root / "game" / "sce_module" / (std::string(name) + ".prx");
+    };
+
+    // The result is written when the game doesn't have one either.
+    s32 result = -1;
+    EXPECT_EQ(load_with_arg(0x38, 0, nullptr, 0, &result), PROSPERO_KERNEL_ERROR_ENOENT);
+    EXPECT_EQ(result, 0);
+
+    // libSceFace (0x38) starts without the caller's arguments, which only system modules get.
+    Write(game_lib("libSceFace"), SystemModule("libSceFace"));
+    const char* args[] = {"a", "b"};
+    last_argc = 99;
+    result = -1;
+    EXPECT_EQ(load_with_arg(0x38, 2, args, 0, &result), PROSPERO_OK);
+    EXPECT_EQ(last_argc, 0u);
+    EXPECT_EQ(result, 0x77);
+
+    // libScePfs (0x12c), built for the game's SDK (2.00 here), loads.
+    Write(game_lib("libScePfs"), SystemModule("libScePfs", 0x77, 0x02000009));
+    EXPECT_EQ(load_with_arg(0x12c, 0, nullptr, 0, &result), PROSPERO_OK);
+    EXPECT_EQ(handle_of(0x12c, nullptr), PROSPERO_OK);
+
+    // libSceJobManager (0xfe), built for a newer one, is started, then stopped and unloaded:
+    // ESDKVERSION, with the start's result.
+    Write(game_lib("libSceJobManager"), SystemModule("libSceJobManager", 0x77, 0x03000000));
+    const u32 modules = NumModules();
+    started = 0;
+    result = -1;
+    EXPECT_EQ(load_with_arg(0xfe, 0, nullptr, 0, &result), PROSPERO_KERNEL_ERROR_ESDKVERSION);
+    EXPECT_EQ(result, 0x77);
+    EXPECT_EQ(started, 2u) << "its start, then its stop";
+    EXPECT_EQ(NumModules(), modules) << "unloaded";
+    EXPECT_EQ(handle_of(0xfe, nullptr), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    EXPECT_EQ(Libraries::Kernel::KernelCheckModuleSdkVersion(0x0200FFFF), PROSPERO_OK);
+    EXPECT_EQ(Libraries::Kernel::KernelCheckModuleSdkVersion(0x02010000),
+              PROSPERO_KERNEL_ERROR_EOPNOTSUPP);
+}
+
+TEST_F(SysmoduleTest, PreloadsTheCoreModules) {
     ASSERT_EQ(Start(), KernelError::Ok);
     const auto is_loaded_internal = Sys<InternalFn>("ynFKQ5bfGks");
     const auto handle_of = Sys<HandleFn>("D8cuU4d72xM");
+    const auto load_internal = Sys<InternalFn>("39iV5E1HoCk");
+    const auto unload_internal = Sys<InternalFn>("vXZhrtJxkGc");
     const auto preload = Sys<VoidFn>("DOO+zuW1lrE");
-    ASSERT_TRUE(is_loaded_internal && handle_of && preload);
-    const u32 modules = NumModules();
+    ASSERT_TRUE(is_loaded_internal && handle_of && load_internal && unload_internal && preload);
+    const auto handle = [&](u32 id) {
+        s32 value = -1;
+        EXPECT_EQ(handle_of(id, &value), PROSPERO_OK) << std::hex << id;
+        return value;
+    };
 
-    // None in the folder: it counts as loaded.
-    EXPECT_EQ(preload(), PROSPERO_OK);
-    EXPECT_EQ(is_loaded_internal(0x80000020), PROSPERO_OK);
-    EXPECT_EQ(NumModules(), modules);
-    SysModule::Reset();
-
-    // There, it's loaded and started.
+    // libSceRtc is there, the others aren't: they count as loaded.
     Write(sys / "libSceRtc.sprx", SystemModule("libSceRtc"));
+    const u32 modules = NumModules();
     EXPECT_EQ(preload(), PROSPERO_OK);
-    s32 handle = -1;
-    EXPECT_EQ(handle_of(0x80000020, &handle), PROSPERO_OK);
-    ASSERT_NE(dl().FindObjByHandle(handle), nullptr);
-    EXPECT_EQ(dl().FindObjByHandle(handle)->name, "libSceRtc.sprx");
+    EXPECT_EQ(NumModules(), modules + 1);
     EXPECT_EQ(started, 1u);
+    for (const u32 id :
+         {0x80000020u, 0x8000001cu, 0x80000022u, 0x80000080u, 0x80000094u, 0x80000001u, 0x80000024u,
+          0x80000010u, 0x80000011u, 0x80000018u, 0x8000008du, 0x800000c2u, 0x800000b7u}) {
+        EXPECT_EQ(is_loaded_internal(id), PROSPERO_OK) << std::hex << id;
+    }
+    // A retail console skips libSceMat, libSceDbg, libSceRazorCpu_debug, libSceWorkspace and
+    // libSceHdrScopes.
+    for (const u32 id : {0x80000048u, 0x80000025u, 0x80000075u, 0x800000bbu, 0x800000bdu}) {
+        EXPECT_EQ(is_loaded_internal(id), PROSPERO_SYSMODULE_ERROR_UNLOADED) << std::hex << id;
+    }
+    // libc, which the game doesn't have, is the system's.
+    EXPECT_NE(Log().find("path = /system/common/lib/libc.sprx"), std::string::npos);
+    // In the order for a game built before PS5 SDK 8.00 (2.00 here): libSceAmpr, then libSceRtc,
+    // then libSceRazorCpu.
+    EXPECT_LT(handle(0x800000b7), handle(0x8000001c));
+    EXPECT_GT(handle(0x800000c2), handle(0x8000001c));
+
+    // The preload's modules stay: an unload that would end their last load does nothing.
+    const s32 rtc = handle(0x80000020);
+    EXPECT_EQ(unload_internal(0x80000020), PROSPERO_OK);
+    EXPECT_EQ(handle(0x80000020), rtc);
+    EXPECT_EQ(load_internal(0x80000020), PROSPERO_OK);
+    EXPECT_EQ(Row(0x80000020).is_loaded, 2);
+    EXPECT_EQ(unload_internal(0x80000020), PROSPERO_OK);
+    EXPECT_EQ(Row(0x80000020).is_loaded, 1) << "a load that isn't the last one ends";
+    EXPECT_EQ(unload_internal(0x80000020), PROSPERO_OK);
+    EXPECT_EQ(Row(0x80000020).is_loaded, 1);
+    EXPECT_EQ(is_loaded_internal(0x80000020), PROSPERO_OK);
+    EXPECT_EQ(started, 1u) << "never stopped";
+    // Others still unload: libSceXml isn't preloaded.
+    EXPECT_EQ(Sys<IdFn>("g8cM39EUZ6o")(0x17), PROSPERO_OK);
+    EXPECT_EQ(Sys<IdFn>("eR2bZFAAU0Q")(0x17), PROSPERO_OK);
+    EXPECT_EQ(Sys<IdFn>("fMP5NHUOaMk")(0x17), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+
+    // A game built with 8.00 or newer gets the other order: libSceRazorCpu before libSceAmpr.
+    // Without the preload, nothing is kept.
+    SysModule::Reset();
+    dl().sdk_version = 0x08000000;
+    EXPECT_EQ(load_internal(0x80000020), PROSPERO_OK);
+    EXPECT_EQ(unload_internal(0x80000020), PROSPERO_OK);
+    EXPECT_EQ(is_loaded_internal(0x80000020), PROSPERO_SYSMODULE_ERROR_UNLOADED);
     EXPECT_EQ(preload(), PROSPERO_OK);
-    EXPECT_EQ(NumModules(), modules + 1) << "only counted";
+    EXPECT_LT(handle(0x800000c2), handle(0x800000b7));
+}
+
+TEST_F(SysmoduleTest, PreloadsTheGamesLibc) {
+    ASSERT_EQ(Start(), KernelError::Ok);
+    const auto preload = Sys<VoidFn>("DOO+zuW1lrE");
+    ASSERT_TRUE(preload);
+    Write(root / "game" / "sce_module" / "libc.prx", SystemModule("libc"));
+    EXPECT_EQ(preload(), PROSPERO_OK);
+    EXPECT_NE(Find("libc.prx"), nullptr);
     EXPECT_EQ(started, 1u);
+    EXPECT_EQ(Log().find("path = /system/common/lib/libc.sprx"), std::string::npos);
+}
+
+TEST_F(SysmoduleTest, PreloadEndsTheProcessForABrokenModule) {
+    ASSERT_EQ(Start(), KernelError::Ok);
+    const auto preload = Sys<VoidFn>("DOO+zuW1lrE");
+    ASSERT_TRUE(preload);
+    std::ofstream(sys / "libSceRtc.sprx") << "not a module";
+    EXPECT_DEATH(preload(), "") << "the library raises an exception";
 }
 
 TEST_F(SysmoduleTest, LibkernelLoadsTheHleSysmodule) {
@@ -558,7 +710,7 @@ TEST_F(SysmoduleTest, ImportsAreTheLoadedLibkernels) {
     EXPECT_EQ(table.module, "libkernel");
     EXPECT_EQ(table.library, "libkernel");
     EXPECT_EQ(table.version, 1);
-    ASSERT_EQ(table.entries.size(), 3u);
+    ASSERT_EQ(table.entries.size(), 8u);
     const auto* libkernel = CurProc().hle_modules.FindModule("libkernel");
     ASSERT_NE(libkernel, nullptr);
     for (const auto& import : table.entries) {
@@ -572,5 +724,180 @@ TEST_F(SysmoduleTest, ImportsAreTheLoadedLibkernels) {
         }
         EXPECT_NE(exported, 0u) << import.nid;
         EXPECT_EQ(*import.target, exported) << import.nid;
+    }
+}
+
+TEST_F(SysmoduleTest, LoadsFromTheFolderItsRowNames) {
+    ASSERT_EQ(Start(), KernelError::Ok);
+    const auto load_internal = Sys<InternalFn>("39iV5E1HoCk");
+    ASSERT_TRUE(load_internal);
+    const u32 modules = NumModules();
+
+    // libSceAc3Enc (internal 0x80000013) is a /system/priv/lib module, libScePosixForWebKit
+    // (0x80000098) a /system_ex/common_ex/lib one.
+    EXPECT_EQ(load_internal(0x80000013), PROSPERO_OK);
+    EXPECT_NE(Log().find("path = /system/priv/lib/libSceAc3Enc.sprx"), std::string::npos);
+    EXPECT_EQ(load_internal(0x80000098), PROSPERO_OK);
+    EXPECT_NE(Log().find("path = /system_ex/common_ex/lib/libScePosixForWebKit.sprx"),
+              std::string::npos);
+
+    // /system_ex is a system folder too: a module that may not load from there isn't loaded,
+    // though it's there.
+    Write(common_ex / "libSceJsc.sprx", SystemModule("libSceJsc"));
+    EXPECT_EQ(load_internal(0x800000b0), PROSPERO_OK);
+    EXPECT_NE(Log().find("path = /system_ex/common_ex/lib/libSceJsc.sprx"), std::string::npos);
+    EXPECT_EQ(NumModules(), modules);
+    EXPECT_EQ(started, 0u);
+}
+
+TEST_F(SysmoduleTest, TellsItsModulesAddresses) {
+    ASSERT_EQ(Start(), KernelError::Ok);
+    const auto called_from = Sys<AddrFn>("ctfO7dQ7geg");
+    const auto load = Sys<IdFn>("g8cM39EUZ6o");
+    const auto handle_of = Sys<HandleFn>("D8cuU4d72xM");
+    ASSERT_TRUE(called_from && load && handle_of);
+
+    Write(sys / "libSceJson2.sprx", SystemModule("libSceJson2"));
+    EXPECT_EQ(load(0xe7), PROSPERO_OK);
+    EXPECT_EQ(load(0xa4), PROSPERO_OK) << "counts as loaded";
+    s32 handle = -1;
+    ASSERT_EQ(handle_of(0xe7, &handle), PROSPERO_OK);
+    const auto* json = dl().FindObjByHandle(handle);
+    ASSERT_NE(json, nullptr);
+    EXPECT_EQ(called_from(json->mapbase), 1);
+    EXPECT_EQ(called_from(json->mapbase + json->mapsize - 1), 1);
+    EXPECT_EQ(called_from(json->mapbase + json->mapsize), 0);
+    EXPECT_EQ(called_from(dl().libprogram->mapbase), 0) << "the game's own";
+    EXPECT_FALSE(Libraries::Kernel::KernelIsAddressInModule(handle, json->mapbase - 1));
+}
+
+TEST_F(SysmoduleTest, MapsLibcForLibkernel) {
+    ASSERT_EQ(Start(), KernelError::Ok);
+    const auto map_libc = Sys<HandleOutFn>("lZ6RvVl0vo0");
+    const auto preload = Sys<VoidFn>("DOO+zuW1lrE");
+    ASSERT_TRUE(map_libc && preload);
+
+    // Before the preload, nothing.
+    s32 handle = 0;
+    EXPECT_EQ(map_libc(&handle), 0x5d);
+    EXPECT_EQ(handle, -1);
+
+    // After it: neither the game's nor the system's libc is there.
+    EXPECT_EQ(preload(), PROSPERO_OK);
+    handle = 0;
+    EXPECT_EQ(map_libc(&handle), -1);
+    EXPECT_EQ(handle, -1);
+    EXPECT_NE(Log().find("path = /system/common/lib/libc.sprx"), std::string::npos);
+
+    // The game's.
+    Write(root / "game" / "sce_module" / "libc.prx", SystemModule("libc"));
+    EXPECT_EQ(map_libc(&handle), 0);
+    ASSERT_NE(dl().FindObjByHandle(handle), nullptr);
+    EXPECT_EQ(dl().FindObjByHandle(handle)->name, "libc.prx");
+    EXPECT_EQ(started, 0u) << "mapped, not started";
+}
+
+TEST_F(SysmoduleTest, LoadsAndUnloadsByName) {
+    ASSERT_EQ(Start(), KernelError::Ok);
+    const auto load_by_name = Sys<ByNameFn>("CU8m+Qs+HN4");
+    const auto unload_by_name = Sys<UnloadByHandleFn>("vpTHmA6Knvg");
+    const auto is_loaded = Sys<IdFn>("fMP5NHUOaMk");
+    ASSERT_TRUE(load_by_name && unload_by_name && is_loaded);
+
+    s32 result = -1;
+    EXPECT_EQ(load_by_name(nullptr, 0, nullptr, 0, &result), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(load_by_name("libSceJson2", 0, nullptr, 0, &result), PROSPERO_KERNEL_ERROR_ENOENT)
+        << "nowhere";
+    const std::string log = Log();
+    const auto at = [&](std::string_view path) { return log.find(std::string("path = ") += path); };
+    EXPECT_LT(at("/system_ex/priv_ex/lib/libSceJson2.sprx"),
+              at("/system_ex/common_ex/lib/libSceJson2.sprx"));
+    EXPECT_LT(at("/system_ex/common_ex/lib/libSceJson2.sprx"),
+              at("/system/priv/lib/libSceJson2.sprx"));
+    EXPECT_LT(at("/system/priv/lib/libSceJson2.sprx"), at("/system/common/lib/libSceJson2.sprx"));
+    EXPECT_LT(at("/system/common/lib/libSceJson2.sprx"), at("/system/priv/lib/libSceJson2.prx"));
+    EXPECT_LT(at("/system/priv/lib/libSceJson2.prx"), at("/system/common/lib/libSceJson2.prx"));
+    EXPECT_NE(at("/system/common/lib/libSceJson2.prx"), std::string::npos);
+
+    // The first folder that has it, with the arguments, without counting it.
+    Write(sys / "libSceJson2.sprx", SystemModule("libSceJson2"));
+    const char* args[] = {"a", "b"};
+    result = -1;
+    const s32 handle = load_by_name("libSceJson2", 2, args, 0, &result);
+    ASSERT_GT(handle, 0);
+    EXPECT_EQ(dl().FindObjByHandle(handle)->name, "libSceJson2.sprx");
+    EXPECT_EQ(result, 0x77);
+    EXPECT_EQ(last_argc, 2u);
+    EXPECT_EQ(is_loaded(0xe7), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    EXPECT_EQ(Log().find("path = /system/priv/lib/libSceJson2.prx", log.size()), std::string::npos)
+        << "stopped at common/lib";
+
+    // Unloaded by its handle, stopped with its arguments.
+    result = -1;
+    EXPECT_EQ(unload_by_name(handle, 1, args, 0, &result), PROSPERO_OK);
+    EXPECT_EQ(result, 0x77);
+    EXPECT_EQ(last_argc, 1u);
+    EXPECT_EQ(dl().FindObjByHandle(handle), nullptr);
+}
+
+TEST_F(SysmoduleTest, UnlockedAndJvmExports) {
+    ASSERT_EQ(Start(), KernelError::Ok);
+    const auto load_unlocked = Sys<WithArgFn>("kMn8gDsKp9Y");
+    const auto unload_unlocked = Sys<WithArgFn>("6XFxHG0KhBg");
+    const auto is_loaded_unlocked = Sys<InternalFn>("cbjGaiFpMeE");
+    const auto jvm_load = Sys<InternalFn>("5gs662NWKhE", "libSceSysmodule_jvm");
+    const auto jvm_unload = Sys<InternalFn>("9Q9uHJVfB4w", "libSceSysmodule_jvm");
+    const auto jvm_is_loaded = Sys<InternalFn>("uQqnJudN5fY", "libSceSysmodule_jvm");
+    ASSERT_TRUE(load_unlocked && unload_unlocked && is_loaded_unlocked && jvm_load && jvm_unload &&
+                jvm_is_loaded);
+
+    // The WithArg and is-loaded functions, unlocked.
+    s32 result = -1;
+    EXPECT_EQ(load_unlocked(0x8000001c, 0, nullptr, 1, &result),
+              PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
+    EXPECT_EQ(load_unlocked(0x80000000, 0, nullptr, 0, &result),
+              PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
+    EXPECT_EQ(load_unlocked(5, 0, nullptr, 0, &result), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE)
+        << "a debug module";
+    EXPECT_EQ(is_loaded_unlocked(0x8000001c), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    EXPECT_EQ(load_unlocked(0x8000001c, 0, nullptr, 0, &result), PROSPERO_OK);
+    EXPECT_EQ(result, 0);
+    EXPECT_EQ(is_loaded_unlocked(0x8000001c), PROSPERO_OK);
+    EXPECT_EQ(is_loaded_unlocked(0x80000000), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
+    EXPECT_EQ(unload_unlocked(0x8000001c, 0, nullptr, 1, &result),
+              PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
+    EXPECT_EQ(unload_unlocked(0x80000000, 0, nullptr, 0, &result),
+              PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
+    EXPECT_EQ(unload_unlocked(0x8000001c, 0, nullptr, 0, &result), PROSPERO_OK);
+    EXPECT_EQ(is_loaded_unlocked(0x8000001c), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    // With its arguments and result.
+    Write(sys / "libSceJson2.sprx", SystemModule("libSceJson2"));
+    const char* args[] = {"a", "b"};
+    result = -1;
+    EXPECT_EQ(load_unlocked(0xe7, 2, args, 0, &result), PROSPERO_OK);
+    EXPECT_EQ(last_argc, 2u);
+    EXPECT_EQ(result, 0x77);
+    EXPECT_EQ(unload_unlocked(0xe7, 1, args, 0, &result), PROSPERO_OK);
+    EXPECT_EQ(last_argc, 1u);
+
+    // The jvm library's, for the internal ids of the preload's public modules alone: libSceRtc is
+    // one; public ids (libSceXml's 0x17), libSceMat and unknown ids aren't.
+    EXPECT_EQ(jvm_load(0x80000020), PROSPERO_OK);
+    EXPECT_EQ(jvm_is_loaded(0x80000020), PROSPERO_OK);
+    EXPECT_EQ(jvm_unload(0x80000020), PROSPERO_OK);
+    EXPECT_EQ(jvm_is_loaded(0x80000020), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    for (const u32 id : {0x17u, 0x80000048u, 0x80000000u, 0x80000095u}) {
+        EXPECT_EQ(jvm_load(id), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE) << std::hex << id;
+        EXPECT_EQ(jvm_unload(id), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE) << std::hex << id;
+        EXPECT_EQ(jvm_is_loaded(id), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE) << std::hex << id;
+    }
+    // Every one of the 28 loads.
+    for (const u32 id :
+         {0x80000001u, 0x80000002u, 0x80000009u, 0x8000000au, 0x8000000bu, 0x8000000cu,
+          0x8000000du, 0x8000000fu, 0x80000010u, 0x80000011u, 0x80000018u, 0x8000001cu,
+          0x8000001du, 0x8000001eu, 0x8000001fu, 0x80000020u, 0x80000021u, 0x80000022u,
+          0x80000023u, 0x80000024u, 0x80000026u, 0x80000078u, 0x8000007eu, 0x80000080u,
+          0x8000008cu, 0x8000008du, 0x8000008fu, 0x80000094u}) {
+        EXPECT_EQ(jvm_load(id), PROSPERO_OK) << std::hex << id;
     }
 }

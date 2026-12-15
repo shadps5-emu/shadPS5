@@ -357,6 +357,10 @@ struct Ps5Module {
     bool gnu_relro = true;
     u32 loader_flags = 0;             // no access, as the PS5's SDK makes it
     u32 procparam_magic = 0x4942524F; // "ORBI"
+    // The param's segment type and size field: a module's param is 0x61000002, with the magic
+    // 0x3C13F4BF and SDKs at the same places.
+    u32 param_segment = 0x61000001;
+    u64 param_size = 0x60;
     bool libversion = false;          // a PT_SCE_LIBVERSION record
     // Tags left out (for broken modules) or added after the others.
     std::vector<s64> drop;
@@ -477,7 +481,7 @@ struct Ps5Module {
         t.Pad(std::max<u64>(t.bytes.size(), 0x400));
 
         Blob rodata;
-        rodata.Add(0x60); // PROCPARAM: size, magic, entry count, PS4 and PS5 SDKs
+        rodata.Add(param_size); // PROCPARAM: size, magic, entry count, PS4 and PS5 SDKs
         rodata.Add(procparam_magic, 4);
         rodata.Add(5, 4);
         rodata.Add(options.ps4_sdk, 4);
@@ -494,7 +498,7 @@ struct Ps5Module {
             {2 /*PT_DYNAMIC*/, 6, LOADER + dynamic_at, dynamic_bytes, 0, 8},
         };
         if (options.procparam) {
-            segments.push_back({0x61000001, 4, RODATA,
+            segments.push_back({param_segment, 4, RODATA,
                                 std::vector<u8>(rodata.bytes.begin(), rodata.bytes.begin() + 0x60),
                                 0, 8});
         }

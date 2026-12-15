@@ -6,6 +6,8 @@
 //               libSceSysmodule has it. The struct and the flags enum are shadPS4's, with the
 //               PS5's flag 0x80 added and the PS4-only IsNeo, IsNeoMode and IsPrivEx dropped.
 //   2026-12-15  Brought over from shadps5test.
+//   2026-12-15  The arrays are inline variables, so the table can be included where it's tested;
+//               checked row by row against the PS5's libSceSysmodule.sprx.
 //
 // shadPS4's table is the array PS4 firmware 12.52's libSceSysmodule hardcodes. This one is the
 // array the PS5 libSceSysmodule.sprx hardcodes for PS5 processes (the one it uses when
@@ -55,253 +57,257 @@ enum ProsperoSysmoduleModuleInternalFlags : s32 {
 
 // Arrays of modules to load for each module.
 // The stored values are valid indices to modules in g_modules_array.
-u16 g_libSceMat_modules[1] = {3};
-u16 g_libSceNet_modules[1] = {6};
-u16 g_libSceIpmi_modules[1] = {7};
-u16 g_libSceMbus_modules[2] = {8, 7};
-u16 g_libSceRegMgr_modules[1] = {9};
-u16 g_libSceRtc_modules[1] = {10};
-u16 g_libSceRazorCpu_modules[1] = {11};
-u16 g_libSceAvSetting_modules[4] = {12, 8, 7, 7};
-u16 g_libSceVideoOut_modules[7] = {13, 12, 8, 7, 7, 8, 7};
-u16 g_libSceAgcDriver_modules[8] = {14, 13, 12, 8, 7, 7, 8, 7};
-u16 g_libSceAgc_modules[9] = {15, 14, 13, 12, 8, 7, 7, 8, 7};
-u16 g_libSceAudioOut_modules[4] = {16, 12, 8, 7};
-u16 g_libSceAudioIn_modules[4] = {17, 16, 8, 7};
-u16 g_libSceAjmi_modules[1] = {18};
-u16 g_libSceAjm_native_modules[1] = {19};
-u16 g_libScePad_modules[2] = {20, 8};
-u16 g_libSceDbg_modules[1] = {21};
-u16 g_libSceDbgAssist_modules[1] = {22};
-u16 g_libSceNetCtl_modules[2] = {23, 7};
-u16 g_libSceHttp_modules[8] = {24, 25, 10, 6, 10, 23, 7, 6};
-u16 g_libSceSsl_modules[3] = {25, 10, 6};
-u16 g_libSceNpCommon_modules[18] = {26, 24, 25, 10, 6, 10, 23, 7, 6, 25, 10, 6, 23, 7, 10, 9, 7, 6};
-u16 g_libSceNpManager_modules[34] = {27, 26, 24, 25, 10, 6, 10, 23, 7, 6, 25, 10, 6, 23, 7, 10, 9,
-                                     7,  6,  24, 25, 10, 6, 10, 23, 7, 6, 25, 10, 6, 23, 7, 10, 6};
-u16 g_libSceNpWebApi_modules[66] = {
+inline u16 g_libSceMat_modules[1] = {3};
+inline u16 g_libSceNet_modules[1] = {6};
+inline u16 g_libSceIpmi_modules[1] = {7};
+inline u16 g_libSceMbus_modules[2] = {8, 7};
+inline u16 g_libSceRegMgr_modules[1] = {9};
+inline u16 g_libSceRtc_modules[1] = {10};
+inline u16 g_libSceRazorCpu_modules[1] = {11};
+inline u16 g_libSceAvSetting_modules[4] = {12, 8, 7, 7};
+inline u16 g_libSceVideoOut_modules[7] = {13, 12, 8, 7, 7, 8, 7};
+inline u16 g_libSceAgcDriver_modules[8] = {14, 13, 12, 8, 7, 7, 8, 7};
+inline u16 g_libSceAgc_modules[9] = {15, 14, 13, 12, 8, 7, 7, 8, 7};
+inline u16 g_libSceAudioOut_modules[4] = {16, 12, 8, 7};
+inline u16 g_libSceAudioIn_modules[4] = {17, 16, 8, 7};
+inline u16 g_libSceAjmi_modules[1] = {18};
+inline u16 g_libSceAjm_native_modules[1] = {19};
+inline u16 g_libScePad_modules[2] = {20, 8};
+inline u16 g_libSceDbg_modules[1] = {21};
+inline u16 g_libSceDbgAssist_modules[1] = {22};
+inline u16 g_libSceNetCtl_modules[2] = {23, 7};
+inline u16 g_libSceHttp_modules[8] = {24, 25, 10, 6, 10, 23, 7, 6};
+inline u16 g_libSceSsl_modules[3] = {25, 10, 6};
+inline u16 g_libSceNpCommon_modules[18] = {26, 24, 25, 10, 6, 10, 23, 7, 6,
+                                           25, 10, 6,  23, 7, 10, 9,  7, 6};
+inline u16 g_libSceNpManager_modules[34] = {27, 26, 24, 25, 10, 6, 10, 23, 7,  6,  25, 10,
+                                            6,  23, 7,  10, 9,  7, 6,  24, 25, 10, 6,  10,
+                                            23, 7,  6,  25, 10, 6, 23, 7,  10, 6};
+inline u16 g_libSceNpWebApi_modules[66] = {
     28, 27, 26, 24, 25, 10, 6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10, 9,  7,  6,  24, 25,
     10, 6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10, 6,  26, 24, 25, 10, 6,  10, 23, 7,  6,
     25, 10, 6,  23, 7,  10, 9,  7,  6,  24, 25, 10, 6,  10, 23, 7,  6,  25, 10, 6,  10, 6};
-u16 g_libSceSaveData_modules[5] = {29, 31, 7, 10, 7};
-u16 g_libSceSystemService_modules[3] = {30, 9, 7};
-u16 g_libSceUserService_modules[2] = {31, 7};
-u16 g_libSceCommonDialog_modules[1] = {32};
-u16 g_libSceSysUtil_modules[2] = {33, 9};
-u16 g_libSceRazorCpu_debug_modules[2] = {34, 11};
-u16 g_libSceHttp2_modules[21] = {37, 24, 25, 10, 6,  10, 23, 7,  6, 40, 31,
-                                 7,  10, 7,  25, 10, 6,  10, 23, 7, 6};
-u16 g_libSceNpGameIntent_modules[20] = {38, 26, 24, 25, 10, 6,  10, 23, 7, 6,
-                                        25, 10, 6,  23, 7,  10, 9,  7,  6, 7};
-u16 g_libSceNpWebApi2_modules[87] = {
+inline u16 g_libSceSaveData_modules[5] = {29, 31, 7, 10, 7};
+inline u16 g_libSceSystemService_modules[3] = {30, 9, 7};
+inline u16 g_libSceUserService_modules[2] = {31, 7};
+inline u16 g_libSceCommonDialog_modules[1] = {32};
+inline u16 g_libSceSysUtil_modules[2] = {33, 9};
+inline u16 g_libSceRazorCpu_debug_modules[2] = {34, 11};
+inline u16 g_libSceHttp2_modules[21] = {37, 24, 25, 10, 6,  10, 23, 7,  6, 40, 31,
+                                        7,  10, 7,  25, 10, 6,  10, 23, 7, 6};
+inline u16 g_libSceNpGameIntent_modules[20] = {38, 26, 24, 25, 10, 6,  10, 23, 7, 6,
+                                               25, 10, 6,  23, 7,  10, 9,  7,  6, 7};
+inline u16 g_libSceNpWebApi2_modules[87] = {
     39, 27, 26, 24, 25, 10, 6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10, 9,  7,  6,  24, 25,
     10, 6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10, 6,  26, 24, 25, 10, 6,  10, 23, 7,  6,
     25, 10, 6,  23, 7,  10, 9,  7,  6,  37, 24, 25, 10, 6,  10, 23, 7,  6,  40, 31, 7,  10,
     7,  25, 10, 6,  10, 23, 7,  6,  24, 25, 10, 6,  10, 23, 7,  6,  25, 10, 6,  10, 6};
-u16 g_libSceHttpCache_modules[5] = {40, 31, 7, 10, 7};
-u16 g_libSceAmpr_modules[1] = {42};
-u16 g_libSceWorkspace_modules[1] = {43};
-u16 g_libSceHdrScopes_modules[1] = {44};
-u16 g_libSceSisrMgr_modules[1] = {45};
-u16 g_libSceDipsw_modules[1] = {64};
-u16 g_libSceSysCore_modules[2] = {65, 7};
-u16 g_libScePerf_modules[1] = {66};
-u16 g_libSceFiber_modules[3] = {67, 70, 11};
-u16 g_libSceUlt_modules[4] = {68, 67, 70, 11};
-u16 g_libSceJobManager_modules[2] = {69, 70};
-u16 g_ulobjmgr_modules[1] = {70};
-u16 g_libSceDeci5_modules[1] = {72};
-u16 g_libSceGic_modules[1] = {73};
-u16 g_libSceGpuTrace_modules[1] = {74};
-u16 g_libSceVdecCore_native_modules[1] = {75};
-u16 g_libSceVdecSavc2_native_modules[1] = {76};
-u16 g_libSceVdecShevc_native_modules[1] = {77};
-u16 g_libSceVdecsw_modules[2] = {78, 75};
-u16 g_libSceVideodec2_modules[2] = {79, 75};
-u16 g_libSceGpuCapture_modules[1] = {80};
-u16 g_libSceRandom_modules[1] = {82};
-u16 g_libSceDiscId_modules[1] = {83};
-u16 g_libSceJpegDec_modules[1] = {84};
-u16 g_libSceJpegEnc_modules[1] = {85};
-u16 g_libScePngDec_modules[1] = {86};
-u16 g_libScePngEnc_modules[1] = {87};
-u16 g_libSceAc3Enc_modules[2] = {88, 18};
-u16 g_libSceAt9Enc_modules[1] = {89};
-u16 g_libSceDtsEnc_modules[2] = {91, 18};
-u16 g_libSceOpusCeltDec_modules[2] = {92, 18};
-u16 g_libSceOpusCeltEnc_modules[2] = {93, 18};
-u16 g_libSceOpusDec_modules[3] = {94, 19, 18};
-u16 g_libSceOpusSilkEnc_modules[2] = {95, 18};
-u16 g_libSceSrcUtl_modules[2] = {96, 18};
-u16 g_libSceAudiodecCpu_modules[1] = {97};
-u16 g_libSceAudiodecCpuDdp_modules[1] = {98};
-u16 g_libSceAudiodecCpuDtsHdLbr_modules[1] = {99};
-u16 g_libSceAudiodecCpuHevag_modules[1] = {100};
-u16 g_libSceAudiodecCpuM4aac_modules[1] = {101};
-u16 g_libSceAudiodecCpuDtsHdMa_modules[1] = {102};
-u16 g_libSceAudiodecCpuLpcm_modules[1] = {103};
-u16 g_libSceAudiodecCpuTrhd_modules[1] = {104};
-u16 g_libSceKeyboard_modules[1] = {105};
-u16 g_libSceM4aacEnc_modules[2] = {106, 18};
-u16 g_libSceAudiodec_native_modules[3] = {107, 19, 18};
-u16 g_libSceNgs2_native_modules[2] = {108, 18};
-u16 g_libSceAudio3d_modules[5] = {109, 16, 12, 8, 7};
-u16 g_libSceAudioSystem_modules[1] = {110};
-u16 g_libSceVoice_modules[10] = {111, 19, 17, 16, 8, 7, 16, 12, 8, 7};
-u16 g_libSceVoiceQos_modules[20] = {112, 111, 19, 17, 16, 8, 7,  16, 12, 8,
-                                    7,   19,  17, 16, 8,  7, 16, 12, 8,  7};
-u16 g_libSceFont_native_modules[1] = {113};
-u16 g_libSceFontFt_modules[1] = {114};
-u16 g_libSceFreeTypeOt_modules[1] = {115};
-u16 g_libSceFreeTypeOl_modules[1] = {116};
-u16 g_libSceFreeTypeOptOl_modules[1] = {117};
-u16 g_libSceAcm_modules[1] = {118};
-u16 g_libSceCesCs_modules[1] = {119};
-u16 g_libSceMouse_modules[1] = {120};
-u16 g_libSceSystemGesture_modules[1] = {121};
-u16 g_libSceVenc_modules[4] = {123, 30, 9, 7};
-u16 g_libSceHmd_modules[1] = {124};
-u16 g_libSceAgcVsh_modules[1] = {125};
-u16 g_libSceAgcVshDebug_modules[1] = {126};
-u16 g_libSceComposite_modules[1] = {127};
-u16 g_libSceCompositeExt_modules[1] = {128};
-u16 g_libSceNgs2_modules[2] = {129, 18};
-u16 g_libSceVcodec_modules[1] = {130};
-u16 g_libSceSulphaDrv_modules[1] = {131};
-u16 g_libSceSulpha_modules[2] = {132, 72};
-u16 g_libSceAgcResourceRegistration_modules[1] = {133};
-u16 g_libScePosixForWebKit_modules[1] = {136};
-u16 g_libSceJson2_modules[1] = {137};
-u16 g_libSceFrontPanelDisplay_modules[1] = {138};
-u16 g_libSceVoiceCommand_modules[1] = {139};
-u16 g_libSceTEEClient_modules[1] = {142};
-u16 g_libSceAudioPropagation_modules[1] = {143};
-u16 g_libSceBluetoothHid_modules[1] = {144};
-u16 g_libSceVdecSvp9_native_modules[1] = {145};
-u16 g_libSceCamera_modules[3] = {146, 8, 7};
-u16 g_libSceFace_modules[1] = {147};
-u16 g_libSceFaceTracker_modules[2] = {148, 147};
-u16 g_libSceDepth2_modules[1] = {149};
-u16 g_libSceCamera_2_modules[3] = {150, 8, 7};
-u16 g_libSceHmd2_modules[1] = {151};
-u16 g_libSceVrTracker2_modules[1] = {152};
-u16 g_libScePfs_modules[1] = {153};
-u16 g_libSceLibreSsl3_modules[2] = {154, 82};
-u16 g_libSceLibreSsl_modules[2] = {155, 82};
-u16 g_libSceHidControl_modules[1] = {156};
-u16 g_libSceFsInternalForVsh_modules[1] = {157};
-u16 g_libSceUsbd_modules[1] = {158};
-u16 g_libSceVisionManager_modules[1] = {159};
-u16 g_libSceXml_modules[1] = {160};
-u16 g_libSceNpUtility_modules[8] = {161, 26, 24, 23, 328, 7, 82, 6};
-u16 g_libSceNpMatching2_modules[7] = {162, 27, 26, 24, 25, 23, 6};
-u16 g_libSceNpScoreRanking_modules[53] = {163, 27, 26, 24, 25, 10, 6,  10, 23, 7,  6,  25, 10, 6,
-                                          23,  7,  10, 9,  7,  6,  24, 25, 10, 6,  10, 23, 7,  6,
-                                          25,  10, 6,  23, 7,  10, 6,  26, 24, 25, 10, 6,  10, 23,
-                                          7,   6,  25, 10, 6,  23, 7,  10, 9,  7,  6};
-u16 g_libSceRudp_modules[1] = {164};
-u16 g_libSceNpTus_modules[53] = {165, 27, 26, 24, 25, 10, 6,  10, 23, 7,  6,  25, 10, 6,
-                                 23,  7,  10, 9,  7,  6,  24, 25, 10, 6,  10, 23, 7,  6,
-                                 25,  10, 6,  23, 7,  10, 6,  26, 24, 25, 10, 6,  10, 23,
-                                 7,   6,  25, 10, 6,  23, 7,  10, 9,  7,  6};
-u16 g_libSceGameLiveStreaming_modules[2] = {166, 7};
-u16 g_libScePlayGo_modules[1] = {168};
-u16 g_libSceVideoRecording_native_modules[4] = {169, 304, 7, 316};
-u16 g_libSceIme_modules[2] = {170, 7};
-u16 g_libSceImeDialog_modules[2] = {171, 7};
-u16 g_libSceScreenShot_modules[3] = {174, 33, 7};
-u16 g_libSceNpAuth_modules[3] = {175, 26, 27};
-u16 g_libSceCdlgUtilServer_modules[2] = {176, 30};
-u16 g_libSceSaveDataDialog_native_modules[4] = {177, 10, 32, 30};
-u16 g_libSceMsgDialog_native_modules[1] = {179};
-u16 g_libSceContentExport_modules[1] = {180};
-u16 g_libSceAppInstUtil_modules[1] = {181};
-u16 g_libSceNpCommerce_modules[1] = {182};
-u16 g_libSceWebBrowserDialog_modules[1] = {184};
-u16 g_libSceErrorDialog_modules[1] = {185};
-u16 g_libSceNpTrophy_modules[1] = {186};
-u16 g_libSceVideoCoreInterface_modules[1] = {187};
-u16 g_libSceNpSns_modules[1] = {189};
-u16 g_libSceAppContent_modules[1] = {193};
-u16 g_libSceMarlin_modules[1] = {194};
-u16 g_libSceRemoteplay_modules[1] = {196};
-u16 g_libSceNpEulaDialog_modules[1] = {198};
-u16 g_libSceBgft_modules[1] = {199};
-u16 g_libSceBemp2sys_modules[1] = {200};
-u16 g_libSceBeisobmf_modules[1] = {201};
-u16 g_libSceVideoNativeExtEssential_modules[1] = {203};
-u16 g_libScePsm_modules[1] = {205};
-u16 g_libSceDtcpIp_modules[1] = {206};
-u16 g_libSceKbEmulate_modules[1] = {207};
-u16 g_libSceAppChecker_modules[1] = {208};
-u16 g_libSceContentSearch_modules[1] = {210};
-u16 g_libSceShareUtility_modules[1] = {211};
-u16 g_libSceGameUpdate_modules[2] = {214, 7};
-u16 g_libSceAutoMounterClient_modules[2] = {215, 7};
-u16 g_libSceVshctl_modules[1] = {216};
-u16 g_libSceConvertKeycode_modules[1] = {217};
-u16 g_libSceSharePlay_modules[1] = {218};
-u16 g_libSceUsbStorage_modules[2] = {219, 7};
-u16 g_libSceUsbStorageDialog_modules[1] = {220};
-u16 g_libSceNpSnsYouTubeDialog_modules[2] = {221, 189};
-u16 g_libSceBackupRestoreUtil_modules[1] = {223};
-u16 g_libSceSpSysCallWrapper_modules[3] = {226, 23, 7};
-u16 g_libSceLoginDialog_modules[2] = {229, 7};
-u16 g_libSceLoginService_modules[2] = {230, 7};
-u16 g_libSceSigninDialog_modules[2] = {231, 7};
-u16 g_libSceWkFontConfig_modules[1] = {234};
-u16 g_libSceLoginMgrServer_modules[1] = {237};
-u16 g_libSceVideoOutSecondary_modules[10] = {239, 304, 7, 13, 12, 8, 7, 7, 8, 7};
-u16 g_libSceContentDelete_modules[1] = {240};
-u16 g_libSceImeBackend_modules[1] = {241};
-u16 g_libSceNetCtlApDialog_modules[1] = {242};
-u16 g_libScePlayGoDialog_modules[1] = {243};
-u16 g_libSceSocialScreen_modules[11] = {244, 239, 304, 7, 13, 12, 8, 7, 7, 8, 7};
-u16 g_libSceSystemLogger_modules[2] = {250, 7};
-u16 g_libSceShareFactoryUtil_modules[1] = {253};
-u16 g_libSceDataTransfer_modules[1] = {254};
-u16 g_libSceAbstractStorage_modules[1] = {256};
-u16 g_libSceImageUtil_modules[1] = {257};
-u16 g_libSceMetadataReaderWriter_modules[1] = {258};
-u16 g_libSceJpegParser_modules[1] = {259};
-u16 g_libSceGvMp4Parser_modules[1] = {260};
-u16 g_libScePngParser_modules[1] = {261};
-u16 g_libSceGifParser_modules[1] = {262};
-u16 g_libSceAbstractLocal_modules[1] = {264};
-u16 g_libSceAbstractYoutube_modules[1] = {266};
-u16 g_libSceAbstractTwitter_modules[1] = {267};
-u16 g_libSceNpUniversalDataSystem_modules[1] = {270};
-u16 g_libSceJitBridge_modules[4] = {275, 30, 9, 7};
-u16 g_libSceJscCompiler_modules[1] = {276};
-u16 g_libSceOrbisCompat_modules[23] = {277, 13,  12, 8,  7,  7, 8,  7, 20, 8, 30, 9,
-                                       7,   155, 82, 25, 10, 6, 23, 7, 6,  9, 10};
-u16 g_libSceWeb_modules[6] = {278, 279, 205, 277, 31, 7};
-u16 g_libSceWebKit2_modules[25] = {279, 281, 277, 13, 12, 8,  7, 7,  8, 7, 20, 8, 30,
-                                   9,   7,   155, 82, 25, 10, 6, 23, 7, 6, 9,  10};
-u16 g_libSceWebKit2Secure_modules[29] = {280, 275, 30, 9, 7,   281, 277, 13, 12, 8,  7, 7, 8, 7, 20,
-                                         8,   30,  9,  7, 155, 82,  25,  10, 6,  23, 7, 6, 9, 10};
-u16 g_libScePrecompiledShaders_modules[1] = {281};
-u16 g_libSceRnpsAppMgr_modules[1] = {282};
-u16 g_libSceAsyncStorageInternal_modules[1] = {283};
-u16 g_libSceNKWeb_modules[1] = {286};
-u16 g_libSceNKWebKit_modules[3] = {287, 288, 136};
-u16 g_libSceNKWebKitRequirements_modules[1] = {288};
-u16 g_libSceVnaInternal_modules[1] = {289};
-u16 g_libSceVnaWebsocket_modules[1] = {290};
-u16 g_libSceAvcap2_modules[2] = {304, 7};
-u16 g_libSceSystemLogger2NativeQueueClient_modules[2] = {305, 7};
-u16 g_libSceSystemLogger2Delivery_modules[13] = {306, 25, 10, 6, 24, 25, 10, 6, 10, 23, 7, 6, 6};
-u16 g_libScePlayerInvitationDialog_modules[1] = {307};
-u16 g_libScePlayerSelectionDialog_modules[1] = {308};
-u16 g_libSceShare_native_modules[1] = {309};
-u16 g_libSceShareInternal_native_modules[1] = {310};
-u16 g_libSceNpTrophy2_modules[1] = {311};
-u16 g_libSceVideoStreamingEngine_modules[55] = {
+inline u16 g_libSceHttpCache_modules[5] = {40, 31, 7, 10, 7};
+inline u16 g_libSceAmpr_modules[1] = {42};
+inline u16 g_libSceWorkspace_modules[1] = {43};
+inline u16 g_libSceHdrScopes_modules[1] = {44};
+inline u16 g_libSceSisrMgr_modules[1] = {45};
+inline u16 g_libSceDipsw_modules[1] = {64};
+inline u16 g_libSceSysCore_modules[2] = {65, 7};
+inline u16 g_libScePerf_modules[1] = {66};
+inline u16 g_libSceFiber_modules[3] = {67, 70, 11};
+inline u16 g_libSceUlt_modules[4] = {68, 67, 70, 11};
+inline u16 g_libSceJobManager_modules[2] = {69, 70};
+inline u16 g_ulobjmgr_modules[1] = {70};
+inline u16 g_libSceDeci5_modules[1] = {72};
+inline u16 g_libSceGic_modules[1] = {73};
+inline u16 g_libSceGpuTrace_modules[1] = {74};
+inline u16 g_libSceVdecCore_native_modules[1] = {75};
+inline u16 g_libSceVdecSavc2_native_modules[1] = {76};
+inline u16 g_libSceVdecShevc_native_modules[1] = {77};
+inline u16 g_libSceVdecsw_modules[2] = {78, 75};
+inline u16 g_libSceVideodec2_modules[2] = {79, 75};
+inline u16 g_libSceGpuCapture_modules[1] = {80};
+inline u16 g_libSceRandom_modules[1] = {82};
+inline u16 g_libSceDiscId_modules[1] = {83};
+inline u16 g_libSceJpegDec_modules[1] = {84};
+inline u16 g_libSceJpegEnc_modules[1] = {85};
+inline u16 g_libScePngDec_modules[1] = {86};
+inline u16 g_libScePngEnc_modules[1] = {87};
+inline u16 g_libSceAc3Enc_modules[2] = {88, 18};
+inline u16 g_libSceAt9Enc_modules[1] = {89};
+inline u16 g_libSceDtsEnc_modules[2] = {91, 18};
+inline u16 g_libSceOpusCeltDec_modules[2] = {92, 18};
+inline u16 g_libSceOpusCeltEnc_modules[2] = {93, 18};
+inline u16 g_libSceOpusDec_modules[3] = {94, 19, 18};
+inline u16 g_libSceOpusSilkEnc_modules[2] = {95, 18};
+inline u16 g_libSceSrcUtl_modules[2] = {96, 18};
+inline u16 g_libSceAudiodecCpu_modules[1] = {97};
+inline u16 g_libSceAudiodecCpuDdp_modules[1] = {98};
+inline u16 g_libSceAudiodecCpuDtsHdLbr_modules[1] = {99};
+inline u16 g_libSceAudiodecCpuHevag_modules[1] = {100};
+inline u16 g_libSceAudiodecCpuM4aac_modules[1] = {101};
+inline u16 g_libSceAudiodecCpuDtsHdMa_modules[1] = {102};
+inline u16 g_libSceAudiodecCpuLpcm_modules[1] = {103};
+inline u16 g_libSceAudiodecCpuTrhd_modules[1] = {104};
+inline u16 g_libSceKeyboard_modules[1] = {105};
+inline u16 g_libSceM4aacEnc_modules[2] = {106, 18};
+inline u16 g_libSceAudiodec_native_modules[3] = {107, 19, 18};
+inline u16 g_libSceNgs2_native_modules[2] = {108, 18};
+inline u16 g_libSceAudio3d_modules[5] = {109, 16, 12, 8, 7};
+inline u16 g_libSceAudioSystem_modules[1] = {110};
+inline u16 g_libSceVoice_modules[10] = {111, 19, 17, 16, 8, 7, 16, 12, 8, 7};
+inline u16 g_libSceVoiceQos_modules[20] = {112, 111, 19, 17, 16, 8, 7,  16, 12, 8,
+                                           7,   19,  17, 16, 8,  7, 16, 12, 8,  7};
+inline u16 g_libSceFont_native_modules[1] = {113};
+inline u16 g_libSceFontFt_modules[1] = {114};
+inline u16 g_libSceFreeTypeOt_modules[1] = {115};
+inline u16 g_libSceFreeTypeOl_modules[1] = {116};
+inline u16 g_libSceFreeTypeOptOl_modules[1] = {117};
+inline u16 g_libSceAcm_modules[1] = {118};
+inline u16 g_libSceCesCs_modules[1] = {119};
+inline u16 g_libSceMouse_modules[1] = {120};
+inline u16 g_libSceSystemGesture_modules[1] = {121};
+inline u16 g_libSceVenc_modules[4] = {123, 30, 9, 7};
+inline u16 g_libSceHmd_modules[1] = {124};
+inline u16 g_libSceAgcVsh_modules[1] = {125};
+inline u16 g_libSceAgcVshDebug_modules[1] = {126};
+inline u16 g_libSceComposite_modules[1] = {127};
+inline u16 g_libSceCompositeExt_modules[1] = {128};
+inline u16 g_libSceNgs2_modules[2] = {129, 18};
+inline u16 g_libSceVcodec_modules[1] = {130};
+inline u16 g_libSceSulphaDrv_modules[1] = {131};
+inline u16 g_libSceSulpha_modules[2] = {132, 72};
+inline u16 g_libSceAgcResourceRegistration_modules[1] = {133};
+inline u16 g_libScePosixForWebKit_modules[1] = {136};
+inline u16 g_libSceJson2_modules[1] = {137};
+inline u16 g_libSceFrontPanelDisplay_modules[1] = {138};
+inline u16 g_libSceVoiceCommand_modules[1] = {139};
+inline u16 g_libSceTEEClient_modules[1] = {142};
+inline u16 g_libSceAudioPropagation_modules[1] = {143};
+inline u16 g_libSceBluetoothHid_modules[1] = {144};
+inline u16 g_libSceVdecSvp9_native_modules[1] = {145};
+inline u16 g_libSceCamera_modules[3] = {146, 8, 7};
+inline u16 g_libSceFace_modules[1] = {147};
+inline u16 g_libSceFaceTracker_modules[2] = {148, 147};
+inline u16 g_libSceDepth2_modules[1] = {149};
+inline u16 g_libSceCamera_2_modules[3] = {150, 8, 7};
+inline u16 g_libSceHmd2_modules[1] = {151};
+inline u16 g_libSceVrTracker2_modules[1] = {152};
+inline u16 g_libScePfs_modules[1] = {153};
+inline u16 g_libSceLibreSsl3_modules[2] = {154, 82};
+inline u16 g_libSceLibreSsl_modules[2] = {155, 82};
+inline u16 g_libSceHidControl_modules[1] = {156};
+inline u16 g_libSceFsInternalForVsh_modules[1] = {157};
+inline u16 g_libSceUsbd_modules[1] = {158};
+inline u16 g_libSceVisionManager_modules[1] = {159};
+inline u16 g_libSceXml_modules[1] = {160};
+inline u16 g_libSceNpUtility_modules[8] = {161, 26, 24, 23, 328, 7, 82, 6};
+inline u16 g_libSceNpMatching2_modules[7] = {162, 27, 26, 24, 25, 23, 6};
+inline u16 g_libSceNpScoreRanking_modules[53] = {
+    163, 27, 26, 24, 25, 10, 6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10, 9,
+    7,   6,  24, 25, 10, 6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10, 6,  26,
+    24,  25, 10, 6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10, 9,  7,  6};
+inline u16 g_libSceRudp_modules[1] = {164};
+inline u16 g_libSceNpTus_modules[53] = {165, 27, 26, 24, 25, 10, 6,  10, 23, 7,  6,  25, 10, 6,
+                                        23,  7,  10, 9,  7,  6,  24, 25, 10, 6,  10, 23, 7,  6,
+                                        25,  10, 6,  23, 7,  10, 6,  26, 24, 25, 10, 6,  10, 23,
+                                        7,   6,  25, 10, 6,  23, 7,  10, 9,  7,  6};
+inline u16 g_libSceGameLiveStreaming_modules[2] = {166, 7};
+inline u16 g_libScePlayGo_modules[1] = {168};
+inline u16 g_libSceVideoRecording_native_modules[4] = {169, 304, 7, 316};
+inline u16 g_libSceIme_modules[2] = {170, 7};
+inline u16 g_libSceImeDialog_modules[2] = {171, 7};
+inline u16 g_libSceScreenShot_modules[3] = {174, 33, 7};
+inline u16 g_libSceNpAuth_modules[3] = {175, 26, 27};
+inline u16 g_libSceCdlgUtilServer_modules[2] = {176, 30};
+inline u16 g_libSceSaveDataDialog_native_modules[4] = {177, 10, 32, 30};
+inline u16 g_libSceMsgDialog_native_modules[1] = {179};
+inline u16 g_libSceContentExport_modules[1] = {180};
+inline u16 g_libSceAppInstUtil_modules[1] = {181};
+inline u16 g_libSceNpCommerce_modules[1] = {182};
+inline u16 g_libSceWebBrowserDialog_modules[1] = {184};
+inline u16 g_libSceErrorDialog_modules[1] = {185};
+inline u16 g_libSceNpTrophy_modules[1] = {186};
+inline u16 g_libSceVideoCoreInterface_modules[1] = {187};
+inline u16 g_libSceNpSns_modules[1] = {189};
+inline u16 g_libSceAppContent_modules[1] = {193};
+inline u16 g_libSceMarlin_modules[1] = {194};
+inline u16 g_libSceRemoteplay_modules[1] = {196};
+inline u16 g_libSceNpEulaDialog_modules[1] = {198};
+inline u16 g_libSceBgft_modules[1] = {199};
+inline u16 g_libSceBemp2sys_modules[1] = {200};
+inline u16 g_libSceBeisobmf_modules[1] = {201};
+inline u16 g_libSceVideoNativeExtEssential_modules[1] = {203};
+inline u16 g_libScePsm_modules[1] = {205};
+inline u16 g_libSceDtcpIp_modules[1] = {206};
+inline u16 g_libSceKbEmulate_modules[1] = {207};
+inline u16 g_libSceAppChecker_modules[1] = {208};
+inline u16 g_libSceContentSearch_modules[1] = {210};
+inline u16 g_libSceShareUtility_modules[1] = {211};
+inline u16 g_libSceGameUpdate_modules[2] = {214, 7};
+inline u16 g_libSceAutoMounterClient_modules[2] = {215, 7};
+inline u16 g_libSceVshctl_modules[1] = {216};
+inline u16 g_libSceConvertKeycode_modules[1] = {217};
+inline u16 g_libSceSharePlay_modules[1] = {218};
+inline u16 g_libSceUsbStorage_modules[2] = {219, 7};
+inline u16 g_libSceUsbStorageDialog_modules[1] = {220};
+inline u16 g_libSceNpSnsYouTubeDialog_modules[2] = {221, 189};
+inline u16 g_libSceBackupRestoreUtil_modules[1] = {223};
+inline u16 g_libSceSpSysCallWrapper_modules[3] = {226, 23, 7};
+inline u16 g_libSceLoginDialog_modules[2] = {229, 7};
+inline u16 g_libSceLoginService_modules[2] = {230, 7};
+inline u16 g_libSceSigninDialog_modules[2] = {231, 7};
+inline u16 g_libSceWkFontConfig_modules[1] = {234};
+inline u16 g_libSceLoginMgrServer_modules[1] = {237};
+inline u16 g_libSceVideoOutSecondary_modules[10] = {239, 304, 7, 13, 12, 8, 7, 7, 8, 7};
+inline u16 g_libSceContentDelete_modules[1] = {240};
+inline u16 g_libSceImeBackend_modules[1] = {241};
+inline u16 g_libSceNetCtlApDialog_modules[1] = {242};
+inline u16 g_libScePlayGoDialog_modules[1] = {243};
+inline u16 g_libSceSocialScreen_modules[11] = {244, 239, 304, 7, 13, 12, 8, 7, 7, 8, 7};
+inline u16 g_libSceSystemLogger_modules[2] = {250, 7};
+inline u16 g_libSceShareFactoryUtil_modules[1] = {253};
+inline u16 g_libSceDataTransfer_modules[1] = {254};
+inline u16 g_libSceAbstractStorage_modules[1] = {256};
+inline u16 g_libSceImageUtil_modules[1] = {257};
+inline u16 g_libSceMetadataReaderWriter_modules[1] = {258};
+inline u16 g_libSceJpegParser_modules[1] = {259};
+inline u16 g_libSceGvMp4Parser_modules[1] = {260};
+inline u16 g_libScePngParser_modules[1] = {261};
+inline u16 g_libSceGifParser_modules[1] = {262};
+inline u16 g_libSceAbstractLocal_modules[1] = {264};
+inline u16 g_libSceAbstractYoutube_modules[1] = {266};
+inline u16 g_libSceAbstractTwitter_modules[1] = {267};
+inline u16 g_libSceNpUniversalDataSystem_modules[1] = {270};
+inline u16 g_libSceJitBridge_modules[4] = {275, 30, 9, 7};
+inline u16 g_libSceJscCompiler_modules[1] = {276};
+inline u16 g_libSceOrbisCompat_modules[23] = {277, 13,  12, 8,  7,  7, 8,  7, 20, 8, 30, 9,
+                                              7,   155, 82, 25, 10, 6, 23, 7, 6,  9, 10};
+inline u16 g_libSceWeb_modules[6] = {278, 279, 205, 277, 31, 7};
+inline u16 g_libSceWebKit2_modules[25] = {279, 281, 277, 13, 12, 8,  7, 7,  8, 7, 20, 8, 30,
+                                          9,   7,   155, 82, 25, 10, 6, 23, 7, 6, 9,  10};
+inline u16 g_libSceWebKit2Secure_modules[29] = {280, 275, 30, 9, 7,  281, 277, 13, 12, 8,
+                                                7,   7,   8,  7, 20, 8,   30,  9,  7,  155,
+                                                82,  25,  10, 6, 23, 7,   6,   9,  10};
+inline u16 g_libScePrecompiledShaders_modules[1] = {281};
+inline u16 g_libSceRnpsAppMgr_modules[1] = {282};
+inline u16 g_libSceAsyncStorageInternal_modules[1] = {283};
+inline u16 g_libSceNKWeb_modules[1] = {286};
+inline u16 g_libSceNKWebKit_modules[3] = {287, 288, 136};
+inline u16 g_libSceNKWebKitRequirements_modules[1] = {288};
+inline u16 g_libSceVnaInternal_modules[1] = {289};
+inline u16 g_libSceVnaWebsocket_modules[1] = {290};
+inline u16 g_libSceAvcap2_modules[2] = {304, 7};
+inline u16 g_libSceSystemLogger2NativeQueueClient_modules[2] = {305, 7};
+inline u16 g_libSceSystemLogger2Delivery_modules[13] = {306, 25, 10, 6, 24, 25, 10,
+                                                        6,   10, 23, 7, 6,  6};
+inline u16 g_libScePlayerInvitationDialog_modules[1] = {307};
+inline u16 g_libScePlayerSelectionDialog_modules[1] = {308};
+inline u16 g_libSceShare_native_modules[1] = {309};
+inline u16 g_libSceShareInternal_native_modules[1] = {310};
+inline u16 g_libSceNpTrophy2_modules[1] = {311};
+inline u16 g_libSceVideoStreamingEngine_modules[55] = {
     312, 332, 107, 19, 18, 97, 98, 101, 75, 154, 82, 30, 9,  7,  37, 24, 25, 10, 6,
     10,  23,  7,   6,  40, 31, 7,  10,  7,  25,  10, 6,  10, 23, 7,  6,  23, 7,  25,
     10,  6,   24,  25, 10, 6,  10, 23,  7,  6,   13, 12, 8,  7,  7,  8,  7};
-u16 g_libSceAvPlayer_native_modules[6] = {313, 79, 75, 107, 19, 18};
-u16 g_libSceNpSessionSignaling_modules[171] = {
+inline u16 g_libSceAvPlayer_native_modules[6] = {313, 79, 75, 107, 19, 18};
+inline u16 g_libSceNpSessionSignaling_modules[171] = {
     314, 39, 27, 26, 24, 25, 10, 6,  10, 23, 7,  6,  25,  10, 6,  23, 7,  10, 9,  7,  6,  24,
     25,  10, 6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10,  6,  26, 24, 25, 10, 6,  10, 23, 7,
     6,   25, 10, 6,  23, 7,  10, 9,  7,  6,  37, 24, 25,  10, 6,  10, 23, 7,  6,  40, 31, 7,
@@ -310,22 +316,22 @@ u16 g_libSceNpSessionSignaling_modules[171] = {
     10,  6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10, 9,   7,  6,  24, 25, 10, 6,  10, 23, 7,
     6,   25, 10, 6,  23, 7,  10, 6,  37, 24, 25, 10, 6,   10, 23, 7,  6,  40, 31, 7,  10, 7,
     25,  10, 6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  328, 7,  82, 6,  10};
-u16 g_libSceNpEntitlementAccess_modules[1] = {315};
-u16 g_libSceResourceArbitrator_modules[1] = {316};
-u16 g_libSceVoiceChat_modules[37] = {317, 27, 26, 24, 25, 10, 6, 10, 23, 7,  6, 25, 10,
-                                     6,   23, 7,  10, 9,  7,  6, 24, 25, 10, 6, 10, 23,
-                                     7,   6,  25, 10, 6,  23, 7, 10, 6,  7,  10};
-u16 g_libSceNpCppWebApi_modules[90] = {
+inline u16 g_libSceNpEntitlementAccess_modules[1] = {315};
+inline u16 g_libSceResourceArbitrator_modules[1] = {316};
+inline u16 g_libSceVoiceChat_modules[37] = {317, 27, 26, 24, 25, 10, 6, 10, 23, 7,  6, 25, 10,
+                                            6,   23, 7,  10, 9,  7,  6, 24, 25, 10, 6, 10, 23,
+                                            7,   6,  25, 10, 6,  23, 7, 10, 6,  7,  10};
+inline u16 g_libSceNpCppWebApi_modules[90] = {
     318, 137, 39, 27, 26, 24, 25, 10, 6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10, 9,  7,  6,  24,
     25,  10,  6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10, 6,  26, 24, 25, 10, 6,  10, 23, 7,  6,
     25,  10,  6,  23, 7,  10, 9,  7,  6,  37, 24, 25, 10, 6,  10, 23, 7,  6,  40, 31, 7,  10, 7,
     25,  10,  6,  10, 23, 7,  6,  24, 25, 10, 6,  10, 23, 7,  6,  25, 10, 6,  10, 6,  10};
-u16 g_libSceMediaFrameworkInterface_modules[2] = {319, 7};
-u16 g_libSceMediaAppSharedStorage_modules[2] = {320, 7};
-u16 g_libSceSystemTts_modules[1] = {321};
-u16 g_libSceNpTextToSpeech_modules[1] = {323};
-u16 g_libSceNpSpeechToText_modules[1] = {324};
-u16 g_libSceNpRemotePlaySessionSignaling_modules[172] = {
+inline u16 g_libSceMediaFrameworkInterface_modules[2] = {319, 7};
+inline u16 g_libSceMediaAppSharedStorage_modules[2] = {320, 7};
+inline u16 g_libSceSystemTts_modules[1] = {321};
+inline u16 g_libSceNpTextToSpeech_modules[1] = {323};
+inline u16 g_libSceNpSpeechToText_modules[1] = {324};
+inline u16 g_libSceNpRemotePlaySessionSignaling_modules[172] = {
     325, 314, 39, 27, 26, 24, 25, 10, 6,  10, 23, 7,  6,  25,  10, 6,  23, 7,  10, 9,  7,  6,
     24,  25,  10, 6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10,  6,  26, 24, 25, 10, 6,  10, 23,
     7,   6,   25, 10, 6,  23, 7,  10, 9,  7,  6,  37, 24, 25,  10, 6,  10, 23, 7,  6,  40, 31,
@@ -334,104 +340,104 @@ u16 g_libSceNpRemotePlaySessionSignaling_modules[172] = {
     25,  10,  6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10, 9,   7,  6,  24, 25, 10, 6,  10, 23,
     7,   6,   25, 10, 6,  23, 7,  10, 6,  37, 24, 25, 10, 6,   10, 23, 7,  6,  40, 31, 7,  10,
     7,   25,  10, 6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  328, 7,  82, 6,  10};
-u16 g_libSceMusicCoreInterface_modules[1] = {326};
-u16 g_libSceJemspace_modules[1] = {327};
-u16 g_libSceSystemLogger2Game_modules[3] = {328, 7, 82};
-u16 g_libSceVideoArbitration_modules[1] = {331};
-u16 g_libScePlayReady4_modules[1] = {332};
-u16 g_libSceBgsStorage_modules[2] = {333, 283};
-u16 g_libSceCustomMusicSysCallWrapper_modules[1] = {334};
-u16 g_libSceCustomMusicAudioOut_modules[1] = {335};
-u16 g_libSceWebmParserMdrw_modules[1] = {336};
-u16 g_libSceIdu_modules[1] = {337};
-u16 g_libSceConnectAccountDialog_modules[1] = {338};
-u16 g_libSceAppDbShellCoreClient_modules[1] = {339};
-u16 g_libSceIcu_modules[1] = {340};
-u16 g_libSceGLSlimVSH_modules[1] = {341};
-u16 g_libcairo_modules[11] = {344, 345, 406, 405, 390, 407, 406, 405, 390, 340, 136};
-u16 g_libfontconfig_modules[1] = {345};
-u16 g_libSceTextToSpeech2_modules[5] = {348, 412, 328, 7, 82};
-u16 g_libSceContentListController_modules[1] = {349};
-u16 g_libSceJsc_modules[3] = {350, 340, 136};
-u16 g_libcurl_modules[2] = {351, 136};
-u16 g_libSceCdlgG2P_modules[1] = {352};
-u16 g_libSceCdlgPlayerReview_modules[1] = {353};
-u16 g_libSceVideoStreamingEngine_sys_modules[54] = {
+inline u16 g_libSceMusicCoreInterface_modules[1] = {326};
+inline u16 g_libSceJemspace_modules[1] = {327};
+inline u16 g_libSceSystemLogger2Game_modules[3] = {328, 7, 82};
+inline u16 g_libSceVideoArbitration_modules[1] = {331};
+inline u16 g_libScePlayReady4_modules[1] = {332};
+inline u16 g_libSceBgsStorage_modules[2] = {333, 283};
+inline u16 g_libSceCustomMusicSysCallWrapper_modules[1] = {334};
+inline u16 g_libSceCustomMusicAudioOut_modules[1] = {335};
+inline u16 g_libSceWebmParserMdrw_modules[1] = {336};
+inline u16 g_libSceIdu_modules[1] = {337};
+inline u16 g_libSceConnectAccountDialog_modules[1] = {338};
+inline u16 g_libSceAppDbShellCoreClient_modules[1] = {339};
+inline u16 g_libSceIcu_modules[1] = {340};
+inline u16 g_libSceGLSlimVSH_modules[1] = {341};
+inline u16 g_libcairo_modules[11] = {344, 345, 406, 405, 390, 407, 406, 405, 390, 340, 136};
+inline u16 g_libfontconfig_modules[1] = {345};
+inline u16 g_libSceTextToSpeech2_modules[5] = {348, 412, 328, 7, 82};
+inline u16 g_libSceContentListController_modules[1] = {349};
+inline u16 g_libSceJsc_modules[3] = {350, 340, 136};
+inline u16 g_libcurl_modules[2] = {351, 136};
+inline u16 g_libSceCdlgG2P_modules[1] = {352};
+inline u16 g_libSceCdlgPlayerReview_modules[1] = {353};
+inline u16 g_libSceVideoStreamingEngine_sys_modules[54] = {
     354, 107, 19, 18, 97, 98, 101, 75, 154, 82, 30, 9,  7,  37, 24, 25, 10, 6,
     10,  23,  7,  6,  40, 31, 7,   10, 7,   25, 10, 6,  10, 23, 7,  6,  23, 7,
     25,  10,  6,  24, 25, 10, 6,   10, 23,  7,  6,  13, 12, 8,  7,  7,  8,  7};
-u16 g_libSceSystemLogger2_modules[5] = {355, 7, 10, 9, 82};
-u16 g_libSceJxr_modules[1] = {356};
-u16 g_libSceJxrParser_modules[1] = {357};
-u16 g_libSceMediaFrameworkUtil_modules[2] = {358, 7};
-u16 g_libSceNpPartner001_modules[1] = {359};
-u16 g_libSceHubAppUtil_modules[1] = {360};
-u16 g_libSceMusicFrameworkInterface_modules[4] = {361, 319, 7, 367};
-u16 g_libSceRemotePlayClientIpc_modules[1] = {362};
-u16 g_libSceEsvm_modules[3] = {363, 319, 7};
-u16 g_libSceEsvmEngine_modules[23] = {364, 332, 99, 101, 98, 97, 107, 19, 18, 154, 82, 75,
-                                      30,  9,   7,  13,  12, 8,  7,   7,  8,  7,   10};
-u16 g_libSceAvcap2mvr_modules[1] = {366};
-u16 g_libSceAppDbShellCoreClientForSystemService_modules[1] = {367};
-u16 g_libSceVdecwrap_modules[2] = {368, 75};
-u16 g_libSceFontGs_native_modules[1] = {369};
-u16 g_libwvoec_modules[1] = {370};
-u16 g_libSceVrSetupDialog_modules[1] = {371};
-u16 g_libSceProprietaryVoiceChatHelper_native_modules[3] = {373, 7, 10};
-u16 g_libSceCustomMusicDummy_modules[1] = {374};
-u16 g_libSceGLSlimClientVSH_modules[1] = {375};
-u16 g_libSceGLSlimServerVSH_modules[1] = {376};
-u16 g_libSceRnpsBundle_modules[1] = {377};
-u16 g_libSceVsePlugin_modules[6] = {378, 79, 75, 107, 19, 18};
-u16 g_libSceJsi_modules[1] = {379};
-u16 g_libScePlayAreaEditor_modules[1] = {380};
-u16 g_libSceCloudMessaging_modules[1] = {381};
-u16 g_libSceVrTracker2_2_modules[1] = {382};
-u16 g_libSceNetworkProfiler_modules[1] = {383};
-u16 g_libSceFontGsm_modules[1] = {384};
-u16 g_libSceFlexContent_modules[1] = {385};
-u16 g_libhermes_modules[1] = {386};
-u16 g_libSceUgcServiceS3_modules[122] = {
+inline u16 g_libSceSystemLogger2_modules[5] = {355, 7, 10, 9, 82};
+inline u16 g_libSceJxr_modules[1] = {356};
+inline u16 g_libSceJxrParser_modules[1] = {357};
+inline u16 g_libSceMediaFrameworkUtil_modules[2] = {358, 7};
+inline u16 g_libSceNpPartner001_modules[1] = {359};
+inline u16 g_libSceHubAppUtil_modules[1] = {360};
+inline u16 g_libSceMusicFrameworkInterface_modules[4] = {361, 319, 7, 367};
+inline u16 g_libSceRemotePlayClientIpc_modules[1] = {362};
+inline u16 g_libSceEsvm_modules[3] = {363, 319, 7};
+inline u16 g_libSceEsvmEngine_modules[23] = {364, 332, 99, 101, 98, 97, 107, 19, 18, 154, 82, 75,
+                                             30,  9,   7,  13,  12, 8,  7,   7,  8,  7,   10};
+inline u16 g_libSceAvcap2mvr_modules[1] = {366};
+inline u16 g_libSceAppDbShellCoreClientForSystemService_modules[1] = {367};
+inline u16 g_libSceVdecwrap_modules[2] = {368, 75};
+inline u16 g_libSceFontGs_native_modules[1] = {369};
+inline u16 g_libwvoec_modules[1] = {370};
+inline u16 g_libSceVrSetupDialog_modules[1] = {371};
+inline u16 g_libSceProprietaryVoiceChatHelper_native_modules[3] = {373, 7, 10};
+inline u16 g_libSceCustomMusicDummy_modules[1] = {374};
+inline u16 g_libSceGLSlimClientVSH_modules[1] = {375};
+inline u16 g_libSceGLSlimServerVSH_modules[1] = {376};
+inline u16 g_libSceRnpsBundle_modules[1] = {377};
+inline u16 g_libSceVsePlugin_modules[6] = {378, 79, 75, 107, 19, 18};
+inline u16 g_libSceJsi_modules[1] = {379};
+inline u16 g_libScePlayAreaEditor_modules[1] = {380};
+inline u16 g_libSceCloudMessaging_modules[1] = {381};
+inline u16 g_libSceVrTracker2_2_modules[1] = {382};
+inline u16 g_libSceNetworkProfiler_modules[1] = {383};
+inline u16 g_libSceFontGsm_modules[1] = {384};
+inline u16 g_libSceFlexContent_modules[1] = {385};
+inline u16 g_libhermes_modules[1] = {386};
+inline u16 g_libSceUgcServiceS3_modules[122] = {
     387, 39, 27, 26, 24, 25, 10, 6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10, 9,  7,  6,
     24,  25, 10, 6,  10, 23, 7,  6,  25, 10, 6,  23, 7,  10, 6,  26, 24, 25, 10, 6,  10,
     23,  7,  6,  25, 10, 6,  23, 7,  10, 9,  7,  6,  37, 24, 25, 10, 6,  10, 23, 7,  6,
     40,  31, 7,  10, 7,  25, 10, 6,  10, 23, 7,  6,  24, 25, 10, 6,  10, 23, 7,  6,  25,
     10,  6,  10, 6,  37, 24, 25, 10, 6,  10, 23, 7,  6,  40, 31, 7,  10, 7,  25, 10, 6,
     10,  23, 7,  6,  24, 25, 10, 6,  10, 23, 7,  6,  25, 10, 6,  6,  137};
-u16 g_libSceNpIga_modules[1] = {388};
-u16 g_libSceVshJpeg_modules[1] = {389};
-u16 g_libSceVshPng_modules[1] = {390};
-u16 g_libSceVshWebP_modules[1] = {391};
-u16 g_libScePubSubClientShared_modules[1] = {392};
-u16 g_libSceMat2Enc_modules[1] = {393};
-u16 g_libSceUgcBgUploaderClient_modules[1] = {394};
-u16 g_libSceCffMgr_modules[1] = {395};
-u16 g_libSceNpPartnerSubscription_modules[1] = {396};
-u16 g_libScePsml_modules[1] = {397};
-u16 g_libScePsml_2_modules[1] = {398};
-u16 g_libScePsml_debug_modules[1] = {399};
-u16 g_libSceSisrSys_modules[1] = {400};
-u16 g_libScePsmlBcSisr_modules[1] = {401};
-u16 g_libSceNpAuthAuthorizedAppDialog_modules[1] = {402};
-u16 g_libCFWML_modules[1] = {403};
-u16 g_libSceVrHand_modules[1] = {404};
-u16 g_libSceVshBrotli_modules[1] = {405};
-u16 g_libSceVshFreeType_modules[3] = {406, 405, 390};
-u16 g_libSceVshHarfBuzz_modules[5] = {407, 406, 405, 390, 340};
-u16 g_libScePlayReady4L_modules[1] = {408};
-u16 g_libSceCdlgAdIdClient_modules[1] = {409};
-u16 g_libSceVideoStreamingEngineAudioOnly_modules[54] = {
+inline u16 g_libSceNpIga_modules[1] = {388};
+inline u16 g_libSceVshJpeg_modules[1] = {389};
+inline u16 g_libSceVshPng_modules[1] = {390};
+inline u16 g_libSceVshWebP_modules[1] = {391};
+inline u16 g_libScePubSubClientShared_modules[1] = {392};
+inline u16 g_libSceMat2Enc_modules[1] = {393};
+inline u16 g_libSceUgcBgUploaderClient_modules[1] = {394};
+inline u16 g_libSceCffMgr_modules[1] = {395};
+inline u16 g_libSceNpPartnerSubscription_modules[1] = {396};
+inline u16 g_libScePsml_modules[1] = {397};
+inline u16 g_libScePsml_2_modules[1] = {398};
+inline u16 g_libScePsml_debug_modules[1] = {399};
+inline u16 g_libSceSisrSys_modules[1] = {400};
+inline u16 g_libScePsmlBcSisr_modules[1] = {401};
+inline u16 g_libSceNpAuthAuthorizedAppDialog_modules[1] = {402};
+inline u16 g_libCFWML_modules[1] = {403};
+inline u16 g_libSceVrHand_modules[1] = {404};
+inline u16 g_libSceVshBrotli_modules[1] = {405};
+inline u16 g_libSceVshFreeType_modules[3] = {406, 405, 390};
+inline u16 g_libSceVshHarfBuzz_modules[5] = {407, 406, 405, 390, 340};
+inline u16 g_libScePlayReady4L_modules[1] = {408};
+inline u16 g_libSceCdlgAdIdClient_modules[1] = {409};
+inline u16 g_libSceVideoStreamingEngineAudioOnly_modules[54] = {
     410, 408, 98, 101, 97, 107, 19, 18, 154, 82, 30, 9,  7,  37, 24, 25, 10, 6,
     10,  23,  7,  6,   40, 31,  7,  10, 7,   25, 10, 6,  10, 23, 7,  6,  24, 25,
     10,  6,   10, 23,  7,  6,   25, 10, 6,   23, 7,  13, 12, 8,  7,  7,  8,  7};
-u16 g_libSceNpSessionSignalingCrossplay_modules[4] = {411, 328, 7, 82};
-u16 g_libSceTtsEngine_modules[1] = {412};
-u16 g_libSceAudiodecCpuOpus_modules[1] = {413};
-u16 g_libSceWebTransport_modules[1] = {414};
-u16 g_libSceWtIpcClient_modules[2] = {415, 7};
+inline u16 g_libSceNpSessionSignalingCrossplay_modules[4] = {411, 328, 7, 82};
+inline u16 g_libSceTtsEngine_modules[1] = {412};
+inline u16 g_libSceAudiodecCpuOpus_modules[1] = {413};
+inline u16 g_libSceWebTransport_modules[1] = {414};
+inline u16 g_libSceWtIpcClient_modules[2] = {415, 7};
 
 constexpr u64 g_num_modules = 416;
-std::array<ProsperoSysmoduleModuleInternal, g_num_modules> g_modules_array = std::to_array<
+inline std::array<ProsperoSysmoduleModuleInternal, g_num_modules> g_modules_array = std::to_array<
     ProsperoSysmoduleModuleInternal>(
     {{0x0, -1, 0, 0, nullptr, nullptr, 0},
      {0x0, -1, 0, 1, "libkernel", nullptr, 0},

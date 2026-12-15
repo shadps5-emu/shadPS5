@@ -15,6 +15,8 @@
 //               when it may load from there and is there, else as its HLE module, once.
 //               SysDynlibLoadPrx skips the game's own folder of system modules when there's no
 //               game.
+//   2026-12-15  /system_ex/ is a system folder too, as libSceSysmodule loads modules from
+//               /system_ex/common_ex/lib.
 
 #include <algorithm>
 #include <array>
@@ -2662,7 +2664,7 @@ KernelError SysDynlibDlsym(Proc& process, s32 handle, const char* symbol, void**
 static bool IsSystemModulePath(std::string_view module_path) {
     // TODO: the sandbox's /<random word>/common/lib and /<random word>/priv/lib, once the file
     // system has a sandbox random word.
-    return module_path.starts_with("/system/");
+    return module_path.starts_with("/system/") || module_path.starts_with("/system_ex/");
 }
 
 KernelError SysDynlibLoadPrx(Proc& process, const char* path, u32 flags, s32* handle) {
