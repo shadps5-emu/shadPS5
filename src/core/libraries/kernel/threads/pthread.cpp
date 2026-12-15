@@ -19,6 +19,8 @@
 //               limits known, as in shadPS4, whose stack code adds the HLE's space below the
 //               stack. The primary thread is made by libkernel's start, with shadPS4's
 //               InitializePrimaryThread.
+//   2026-12-15  A guest thread creating a thread with a name outside the game's memory gets EFAULT,
+//               and no thread, as from shadPS4: the PS5's thr_new fails to copy the name in.
 
 #include <algorithm>
 #include <bit>
@@ -259,6 +261,12 @@ int PS5_SYSV_ABI posix_pthread_create_name_np(PthreadT* thread, const PthreadAtt
         return POSIX_EINVAL;
     }
     Pthread* curthread = g_curthread;
+    // A name outside the game's memory is EFAULT, as the PS5 kernel's thr_new fails to copy it,
+    // and as shadPS4 returns it. The emulator names the game's first thread from the host.
+    auto* memory = Core::Memory::Instance();
+    if (name && curthread != nullptr && !memory->IsValidMapping(reinterpret_cast<VAddr>(name))) {
+        return POSIX_EFAULT;
+    }
     auto* thread_state = ThrState::Instance();
     Pthread* new_thread = thread_state->Alloc(curthread);
     if (new_thread == nullptr) {
@@ -301,9 +309,7 @@ int PS5_SYSV_ABI posix_pthread_create_name_np(PthreadT* thread, const PthreadAtt
     new_thread->start_routine = start_routine;
     new_thread->arg = arg;
 
-    // The emulator names the game's first thread from the host.
-    auto* memory = Core::Memory::Instance();
-    if (name && (curthread == nullptr || memory->IsValidMapping(reinterpret_cast<VAddr>(name)))) {
+    if (name) {
         new_thread->name = name;
     } else {
         new_thread->name = fmt::format("Thread{}", new_thread->tid.load());

@@ -21,6 +21,7 @@
 //   2026-12-13  Registered as HLE exports, for the new linker; rwlocks, as shadPS4 has them, and
 //               the read locks a thread holds. The HLE's stack space below a thread's stack.
 //               The primary thread, made by libkernel's start.
+//   2026-12-15  The kernel semaphores' functions, RegisterSemaphore and ResetSemaphores.
 
 #pragma once
 
@@ -457,5 +458,20 @@ void RegisterMutex(HleModuleDefinition& module);
 void RegisterCond(HleModuleDefinition& module);
 void RegisterSpec(HleModuleDefinition& module);
 void RegisterRwlock(HleModuleDefinition& module);
+
+// The kernel semaphores, by handle.
+using ProsperoKernelSema = u32;
+
+s32 PS5_SYSV_ABI sceKernelCreateSema(ProsperoKernelSema* sem, const char* pName, u32 attr,
+                                     s32 initCount, s32 maxCount, const void* pOptParam);
+s32 PS5_SYSV_ABI sceKernelWaitSema(ProsperoKernelSema sem, s32 needCount, u32* pTimeout);
+s32 PS5_SYSV_ABI sceKernelSignalSema(ProsperoKernelSema sem, s32 signalCount);
+s32 PS5_SYSV_ABI sceKernelPollSema(ProsperoKernelSema sem, s32 needCount);
+s32 PS5_SYSV_ABI sceKernelCancelSema(ProsperoKernelSema sem, s32 setCount, s32* pNumWaitThreads);
+s32 PS5_SYSV_ABI sceKernelDeleteSema(ProsperoKernelSema sem);
+
+// Deletes every semaphore, waking its waiters, for the next game.
+void ResetSemaphores();
+void RegisterSemaphore(HleModuleDefinition& module);
 
 } // namespace Libraries::Kernel
