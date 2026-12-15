@@ -10,15 +10,15 @@
 #include <algorithm>
 #include <array>
 
+#include "agc/agc.h"
 #include "common/logging/log.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libs.h"
 
 namespace Libraries {
 
-static constexpr HleSysModule HLE_LIBRARIES[] = {
-    {"libkernel.sprx", Libraries::Kernel::RegisterLib},
-};
+static constexpr HleSysModule HLE_LIBRARIES[] = {{"libkernel.sprx", Libraries::Kernel::RegisterLib},
+                                                 {"libSceAgc.sprx", Libraries::Agc::RegisterLib}};
 
 // System modules that load as LLE when the game ships them or the firmware has them, with the HLE
 // module to use when they don't. None yet.

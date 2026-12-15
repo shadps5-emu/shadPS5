@@ -257,6 +257,9 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/file_sys/ifile.h
          src/core/libraries/error_codes.h
          src/core/libraries/host_call.h
+         src/core/libraries/agc/agc.cpp
+         src/core/libraries/agc/agc.h
+         src/core/libraries/agc/agc_register_defaults.inc
          src/core/libraries/kernel/file_system.cpp
          src/core/libraries/kernel/file_system.h
          src/core/libraries/kernel/kernel.cpp
