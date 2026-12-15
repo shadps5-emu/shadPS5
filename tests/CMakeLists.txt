@@ -331,9 +331,6 @@ set(AGC_TEST_SOURCES
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
 
-    # Stubs that replace dependencies
-    ${CMAKE_SOURCE_DIR}/stubs/src/stubs.cpp
-
     # Tests
     test_agc.cpp
 )
