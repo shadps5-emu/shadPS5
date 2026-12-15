@@ -20,6 +20,7 @@ set(TEST_TARGETS
     shadps5_time_test
     shadps5_signals_test
     shadps5_tls_test
+    shadps5_agc_test
 )
 
 # The guest's address space, and what it needs.
@@ -178,6 +179,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/thread_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/time.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule_internal.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
@@ -340,6 +342,19 @@ set(TLS_TEST_SOURCES
 
 add_executable(shadps5_tls_test ${TLS_TEST_SOURCES})
 target_link_libraries(shadps5_tls_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+
+set(AGC_TEST_SOURCES
+    # Under test, with what it needs
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_agc.cpp
+)
+
+add_executable(shadps5_agc_test ${AGC_TEST_SOURCES})
+target_link_libraries(shadps5_agc_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE
