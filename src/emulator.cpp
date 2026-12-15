@@ -26,6 +26,7 @@
 #include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/sysmodule/sysmodule.h"
 #include "core/loader/elf.h"
 #include "core/signals.h"
 #include "core/thread.h"
@@ -73,6 +74,8 @@ void Emulator::ReleaseGame() {
     }
     // The files the last game left open, the standard ones too.
     Common::Singleton<FileSys::HandleTable>::Instance()->Reset();
+    // The system modules the last game loaded.
+    Libraries::SysModule::Reset();
 }
 
 namespace {

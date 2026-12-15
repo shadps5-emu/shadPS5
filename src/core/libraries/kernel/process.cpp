@@ -10,6 +10,8 @@
 //               PS5's libkernel reports them, a retail console and no module SDK check. No neo
 //               mode switch, SoC id or CPU mode. libSceSysmodule isn't preloaded yet.
 //   2026-12-13  The primary thread gets its Pthread, as in shadPS4.
+//   2026-12-15  The process entry loads libSceSysmodule and runs its preload, as the PS5's
+//               libkernel does for a PS5 process.
 
 #include <algorithm>
 #include <array>
@@ -532,8 +534,21 @@ static VAddr ProsperoRtldEntry(Core::Proc& process, VAddr stack_base) {
     ASSERT_MSG(Core::SysDynlibDoCopyRelocations(process) == Core::KernelError::Ok,
                "libkernel copy-relocation check failed");
 
-    // TODO: preloading libSceSysmodule and its preload modules, once the system modules load.
-    LOG_WARNING(Lib_Kernel, "libSceSysmodule preload not implemented yet");
+    // libSceSysmodule loads the modules libkernel preloads for every game, as on the PS5.
+    const s32 sysmodule_handle = sceKernelLoadStartModuleForSysmodule(
+        "/system/common/lib/libSceSysmodule.sprx", 0, nullptr, 0, nullptr, nullptr);
+    ASSERT_MSG(sysmodule_handle >= 0, "Unable to load libSceSysmodule.sprx: {:#x}",
+               sysmodule_handle);
+
+    void* preload_module{};
+    const s32 dlsym_result =
+        sceKernelDlsym(sysmodule_handle, "sceSysmodulePreloadModuleForLibkernel", &preload_module);
+    ASSERT_MSG(dlsym_result == PROSPERO_OK && preload_module,
+               "Unable to resolve sceSysmodulePreloadModuleForLibkernel: {:#x}", dlsym_result);
+    using PreloadProc = PS5_SYSV_ABI s32 (*)();
+    const s32 preload_result = reinterpret_cast<PreloadProc>(preload_module)();
+    ASSERT_MSG(preload_result == PROSPERO_OK, "sceSysmodulePreloadModuleForLibkernel failed: {:#x}",
+               preload_result);
 
     return main_entry;
 }

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
+//   2026-12-15  Lib.SysModule.
 
 #include "common/logging/classes.h"
 
@@ -32,6 +33,8 @@ std::string_view NameOf(Class log_class) {
         return "Kernel.Vmm";
     case Class::Lib_Kernel:
         return "Lib.Kernel";
+    case Class::Lib_SysModule:
+        return "Lib.SysModule";
     case Class::Loader:
         return "Loader";
     case Class::Tty:

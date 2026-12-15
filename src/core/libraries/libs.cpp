@@ -6,6 +6,8 @@
 //   2026-12-13  shadPS4's HLE module registry: only libkernel is HLE so far, and no system
 //               module is allowed to load as LLE in place of an HLE one yet. No guest clock or
 //               per-game modules folder yet.
+//   2026-12-15  libSceSysmodule is HLE. The system modules allowed to load from /system/common/lib
+//               are shadPS4's, by the PS5 sysmodule table's names, from shadps5test.
 
 #include <algorithm>
 #include <array>
@@ -13,16 +15,49 @@
 #include "common/logging/log.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/sysmodule/sysmodule.h"
 
 namespace Libraries {
 
 static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libkernel.sprx", Libraries::Kernel::RegisterLib},
+    {"libSceSysmodule.sprx", Libraries::SysModule::RegisterLib},
 };
 
 // System modules that load as LLE when the game ships them or the firmware has them, with the HLE
-// module to use when they don't. None yet.
-static constexpr std::array<HleSysModule, 0> ALLOWED_LLE_MODULES{};
+// module to use when they don't: shadPS4's list, by the PS5 sysmodule table's names, less the
+// ones with no PS5 module. None has an HLE yet.
+static constexpr HleSysModule ALLOWED_LLE_MODULES[] = {
+    {"libSceNgs2.native.sprx", nullptr},
+    {"libSceUlt.sprx", nullptr},
+    {"libSceAvPlayer.native.sprx", nullptr},
+    {"libSceRtc.sprx", nullptr},
+    {"libSceJpegDec.sprx", nullptr},
+    {"libSceJpegEnc.sprx", nullptr},
+    {"libScePngDec.sprx", nullptr},
+    {"libScePngEnc.sprx", nullptr},
+    {"libSceJson2.sprx", nullptr},
+    {"libSceCesCs.sprx", nullptr},
+    {"libSceAt9Enc.sprx", nullptr},
+    {"libSceAudiodec.native.sprx", nullptr},
+    {"libSceAudiodecCpu.sprx", nullptr},
+    {"libSceAudiodecCpuDdp.sprx", nullptr},
+    {"libSceAudiodecCpuM4aac.sprx", nullptr},
+    {"libSceAudiodecCpuDtsHdLbr.sprx", nullptr},
+    {"libSceAudiodecCpuHevag.sprx", nullptr},
+    {"libSceAudioPropagation.sprx", nullptr},
+    {"libSceFont.native.sprx", nullptr},
+    {"libSceFontFt.sprx", nullptr},
+    {"libSceFreeTypeOt.sprx", nullptr},
+    {"libSceFreeTypeOl.sprx", nullptr},
+    {"libSceFreeTypeOptOl.sprx", nullptr},
+    {"libSceBeisobmf.sprx", nullptr},
+    {"libSceBemp2sys.sprx", nullptr},
+    {"libSceRudp.sprx", nullptr},
+    {"libSceWkFontConfig.sprx", nullptr},
+    {"libSceSystemGesture.sprx", nullptr},
+    {"libSceXml.sprx", nullptr},
+};
 
 static const HleSysModule* FindAllowedLleModule(std::string_view module_name) {
     const auto it = std::ranges::find_if(ALLOWED_LLE_MODULES, [&](const HleSysModule& module) {

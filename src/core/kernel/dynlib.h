@@ -6,6 +6,7 @@
 //               PS5 SDK versions where the PS4's has one, and no memory param (param.json gives
 //               the memory sizes). A PS5 module's tables are in its loader segment. SymDef is
 //               defined here, for MSVC.
+//   2026-12-15  LoadNeededSharedObjects takes the HLE modules.
 
 #pragma once
 
@@ -358,7 +359,7 @@ public:
     DynlibsInfo(const DynlibsInfo&) = delete;
     DynlibsInfo& operator=(const DynlibsInfo&) = delete;
 
-    KernelError LoadNeededSharedObjects();
+    KernelError LoadNeededSharedObjects(Libraries::HleModuleRegistry& hle_modules);
     KernelError LoadRelocate();
     KernelError LoadHleModule(const Libraries::HleModuleDefinition& definition,
                               LibraryInfo*& object, u32 flags);
