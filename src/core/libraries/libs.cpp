@@ -27,7 +27,7 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
 // System modules that load as LLE when the game ships them or the firmware has them, with the HLE
 // module to use when they don't: shadPS4's list, by the PS5 sysmodule table's names, less the
 // ones with no PS5 module. None has an HLE yet.
-static constexpr HleSysModule ALLOWED_LLE_MODULES[] = {
+static constexpr HleSysModule ALLOWED_LLE_MODULES[] = { //TODO fill the list
     {"libSceNgs2.native.sprx", nullptr},
     {"libSceUlt.sprx", nullptr},
     {"libSceAvPlayer.native.sprx", nullptr},
@@ -38,23 +38,6 @@ static constexpr HleSysModule ALLOWED_LLE_MODULES[] = {
     {"libScePngEnc.sprx", nullptr},
     {"libSceJson2.sprx", nullptr},
     {"libSceCesCs.sprx", nullptr},
-    {"libSceAt9Enc.sprx", nullptr},
-    {"libSceAudiodec.native.sprx", nullptr},
-    {"libSceAudiodecCpu.sprx", nullptr},
-    {"libSceAudiodecCpuDdp.sprx", nullptr},
-    {"libSceAudiodecCpuM4aac.sprx", nullptr},
-    {"libSceAudiodecCpuDtsHdLbr.sprx", nullptr},
-    {"libSceAudiodecCpuHevag.sprx", nullptr},
-    {"libSceAudioPropagation.sprx", nullptr},
-    {"libSceFont.native.sprx", nullptr},
-    {"libSceFontFt.sprx", nullptr},
-    {"libSceFreeTypeOt.sprx", nullptr},
-    {"libSceFreeTypeOl.sprx", nullptr},
-    {"libSceFreeTypeOptOl.sprx", nullptr},
-    {"libSceBeisobmf.sprx", nullptr},
-    {"libSceBemp2sys.sprx", nullptr},
-    {"libSceRudp.sprx", nullptr},
-    {"libSceWkFontConfig.sprx", nullptr},
     {"libSceSystemGesture.sprx", nullptr},
     {"libSceXml.sprx", nullptr},
 };
