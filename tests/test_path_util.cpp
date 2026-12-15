@@ -58,16 +58,19 @@ protected:
         TempDirTest::SetUp();
         saved_user = Common::FS::GetUserPath(PathType::UserDir);
         saved_log = Common::FS::GetUserPath(PathType::LogDir);
+        ps5_saved = Common::FS::GetUserPath(PathType::Ps5Dir);
     }
 
     void TearDown() override {
         Common::FS::SetUserPath(PathType::UserDir, saved_user);
         Common::FS::SetUserPath(PathType::LogDir, saved_log);
+        Common::FS::SetUserPath(PathType::Ps5Dir, ps5_saved);
         TempDirTest::TearDown();
     }
 
     fs::path saved_user;
     fs::path saved_log;
+    fs::path ps5_saved;
 };
 
 using FindGameTest = TempDirTest;
@@ -132,7 +135,7 @@ TEST(UserPathDefaultsTest, LogFolderInsideUserFolder) {
 }
 
 TEST(UserPathDefaultsTest, StringMatchesPath) {
-    for (const auto type : {PathType::UserDir, PathType::LogDir}) {
+    for (const auto type : {PathType::UserDir, PathType::LogDir, PathType::Ps5Dir}) {
         EXPECT_EQ(Common::FS::GetUserPathString(type),
                   Common::FS::PathToUTF8String(Common::FS::GetUserPath(type)));
     }
@@ -156,6 +159,41 @@ TEST_F(UserPathTest, FileIsIgnored) {
     Touch(root / "not_a_folder");
     Common::FS::SetUserPath(PathType::LogDir, root / "not_a_folder");
     EXPECT_EQ(Common::FS::GetUserPath(PathType::LogDir), saved_log);
+}
+
+TEST(UserPathDefaultsTest, Ps5FolderInsideUserFolder) {
+    const auto& ps5 = Common::FS::GetUserPath(PathType::Ps5Dir);
+    EXPECT_EQ(ps5, Common::FS::GetUserPath(PathType::UserDir) / Common::FS::PS5_DIR);
+    // Made with the PS5's folders, the system module folders among them.
+    for (const char* folder : {"system/common/lib", "system/priv/lib", "system_ex/common_ex/lib",
+                               "system_ex/priv_ex/lib", "system_data/savedata_prospero",
+                               "user/home", "user/temp/fsroot_temp", "dev"}) {
+        EXPECT_TRUE(fs::is_directory(ps5 / folder)) << folder;
+    }
+}
+
+TEST_F(UserPathTest, CreatesThePs5Folders) {
+    Common::FS::CreatePs5Folders(root);
+    EXPECT_TRUE(fs::is_directory(root / "system" / "common" / "lib"));
+    EXPECT_TRUE(fs::is_directory(root / "system_ex" / "common_ex" / "lib"));
+    EXPECT_TRUE(fs::is_directory(root / "user" / "trophy2" / "nobackup" / "conf"));
+    // Again, over the folders that are there.
+    Common::FS::CreatePs5Folders(root);
+    EXPECT_TRUE(fs::is_directory(root / "system" / "priv" / "lib"));
+}
+
+TEST_F(UserPathTest, Ps5PathsAreUnderThePs5Folder) {
+    const auto& ps5 = Common::FS::GetUserPath(PathType::Ps5Dir);
+    const auto expected = (ps5 / "system/common/lib/libSceRtc.sprx").make_preferred();
+    EXPECT_EQ(Common::FS::GetPs5Path("/system/common/lib/libSceRtc.sprx"), expected);
+    EXPECT_EQ(Common::FS::GetPs5Path("//system/common/lib/libSceRtc.sprx"), expected);
+    EXPECT_EQ(Common::FS::GetPs5Path("system/common/lib/libSceRtc.sprx"), expected);
+    EXPECT_EQ(Common::FS::GetPs5Path("/"), (ps5 / "").make_preferred());
+
+    // It follows the folder the PS5's root is set to.
+    Common::FS::SetUserPath(PathType::Ps5Dir, root);
+    EXPECT_EQ(Common::FS::GetPs5Path("/system_ex"), (root / "system_ex").make_preferred());
+    Common::FS::SetUserPath(PathType::Ps5Dir, ps5_saved);
 }
 
 // --- FindGameByID ------------------------------------------------------------
