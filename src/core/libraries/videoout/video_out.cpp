@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
-//   2026-12-16  From shadps5test's video_out.cpp: ports, buffer registration, flip rate, the
+//   2026-12-16  ports, buffer registration, flip rate, the
 //               flip, vblank and pre-vblank events, the flip queue and its status, paced by a
 //               60 Hz vblank thread, and the presenter's vblank and flip callbacks. Nothing is
 //               shown yet. The events were checked against libSceVideoOut: an event's ident is

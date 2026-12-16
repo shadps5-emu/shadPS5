@@ -826,6 +826,7 @@ F Hle(const char* module_name, const char* nid) {
 using SetFlipFn = u32*(PS5_SYSV_ABI*)(Libraries::Agc::CommandBuffer*, u32, s32, u32, s64);
 using SubmitDcbFn = s32(PS5_SYSV_ABI*)(const Libraries::Agc::Packet*);
 using IndexSizeFn = u32*(PS5_SYSV_ABI*)(Libraries::Agc::CommandBuffer*, u8, u8);
+using SubmitMultiDcbsFn = s32(PS5_SYSV_ABI*)(u32* const*, const u32*, u32);
 
 void* PS5_SYSV_ABI GpuFlips(void*) {
     const s32 handle = Open()(255, BusTypeMain, 0, nullptr);
@@ -912,15 +913,49 @@ void* PS5_SYSV_ABI GpuFlips(void*) {
     EXPECT_EQ(GetFlipStatus()(handle, &status), PROSPERO_OK);
     EXPECT_EQ(status.current_buffer, BufferIndexBlank);
 
-    // One cut short, or broken, does nothing.
+    // Several at once, in order; a missing or empty one is skipped. The Agr submits are the same.
+    std::vector<u32> empty;
+    u32* const dcbs[3] = {memory.data(), nullptr, empty.data()};
+    const u32 sizes[3] = {72, 5, 0};
+    const auto submit_multi = Hle<SubmitMultiDcbsFn>("libSceAgcDriver", "6UzEidRZwkg");
+    EXPECT_EQ(submit_multi(nullptr, sizes, 1), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(submit_multi(dcbs, nullptr, 1), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(submit_multi(nullptr, nullptr, 0), PROSPERO_OK);
+    EXPECT_EQ(submit_multi(dcbs, sizes, 3), PROSPERO_OK);
+    EXPECT_EQ(WaitForFlip(eq), 9);
+    std::vector<u32> second(memory.begin() + 8, memory.begin() + 72);
+    second[8] = 10;
+    u32* const two[2] = {memory.data(), second.data()};
+    const u32 two_sizes[2] = {72, 64};
+    EXPECT_EQ(Hle<SubmitMultiDcbsFn>("libSceAgcDriver", "+T8Xo6LtFJI")(two, two_sizes, 2),
+              PROSPERO_OK);
+    EXPECT_EQ(WaitForFlip(eq), 9);
+    EXPECT_EQ(WaitForFlip(eq), 10);
+    EXPECT_EQ(Hle<SubmitDcbFn>("libSceAgcDriver", "AhGvpITrf4M")(&blank), PROSPERO_OK);
+    EXPECT_EQ(WaitForFlip(eq), 9);
+
+    // One cut short, or broken, does nothing: a bad block, a flip without R, or a packet of
+    // unknown type before it.
     const Libraries::Agc::Packet cut{memory.data(), 71, 0, {}};
     EXPECT_EQ(submit(&cut), PROSPERO_OK);
     memory[8 + 10] = 0;
     EXPECT_EQ(submit(&blank), PROSPERO_OK);
+    memory[8 + 10] = 0xC0064900u;
+    memory[8 + 4] = 0;
+    EXPECT_EQ(submit(&blank), PROSPERO_OK);
+    memory[8 + 4] = 0xC0043704u;
+    memory[8] = 0xC0027900u;
+    EXPECT_EQ(submit(&blank), PROSPERO_OK);
+    memory[8] = 0xC0027904u;
+    memory[3] = 0x40000000u;
+    EXPECT_EQ(submit(&blank), PROSPERO_OK);
+    memory[3] = 0x80000000u;
     ProsperoKernelEvent ev{};
     int out = -1;
     EXPECT_EQ(WaitOne(eq, &ev, &out, 100'000), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
     EXPECT_EQ(IsFlipPending()(handle), 0);
+    EXPECT_EQ(submit(&blank), PROSPERO_OK);
+    EXPECT_EQ(WaitForFlip(eq), 9) << "whole again";
 
     // The packet names the port: the sub bus's here.
     const s32 sub = Open()(255, BusTypeSub, 0, nullptr);

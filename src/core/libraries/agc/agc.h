@@ -6,6 +6,7 @@
 //   2026-12-07  The command buffer, special registers and semantics, and the functions that
 //               write and patch register packets.
 //   2026-12-16  The flip, index and draw packets, the submit packet, and libSceAgcDriver.
+//   2026-12-16  AgcDriverSubmitMultiDcbs.
 
 #pragma once
 
@@ -229,6 +230,7 @@ struct Packet {
 static_assert(sizeof(Packet) == 0x10);
 
 s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet);
+s32 PS5_SYSV_ABI sceAgcDriverSubmitMultiDcbs(u32* const* dcbs, const u32* sizes_dw, u32 count);
 
 void RegisterLib(HleModuleDefinition& module);
 void RegisterDriverLib(HleModuleDefinition& module);

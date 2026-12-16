@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
-//   2026-12-16  From shadps5test's video_out.h: the PS5 buffer attribute, flip and vblank
+//   2026-12-16  The PS5 buffer attribute, flip and vblank
 //               status layouts, the event ids, and the presenter's vblank and flip callbacks.
 
 #pragma once

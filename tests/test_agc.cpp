@@ -109,8 +109,14 @@ TEST(AgcTest, Registered) {
     ASSERT_EQ(driver.libraries.size(), 1u);
     EXPECT_EQ(driver.libraries.front().name, "libSceAgcDriver");
     EXPECT_EQ(driver.libraries.front().module, "libSceAgcDriver");
-    ASSERT_EQ(driver.libraries.front().exports.size(), 1u);
-    EXPECT_STREQ(driver.libraries.front().exports.front().nid, "UglJIZjGssM");
+    const auto& exports = driver.libraries.front().exports;
+    ASSERT_EQ(exports.size(), 4u);
+    EXPECT_STREQ(exports[0].nid, "UglJIZjGssM");
+    EXPECT_STREQ(exports[1].nid, "6UzEidRZwkg");
+    EXPECT_STREQ(exports[2].nid, "AhGvpITrf4M");
+    EXPECT_STREQ(exports[3].nid, "+T8Xo6LtFJI");
+    EXPECT_EQ(exports[0].address, exports[2].address) << "the Agr submit is the same function";
+    EXPECT_EQ(exports[1].address, exports[3].address);
 }
 
 TEST(AgcTest, RegisterDefaults) {

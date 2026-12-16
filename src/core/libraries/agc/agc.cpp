@@ -11,10 +11,12 @@
 //               Cx, Sh and Uc packets and their patching, the direct Sh range, the queue reset,
 //               packet payloads, prim state and interpolant mapping. Bad arguments are errors,
 //               and nothing is written before they're checked.
-//   2026-12-16  From shadps5test: AgcDcbSetFlip, AgcSuspendPoint, and the index size, index
+//   2026-12-16  AgcDcbSetFlip, AgcSuspendPoint, and the index size, index
 //               buffer and indexed draw packet writers; bad arguments are errors. With no GPU yet,
 //               AgcDriverSubmitDcb only runs a buffer's flips, in order, writing their labels as
 //               the GPU would, and skips the other packets. Registered as libSceAgcDriver.
+//   2026-12-16  AgcDriverSubmitMultiDcbs, and the Agr submits as the same
+//               functions. A flip packet must have R set.
 
 #include <algorithm>
 #include <array>
@@ -814,6 +816,47 @@ u32* PS5_SYSV_ABI sceAgcDcbDrawIndexOffset(CommandBuffer* buf, u32 index_offset,
     return cmd;
 }
 
+namespace {
+
+// What the GPU does with a submitted command buffer. No GPU yet: only the flips run, in order. A
+// packet past the end of the buffer ends it.
+void RunDcb(const u32* dcb, u32 size_dw) {
+    if (dcb == nullptr) {
+        return;
+    }
+    size_t left = size_dw;
+    while (left > 0) {
+        const u32 header = dcb[0];
+        size_t size = 1;
+        if ((header >> 30) == 3) {
+            size = Pm4PacketSizeDw(header);
+            const u32 opcode = (header >> 8) & 0xFF;
+            // A flip sets one register, with R set.
+            if (opcode == Pm4::IT_SET_UCONFIG_REG && size == 4 && ((header >> 2) & 0x3F) == 1 &&
+                left >= 3 && dcb[1] == Pm4::SQ_THREAD_TRACE_USERDATA_2 &&
+                (dcb[2] & 0xFF000000u) == Pm4::USERDATA_TAG_FLIP) {
+                if (!RunFlip(dcb, left)) {
+                    LOG_ERROR(Lib_Agc, "Bad flip packet at dword {} of {}", size_dw - left,
+                              size_dw);
+                    return;
+                }
+                size = Pm4::FLIP_PACKET_DW;
+            }
+        } else if ((header >> 30) != 2) {
+            LOG_ERROR(Lib_Agc, "Unknown PM4 packet {:#x} at dword {} of {}", header, size_dw - left,
+                      size_dw);
+            return;
+        }
+        if (size > left) {
+            return;
+        }
+        dcb += size;
+        left -= size;
+    }
+}
+
+} // namespace
+
 s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet) {
     if (packet == nullptr) {
         LOG_ERROR(Lib_Agc, "packet is null");
@@ -821,38 +864,22 @@ s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet) {
     }
     LOG_TRACE(Lib_Agc, "addr = {}, dw_num = {:#x}, flags = {:#x}", fmt::ptr(packet->addr),
               packet->dw_num, packet->flags);
-    if (packet->addr == nullptr) {
+    RunDcb(packet->addr, packet->dw_num);
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceAgcDriverSubmitMultiDcbs(u32* const* dcbs, const u32* sizes_dw, u32 count) {
+    LOG_TRACE(Lib_Agc, "dcbs = {}, sizes_dw = {}, count = {}", fmt::ptr(dcbs), fmt::ptr(sizes_dw),
+              count);
+    if (count == 0) {
         return PROSPERO_OK;
     }
-    // No GPU yet: only the flips run, in order. A packet past the end of the buffer ends it.
-    const u32* dcb = packet->addr;
-    size_t left = packet->dw_num;
-    while (left > 0) {
-        const u32 header = dcb[0];
-        size_t size = 1;
-        if ((header >> 30) == 3) {
-            size = Pm4PacketSizeDw(header);
-            const u32 opcode = (header >> 8) & 0xFF;
-            if (opcode == Pm4::IT_SET_UCONFIG_REG && size == 4 && left >= 3 &&
-                dcb[1] == Pm4::SQ_THREAD_TRACE_USERDATA_2 &&
-                (dcb[2] & 0xFF000000u) == Pm4::USERDATA_TAG_FLIP) {
-                if (!RunFlip(dcb, left)) {
-                    LOG_ERROR(Lib_Agc, "Bad flip packet at dword {} of {}", packet->dw_num - left,
-                              packet->dw_num);
-                    break;
-                }
-                size = Pm4::FLIP_PACKET_DW;
-            }
-        } else if ((header >> 30) != 2) {
-            LOG_ERROR(Lib_Agc, "Unknown PM4 packet {:#x} at dword {} of {}", header,
-                      packet->dw_num - left, packet->dw_num);
-            break;
-        }
-        if (size > left) {
-            break;
-        }
-        dcb += size;
-        left -= size;
+    if (dcbs == nullptr || sizes_dw == nullptr) {
+        LOG_ERROR(Lib_Agc, "No buffers or sizes for {} buffers", count);
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    for (u32 i = 0; i < count; i++) {
+        RunDcb(dcbs[i], sizes_dw[i]);
     }
     return PROSPERO_OK;
 }
@@ -893,6 +920,10 @@ void RegisterLib(HleModuleDefinition& module) {
 void RegisterDriverLib(HleModuleDefinition& module) {
     auto& lib = module.AddLibrary("libSceAgcDriver", 1, "libSceAgcDriver");
     lib.Export<&sceAgcDriverSubmitDcb>("UglJIZjGssM");
+    lib.Export<&sceAgcDriverSubmitMultiDcbs>("6UzEidRZwkg");
+    // sceAgcDriverAgrSubmitDcb and sceAgcDriverAgrSubmitMultiDcbs.
+    lib.Export<&sceAgcDriverSubmitDcb>("AhGvpITrf4M");
+    lib.Export<&sceAgcDriverSubmitMultiDcbs>("+T8Xo6LtFJI");
 }
 
 } // namespace Libraries::Agc
