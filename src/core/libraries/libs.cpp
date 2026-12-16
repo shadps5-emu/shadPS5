@@ -9,6 +9,7 @@
 //   2026-12-15  libSceSysmodule is HLE. The system modules allowed to load from /system/common/lib
 //               are shadPS4's, by the PS5 sysmodule table's names, from shadps5test.
 //   2026-12-16  libSceVideoOut is HLE.
+//   2026-12-16  libSceAgcDriver is HLE.
 
 #include <algorithm>
 #include <array>
@@ -25,6 +26,7 @@ namespace Libraries {
 static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libkernel.sprx", Libraries::Kernel::RegisterLib},
     {"libSceAgc.sprx", Libraries::Agc::RegisterLib},
+    {"libSceAgcDriver.sprx", Libraries::Agc::RegisterDriverLib},
     {"libSceSysmodule.sprx", Libraries::SysModule::RegisterLib},
     {"libSceVideoOut.sprx", Libraries::VideoOut::RegisterLib}};
 

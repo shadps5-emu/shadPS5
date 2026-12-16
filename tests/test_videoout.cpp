@@ -22,6 +22,7 @@
 #include "core/kernel/dynlib.h"
 #include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
+#include "core/libraries/agc/agc.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/kernel/threads/pthread.h"
@@ -805,6 +806,141 @@ void* PS5_SYSV_ABI OpensAPort(void*) {
     return nullptr;
 }
 
+// The function with this NID that the HLE module exports from the library.
+template <typename F>
+F Hle(const char* module_name, const char* nid) {
+    const auto* module = CurProc().hle_modules.FindModule(module_name);
+    if (module != nullptr) {
+        for (const auto& lib : module->libraries) {
+            for (const auto& entry : lib.exports) {
+                if (std::strcmp(entry.nid, nid) == 0) {
+                    return reinterpret_cast<F>(entry.address);
+                }
+            }
+        }
+    }
+    ADD_FAILURE() << nid << " isn't in " << module_name;
+    return nullptr;
+}
+
+using SetFlipFn = u32*(PS5_SYSV_ABI*)(Libraries::Agc::CommandBuffer*, u32, s32, u32, s64);
+using SubmitDcbFn = s32(PS5_SYSV_ABI*)(const Libraries::Agc::Packet*);
+using IndexSizeFn = u32*(PS5_SYSV_ABI*)(Libraries::Agc::CommandBuffer*, u8, u8);
+
+void* PS5_SYSV_ABI GpuFlips(void*) {
+    const s32 handle = Open()(255, BusTypeMain, 0, nullptr);
+    std::vector<u32> pixels(64);
+    const Buffers buffers[2] = {{pixels.data(), nullptr, {}}, {pixels.data() + 32, nullptr, {}}};
+    BufferAttribute2 attribute{};
+    attribute.pixel_format = 0x8000000022000000ULL;
+    attribute.width = 1920;
+    attribute.height = 1080;
+    attribute.tiling_mode = TilingModeLinear;
+    EXPECT_EQ(RegisterBuffers()(handle, 0, 0, buffers, 2, &attribute, 0, nullptr), PROSPERO_OK);
+    ProsperoKernelEqueue eq = 0;
+    EXPECT_EQ(CreateEqueue()(&eq, "flips"), PROSPERO_OK);
+    EXPECT_EQ(AddFlipEvent()(eq, handle, nullptr), PROSPERO_OK);
+    s32 bus = -1;
+    u64* labels = GetBufferLabels(handle, &bus);
+    EXPECT_NE(labels, nullptr);
+    EXPECT_EQ(bus, BusTypeMain);
+
+    // The flip packet.
+    std::vector<u32> memory(160, 0xDEADBEEF);
+    Libraries::Agc::CommandBuffer cb{};
+    cb.bottom = memory.data();
+    cb.top = memory.data() + memory.size();
+    cb.cursor_up = cb.bottom;
+    cb.cursor_down = cb.top;
+    const auto set_flip = Hle<SetFlipFn>("libSceAgc", "YUeqkyT7mEQ");
+    const auto submit = Hle<SubmitDcbFn>("libSceAgcDriver", "UglJIZjGssM");
+    EXPECT_EQ(set_flip(nullptr, handle, 0, FlipModeVsync, 7), nullptr);
+    EXPECT_EQ(set_flip(&cb, 2, 0, FlipModeVsync, 7), nullptr) << "not open";
+    EXPECT_EQ(set_flip(&cb, handle, 16, FlipModeVsync, 7), nullptr);
+    EXPECT_EQ(set_flip(&cb, handle, -3, FlipModeVsync, 7), nullptr);
+    EXPECT_EQ(cb.cursor_up, cb.bottom) << "nothing written";
+    u32* cmd = set_flip(&cb, handle, 1, FlipModeVsync, -7);
+    EXPECT_EQ(cmd, memory.data());
+    EXPECT_EQ(cb.cursor_up, cb.bottom + 64);
+    EXPECT_EQ(memory[0], 0xC0027904u);
+    EXPECT_EQ(memory[1], 0x342u);
+    EXPECT_EQ(memory[2], 0xC7010000u | (1u << 8) | (1u << 3) | 7u);
+    EXPECT_EQ(memory[3], 0u) << "the bus";
+    EXPECT_EQ(memory[8] | (static_cast<u64>(memory[9]) << 32), static_cast<u64>(-7));
+    EXPECT_EQ(memory[13] | (static_cast<u64>(memory[14]) << 32), reinterpret_cast<u64>(labels + 1));
+    EXPECT_EQ(memory[15], 1u);
+    EXPECT_EQ(memory[17], static_cast<u32>(handle));
+    EXPECT_EQ(memory[18], 0xC02C1000u) << "a NOP to the end of the block";
+    EXPECT_EQ(memory[63], 0xDEADBEEFu);
+
+    // Submitting it flips, and the label says the buffer is shown.
+    EXPECT_EQ(submit(nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    const Libraries::Agc::Packet none{nullptr, 64, 0, {}};
+    EXPECT_EQ(submit(&none), PROSPERO_OK);
+    const Libraries::Agc::Packet flip{memory.data(), 64, 0, {}};
+    EXPECT_EQ(submit(&flip), PROSPERO_OK);
+    EXPECT_EQ(WaitForFlip(eq), -7);
+    EXPECT_EQ(labels[1], 1u);
+    EXPECT_EQ(labels[0], 0u);
+    FlipStatus status{};
+    EXPECT_EQ(GetFlipStatus()(handle, &status), PROSPERO_OK);
+    EXPECT_EQ(status.current_buffer, 1);
+    EXPECT_EQ(status.gc_queue_num, 0);
+    EXPECT_EQ(status.count, 1u);
+
+    // Among other packets: a filler dword, a register set to USERDATA_2 that isn't a flip, and a
+    // blank flip that writes no label, even with an address.
+    labels[1] = 0;
+    cb.cursor_up = cb.bottom;
+    EXPECT_NE(Hle<IndexSizeFn>("libSceAgc", "GIIW2J37e70")(&cb, 1, 0), nullptr);
+    memory[3] = 0x80000000u;
+    memory[4] = 0xC0027600u;
+    memory[5] = 0x342u;
+    memory[6] = 0xC7010000u;
+    memory[7] = 0;
+    cb.cursor_up = cb.bottom + 8;
+    cmd = set_flip(&cb, handle, BufferIndexBlank, FlipModeVsync, 9);
+    EXPECT_EQ(cmd, memory.data() + 8);
+    EXPECT_EQ(memory[8 + 15], 0u);
+    memory[8 + 13] = static_cast<u32>(reinterpret_cast<u64>(labels + 1));
+    memory[8 + 14] = static_cast<u32>(reinterpret_cast<u64>(labels + 1) >> 32);
+    memory[8 + 15] = 5;
+    const Libraries::Agc::Packet blank{memory.data(), 72, 0, {}};
+    EXPECT_EQ(submit(&blank), PROSPERO_OK);
+    EXPECT_EQ(WaitForFlip(eq), 9);
+    EXPECT_EQ(labels[1], 0u);
+    EXPECT_EQ(GetFlipStatus()(handle, &status), PROSPERO_OK);
+    EXPECT_EQ(status.current_buffer, BufferIndexBlank);
+
+    // One cut short, or broken, does nothing.
+    const Libraries::Agc::Packet cut{memory.data(), 71, 0, {}};
+    EXPECT_EQ(submit(&cut), PROSPERO_OK);
+    memory[8 + 10] = 0;
+    EXPECT_EQ(submit(&blank), PROSPERO_OK);
+    ProsperoKernelEvent ev{};
+    int out = -1;
+    EXPECT_EQ(WaitOne(eq, &ev, &out, 100'000), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    EXPECT_EQ(IsFlipPending()(handle), 0);
+
+    // The packet names the port: the sub bus's here.
+    const s32 sub = Open()(255, BusTypeSub, 0, nullptr);
+    EXPECT_EQ(sub, 3);
+    cb.cursor_up = cb.bottom + 8;
+    EXPECT_NE(set_flip(&cb, sub, BufferIndexBlack, FlipModeVsync, 0), nullptr);
+    EXPECT_EQ(memory[8 + 3], static_cast<u32>(BusTypeSub));
+    EXPECT_EQ(memory[8 + 17], 3u);
+    EXPECT_EQ(Close()(sub), PROSPERO_OK);
+
+    // A flip that fails, on a closed port, is skipped.
+    cb.cursor_up = cb.bottom;
+    EXPECT_NE(set_flip(&cb, handle, 0, FlipModeVsync, 11), nullptr);
+    EXPECT_EQ(Close()(handle), PROSPERO_OK);
+    EXPECT_EQ(submit(&flip), PROSPERO_OK);
+    EXPECT_EQ(labels[0], 1u) << "the GPU still writes the label";
+    EXPECT_EQ(DeleteEqueue()(eq), PROSPERO_OK);
+    return nullptr;
+}
+
 void* PS5_SYSV_ABI ReopensAfterReset(void*) {
     EXPECT_EQ(WaitVblank()(1), PROSPERO_VIDEO_OUT_ERROR_INVALID_HANDLE) << "closed";
     EXPECT_EQ(Open()(255, BusTypeMain, 0, nullptr), 1) << "and opens again";
@@ -816,6 +952,10 @@ void* PS5_SYSV_ABI ReopensAfterReset(void*) {
 
 TEST_F(VideoOutTest, Ports) {
     RunMain(VideoOutPorts);
+}
+
+TEST_F(VideoOutTest, FlipsFromTheGpu) {
+    RunMain(GpuFlips);
 }
 
 TEST_F(VideoOutTest, VblankAndPreVblankStartEvents) {

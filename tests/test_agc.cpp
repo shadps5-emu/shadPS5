@@ -93,7 +93,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 24u);
+    EXPECT_EQ(lib.exports.size(), 29u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -102,6 +102,15 @@ TEST(AgcTest, Registered) {
         EXPECT_EQ(entry->type, Libraries::HleExportType::Function) << nid;
         EXPECT_NE(entry->address, 0u) << nid;
     }
+
+    // libSceAgcDriver is a module of its own.
+    Libraries::HleModuleDefinition driver{"libSceAgcDriver"};
+    RegisterDriverLib(driver);
+    ASSERT_EQ(driver.libraries.size(), 1u);
+    EXPECT_EQ(driver.libraries.front().name, "libSceAgcDriver");
+    EXPECT_EQ(driver.libraries.front().module, "libSceAgcDriver");
+    ASSERT_EQ(driver.libraries.front().exports.size(), 1u);
+    EXPECT_STREQ(driver.libraries.front().exports.front().nid, "UglJIZjGssM");
 }
 
 TEST(AgcTest, RegisterDefaults) {
@@ -624,4 +633,39 @@ TEST(AgcTest, InterpolantMapping) {
     gs.num_output_semantics = 0;
     EXPECT_EQ(create(regs, &gs, &ps), PROSPERO_OK) << "a GS without outputs";
     EXPECT_EQ(regs[0].value, 0x00000220u) << "unmapped, default 2";
+}
+
+TEST(AgcTest, DrawPackets) {
+    using IndexSizeFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u8, u8);
+    using IndexBufferFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u64);
+    using DrawFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, u32, u64);
+    using SuspendFn = s32(PS5_SYSV_ABI*)();
+    TestCommandBuffer cb{16};
+    u32* cmd = Agc<IndexSizeFn>("GIIW2J37e70")(&cb.buf, 1, 2);
+    ASSERT_EQ(cmd, cb.memory.data());
+    EXPECT_EQ(cmd[0], Header(3, 0x7A));
+    EXPECT_EQ(cmd[1], 0x20000243u);
+    EXPECT_EQ(cmd[2], 0x400u | 1u | (2u << 6));
+    cmd = Agc<IndexBufferFn>("l4fM9K-Lyks")(&cb.buf, 0x1234'5678'9ABCull);
+    ASSERT_EQ(cmd, cb.memory.data() + 3);
+    EXPECT_EQ(cmd[0], Header(3, 0x26));
+    EXPECT_EQ(cmd[1], 0x56789ABCu);
+    EXPECT_EQ(cmd[2], 0x1234u);
+    EXPECT_EQ(Agc<IndexBufferFn>("l4fM9K-Lyks")(&cb.buf, 0x1001), nullptr) << "odd";
+    const auto draw = Agc<DrawFn>("B+aG9DUnTKA");
+    cmd = draw(&cb.buf, 6, 30, 0x100);
+    ASSERT_EQ(cmd, cb.memory.data() + 6);
+    EXPECT_EQ(cmd[0], Header(5, 0x35));
+    EXPECT_EQ(cmd[1], 30u);
+    EXPECT_EQ(cmd[2], 6u);
+    EXPECT_EQ(cmd[3], 30u);
+    EXPECT_EQ(cmd[4], 0x20u) << "use opaque";
+    cmd = draw(&cb.buf, 0, 0, 0x1'0000'0100ull);
+    ASSERT_NE(cmd, nullptr);
+    EXPECT_EQ(cmd[1], 1u) << "a size of 1 at least";
+    EXPECT_EQ(cmd[4], 0u);
+    EXPECT_EQ(cb.Used(), 16u);
+    EXPECT_EQ(draw(&cb.buf, 0, 3, 0), nullptr) << "full";
+    EXPECT_EQ(Agc<IndexSizeFn>("GIIW2J37e70")(nullptr, 1, 0), nullptr);
+    EXPECT_EQ(Agc<SuspendFn>("h9z6+0hEydk")(), PROSPERO_OK);
 }

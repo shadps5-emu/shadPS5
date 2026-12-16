@@ -11,9 +11,14 @@
 //               Cx, Sh and Uc packets and their patching, the direct Sh range, the queue reset,
 //               packet payloads, prim state and interpolant mapping. Bad arguments are errors,
 //               and nothing is written before they're checked.
+//   2026-12-16  From shadps5test: AgcDcbSetFlip, AgcSuspendPoint, and the index size, index
+//               buffer and indexed draw packet writers; bad arguments are errors. With no GPU yet,
+//               AgcDriverSubmitDcb only runs a buffer's flips, in order, writing their labels as
+//               the GPU would, and skips the other packets. Registered as libSceAgcDriver.
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
@@ -24,7 +29,9 @@
 #include "common/logging/log.h"
 #include "core/libraries/agc/agc.h"
 #include "core/libraries/error_codes.h"
+#include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/videoout/video_out.h"
 
 namespace Libraries::Agc {
 
@@ -658,6 +665,198 @@ s32 PS5_SYSV_ABI sceAgcCreateInterpolantMapping(ShaderRegister* regs, const Shad
     return PROSPERO_OK;
 }
 
+u32* PS5_SYSV_ABI sceAgcDcbSetFlip(CommandBuffer* buf, u32 video_out_handle,
+                                   s32 display_buffer_index, u32 flip_mode, s64 flip_arg) {
+    LOG_TRACE(Lib_Agc,
+              "video_out_handle = {}, display_buffer_index = {}, flip_mode = {}, "
+              "flip_arg = {}",
+              video_out_handle, display_buffer_index, flip_mode, flip_arg);
+    s32 bus = 0;
+    u64* labels = VideoOut::GetBufferLabels(static_cast<s32>(video_out_handle), &bus);
+    if (buf == nullptr || labels == nullptr || display_buffer_index < -2 ||
+        display_buffer_index > 15) {
+        LOG_ERROR(Lib_Agc, "Can't flip: buf = {}, video_out_handle = {}, index = {}", fmt::ptr(buf),
+                  video_out_handle, display_buffer_index);
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, Pm4::FLIP_PACKET_DW);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    using namespace Pm4;
+    const bool shown = display_buffer_index >= 0;
+    const u64 label = shown ? reinterpret_cast<u64>(labels + display_buffer_index) : 0;
+    // The tag holds the flip mode and buffer index; bit 16 and bits 0 to 2 are always set.
+    cmd[0] = Pm4Header(4, IT_SET_UCONFIG_REG, 1);
+    cmd[1] = SQ_THREAD_TRACE_USERDATA_2;
+    cmd[2] = USERDATA_TAG_FLIP | 0x10000u | ((flip_mode & 0xFu) << 8) |
+             ((static_cast<u32>(display_buffer_index) & 0x1Fu) << 3) | 0x7u;
+    cmd[3] = static_cast<u32>(bus);
+    // WRITE_DATA puts both flip argument dwords in SQ_THREAD_TRACE_USERDATA_3, without
+    // incrementing the address.
+    cmd[4] = Pm4Header(6, IT_WRITE_DATA, 1);
+    cmd[5] = 0x06010000u;
+    cmd[6] = 0xC343u;
+    cmd[7] = 0;
+    cmd[8] = static_cast<u32>(static_cast<u64>(flip_arg));
+    cmd[9] = static_cast<u32>(static_cast<u64>(flip_arg) >> 32);
+    // An end-of-pipe CB/DB and GL2 writeback writes 1 to a shown buffer's label, then interrupts
+    // with the port as context id.
+    cmd[10] = Pm4Header(8, IT_RELEASE_MEM, 0);
+    cmd[11] = 0x06200504u;
+    cmd[12] = shown ? 0x42010000u : 0x02010000u;
+    cmd[13] = static_cast<u32>(label) & ~0x3u;
+    cmd[14] = static_cast<u32>(label >> 32);
+    cmd[15] = shown ? 1u : 0u;
+    cmd[16] = 0;
+    cmd[17] = video_out_handle & 0x0FFFFFFFu;
+    cmd[18] = Pm4Header(FLIP_PACKET_DW - 18u, IT_NOP, 0);
+    return cmd;
+}
+
+s32 PS5_SYSV_ABI sceAgcSuspendPoint() {
+    LOG_TRACE(Lib_Agc, "called");
+    return PROSPERO_OK;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbSetIndexSize(CommandBuffer* buf, u8 index_size, u8 cache_policy) {
+    LOG_TRACE(Lib_Agc, "index_size = {:#x}, cache_policy = {:#x}", index_size, cache_policy);
+    if (buf == nullptr) {
+        LOG_ERROR(Lib_Agc, "No command buffer");
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, 3);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    cmd[0] = Pm4Header(3, Pm4::IT_SET_UCONFIG_REG_INDEX, 0);
+    cmd[1] = 0x20000000u | Pm4::VGT_INDEX_TYPE;
+    cmd[2] = 0x400u | (index_size & 0x3u) | ((cache_policy & 0x3u) << 6);
+    return cmd;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbSetIndexBuffer(CommandBuffer* buf, u64 index_addr) {
+    LOG_TRACE(Lib_Agc, "index_addr = {:#x}", index_addr);
+    if ((index_addr & 1) != 0) {
+        LOG_ERROR(Lib_Agc, "Index buffer at an odd address: {:#x}", index_addr);
+        return nullptr;
+    }
+    if (buf == nullptr) {
+        LOG_ERROR(Lib_Agc, "No command buffer");
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, 3);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    cmd[0] = Pm4Header(3, Pm4::IT_INDEX_BASE, 0);
+    cmd[1] = static_cast<u32>(index_addr);
+    cmd[2] = static_cast<u32>(index_addr >> 32);
+    return cmd;
+}
+
+namespace {
+
+// A draw's initiator, from its modifier: bit 5 (use opaque) from bit 8, unless bit 32 is set.
+u32 DrawIndexInitiator(u64 modifier) {
+    if ((modifier & (1ull << 32)) != 0) {
+        return 0;
+    }
+    return (static_cast<u32>(modifier) >> 3) & 0x20u;
+}
+
+// Runs the flip block at the start of dcb, which holds size_dw dwords; false if it's cut short or
+// broken. Its label write is done as the GPU would do it at the end of the pipe.
+bool RunFlip(const u32* block, size_t size_dw) {
+    if (size_dw < Pm4::FLIP_PACKET_DW || block[4] != Pm4Header(6, Pm4::IT_WRITE_DATA, 1) ||
+        block[10] != Pm4Header(8, Pm4::IT_RELEASE_MEM, 0)) {
+        return false;
+    }
+    const u32 tag = block[2];
+    const auto handle = static_cast<s32>(block[17]);
+    const s32 index = static_cast<s32>(tag << 24) >> 27;
+    const auto flip_mode = static_cast<s32>((tag >> 8) & 0xF);
+    const auto flip_arg = static_cast<s64>(block[8] | (static_cast<u64>(block[9]) << 32));
+    const s32 result = VideoOut::SubmitFlipFromGpu(handle, index, flip_mode, flip_arg);
+    if (result != PROSPERO_OK) {
+        LOG_ERROR(Lib_Agc, "Flip of handle {}, index {} failed: {:#x}", handle, index,
+                  static_cast<u32>(result));
+    }
+    const u64 label = (block[13] | (static_cast<u64>(block[14]) << 32)) & ~0x3ull;
+    // Data select 2: the 64-bit data.
+    if ((block[12] >> 29) == 2 && label != 0) {
+        std::atomic_ref<u64>{*reinterpret_cast<u64*>(label)}.store(
+            block[15] | (static_cast<u64>(block[16]) << 32));
+    }
+    return true;
+}
+
+} // namespace
+
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndexOffset(CommandBuffer* buf, u32 index_offset, u32 index_count,
+                                           u64 modifier) {
+    LOG_TRACE(Lib_Agc, "index_offset = {}, index_count = {}, modifier = {:#x}", index_offset,
+              index_count, modifier);
+    if (buf == nullptr) {
+        LOG_ERROR(Lib_Agc, "No command buffer");
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, 5);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    cmd[0] = Pm4Header(5, Pm4::IT_DRAW_INDEX_OFFSET_2, 0);
+    // The maximum size, which is at least 1.
+    cmd[1] = index_count == 0 ? 1u : index_count;
+    cmd[2] = index_offset;
+    cmd[3] = index_count;
+    cmd[4] = DrawIndexInitiator(modifier);
+    return cmd;
+}
+
+s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet) {
+    if (packet == nullptr) {
+        LOG_ERROR(Lib_Agc, "packet is null");
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    LOG_TRACE(Lib_Agc, "addr = {}, dw_num = {:#x}, flags = {:#x}", fmt::ptr(packet->addr),
+              packet->dw_num, packet->flags);
+    if (packet->addr == nullptr) {
+        return PROSPERO_OK;
+    }
+    // No GPU yet: only the flips run, in order. A packet past the end of the buffer ends it.
+    const u32* dcb = packet->addr;
+    size_t left = packet->dw_num;
+    while (left > 0) {
+        const u32 header = dcb[0];
+        size_t size = 1;
+        if ((header >> 30) == 3) {
+            size = Pm4PacketSizeDw(header);
+            const u32 opcode = (header >> 8) & 0xFF;
+            if (opcode == Pm4::IT_SET_UCONFIG_REG && size == 4 && left >= 3 &&
+                dcb[1] == Pm4::SQ_THREAD_TRACE_USERDATA_2 &&
+                (dcb[2] & 0xFF000000u) == Pm4::USERDATA_TAG_FLIP) {
+                if (!RunFlip(dcb, left)) {
+                    LOG_ERROR(Lib_Agc, "Bad flip packet at dword {} of {}", packet->dw_num - left,
+                              packet->dw_num);
+                    break;
+                }
+                size = Pm4::FLIP_PACKET_DW;
+            }
+        } else if ((header >> 30) != 2) {
+            LOG_ERROR(Lib_Agc, "Unknown PM4 packet {:#x} at dword {} of {}", header,
+                      packet->dw_num - left, packet->dw_num);
+            break;
+        }
+        if (size > left) {
+            break;
+        }
+        dcb += size;
+        left -= size;
+    }
+    return PROSPERO_OK;
+}
+
 void RegisterLib(HleModuleDefinition& module) {
     auto& lib = module.AddLibrary("libSceAgc", 1, "libSceAgc");
     lib.Export<&sceAgcInit>("23LRUSvYu1M");
@@ -684,6 +883,16 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDcbSetShRegistersIndirect>("-HOOCn0JY48");
     lib.Export<&sceAgcDcbSetShRegistersIndirectGetSize>("nNlUtdDDvZ0");
     lib.Export<&sceAgcDcbSetUcRegistersIndirect>("hvUfkUIQcOE");
+    lib.Export<&sceAgcDcbSetFlip>("YUeqkyT7mEQ");
+    lib.Export<&sceAgcSuspendPoint>("h9z6+0hEydk");
+    lib.Export<&sceAgcDcbSetIndexSize>("GIIW2J37e70");
+    lib.Export<&sceAgcDcbSetIndexBuffer>("l4fM9K-Lyks");
+    lib.Export<&sceAgcDcbDrawIndexOffset>("B+aG9DUnTKA");
+}
+
+void RegisterDriverLib(HleModuleDefinition& module) {
+    auto& lib = module.AddLibrary("libSceAgcDriver", 1, "libSceAgcDriver");
+    lib.Export<&sceAgcDriverSubmitDcb>("UglJIZjGssM");
 }
 
 } // namespace Libraries::Agc
