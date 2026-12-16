@@ -23,6 +23,7 @@ enum class Class {
     Config,            ///< Emulator configuration (including commandline)
     Debug,             ///< Debugging tools
     Kernel,            ///< The HLE implementation of the PS5 kernel.
+    Kernel_Event,      ///< The event management implementation of the kernel.
     Kernel_Fs,         ///< The filesystem implementation of the kernel.
     Kernel_Vmm,        ///< The virtual memory implementation of the kernel.
     Lib_Agc,           ///< The LibSceAgc implementation.
