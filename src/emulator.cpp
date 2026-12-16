@@ -29,6 +29,7 @@
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/sysmodule/sysmodule.h"
+#include "core/libraries/videoout/video_out.h"
 #include "core/loader/elf.h"
 #include "core/signals.h"
 #include "core/thread.h"
@@ -74,6 +75,8 @@ void Emulator::ReleaseGame() {
         m_image = {};
         m_loaded = false;
     }
+    // The last game's video out ports and vblank thread, before the queues their events are in.
+    Libraries::VideoOut::Reset();
     // The event queues the last game made; their waiters wake.
     Libraries::Kernel::ResetEqueues();
     // The files the last game left open, the standard ones too.

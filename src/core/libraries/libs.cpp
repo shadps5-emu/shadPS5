@@ -8,6 +8,7 @@
 //               per-game modules folder yet.
 //   2026-12-15  libSceSysmodule is HLE. The system modules allowed to load from /system/common/lib
 //               are shadPS4's, by the PS5 sysmodule table's names, from shadps5test.
+//   2026-12-16  libSceVideoOut is HLE.
 
 #include <algorithm>
 #include <array>
@@ -17,13 +18,15 @@
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/sysmodule/sysmodule.h"
+#include "core/libraries/videoout/video_out.h"
 
 namespace Libraries {
 
 static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libkernel.sprx", Libraries::Kernel::RegisterLib},
     {"libSceAgc.sprx", Libraries::Agc::RegisterLib},
-    {"libSceSysmodule.sprx", Libraries::SysModule::RegisterLib}};
+    {"libSceSysmodule.sprx", Libraries::SysModule::RegisterLib},
+    {"libSceVideoOut.sprx", Libraries::VideoOut::RegisterLib}};
 
 // System modules that load as LLE when the game ships them or the firmware has them, with the HLE
 // module to use when they don't: shadPS4's list, by the PS5 sysmodule table's names, less the

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
+//   2026-12-16  Lib_VideoOut.
 
 #pragma once
 
@@ -29,6 +30,7 @@ enum class Class {
     Lib_Agc,           ///< The LibSceAgc implementation.
     Lib_Kernel,        ///< The LibKernel implementation.
     Lib_SysModule,     ///< The libSceSysmodule implementation.
+    Lib_VideoOut,      ///< The libSceVideoOut implementation.
     Loader,            ///< ROM loader
     Tty,               ///< Debug output from emu
     Count              ///< Total number of logging classes
