@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <fmt/format.h>
@@ -91,7 +93,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 4u);
+    EXPECT_EQ(lib.exports.size(), 24u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -301,26 +303,27 @@ PS5_SYSV_ABI bool Grow(CommandBuffer* buf, u32 num_dw, void* user_data) {
     return growth->result;
 }
 
-const Core::Loader::SymbolsResolver& AgcSymbols() {
-    static const auto sym = [] {
-        auto resolver = std::make_unique<Core::Loader::SymbolsResolver>();
-        RegisterLib(resolver.get());
-        return resolver;
+const Libraries::HleModuleDefinition& AgcModule() {
+    static const auto module = [] {
+        auto result = std::make_unique<Libraries::HleModuleDefinition>("libSceAgc");
+        RegisterLib(*result);
+        return result;
     }();
-    return *sym;
+    return *module;
 }
 
 // A function the library registers under the NID.
 template <typename F>
 F Agc(const char* nid) {
-    Core::Loader::SymbolResolver wanted{};
-    wanted.name = nid;
-    wanted.library = "libSceAgc";
-    wanted.module = "libSceAgc";
-    wanted.library_version = 1;
-    const auto* record = AgcSymbols().FindSymbol(wanted);
-    EXPECT_NE(record, nullptr) << nid;
-    return record ? reinterpret_cast<F>(record->virtual_address) : nullptr;
+    for (const auto& library : AgcModule().libraries) {
+        for (const auto& entry : library.exports) {
+            if (std::string_view{entry.nid} == nid) {
+                return reinterpret_cast<F>(entry.address);
+            }
+        }
+    }
+    ADD_FAILURE() << "Missing export " << nid;
+    return nullptr;
 }
 
 constexpr u32 Header(u32 length, u32 opcode, u32 r = 0) {
