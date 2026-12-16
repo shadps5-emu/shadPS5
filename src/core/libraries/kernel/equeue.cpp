@@ -15,6 +15,8 @@
 //               deleting goes through CloseEqueue.
 //   2026-12-16  Registered as part of the libkernel HLE module, for the new linker.
 //               A queue can have several handles, and closes with the last.
+//               A name is at most 31 characters, as 32 bytes hold its terminator too, from
+//               shadPS4: the PS5's libkernel passes it to the kernel's named object as the PS4's.
 
 #include <algorithm>
 #include <bit>
@@ -353,7 +355,7 @@ s32 PS5_SYSV_ABI sceKernelCreateEqueue(ProsperoKernelEqueue* eq, const char* nam
 
     // Maximum is 32 including null terminator
     static constexpr u64 MaxEventQueueNameSize = 32;
-    if (std::strlen(name) > MaxEventQueueNameSize) {
+    if (std::strlen(name) >= MaxEventQueueNameSize) {
         LOG_ERROR(Kernel_Event, "Event queue name exceeds 32 bytes!");
         return PROSPERO_KERNEL_ERROR_ENAMETOOLONG;
     }

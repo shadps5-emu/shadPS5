@@ -219,7 +219,9 @@ void* PS5_SYSV_ABI EventQueueUserEvents(void*) {
     EXPECT_EQ(CreateEqueue()(&eq, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
     EXPECT_EQ(CreateEqueue()(&eq, std::string(33, 'q').c_str()),
               PROSPERO_KERNEL_ERROR_ENAMETOOLONG);
-    EXPECT_EQ(CreateEqueue()(&eq, std::string(32, 'q').c_str()), PROSPERO_OK) << "32 is the most";
+    EXPECT_EQ(CreateEqueue()(&eq, std::string(32, 'q').c_str()), PROSPERO_KERNEL_ERROR_ENAMETOOLONG)
+        << "32 bytes hold the terminator too";
+    EXPECT_EQ(CreateEqueue()(&eq, std::string(31, 'q').c_str()), PROSPERO_OK) << "31 is the most";
     EXPECT_EQ(DeleteEqueue()(eq), PROSPERO_OK);
     EXPECT_EQ(DeleteEqueue()(eq), PROSPERO_KERNEL_ERROR_EBADF);
     EXPECT_EQ(CreateEqueue()(&eq, "user"), PROSPERO_OK);
