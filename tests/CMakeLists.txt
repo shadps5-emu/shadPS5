@@ -22,6 +22,7 @@ set(TEST_TARGETS
     shadps5_tls_test
     shadps5_agc_test
     shadps5_equeue_test
+    shadps5_videoout_test
 )
 
 # The guest's address space, and what it needs.
@@ -185,6 +186,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule_internal.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/videoout/video_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
     ${MEMORY_MANAGER_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/core/signals.cpp
@@ -371,6 +373,19 @@ set(EQUEUE_TEST_SOURCES
 
 add_executable(shadps5_equeue_test ${EQUEUE_TEST_SOURCES})
 target_link_libraries(shadps5_equeue_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+
+set(VIDEOOUT_TEST_SOURCES
+    # Under test: libSceVideoOut, with the event queues and what they need
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_videoout.cpp
+)
+
+add_executable(shadps5_videoout_test ${VIDEOOUT_TEST_SOURCES})
+target_link_libraries(shadps5_videoout_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE

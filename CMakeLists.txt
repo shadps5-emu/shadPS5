@@ -261,6 +261,9 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/agc/agc.cpp
          src/core/libraries/agc/agc.h
          src/core/libraries/agc/agc_register_defaults.inc
+         src/core/libraries/videoout/video_out.cpp
+         src/core/libraries/videoout/video_out.h
+         src/core/libraries/videoout/videoout_error.h
          src/core/libraries/kernel/equeue.cpp
          src/core/libraries/kernel/equeue.h
          src/core/libraries/kernel/file_system.cpp
