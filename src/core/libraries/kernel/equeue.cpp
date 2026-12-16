@@ -14,6 +14,7 @@
 //   2026-12-11  shadPS4's CloseEqueue and FstatEqueue, for closing and stat'ing a queue's handle;
 //               deleting goes through CloseEqueue.
 //   2026-12-16  Registered as part of the libkernel HLE module, for the new linker.
+//               A queue can have several handles, and closes with the last.
 
 #include <algorithm>
 #include <bit>
@@ -375,6 +376,16 @@ s32 PS5_SYSV_ABI sceKernelCreateEqueue(ProsperoKernelEqueue* eq, const char* nam
     return PROSPERO_OK;
 }
 
+void DuplicateEqueue(ProsperoKernelEqueue eq, ProsperoKernelEqueue new_eq) {
+    std::scoped_lock lock{kqueues_mutex};
+    const auto it = kqueues.find(eq);
+    if (it != kqueues.end()) {
+        // A copy, as inserting can rehash and leave the iterator dangling.
+        const auto equeue = it->second;
+        kqueues[new_eq] = equeue;
+    }
+}
+
 bool CloseEqueue(ProsperoKernelEqueue eq) {
     std::shared_ptr<EqueueInternal> equeue;
     {
@@ -385,6 +396,10 @@ bool CloseEqueue(ProsperoKernelEqueue eq) {
         }
         equeue = std::move(it->second);
         kqueues.erase(it);
+        if (std::ranges::any_of(kqueues,
+                                [&](const auto& other) { return other.second == equeue; })) {
+            return true;
+        }
     }
 
     equeue->Close();

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -453,6 +454,57 @@ void* PS5_SYSV_ABI EventQueueHandles(void*) {
     return nullptr;
 }
 
+using DupFn = s32(PS5_SYSV_ABI*)(s32);
+using Dup2Fn = s32(PS5_SYSV_ABI*)(s32, s32);
+
+// A queue lives as long as one of its handles does.
+void* PS5_SYSV_ABI EventQueueDuplicates(void*) {
+    const auto close = Libkernel<CloseFn>("UK2Tl2DWUns");
+    const auto dup = Libkernel<DupFn>("iiQjzvfWDq0");
+    const auto dup2 = Libkernel<Dup2Fn>("wdUufa9g-D8");
+    std::vector<ProsperoKernelEqueue> low;
+    ProsperoKernelEqueue eq = 0;
+    EXPECT_EQ(CreateEqueue()(&eq, "dup"), PROSPERO_OK);
+    while (eq < 3) {
+        low.push_back(eq);
+        EXPECT_EQ(CreateEqueue()(&eq, "dup"), PROSPERO_OK);
+    }
+
+    // The duplicate is the same queue.
+    const s32 copy = dup(static_cast<s32>(eq));
+    EXPECT_GE(copy, 3);
+    EXPECT_EQ(AddUserEvent()(copy, 1), PROSPERO_OK);
+    EXPECT_EQ(TriggerUserEvent()(eq, 1, nullptr), PROSPERO_OK);
+    ProsperoKernelEvent ev{};
+    int out = -1;
+    EXPECT_EQ(WaitOne(copy, &ev, &out, 0), PROSPERO_OK);
+
+    // It outlives the original, and closing it last removes the queue.
+    const std::weak_ptr<EqueueInternal> queue = GetEqueue(eq);
+    EXPECT_EQ(close(static_cast<s32>(eq)), PROSPERO_OK);
+    EXPECT_EQ(GetEqueue(eq), nullptr);
+    EXPECT_EQ(WaitOne(copy, &ev, &out, 0), PROSPERO_OK);
+    EXPECT_EQ(close(copy), PROSPERO_OK);
+    EXPECT_TRUE(queue.expired());
+
+    // dup2 over a queue's only handle closes it.
+    ProsperoKernelEqueue first = 0;
+    ProsperoKernelEqueue second = 0;
+    EXPECT_EQ(CreateEqueue()(&first, "first"), PROSPERO_OK);
+    EXPECT_EQ(CreateEqueue()(&second, "second"), PROSPERO_OK);
+    const std::weak_ptr<EqueueInternal> replaced = GetEqueue(second);
+    EXPECT_EQ(dup2(static_cast<s32>(first), static_cast<s32>(second)), second);
+    EXPECT_TRUE(replaced.expired());
+    EXPECT_EQ(GetEqueue(second), GetEqueue(first));
+    EXPECT_EQ(DeleteEqueue()(first), PROSPERO_OK);
+    EXPECT_EQ(DeleteEqueue()(second), PROSPERO_OK);
+
+    for (const auto handle : low) {
+        EXPECT_EQ(DeleteEqueue()(handle), PROSPERO_OK);
+    }
+    return nullptr;
+}
+
 } // namespace
 
 TEST_F(EqueueTest, UserEvents) {
@@ -465,4 +517,8 @@ TEST_F(EqueueTest, Timers) {
 
 TEST_F(EqueueTest, Handles) {
     RunMain(EventQueueHandles);
+}
+
+TEST_F(EqueueTest, Duplicates) {
+    RunMain(EventQueueDuplicates);
 }

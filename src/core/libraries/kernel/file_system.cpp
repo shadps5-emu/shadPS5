@@ -467,12 +467,14 @@ s32 PS5_SYSV_ABI close(s32 fd) {
         return -1;
     }
     LOG_INFO(Kernel_Fs, "Closing {}", file->m_guest_name);
+    // Before the handle is freed, as a new queue can take its number.
+    if (file->type == Core::FileSys::FileType::Equeue) {
+        CloseEqueue(fd);
+    }
     if (auto* to_delete = h->UnrefHandle(fd)) {
         ReleaseFlockState(to_delete);
         if (to_delete->type == Core::FileSys::FileType::Regular) {
             to_delete->handle.reset();
-        } else if (to_delete->type == Core::FileSys::FileType::Equeue) {
-            CloseEqueue(fd);
         }
         to_delete->is_opened = false;
         delete to_delete;
@@ -1970,6 +1972,9 @@ s32 PS5_SYSV_ABI posix_fcntl(s32 fd, s32 cmd, s64 arg) {
             *__Error() = POSIX_EMFILE;
             return -1;
         }
+        if (file->type == Core::FileSys::FileType::Equeue) {
+            DuplicateEqueue(fd, new_fd);
+        }
         return new_fd;
     }
     case PROSPERO_KERNEL_F_DUP2FD:
@@ -1989,6 +1994,9 @@ s32 PS5_SYSV_ABI posix_fcntl(s32 fd, s32 cmd, s64 arg) {
         if (new_fd < 0) {
             *__Error() = POSIX_EMFILE;
             return -1;
+        }
+        if (file->type == Core::FileSys::FileType::Equeue) {
+            DuplicateEqueue(fd, new_fd);
         }
         return new_fd;
     }

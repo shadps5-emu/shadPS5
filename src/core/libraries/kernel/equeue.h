@@ -11,6 +11,7 @@
 //               HR timers are waited on with the other events.
 //   2026-12-11  shadPS4's CloseEqueue and FstatEqueue, for closing and stat'ing a queue's handle.
 //   2026-12-16  RegisterEventQueue takes the HLE module definition, for the new linker.
+//               A queue can have several handles, and closes with the last.
 
 #pragma once
 
@@ -201,7 +202,11 @@ private:
 /// The queue with this handle, kept while it's used; null if there's none.
 std::shared_ptr<EqueueInternal> GetEqueue(ProsperoKernelEqueue eq);
 
-// Removes a queue, waking its waiters: deleting it, or closing its handle.
+// Gives the queue with this handle a second one, for dup and dup2.
+void DuplicateEqueue(ProsperoKernelEqueue eq, ProsperoKernelEqueue new_eq);
+
+// Removes a queue's handle: deleting it, or closing it. The last one closes the queue, waking its
+// waiters.
 bool CloseEqueue(ProsperoKernelEqueue eq);
 
 // fstat on a queue's handle: a FIFO.
