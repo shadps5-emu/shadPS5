@@ -21,6 +21,7 @@ set(TEST_TARGETS
     shadps5_signals_test
     shadps5_tls_test
     shadps5_agc_test
+    shadps5_equeue_test
 )
 
 # The guest's address space, and what it needs.
@@ -161,6 +162,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/kernel/exec.cpp
     ${CMAKE_SOURCE_DIR}/src/core/kernel/self.cpp
     ${CMAKE_SOURCE_DIR}/src/core/kernel/self_patches.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/equeue.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/file_system.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
@@ -356,6 +358,19 @@ set(AGC_TEST_SOURCES
 
 add_executable(shadps5_agc_test ${AGC_TEST_SOURCES})
 target_link_libraries(shadps5_agc_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+
+set(EQUEUE_TEST_SOURCES
+    # Under test: the event queues, with what they need
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_equeue.cpp
+)
+
+add_executable(shadps5_equeue_test ${EQUEUE_TEST_SOURCES})
+target_link_libraries(shadps5_equeue_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE

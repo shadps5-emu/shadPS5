@@ -25,6 +25,7 @@
 #include "core/kernel/dynlib.h"
 #include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
+#include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/sysmodule/sysmodule.h"
@@ -73,6 +74,8 @@ void Emulator::ReleaseGame() {
         m_image = {};
         m_loaded = false;
     }
+    // The event queues the last game made; their waiters wake.
+    Libraries::Kernel::ResetEqueues();
     // The files the last game left open, the standard ones too.
     Common::Singleton<FileSys::HandleTable>::Instance()->Reset();
     // The system modules the last game loaded.

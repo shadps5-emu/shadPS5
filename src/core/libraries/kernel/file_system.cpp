@@ -21,6 +21,8 @@
 //               the path; stat modes and block sizes follow the mount; SEEK_DATA and SEEK_HOLE are
 //               ENOTTY; reads go through a buffer, after the memory is invalidated. No event queues
 //               yet.
+//   2026-12-16  Closing an event queue's handle closes the queue, and fstat on it says it's a
+//               FIFO.
 
 #include <chrono>
 #include <condition_variable>
@@ -54,6 +56,7 @@
 #include "core/file_sys/directories/pfs_directory.h"
 #include "core/file_sys/fs.h"
 #include "core/kernel/kernel.h"
+#include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/file_system.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/posix_error.h"
@@ -468,6 +471,8 @@ s32 PS5_SYSV_ABI close(s32 fd) {
         ReleaseFlockState(to_delete);
         if (to_delete->type == Core::FileSys::FileType::Regular) {
             to_delete->handle.reset();
+        } else if (to_delete->type == Core::FileSys::FileType::Equeue) {
+            CloseEqueue(fd);
         }
         to_delete->is_opened = false;
         delete to_delete;
@@ -1287,6 +1292,14 @@ s32 PS5_SYSV_ABI fstat(s32 fd, ProsperoKernelStat* sb) {
             return -1;
         }
         sb->st_nlink = 2;
+        return result;
+    }
+    case Core::FileSys::FileType::Equeue: {
+        const s32 result = FstatEqueue(fd, sb);
+        if (result < 0) {
+            ErrSceToPosix(result);
+            return -1;
+        }
         return result;
     }
     default:
