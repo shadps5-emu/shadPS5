@@ -13,6 +13,7 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "common/singleton.h"
+#include "core/devtools/widget/module_list.h"
 #include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
 #include "core/kernel/dynlib.h"
@@ -21,6 +22,7 @@
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/libs.h"
 #include "elf_builder.h"
+#include "imgui_text.h"
 
 namespace fs = std::filesystem;
 using namespace Core;
@@ -426,6 +428,20 @@ TEST_F(DynlibTest, NeededModules) {
     };
     EXPECT_TRUE(has(dl().libprogram->dagmembers));
     EXPECT_TRUE(has(dl().list_main));
+}
+
+TEST_F(DynlibTest, ModuleList) {
+    Ps5Module eboot = Eboot();
+    eboot.needed = {"libGame.prx"};
+    Write("sce_module/libGame.prx", GameLibrary().Build());
+    ASSERT_EQ(Exec(eboot.Build()), KernelError::Ok);
+    ASSERT_EQ(Link(), KernelError::Ok);
+    Core::Devtools::Widget::ModuleList list;
+    list.open = true;
+    const std::string text = TestImGui::DrawnText([&] { list.Draw(); });
+    EXPECT_NE(text.find("| libGame.prx | Game Module | LLE |"), std::string::npos) << text;
+    EXPECT_NE(text.find("| libkernel.sprx | System Module | HLE |"), std::string::npos) << text;
+    EXPECT_EQ(text.find("eboot.bin"), std::string::npos) << text;
 }
 
 TEST_F(DynlibTest, NeededModulesOfNeededModules) {

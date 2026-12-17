@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-08  From shadPS4's layer.cpp: the FPS counter, and with Ctrl+F10 the menu bar and the
-//               frame info, with the help. No module list, memory map, disassembler, memory
+//               frame info, with the help. The module list is under Debug. No memory map, disassembler, memory
 //               viewer, pausing, frame dumps, shaders, options or volume yet.
 
 #include "layer.h"
@@ -17,6 +17,7 @@
 #include "imgui/imgui_std.h"
 #include "imgui_internal.h"
 #include "widget/frame_graph.h"
+#include "widget/module_list.h"
 
 using namespace ImGui;
 using namespace ::Core::Devtools;
@@ -29,6 +30,7 @@ static bool fps_pinned = false;
 static float fps_scale = 1.0f;
 
 static Widget::FrameGraph frame_graph;
+static Widget::ModuleList module_list;
 
 
 // clang-format off
@@ -44,6 +46,11 @@ void L::DrawMenuBar() {
         if (BeginMenu("GPU Tools")) {
             MenuItem("Show frame info", nullptr, &frame_graph.is_open);
             open_popup_help = MenuItem("Help & Tips");
+            ImGui::EndMenu();
+        }
+
+        if (BeginMenu("Debug")) {
+            MenuItem("Module list", nullptr, &module_list.open);
             ImGui::EndMenu();
         }
 
@@ -79,6 +86,10 @@ void L::DrawAdvanced() {
 
         EndPopup();
     }
+
+    if (module_list.open) {
+        module_list.Draw();
+    }
 }
 
 void L::DrawSimple() {
@@ -103,6 +114,10 @@ static void LoadSettings(const char* line) {
     }
     if (sscanf(line, "show_advanced_debug=%d", &i) == 1) {
         DebugState.IsShowingDebugMenuBar() = i != 0;
+        return;
+    }
+    if (sscanf(line, "show_module_list=%d", &i) == 1) {
+        module_list.open = i != 0;
         return;
     }
     if (sscanf(line, "show_frame_graph=%d", &i) == 1) {
@@ -138,6 +153,7 @@ void L::SetupSettings() {
         buf->appendf("fps_scale=%f\n", fps_scale);
         buf->appendf("show_advanced_debug=%d\n", DebugState.IsShowingDebugMenuBar());
         buf->appendf("show_frame_graph=%d\n", frame_graph.is_open);
+        buf->appendf("show_module_list=%d\n", module_list.open);
         buf->append("\n");
     };
     AddSettingsHandler(&handler);

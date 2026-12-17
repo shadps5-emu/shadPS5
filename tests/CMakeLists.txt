@@ -206,6 +206,7 @@ set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/debug_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/frame_graph.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/module_list.cpp
     ${IMGUI_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
@@ -295,12 +296,15 @@ set(DYNLIB_TEST_SOURCES
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
 
+    # The module list, which the linker adds to
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/module_list.cpp
+
     # Tests
     test_dynlib.cpp
 )
 
 add_executable(shadps5_dynlib_test ${DYNLIB_TEST_SOURCES})
-target_link_libraries(shadps5_dynlib_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+target_link_libraries(shadps5_dynlib_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers Dear_ImGui)
 
 
 set(SYSMODULE_TEST_SOURCES
