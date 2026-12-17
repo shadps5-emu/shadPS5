@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
-//   2026-12-16  Lib_VideoOut.
 
 #include "common/logging/classes.h"
 
@@ -25,6 +24,8 @@ std::string_view NameOf(Class log_class) {
         return "Config";
     case Class::Debug:
         return "Debug";
+    case Class::Frontend:
+        return "Frontend";
     case Class::Kernel:
         return "Kernel";
     case Class::Kernel_Event:
@@ -43,6 +44,10 @@ std::string_view NameOf(Class log_class) {
         return "Lib.VideoOut";
     case Class::Loader:
         return "Loader";
+    case Class::Render:
+        return "Render";
+    case Class::Render_Vulkan:
+        return "Render.Vulkan";
     case Class::Tty:
         return "Tty";
     case Class::Count:

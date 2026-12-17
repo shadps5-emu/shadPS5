@@ -38,3 +38,13 @@
 [submodule "externals/boost-pfr"]
 	path = externals/boost-pfr
 	url = https://github.com/shadexternals/pfr.git
+[submodule "externals/sdl3"]
+	path = externals/sdl3
+	url = https://github.com/shadexternals/sdl3.git
+[submodule "externals/vulkan-headers"]
+	path = externals/vulkan-headers
+	url = https://github.com/shadexternals/Vulkan-Headers.git
+[submodule "externals/imgui"]
+	path = externals/imgui
+	url = https://github.com/shadexternals/imgui.git
+	branch = docking

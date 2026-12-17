@@ -59,6 +59,7 @@ int main(int argc, char** argv) {
     }
 
     Core::Emulator emulator;
+    emulator.SetWindowed(!cli.headless);
     if (!emulator.Run(*eboot_path, cli.game_args, cli.override_root, cli.log_append)) {
         return 1;
     }
