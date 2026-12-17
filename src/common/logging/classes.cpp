@@ -26,6 +26,8 @@ std::string_view NameOf(Class log_class) {
         return "Debug";
     case Class::Frontend:
         return "Frontend";
+    case Class::ImGui:
+        return "ImGui";
     case Class::Kernel:
         return "Kernel";
     case Class::Kernel_Event:

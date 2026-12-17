@@ -195,9 +195,18 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
 )
 
-# The window and the presenter.
+# The window and the presenter, with ImGui and the devtools they draw.
+list(TRANSFORM IMGUI PREPEND ${CMAKE_SOURCE_DIR}/ OUTPUT_VARIABLE IMGUI_SOURCES)
+function(shadps5_imgui target)
+    add_dependencies(${target} ImGui_Resources)
+    target_include_directories(${target} PRIVATE ${IMGUI_RESOURCES_INCLUDE})
+endfunction()
 set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/sdl_window.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/debug_state.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/layer.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/frame_graph.cpp
+    ${IMGUI_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_platform.cpp
@@ -219,7 +228,8 @@ set(FILE_SYS_TEST_SOURCES
 
 add_executable(shadps5_file_sys_test ${FILE_SYS_TEST_SOURCES})
 target_link_libraries(shadps5_file_sys_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
-    SDL3::SDL3 Vulkan::Headers)
+    SDL3::SDL3 Vulkan::Headers Dear_ImGui)
+shadps5_imgui(shadps5_file_sys_test)
 
 
 set(ADDRESS_SPACE_TEST_SOURCES
@@ -413,7 +423,8 @@ set(PRESENTER_TEST_SOURCES
 
 add_executable(shadps5_presenter_test ${PRESENTER_TEST_SOURCES})
 target_link_libraries(shadps5_presenter_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
-    SDL3::SDL3 Vulkan::Headers)
+    SDL3::SDL3 Vulkan::Headers Dear_ImGui)
+shadps5_imgui(shadps5_presenter_test)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE

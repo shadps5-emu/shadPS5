@@ -8,13 +8,21 @@
 //               game hasn't flipped for 100 ms, and every 200 ms without vblanks. The swapchain
 //               follows the window's size, and nothing is drawn while it's hidden. No game
 //               image, post-processing, FSR or screenshots yet.
+//   2026-12-08  shadPS4's ImGui, with the devtools layer, drawn over each frame before the
+//               overlay hook.
 
 #include <algorithm>
 
+#include <SDL3/SDL_thread.h>
+
 #include "common/assert.h"
 #include "common/logging/log.h"
+#include "common/singleton.h"
+#include "core/debug_state.h"
+#include "core/devtools/layer.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/videoout/video_out.h"
+#include "imgui/renderer/imgui_core.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -83,6 +91,11 @@ bool Presenter::Init() {
     if (!EmulatorSettings.IsNullGPU()) {
         LOG_WARNING(Render_Vulkan, "There's no rasterizer yet: frames stay black");
     }
+    ImGui::Layer::AddLayer(Common::Singleton<Core::Devtools::Layer>::Instance());
+    ImGui::Core::Initialize(*instance, window, swapchain->GetImageCount(),
+                            swapchain->GetSurfaceFormat().format);
+    imgui_started = true;
+
     last_flip = std::chrono::steady_clock::now();
     Libraries::VideoOut::SetVblankCallback([this](bool flipped, u64) { OnVblank(flipped); });
     present_thread = std::jthread{[this](std::stop_token token) { PresentThread(token); }};
@@ -99,6 +112,10 @@ Presenter::~Presenter() {
         return;
     }
     const vk::Device device = instance->GetDevice();
+    if (imgui_started) {
+        ImGui::Layer::RemoveLayer(Common::Singleton<Core::Devtools::Layer>::Instance());
+        ImGui::Core::Shutdown(device);
+    }
     if (device) {
         const auto result = device.waitIdle();
         if (result != vk::Result::eSuccess) {
@@ -133,6 +150,7 @@ void Presenter::OnVblank(bool flipped) {
         std::scoped_lock lock{request_mutex};
         if (flipped) {
             last_flip = now;
+            DebugState.IncFlipFrameNum();
         } else if (now - last_flip < FlipTimeout) {
             return;
         }
@@ -145,7 +163,9 @@ void Presenter::PresentThread(std::stop_token token) {
     while (!token.stop_requested()) {
         {
             std::unique_lock lock{request_mutex};
-            request_cond.wait_for(lock, token, IdleTimeout, [this] { return frame_requested; });
+            const auto timeout =
+                ImGui::Core::MustKeepDrawing() ? KeepDrawingTimeout : IdleTimeout;
+            request_cond.wait_for(lock, token, timeout, [this] { return frame_requested; });
             if (token.stop_requested()) {
                 break;
             }
@@ -153,6 +173,8 @@ void Presenter::PresentThread(std::stop_token token) {
         }
         DrawFrame();
     }
+    // SDL's data for this thread, made by ImGui's frames.
+    SDL_CleanupTLS();
 }
 
 bool Presenter::DrawFrame() {
@@ -226,6 +248,22 @@ bool Presenter::DrawFrame() {
         .pColorAttachments = &color_attachment,
     });
     cmdbuf.endRendering();
+
+    // ImGui draws over the cleared image.
+    const vk::MemoryBarrier2 after_clear = {
+        .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+        .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+        .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentRead |
+                         vk::AccessFlagBits2::eColorAttachmentWrite,
+    };
+    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+        .memoryBarrierCount = 1,
+        .pMemoryBarriers = &after_clear,
+    });
+    DebugState.output_resolution = {extent.width, extent.height};
+    ImGui::Core::NewFrame();
+    ImGui::Core::Render(cmdbuf, swapchain->ImageView(), extent);
 
     OverlayHook hook;
     {
