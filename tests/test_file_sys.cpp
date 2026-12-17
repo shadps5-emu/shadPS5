@@ -440,7 +440,8 @@ protected:
         std::string name = std::string(info->test_suite_name()) + "_" + info->name();
         std::replace(name.begin(), name.end(), '/', '_');
         root = fs::temp_directory_path() / "shadps5_file_sys_tests" / name;
-        fs::remove_all(root);
+        std::error_code ec;
+        fs::remove_all(root, ec);
         fs::create_directories(root);
         folder = root / "game";
         zar = root / "game.zar";
