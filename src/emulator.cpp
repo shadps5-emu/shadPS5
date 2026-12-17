@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string_view>
@@ -34,6 +35,8 @@
 #include "core/signals.h"
 #include "core/thread.h"
 #include "emulator.h"
+#include "sdl_window.h"
+#include "video_core/renderer_vulkan/vk_presenter.h"
 
 #ifdef _WIN32
 #include "common/ntapi.h"
@@ -51,6 +54,7 @@ Emulator::Emulator() {
 }
 
 Emulator::~Emulator() {
+    CloseWindow();
     ReleaseGame();
 }
 
@@ -442,6 +446,10 @@ void* RunGuestProcess(void* arg) {
 
 void Emulator::Start() {
     ASSERT_MSG(m_loaded, "No game was loaded");
+    // Before the game starts, so the presenter sees its first vblanks.
+    if (m_windowed && !OpenWindow()) {
+        LOG_WARNING(Frontend, "Running without a window");
+    }
     auto& process = CurProc();
 #ifdef _WIN32
     using StartFunc = DWORD (*)(void*);
@@ -464,10 +472,61 @@ void Emulator::Start() {
     }
     ASSERT_MSG(ret == 0, "Unable to start guest process thread: {}", ret);
 
-    // TODO: the window and its event loop. The game ends the process when it exits.
-    for (;;) {
-        std::this_thread::sleep_for(std::chrono::hours{1});
+    // The game ends the process when it exits.
+    if (!m_window) {
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::hours{1});
+        }
     }
+    // SDL's events on this thread, as SDL wants.
+    while (m_window->IsOpen()) {
+        m_window->WaitEvent();
+    }
+    // TODO: end the game, and not the emulator, once every guest thread can be stopped.
+    LOG_INFO(Frontend, "The window was closed");
+    CloseWindow();
+    Common::Log::Flush();
+    std::_Exit(0);
+}
+
+std::string Emulator::WindowTitle(std::string_view id, std::string_view title,
+                                  std::string_view app_version) {
+    const std::string game = fmt::format("{} - {} <{}>", id, title, app_version);
+    const std::string remote_url(Common::g_scm_remote_url);
+    const std::string remote_host = Common::GetRemoteNameFromLink();
+    // Builds of shadps5-emu's own repository don't name it; a fork's name its owner.
+    const bool upstream = remote_host == "shadps5-emu" || remote_url.empty();
+    if (Common::g_is_release) {
+        return upstream ? fmt::format("shadPS5 v{} | {}", Common::g_version, game)
+                        : fmt::format("shadPS5 {}/v{} | {}", remote_host, Common::g_version, game);
+    }
+    return upstream ? fmt::format("shadPS5 v{} {} {} | {}", Common::g_version, Common::g_scm_branch,
+                                  Common::g_scm_desc, game)
+                    : fmt::format("shadPS5 v{} {}/{} {} | {}", Common::g_version, remote_host,
+                                  Common::g_scm_branch, Common::g_scm_desc, game);
+}
+
+bool Emulator::OpenWindow() {
+    // The same names as Run logs.
+    const std::string title = m_param.title.empty() ? "Unknown title" : m_param.title;
+    const std::string app_version = m_param.app_ver.empty() ? "Unknown version" : m_param.app_ver;
+    m_window = Frontend::WindowSDL::Create(EmulatorSettings.GetWindowWidth(),
+                                           EmulatorSettings.GetWindowHeight(),
+                                           WindowTitle(m_param.GameId(), title, app_version));
+    if (!m_window) {
+        return false;
+    }
+    m_presenter = Vulkan::Presenter::Create(*m_window);
+    if (!m_presenter) {
+        m_window.reset();
+        return false;
+    }
+    return true;
+}
+
+void Emulator::CloseWindow() {
+    m_presenter.reset();
+    m_window.reset();
 }
 
 } // namespace Core

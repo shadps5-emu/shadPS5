@@ -18,6 +18,8 @@
 #include <thread>
 #include <vector>
 
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_hints.h>
 #include <fmt/format.h>
 #include <zarchive/zarchivereader.h>
 #include <zarchive/zarchivewriter.h>
@@ -25,6 +27,7 @@
 #include "common/elf_info.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "common/scm_rev.h"
 #include "common/singleton.h"
 #include "core/emulator_settings.h"
 #include "core/file_sys/backends/host_fs.h"
@@ -41,6 +44,9 @@
 #include "core/libraries/libs.h"
 #include "elf_builder.h"
 #include "emulator.h"
+#include "sdl_window.h"
+#include "video_core/renderer_vulkan/vk_presenter.h"
+#include "vulkan_window.h"
 
 namespace fs = std::filesystem;
 using namespace Core::FileSys;
@@ -3441,3 +3447,173 @@ TEST_F(FileMapTest, Errors) {
               POSIX_EACCES));
     EXPECT_EQ(Close()(fd), 0);
 }
+
+TEST(WindowTitleTest, AsShadPS4s) {
+    const std::string title = Core::Emulator::WindowTitle("PPSA99901", "Test Game", "01.000.000");
+    // The game, as "<id> - <title> <<app version>>".
+    EXPECT_TRUE(title.ends_with(" | PPSA99901 - Test Game <01.000.000>")) << title;
+    EXPECT_TRUE(title.starts_with("shadPS5 ")) << title;
+    EXPECT_NE(title.find(fmt::format("v{}", Common::g_version)), std::string::npos) << title;
+    if (!Common::g_is_release) {
+        // Which build it is: the branch and git description.
+        EXPECT_NE(title.find(fmt::format(" {} | ", Common::g_scm_desc)), std::string::npos)
+            << title;
+        EXPECT_NE(title.find(Common::g_scm_branch), std::string::npos) << title;
+    }
+    const std::string remote = Common::GetRemoteNameFromLink();
+    if (remote != "shadps5-emu" && std::string_view(Common::g_scm_remote_url) != "") {
+        EXPECT_NE(title.find(remote + "/"), std::string::npos) << "a fork's owner: " << title;
+    }
+}
+
+// --- Starting in a window --------------------------------------------------------------------
+
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
+namespace {
+
+// The game ends the process with 7, as its exit does, once its log is written.
+void PS5_SYSV_ABI ExitGame() {
+    Common::Log::Flush();
+    std::_Exit(7);
+}
+
+// An eboot whose entry calls `function`: sub rsp, 8; mov rax, function; call rax; int3. Or,
+// without one, spins: jmp $.
+std::vector<u8> StartingEboot(void(PS5_SYSV_ABI* function)()) {
+    auto eboot = EbootModule();
+    eboot.code.assign(TestElf::ENTRY, 0xCC);
+    if (function == nullptr) {
+        eboot.code.insert(eboot.code.end(), {0xEB, 0xFE});
+    } else {
+        const std::vector<u8> entry = {0x48, 0x83, 0xEC, 0x08, 0x48, 0xB8, 0,    0,   0,
+                                       0,    0,    0,    0,    0,    0xFF, 0xD0, 0xCC};
+        eboot.code.insert(eboot.code.end(), entry.begin(), entry.end());
+        const u64 address = reinterpret_cast<u64>(function);
+        std::memcpy(eboot.code.data() + TestElf::ENTRY + 6, &address, sizeof(address));
+    }
+    eboot.code.resize(TestElf::CODE_SIZE, 0xCC);
+    return eboot.Build();
+}
+
+// Whether SDL's offscreen windows can have a presenter here.
+bool CanPresentOffscreen() {
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    bool can = CanMakeVulkanWindows();
+    if (can) {
+        auto window = Frontend::WindowSDL::Create(640, 360, "shadPS5 test");
+        can = window && Vulkan::Presenter::Create(*window);
+    }
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    return can;
+}
+
+} // namespace
+
+// Start runs the game: these end in a child process, whose log the parent reads after.
+TEST_F(RunTest, StartIsHeadlessByDefault) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "games can't run in this build";
+    }
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    WriteFile(folder / "eboot.bin", StartingEboot(ExitGame));
+    EXPECT_EXIT(
+        {
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+            if (emulator->Run(folder, {})) {
+                emulator->Start();
+            }
+            std::_Exit(1);
+        },
+        ::testing::ExitedWithCode(7), "");
+    const auto log = GameLog();
+    EXPECT_NE(log.find("Starting shadPS5"), std::string::npos) << log;
+    EXPECT_EQ(log.find("Window "), std::string::npos) << "not windowed by default";
+    EXPECT_EQ(log.find("Running without a window"), std::string::npos);
+}
+
+TEST_F(RunTest, StartRunsWithoutAWindowItCantMake) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "games can't run in this build";
+    }
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    WriteFile(folder / "eboot.bin", StartingEboot(ExitGame));
+    EXPECT_EXIT(
+        {
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "no such driver");
+            emulator->SetWindowed(true);
+            if (emulator->Run(folder, {})) {
+                emulator->Start();
+            }
+            std::_Exit(1);
+        },
+        ::testing::ExitedWithCode(7), "");
+    EXPECT_NE(GameLog().find("Running without a window"), std::string::npos) << GameLog();
+}
+
+TEST_F(RunTest, StartRunsWithoutAWindowWithoutAPresenter) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "games can't run in this build";
+    }
+    if (!CanPresentOffscreen()) {
+        GTEST_SKIP() << "no Vulkan device presents to SDL's offscreen windows";
+    }
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    WriteFile(folder / "eboot.bin", StartingEboot(ExitGame));
+    EXPECT_EXIT(
+        {
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+            // A device that isn't there.
+            EmulatorSettings.SetGpuId(1000);
+            emulator->SetWindowed(true);
+            if (emulator->Run(folder, {})) {
+                emulator->Start();
+            }
+            std::_Exit(1);
+        },
+        ::testing::ExitedWithCode(7), "");
+    const auto log = GameLog();
+    const auto window = log.find("Window 1280x720");
+    EXPECT_NE(window, std::string::npos) << log;
+    EXPECT_NE(log.find("Running without a window", window), std::string::npos) << log;
+}
+
+TEST_F(RunTest, ClosingTheWindowEndsTheEmulator) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "games can't run in this build";
+    }
+    if (!CanPresentOffscreen()) {
+        GTEST_SKIP() << "no Vulkan device presents to SDL's offscreen windows";
+    }
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    // The game never ends: only the window's closing ends the emulator.
+    WriteFile(folder / "eboot.bin", StartingEboot(nullptr));
+    EXPECT_EXIT(
+        {
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+            emulator->SetWindowed(true);
+            if (!emulator->Run(folder, {})) {
+                std::_Exit(1);
+            }
+            std::thread closer([this] {
+                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                while (std::chrono::steady_clock::now() < until &&
+                       GameLog().find("Window ") == std::string::npos) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                // The game has started by now, and the presenter has shown frames.
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                SDL_Event event{};
+                event.type = SDL_EVENT_QUIT;
+                SDL_PushEvent(&event);
+            });
+            closer.detach();
+            emulator->Start();
+        },
+        ::testing::ExitedWithCode(0), "");
+    const auto log = GameLog();
+    const auto window = log.find("Window 1280x720, video driver offscreen");
+    EXPECT_NE(window, std::string::npos) << log;
+    EXPECT_EQ(log.find("Running without a window"), std::string::npos) << log;
+    EXPECT_NE(log.find("The window was closed", window), std::string::npos) << log;
+}
+#endif

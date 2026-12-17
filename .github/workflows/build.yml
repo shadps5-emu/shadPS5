@@ -118,7 +118,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libstdc++-14-dev
+          sudo apt-get install -y ninja-build libstdc++-14-dev libvulkan1 mesa-vulkan-drivers \
+            libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libdrm-dev libgbm-dev
 
       - name: Configure CMake
         run: |
@@ -214,7 +215,10 @@ jobs:
         submodules: recursive
 
     - name: Install dependencies
-      run: sudo apt-get update && sudo apt install -y clang libstdc++-14-dev ninja-build mold build-essential
+      run: |
+        sudo apt-get update
+        sudo apt install -y clang libstdc++-14-dev ninja-build mold build-essential \
+          libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libdrm-dev libgbm-dev
 
     - name: Print CPU Info
       run: cat /proc/cpuinfo
@@ -243,7 +247,10 @@ jobs:
         submodules: recursive
 
     - name: Install dependencies
-      run: sudo apt-get update && sudo apt install -y gcc-14 g++-14 ninja-build mold build-essential
+      run: |
+        sudo apt-get update
+        sudo apt install -y gcc-14 g++-14 ninja-build mold build-essential \
+          libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libdrm-dev libgbm-dev
 
     - name: Print CPU Info
       run: cat /proc/cpuinfo
@@ -288,7 +295,6 @@ jobs:
 
     - name: Get latest release information
       run: |
-        # Empty until shadPS5 has a first full release.
         last_release_tag=$(gh release view --json tagName --jq '.tagName' 2>/dev/null || true)
         if [ -n "$last_release_tag" ]; then
           echo "release_body=Full Changelog: [${last_release_tag}...${{ needs.get-info.outputs.shorthash }}](https://github.com/${{ github.repository }}/compare/${last_release_tag}...${{ needs.get-info.outputs.fullhash }})" >> $GITHUB_ENV
@@ -310,7 +316,6 @@ jobs:
 
     - name: Delete old pre-releases and tags
       run: |
-        # Only this workflow's own pre-releases, and never the one just made.
         gh release list --limit 100 --json tagName,isPrerelease \
           --jq '.[] | select(.isPrerelease and (.tagName | startswith("Pre-release-shadPS5-"))) | .tagName' |
         while read -r release_tag; do
