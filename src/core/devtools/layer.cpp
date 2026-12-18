@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-08  From shadPS4's layer.cpp: the FPS counter, and with Ctrl+F10 the menu bar and the
-//               frame info, with the help. The module list is under Debug. No memory map, disassembler, memory
+//               frame info, with the help. The module list is under Debug. The memory map is too. No disassembler, memory
 //               viewer, pausing, frame dumps, shaders, options or volume yet.
 
 #include "layer.h"
@@ -17,6 +17,7 @@
 #include "imgui/imgui_std.h"
 #include "imgui_internal.h"
 #include "widget/frame_graph.h"
+#include "widget/memory_map.h"
 #include "widget/module_list.h"
 
 using namespace ImGui;
@@ -31,6 +32,7 @@ static float fps_scale = 1.0f;
 
 static Widget::FrameGraph frame_graph;
 static Widget::ModuleList module_list;
+static Widget::MemoryMapViewer memory_map;
 
 
 // clang-format off
@@ -50,6 +52,7 @@ void L::DrawMenuBar() {
         }
 
         if (BeginMenu("Debug")) {
+            MenuItem("Memory map", nullptr, &memory_map.open);
             MenuItem("Module list", nullptr, &module_list.open);
             ImGui::EndMenu();
         }
@@ -87,6 +90,9 @@ void L::DrawAdvanced() {
         EndPopup();
     }
 
+    if (memory_map.open) {
+        memory_map.Draw();
+    }
     if (module_list.open) {
         module_list.Draw();
     }
@@ -114,6 +120,10 @@ static void LoadSettings(const char* line) {
     }
     if (sscanf(line, "show_advanced_debug=%d", &i) == 1) {
         DebugState.IsShowingDebugMenuBar() = i != 0;
+        return;
+    }
+    if (sscanf(line, "show_memory_map=%d", &i) == 1) {
+        memory_map.open = i != 0;
         return;
     }
     if (sscanf(line, "show_module_list=%d", &i) == 1) {
@@ -153,6 +163,7 @@ void L::SetupSettings() {
         buf->appendf("fps_scale=%f\n", fps_scale);
         buf->appendf("show_advanced_debug=%d\n", DebugState.IsShowingDebugMenuBar());
         buf->appendf("show_frame_graph=%d\n", frame_graph.is_open);
+        buf->appendf("show_memory_map=%d\n", memory_map.open);
         buf->appendf("show_module_list=%d\n", module_list.open);
         buf->append("\n");
     };

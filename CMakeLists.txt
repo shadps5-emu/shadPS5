@@ -220,6 +220,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/devtools/layer.h
          src/core/devtools/widget/frame_graph.cpp
          src/core/devtools/widget/frame_graph.h
+         src/core/devtools/widget/memory_map.cpp
+         src/core/devtools/widget/memory_map.h
          src/core/devtools/widget/module_list.cpp
          src/core/devtools/widget/module_list.h
          src/core/emulator_settings.cpp

@@ -1,15 +1,18 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <fmt/format.h>
 #include <gtest/gtest.h>
 
 #include <cstring>
 #include <string>
 
+#include "core/devtools/widget/memory_map.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/prospero_error.h"
+#include "imgui_text.h"
 
 using namespace Libraries::Kernel;
 using Core::MemoryProt;
@@ -178,6 +181,17 @@ TEST_F(KernelMemoryTest, NamedMappings) {
     EXPECT_EQ(std::string(Query(addr).name), "set");
     ASSERT_EQ(sceKernelClearVirtualRangeName(addr, 16_KB), PROSPERO_OK);
     EXPECT_EQ(std::string(Query(addr).name), "");
+}
+
+TEST_F(KernelMemoryTest, DevtoolsMemoryMap) {
+    void* addr = nullptr;
+    ASSERT_EQ(sceKernelMapNamedFlexibleMemory(&addr, 64_KB, RW, 0, "mine"), PROSPERO_OK);
+    Core::Devtools::Widget::MemoryMapViewer map;
+    map.open = true;
+    const std::string text = TestImGui::DrawnText([&] { map.Draw(); });
+    const std::string row =
+        fmt::format("| {:X} | 10000 | Anonymous | rw- -- | mine |", reinterpret_cast<u64>(addr));
+    EXPECT_NE(text.find(row), std::string::npos) << text;
 }
 
 TEST_F(KernelMemoryTest, ProtectAndUnmap) {
