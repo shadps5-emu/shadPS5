@@ -913,6 +913,28 @@ void* PS5_SYSV_ABI GpuFlips(void*) {
     EXPECT_EQ(GetFlipStatus()(handle, &status), PROSPERO_OK);
     EXPECT_EQ(status.current_buffer, BufferIndexBlank);
 
+    // Found among draw packets, and after a NOP of the largest count, which is one dword.
+    using DrawAutoFn = u32*(PS5_SYSV_ABI*)(Libraries::Agc::CommandBuffer*, u32, u64);
+    using EventWriteFn =
+        u32*(PS5_SYSV_ABI*)(Libraries::Agc::CommandBuffer*, u8, const volatile void*);
+    std::vector<u32> draws(128, 0xDEADBEEF);
+    Libraries::Agc::CommandBuffer draw_cb{};
+    draw_cb.bottom = draws.data();
+    draw_cb.top = draws.data() + draws.size();
+    draw_cb.cursor_up = draw_cb.bottom;
+    draw_cb.cursor_down = draw_cb.top;
+    EXPECT_NE(Hle<DrawAutoFn>("libSceAgc", "Yw0jKSqop+E")(&draw_cb, 3, 0), nullptr);
+    *draw_cb.cursor_up++ = 0xFFFF1000u;
+    EXPECT_NE(Hle<EventWriteFn>("libSceAgc", "aJf+j5yntiU")(&draw_cb, 0x38, draws.data()), nullptr);
+    EXPECT_NE(set_flip(&draw_cb, handle, 1, FlipModeVsync, 11), nullptr);
+    const Libraries::Agc::Packet drawn{
+        draws.data(), static_cast<u32>(draw_cb.cursor_up - draw_cb.bottom), 0, {}};
+    EXPECT_EQ(drawn.dw_num, 3u + 1 + 4 + 64);
+    EXPECT_EQ(submit(&drawn), PROSPERO_OK);
+    EXPECT_EQ(WaitForFlip(eq), 11);
+    EXPECT_EQ(GetFlipStatus()(handle, &status), PROSPERO_OK);
+    EXPECT_EQ(status.current_buffer, 1);
+
     // Several at once, in order; a missing or empty one is skipped. The Agr submits are the same.
     std::vector<u32> empty;
     u32* const dcbs[3] = {memory.data(), nullptr, empty.data()};
