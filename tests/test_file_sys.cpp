@@ -37,6 +37,8 @@
 #include "core/file_sys/ifile.h"
 #include "core/kernel/dynlib.h"
 #include "core/kernel/kernel.h"
+#include "core/libraries/agc/agc.h"
+#include "core/libraries/agc/shader_dump.h"
 #include "core/libraries/kernel/file_system.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
@@ -1650,6 +1652,31 @@ TEST_F(RunTest, EbootDetails) {
     EXPECT_EQ(info.CompiledSdkVer(), 0x02000009u);
     EXPECT_EQ(info.CompiledPs4SdkVer(), 0x08050001u);
     EXPECT_EQ(info.GetGameFolder(), folder);
+}
+
+// The shaders a game creates are dumped in a folder named for its title ID.
+TEST_F(RunTest, ShaderDumpsGoInTheGamesFolder) {
+    ASSERT_TRUE(emulator->Run(folder, {}));
+    const auto saved_shader_dir = Common::FS::GetUserPath(Common::FS::PathType::ShaderDir);
+    fs::create_directories(root / "shader");
+    Common::FS::SetUserPath(Common::FS::PathType::ShaderDir, root / "shader");
+
+    EmulatorSettings.SetDumpShaders(true);
+    alignas(256) u32 code[16]{0xBE8003FF, 1, 2, 3};
+    Libraries::Agc::Shader shader{};
+    shader.type = static_cast<u8>(Libraries::Agc::ShaderType::Ps);
+    shader.code = code;
+    shader.shader_size = sizeof(code);
+    Libraries::Agc::OnShaderCreated(shader);
+    EmulatorSettings.SetDumpShaders(false);
+    Common::FS::SetUserPath(Common::FS::PathType::ShaderDir, saved_shader_dir);
+
+    const auto name = Libraries::Agc::ShaderName(
+        shader.type,
+        Libraries::Agc::ShaderProgramHash({reinterpret_cast<const u8*>(code), sizeof(code)}));
+    EXPECT_TRUE(fs::exists(root / "shader" / "dumps" / "PPSA99901" / (name + ".bin")));
+    EXPECT_TRUE(fs::exists(root / "shader" / "dumps" / "PPSA99901" / (name + ".txt")));
+    EXPECT_FALSE(fs::exists(root / "shader" / "dumps" / (name + ".bin"))) << "not beside it";
 }
 
 TEST_F(RunTest, EbootWithoutProcParam) {

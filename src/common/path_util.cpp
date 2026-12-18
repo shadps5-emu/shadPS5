@@ -6,6 +6,7 @@
 //   2026-11-19  Copied from shadPS4 Emulator Project
 //   2026-11-22  Modifications done : Only use portable user folder , adapt FindGameByID for ps5
 //   2026-12-14  Games found by ID may be .pkg files too
+//   2026-12-18  ShadPS4's ShaderDir, for the shader dumps.
 
 #include <fstream>
 #include <unordered_map>
@@ -91,6 +92,7 @@ static auto UserPaths = [] {
     create_path(PathType::UserDir, user_dir);
     create_path(PathType::LogDir, user_dir / LOG_DIR);
     create_path(PathType::CacheDir, user_dir / CACHE_DIR);
+    create_path(PathType::ShaderDir, user_dir / SHADER_DIR);
     CreatePs5Folders(user_dir / PS5_DIR);
     create_path(PathType::Ps5Dir, user_dir / PS5_DIR);
 

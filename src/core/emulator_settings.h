@@ -4,6 +4,8 @@
 // History:
 //   2026-12-18  The FPS counter, the console language, the cursor and circle-as-enter input
 //               settings, and Vulkan host markers, as shadPS4 has them, for the devtools.
+//   2026-12-18  Debug log_exceptions and GPU dump_shaders, as shadPS4 has dump_shaders.
+//   2026-12-18  Debug shader_collect, for the shader list.
 
 #pragma once
 
@@ -156,12 +158,18 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(LogSettings, append, enable, filter, flush_le
 struct DebugSettings {
     // The shadPS5 revision that last wrote config.json.
     Setting<std::string> config_version{""}; // specific
+    // Logs what the game throws, with its type and where from (core/exception_log.h).
+    Setting<bool> log_exceptions{false};
+    // Keeps the shaders the game creates for the devtools' shader list.
+    Setting<bool> shader_collect{false}; // specific
 
     void ResetGameSpecific() {
         config_version.reset_game_specific();
+        log_exceptions.reset_game_specific();
+        shader_collect.reset_game_specific();
     }
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(DebugSettings, config_version)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(DebugSettings, config_version, log_exceptions, shader_collect)
 
 // -------------------------------
 // Input settings
@@ -194,6 +202,8 @@ struct GPUSettings {
     Setting<std::string> full_screen_mode{"Windowed"};
     // "Mailbox", "Fifo" or "Immediate".
     Setting<std::string> present_mode{"Mailbox"};
+    // Writes the shaders the game creates to the user directory's shader dump folder.
+    Setting<bool> dump_shaders{false};
 
     void ResetGameSpecific() {
         window_width.reset_game_specific();
@@ -202,10 +212,11 @@ struct GPUSettings {
         full_screen.reset_game_specific();
         full_screen_mode.reset_game_specific();
         present_mode.reset_game_specific();
+        dump_shaders.reset_game_specific();
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GPUSettings, window_width, window_height, null_gpu, full_screen,
-                                   full_screen_mode, present_mode)
+                                   full_screen_mode, present_mode, dump_shaders)
 
 // -------------------------------
 // Vulkan settings
@@ -310,6 +321,8 @@ public:
 
     // Debug settings
     SETTING_FORWARD(m_debug, ConfigVersion, config_version)
+    SETTING_FORWARD_BOOL(m_debug, LogExceptions, log_exceptions)
+    SETTING_FORWARD_BOOL(m_debug, ShaderCollect, shader_collect)
 
     // Input settings
     SETTING_FORWARD(m_input, CursorState, cursor_state)
@@ -323,6 +336,7 @@ public:
     SETTING_FORWARD_BOOL(m_gpu, FullScreen, full_screen)
     SETTING_FORWARD(m_gpu, FullScreenMode, full_screen_mode)
     SETTING_FORWARD(m_gpu, PresentMode, present_mode)
+    SETTING_FORWARD_BOOL(m_gpu, DumpShaders, dump_shaders)
 
     // Vulkan settings
     SETTING_FORWARD(m_vulkan, GpuId, gpu_id)

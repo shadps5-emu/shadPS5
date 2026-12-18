@@ -6,6 +6,8 @@
 //               frame info, with the help. The Debug menu has the module list, memory map,
 //               disassembler and memory viewer, which open one another. No pausing, frame
 //               dumps, shaders, options or volume yet.
+//   2026-12-18  ShadPS4's shader list, under GPU Tools. A shader's window opens its code in the
+//               memory viewer.
 
 #include "layer.h"
 
@@ -22,6 +24,7 @@
 #include "widget/memory_map.h"
 #include "widget/memory_viewer.h"
 #include "widget/module_list.h"
+#include "widget/shader_list.h"
 
 using namespace ImGui;
 using namespace ::Core::Devtools;
@@ -38,6 +41,7 @@ static Widget::ModuleList module_list;
 static Widget::MemoryMapViewer memory_map;
 static Widget::Disassembler disassembler;
 static Widget::MemoryViewer memory_viewer;
+static Widget::ShaderList shader_list;
 
 // clang-format off
 static std::string help_text =
@@ -51,6 +55,7 @@ void L::DrawMenuBar() {
     if (BeginMainMenuBar()) {
         if (BeginMenu("GPU Tools")) {
             MenuItem("Show frame info", nullptr, &frame_graph.is_open);
+            MenuItem("Show shader list", nullptr, &shader_list.open);
             open_popup_help = MenuItem("Help & Tips");
             ImGui::EndMenu();
         }
@@ -104,6 +109,7 @@ void L::DrawAdvanced() {
     if (module_list.open) {
         module_list.Draw();
     }
+    shader_list.Draw();
 }
 
 void L::DrawSimple() {
@@ -146,6 +152,10 @@ static void LoadSettings(const char* line) {
         module_list.open = i != 0;
         return;
     }
+    if (sscanf(line, "show_shader_list=%d", &i) == 1) {
+        shader_list.open = i != 0;
+        return;
+    }
     if (sscanf(line, "show_frame_graph=%d", &i) == 1) {
         frame_graph.is_open = i != 0;
         return;
@@ -160,6 +170,7 @@ void L::SetupSettings() {
     // The windows open one another.
     memory_map.on_open_address = [](u64 address) { memory_viewer.GoTo(address); };
     disassembler.on_show_memory = [](u64 address) { memory_viewer.GoTo(address); };
+    shader_list.on_show_memory = [](u64 address, u32 size) { memory_viewer.GoTo(address, size); };
     memory_viewer.on_disassemble = [](u64 address) {
         disassembler.open = true;
         disassembler.GoTo(address);
@@ -191,6 +202,7 @@ void L::SetupSettings() {
         buf->appendf("show_memory_viewer=%d\n", memory_viewer.open);
         buf->appendf("show_memory_map=%d\n", memory_map.open);
         buf->appendf("show_module_list=%d\n", module_list.open);
+        buf->appendf("show_shader_list=%d\n", shader_list.open);
         buf->append("\n");
     };
     AddSettingsHandler(&handler);

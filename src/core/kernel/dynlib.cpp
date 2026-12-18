@@ -19,6 +19,8 @@
 //               /system_ex/common_ex/lib.
 //   2026-12-18  Loaded objects go in the devtools module list. DescribeSymbolName, for the
 //               devtools.
+//   2026-12-18  With log_exceptions on, an object's PLT imports of the C++ throw functions are
+//               bound to wrappers that log their calls.
 
 #include <algorithm>
 #include <array>
@@ -41,6 +43,7 @@
 #include "core/aerolib/aerolib.h"
 #include "core/devtools/widget/module_list.h"
 #include "core/emulator_settings.h"
+#include "core/exception_log.h"
 #include "core/file_sys/fs.h"
 #include "core/kernel/dynlib.h"
 #include "core/kernel/kernel.h"
@@ -1156,6 +1159,8 @@ KernelError DynlibsInfo::RelocJmpSlots(LibraryInfo& obj) {
     return KernelError::Ok;
 }
 
+static u64 HookImport(const LibraryInfo& object, u32 symbol_index, u64 address);
+
 KernelError DynlibsInfo::RelocJmpSlot(LibraryInfo& object, u32 index, bool from_fault,
                                       std::span<SymDef> cache) {
     if (!object.rel_data) {
@@ -1195,7 +1200,9 @@ KernelError DynlibsInfo::RelocJmpSlot(LibraryInfo& object, u32 index, bool from_
         if (definition.symbol->GetVisibility() == STV_HIDDEN && definition.object != &object) {
             return from_fault ? KernelError::NoExec : KernelError::Ok;
         }
-        data = definition.object->GetRelocBase() + rela.rel_addend + definition.symbol->st_value;
+        data = HookImport(object, static_cast<u32>(symbol_index),
+                          definition.object->GetRelocBase() + rela.rel_addend +
+                              definition.symbol->st_value);
     } else {
         mark_relocation_done = ResolveStub(object, symbol_index, data);
         if (!mark_relocation_done && data == 0) {
@@ -1280,6 +1287,18 @@ static std::optional<SymbolName> ParseSymbolName(const LibraryInfo& obj, std::st
         return std::nullopt;
     }
     return SymbolName{name.substr(0, lib_pos), library_name, module_name, library->version, true};
+}
+
+// With log_exceptions on, a C++ throw function an object imports from a module is given to it
+// wrapped, to log its calls (core/exception_log.h).
+static u64 HookImport(const LibraryInfo& object, u32 symbol_index, u64 address) {
+    if (!EmulatorSettings.IsLogExceptions() || !object.rel_data || !object.rel_data->symbol_table ||
+        symbol_index >= object.rel_data->symbol_table_total_size / sizeof(elf_symbol)) {
+        return address;
+    }
+    const auto name = ParseSymbolName(
+        object, object.ObjGetStr(object.rel_data->symbol_table[symbol_index].st_name));
+    return name ? ExceptionLog::Hook(name->nid, address) : address;
 }
 
 struct SymLook {

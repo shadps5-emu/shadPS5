@@ -159,6 +159,8 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/debug_state.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/exception_log.cpp
     ${CMAKE_SOURCE_DIR}/src/core/kernel/dynlib.cpp
     ${CMAKE_SOURCE_DIR}/src/core/kernel/dynlib_hle.cpp
     ${CMAKE_SOURCE_DIR}/src/core/kernel/exec.cpp
@@ -185,6 +187,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/time.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/shader_dump.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule_internal.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/videoout/video_out.cpp
@@ -203,7 +206,6 @@ function(shadps5_imgui target)
 endfunction()
 set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/sdl_window.cpp
-    ${CMAKE_SOURCE_DIR}/src/core/debug_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/frame_graph.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/guest_code.cpp
@@ -212,6 +214,7 @@ set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_search.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_viewer.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/module_list.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/shader_list.cpp
     ${IMGUI_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
@@ -451,7 +454,7 @@ foreach(target IN LISTS TEST_TARGETS)
     )
     target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json tsl::robin_map
                           ZArchive::zarchive libdeflate::libdeflate_static xbyak::xbyak
-                          Zydis::Zydis Boost::headers)
+                          Zydis::Zydis Boost::headers xxHash::xxhash)
     if (WIN32)
         target_link_libraries(${target} PRIVATE mincore)
     endif()

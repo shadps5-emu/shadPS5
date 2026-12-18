@@ -48,3 +48,6 @@
 	path = externals/imgui
 	url = https://github.com/shadexternals/imgui.git
 	branch = docking
+[submodule "externals/xxhash"]
+	path = externals/xxhash
+	url = https://github.com/shadexternals/xxHash
