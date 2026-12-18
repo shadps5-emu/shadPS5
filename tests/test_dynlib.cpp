@@ -775,9 +775,10 @@ TEST_F(DynlibTest, ExceptionLog) {
         << log;
     EXPECT_NE(log.find("in thread (no guest thread)"), std::string::npos) << log;
     // The caller: the call in CallAsTheGame, outside the modules.
-    const auto from = log.find("St12out_of_range) from 0x");
+    // The type is demangled only where the host has cxxabi.h: not with clang-cl.
+    const auto from = log.find(" from 0x", log.find("St12out_of_range"));
     ASSERT_NE(from, std::string::npos) << log;
-    const u64 caller = std::stoull(log.substr(from + 23, 18), nullptr, 16);
+    const u64 caller = std::stoull(log.substr(from + 6, 18), nullptr, 16);
     EXPECT_GT(caller, reinterpret_cast<u64>(&CallAsTheGame));
     EXPECT_LT(caller, reinterpret_cast<u64>(&CallAsTheGame) + 0x100);
     size_t made = 0;
