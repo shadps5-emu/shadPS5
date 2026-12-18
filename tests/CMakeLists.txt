@@ -188,6 +188,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/shader_dump.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/oberon.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule_internal.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/videoout/video_out.cpp
@@ -401,6 +402,7 @@ set(AGC_TEST_SOURCES
 
     # Tests
     test_agc.cpp
+    test_oberon.cpp
 )
 
 add_executable(shadps5_agc_test ${AGC_TEST_SOURCES})

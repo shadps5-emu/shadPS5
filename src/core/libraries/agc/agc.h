@@ -9,11 +9,19 @@
 //   2026-12-16  AgcDriverSubmitMultiDcbs.
 //   2026-12-18  The opcodes for draws, event writes and memory acquires,
 //               their names, and the packet writers for draws, events and memory acquires.
+//   2026-12-18  The queue reset bits for the state it clears. RunFlip, Gpu, ResetGpu, which stops
+//               the GPU and drops what's queued, and WaitGpuIdle.
+//   2026-12-18  The context state operations, the tag that carries them and the queue reset's
+//               PopContext bit.
 
 #pragma once
 
 #include <cstddef>
 #include "common/types.h"
+
+namespace AmdGpu {
+struct Oberon;
+}
 
 namespace Libraries {
 struct HleModuleDefinition;
@@ -196,15 +204,29 @@ constexpr u32 SQ_THREAD_TRACE_USERDATA_2 = 0x342;
 // a block of fixed size; a reset carries its operations in bits 0 to 15.
 constexpr u32 USERDATA_TAG_FLIP = 0xC7000000;
 constexpr u32 USERDATA_TAG_RESET_QUEUE = 0xCE000000;
+// sceAgcDcbContextStateOp_0100's operation is in bits 0 to 7.
+constexpr u32 USERDATA_TAG_CONTEXT_STATE = 0xCA000000;
 constexpr u32 FLIP_PACKET_DW = 64;
 
 // What sceAgcDcbResetQueue resets.
 namespace ResetQueueOp {
+constexpr u32 CxState = 1u << 0;
+constexpr u32 ShState = 1u << 1;
+constexpr u32 UcState = 1u << 2;
 constexpr u32 InstanceCount = 1u << 3;
 constexpr u32 IndexAttributes = 1u << 4;
 constexpr u32 BaseIndirectPointers = 1u << 5;
 constexpr u32 FlushCaches = 1u << 6;
+constexpr u32 PopContext = 1u << 10;
 } // namespace ResetQueueOp
+
+// What sceAgcDcbContextStateOp_0100 does with the context registers. One context can be pushed.
+namespace ContextStateOp {
+constexpr u32 Clear = 0;
+constexpr u32 Push = 1;
+constexpr u32 Pop = 2;
+constexpr u32 PushClear = 3;
+} // namespace ContextStateOp
 } // namespace Pm4
 
 // The dwords of a register indirect packet.
@@ -223,6 +245,8 @@ s32 PS5_SYSV_ABI sceAgcGetDataPacketPayloadAddress(u32** addr, u32* cmd, s32 typ
 u32* PS5_SYSV_ABI sceAgcDcbSetFlip(CommandBuffer* buf, u32 video_out_handle,
                                    s32 display_buffer_index, u32 flip_mode, s64 flip_arg);
 s32 PS5_SYSV_ABI sceAgcSuspendPoint();
+u32* PS5_SYSV_ABI sceAgcDcbContextStateOp_0100(CommandBuffer* buf, u32 op);
+u64 PS5_SYSV_ABI sceAgcDcbContextStateOpGetSize(u32 op);
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexSize(CommandBuffer* buf, u8 index_size, u8 cache_policy);
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexBuffer(CommandBuffer* buf, u64 index_addr);
 u32* PS5_SYSV_ABI sceAgcDcbDrawIndexOffset(CommandBuffer* buf, u32 index_offset, u32 index_count,
@@ -252,5 +276,17 @@ s32 PS5_SYSV_ABI sceAgcDriverSubmitMultiDcbs(u32* const* dcbs, const u32* sizes_
 
 void RegisterLib(HleModuleDefinition& module);
 void RegisterDriverLib(HleModuleDefinition& module);
+
+// Runs the flip block at the start of block, which holds size_dw dwords: the flip goes to video
+// out, and the label write is done as the GPU would do it at the end of the pipe. False if it's
+// cut short or broken.
+bool RunFlip(const u32* block, size_t size_dw);
+
+// The GPU's command processor, made if there's none.
+AmdGpu::Oberon& Gpu();
+// The GPU stops, and what's queued is dropped: a later submit makes it again.
+void ResetGpu();
+// Returns when the GPU has run every submitted command buffer.
+void WaitGpuIdle();
 
 } // namespace Libraries::Agc

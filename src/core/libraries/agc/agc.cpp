@@ -24,6 +24,11 @@
 //               instead. Each packet of a submitted buffer is logged at Trace with its opcode's
 //               name.
 //   2026-12-18  A created shader is dumped, when dump_shaders is on.
+//   2026-12-18  A submitted command buffer goes to the GPU's command processor, made at the first
+//               submit, which runs it on its own thread. Gpu, ResetGpu and WaitGpuIdle. RunFlip
+//               runs a flip block for it, with the label write main's walk did.
+//   2026-12-18  AgcDcbContextStateOp_0100 and its size: the PS5's packet sizes and allocations,
+//               with the operation as a USERDATA_2 tag in the first and NOPs after.
 
 #include <algorithm>
 #include <array>
@@ -31,6 +36,7 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
 #include <mutex>
 #include <vector>
 #include <fmt/format.h>
@@ -42,6 +48,7 @@
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/videoout/video_out.h"
+#include "video_core/amdgpu/oberon.h"
 
 namespace Libraries::Agc {
 
@@ -595,6 +602,77 @@ u32* PS5_SYSV_ABI sceAgcDcbResetQueue(CommandBuffer* buf, u32 op, u32 state) {
     return cmd;
 }
 
+// The sizes of what sceAgcDcbContextStateOp_0100 writes, in dwords; 0 for no operation it knows.
+static u32 ContextStateOpSizeDw(u32 op) {
+    switch (op) {
+    case Pm4::ContextStateOp::Clear:
+        return 5;
+    case Pm4::ContextStateOp::Push:
+    case Pm4::ContextStateOp::Pop:
+        return 27;
+    case Pm4::ContextStateOp::PushClear:
+        return 32;
+    default:
+        return 0;
+    }
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbContextStateOp_0100(CommandBuffer* buf, u32 op) {
+    LOG_DEBUG(Lib_Agc, "op = {}", op);
+    if (buf == nullptr || ContextStateOpSizeDw(op) == 0) {
+        LOG_ERROR(Lib_Agc, "Can't write the context state operation: buf = {}, op = {}",
+                  fmt::ptr(buf), op);
+        return nullptr;
+    }
+    using namespace Pm4;
+    // The PS5's packet sizes and allocations: the first carries the operation, as a tag in
+    // USERDATA_2, and the others are NOPs. The PS5's save and restore the context in memory of
+    // the driver's own.
+    u32* first = nullptr;
+    const auto append = [&](u32 size_dw) {
+        u32* cmd = AllocateDW(buf, size_dw);
+        if (cmd == nullptr) {
+            return false;
+        }
+        std::fill_n(cmd, size_dw, 0u);
+        if (first == nullptr) {
+            first = cmd;
+            cmd[0] = Pm4Header(3, IT_SET_UCONFIG_REG, 1);
+            cmd[1] = SQ_THREAD_TRACE_USERDATA_2;
+            cmd[2] = USERDATA_TAG_CONTEXT_STATE | op;
+            if (size_dw > 3) {
+                cmd[3] = Pm4Header(size_dw - 3, IT_NOP, 0);
+            }
+        } else {
+            cmd[0] = Pm4Header(size_dw, IT_NOP, 0);
+        }
+        return true;
+    };
+    const auto append_save_restore = [&] {
+        return ReserveDW(buf, 22) && append(5) && append(8) && append(9);
+    };
+    bool complete = false;
+    switch (op) {
+    case ContextStateOp::Clear:
+        complete = append(5);
+        break;
+    case ContextStateOp::Push:
+        complete = append_save_restore() && append(3) && append(2);
+        break;
+    case ContextStateOp::Pop:
+        complete = append(3) && append_save_restore() && append(2);
+        break;
+    case ContextStateOp::PushClear:
+        complete = append_save_restore() && append(3) && append(2) && append(5);
+        break;
+    }
+    return complete ? first : nullptr;
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbContextStateOpGetSize(u32 op) {
+    return u64{ContextStateOpSizeDw(op)} * sizeof(u32);
+}
+
 s32 PS5_SYSV_ABI sceAgcCreatePrimState(ShaderRegister* cx_regs, ShaderRegister* uc_regs,
                                        const Shader* hs, const Shader* gs, u32 prim_type) {
     LOG_DEBUG(Lib_Agc, "hs = {}, gs = {}, prim_type = {}", fmt::ptr(hs), fmt::ptr(gs), prim_type);
@@ -761,32 +839,6 @@ u32 DrawIndexInitiator(u64 modifier) {
         return 0;
     }
     return (static_cast<u32>(modifier) >> 3) & 0x20u;
-}
-
-// Runs the flip block at the start of dcb, which holds size_dw dwords; false if it's cut short or
-// broken. Its label write is done as the GPU would do it at the end of the pipe.
-bool RunFlip(const u32* block, size_t size_dw) {
-    if (size_dw < Pm4::FLIP_PACKET_DW || block[4] != Pm4Header(6, Pm4::IT_WRITE_DATA, 1) ||
-        block[10] != Pm4Header(8, Pm4::IT_RELEASE_MEM, 0)) {
-        return false;
-    }
-    const u32 tag = block[2];
-    const auto handle = static_cast<s32>(block[17]);
-    const s32 index = static_cast<s32>(tag << 24) >> 27;
-    const auto flip_mode = static_cast<s32>((tag >> 8) & 0xF);
-    const auto flip_arg = static_cast<s64>(block[8] | (static_cast<u64>(block[9]) << 32));
-    const s32 result = VideoOut::SubmitFlipFromGpu(handle, index, flip_mode, flip_arg);
-    if (result != PROSPERO_OK) {
-        LOG_ERROR(Lib_Agc, "Flip of handle {}, index {} failed: {:#x}", handle, index,
-                  static_cast<u32>(result));
-    }
-    const u64 label = (block[13] | (static_cast<u64>(block[14]) << 32)) & ~0x3ull;
-    // Data select 2: the 64-bit data.
-    if ((block[12] >> 29) == 2 && label != 0) {
-        std::atomic_ref<u64>{*reinterpret_cast<u64*>(label)}.store(
-            block[15] | (static_cast<u64>(block[16]) << 32));
-    }
-    return true;
 }
 
 } // namespace
@@ -1014,46 +1066,55 @@ const char* Pm4OpcodeName(u32 opcode) {
 
 namespace {
 
-// What the GPU does with a submitted command buffer. No GPU yet: only the flips run, in order. A
-// packet past the end of the buffer ends it.
-void RunDcb(const u32* dcb, u32 size_dw) {
-    if (dcb == nullptr) {
-        return;
+// The GPU, made at the first submit.
+std::mutex g_gpu_mutex;
+std::unique_ptr<AmdGpu::Oberon> g_oberon;
+
+} // namespace
+
+bool RunFlip(const u32* block, size_t size_dw) {
+    if (size_dw < Pm4::FLIP_PACKET_DW || block[4] != Pm4Header(6, Pm4::IT_WRITE_DATA, 1) ||
+        block[10] != Pm4Header(8, Pm4::IT_RELEASE_MEM, 0)) {
+        return false;
     }
-    size_t left = size_dw;
-    while (left > 0) {
-        const u32 header = dcb[0];
-        size_t size = 1;
-        if ((header >> 30) == 3) {
-            size = Pm4PacketSizeDw(header);
-            const u32 opcode = (header >> 8) & 0xFF;
-            LOG_TRACE(Lib_Agc, "dcb[{}]: {} ({:#04x}), {} dwords", size_dw - left,
-                      Pm4OpcodeName(opcode), opcode, size);
-            // A flip sets one register, with R set.
-            if (opcode == Pm4::IT_SET_UCONFIG_REG && size == 4 && ((header >> 2) & 0x3F) == 1 &&
-                left >= 3 && dcb[1] == Pm4::SQ_THREAD_TRACE_USERDATA_2 &&
-                (dcb[2] & 0xFF000000u) == Pm4::USERDATA_TAG_FLIP) {
-                if (!RunFlip(dcb, left)) {
-                    LOG_ERROR(Lib_Agc, "Bad flip packet at dword {} of {}", size_dw - left,
-                              size_dw);
-                    return;
-                }
-                size = Pm4::FLIP_PACKET_DW;
-            }
-        } else if ((header >> 30) != 2) {
-            LOG_ERROR(Lib_Agc, "Unknown PM4 packet {:#x} at dword {} of {}", header, size_dw - left,
-                      size_dw);
-            return;
-        }
-        if (size > left) {
-            return;
-        }
-        dcb += size;
-        left -= size;
+    const u32 tag = block[2];
+    const auto handle = static_cast<s32>(block[17]);
+    const s32 index = static_cast<s32>(tag << 24) >> 27;
+    const auto flip_mode = static_cast<s32>((tag >> 8) & 0xF);
+    const auto flip_arg = static_cast<s64>(block[8] | (static_cast<u64>(block[9]) << 32));
+    const s32 result = VideoOut::SubmitFlipFromGpu(handle, index, flip_mode, flip_arg);
+    if (result != PROSPERO_OK) {
+        LOG_ERROR(Lib_Agc, "Flip of handle {}, index {} failed: {:#x}", handle, index,
+                  static_cast<u32>(result));
+    }
+    const u64 label = (block[13] | (static_cast<u64>(block[14]) << 32)) & ~0x3ull;
+    // Data select 2: the 64-bit data.
+    if ((block[12] >> 29) == 2 && label != 0) {
+        std::atomic_ref<u64>{*reinterpret_cast<u64*>(label)}.store(
+            block[15] | (static_cast<u64>(block[16]) << 32));
+    }
+    return true;
+}
+
+AmdGpu::Oberon& Gpu() {
+    std::scoped_lock lock{g_gpu_mutex};
+    if (!g_oberon) {
+        g_oberon = std::make_unique<AmdGpu::Oberon>();
+    }
+    return *g_oberon;
+}
+
+void WaitGpuIdle() {
+    std::scoped_lock lock{g_gpu_mutex};
+    if (g_oberon) {
+        g_oberon->WaitGpuIdle();
     }
 }
 
-} // namespace
+void ResetGpu() {
+    std::scoped_lock lock{g_gpu_mutex};
+    g_oberon.reset();
+}
 
 s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet) {
     if (packet == nullptr) {
@@ -1062,7 +1123,9 @@ s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet) {
     }
     LOG_TRACE(Lib_Agc, "addr = {}, dw_num = {:#x}, flags = {:#x}", fmt::ptr(packet->addr),
               packet->dw_num, packet->flags);
-    RunDcb(packet->addr, packet->dw_num);
+    if (packet->addr != nullptr) {
+        Gpu().SubmitGfx({packet->addr, packet->dw_num});
+    }
     return PROSPERO_OK;
 }
 
@@ -1077,7 +1140,9 @@ s32 PS5_SYSV_ABI sceAgcDriverSubmitMultiDcbs(u32* const* dcbs, const u32* sizes_
         return PROSPERO_KERNEL_ERROR_EINVAL;
     }
     for (u32 i = 0; i < count; i++) {
-        RunDcb(dcbs[i], sizes_dw[i]);
+        if (dcbs[i] != nullptr) {
+            Gpu().SubmitGfx({dcbs[i], sizes_dw[i]});
+        }
     }
     return PROSPERO_OK;
 }
@@ -1110,6 +1175,8 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDcbSetUcRegistersIndirect>("hvUfkUIQcOE");
     lib.Export<&sceAgcDcbSetFlip>("YUeqkyT7mEQ");
     lib.Export<&sceAgcSuspendPoint>("h9z6+0hEydk");
+    lib.Export<&sceAgcDcbContextStateOp_0100>("qj7QZpgr9Uw");
+    lib.Export<&sceAgcDcbContextStateOpGetSize>("H6vHS5cidSA");
     lib.Export<&sceAgcDcbSetIndexSize>("GIIW2J37e70");
     lib.Export<&sceAgcDcbSetIndexBuffer>("l4fM9K-Lyks");
     lib.Export<&sceAgcDcbDrawIndexOffset>("B+aG9DUnTKA");

@@ -4,8 +4,10 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <memory>
+#include <string>
 #include <thread>
 
 #include <SDL3/SDL_events.h>
@@ -14,6 +16,7 @@
 
 #include "common/logging/log.h"
 #include "core/debug_state.h"
+#include "core/devtools/widget/frame_graph.h"
 #include "core/devtools/widget/shader_list.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/equeue.h"
@@ -364,6 +367,25 @@ TEST_F(PresenterTest, StopsFramesWhenGone) {
     presenter = Vulkan::Presenter::Create(*window);
     ASSERT_NE(presenter, nullptr);
     EXPECT_TRUE(WaitFor([&] { return Frames() >= 1; }));
+}
+
+TEST(FrameGraphTest, DrawCalls) {
+    // 18 draws a frame for long enough, as Dreaming Sarah's title.
+    for (int frame = 0; frame < 300; ++frame) {
+        for (int draw = 0; draw < 18; ++draw) {
+            DebugState.IncDrawCall();
+        }
+        DebugState.IncFlipFrameNum();
+    }
+    EXPECT_NEAR(DebugState.GetDrawCallsAvg(), 18.0f, 0.01f);
+    Core::Devtools::Widget::FrameGraph graph;
+    graph.is_open = true;
+    const std::string text = TestImGui::DrawnText([&] { graph.Draw(); });
+    const auto at = text.find("Draw calls: 18");
+    ASSERT_NE(at, std::string::npos) << text;
+    // A whole number.
+    EXPECT_TRUE(at + 14 == text.size() || (!std::isdigit(text[at + 14]) && text[at + 14] != '.'))
+        << text;
 }
 
 // --- The shader list --------------------------------------------------------------
