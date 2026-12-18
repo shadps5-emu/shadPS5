@@ -796,7 +796,10 @@ TEST_F(DynlibTest, ExceptionLog) {
         << log;
     EXPECT_EQ(log.find("word 3 points"), std::string::npos) << "not text: " << log;
     EXPECT_EQ(log.find("word 1 points"), std::string::npos) << "host memory isn't read: " << log;
-    EXPECT_NE(log.find("St13runtime_error) from eboot.bin+0x12 in thread"), std::string::npos)
-        << log;
+    // Its line, whether the type is demangled or not.
+    const auto runtime_error = log.find("St13runtime_error");
+    ASSERT_NE(runtime_error, std::string::npos) << log;
+    const auto line = log.substr(runtime_error, log.find('\n', runtime_error) - runtime_error);
+    EXPECT_NE(line.find(" from eboot.bin+0x12 in thread"), std::string::npos) << line;
     EXPECT_EQ(log.find("unreadable"), std::string::npos) << "no access: " << log;
 }
