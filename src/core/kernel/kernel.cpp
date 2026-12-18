@@ -10,6 +10,7 @@
 //               caller. ProtectType takes the PS5's memory types. Rasterizer calls are TODOs.
 //   2026-12-14  MapMemory maps files and devices from the handle table, as shadPS4 does. No
 //               blockpools yet.
+//   2026-12-18  ReadMapped, for the devtools.
 
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -86,6 +87,20 @@ void MemoryManager::CopySparseMemory(VAddr virtual_addr, u8* dest, u64 size) {
         virtual_addr += copy_size;
         dest += copy_size;
     }
+}
+
+u64 MemoryManager::ReadMapped(VAddr address, void* dest, u64 size) {
+    std::shared_lock lk{vm_map.lock};
+    const auto [it, found] = vm_map.LookupEntryReadOnly(address);
+    constexpr auto readable = MemoryProt::CpuRead | MemoryProt::GpuRead | MemoryProt::CpuExec;
+    if (!found || False(it->protection & readable)) {
+        return 0;
+    }
+    const u64 count = std::min<u64>(size, it->end - address);
+    // The host maps what the guest can read, anonymous memory and files too, which have no
+    // backing pages for CopySparseMemory.
+    std::memcpy(dest, reinterpret_cast<const void*>(address), count);
+    return count;
 }
 
 bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {

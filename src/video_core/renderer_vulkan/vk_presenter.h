@@ -7,6 +7,7 @@
 //               presents it, at every flip, or at every vblank once the game hasn't flipped for
 //               100 ms, or every 200 ms without vblanks. An overlay hook, for ImGui, draws over
 //               the frame. No game image, post-processing, FSR or screenshots yet.
+//   2026-12-18  ImGui draws as long as it has to, between frames.
 
 #pragma once
 
@@ -69,6 +70,8 @@ private:
     static constexpr auto FlipTimeout = std::chrono::milliseconds(100);
     // How long without a request before a frame is drawn anyway: video out isn't open.
     static constexpr auto IdleTimeout = std::chrono::milliseconds(200);
+    // Between frames while ImGui has to keep drawing.
+    static constexpr auto KeepDrawingTimeout = std::chrono::milliseconds(16);
 
     struct Frame {
         vk::CommandBuffer cmdbuf;
@@ -89,6 +92,7 @@ private:
     std::array<Frame, FramesInFlight> frames{};
     u32 frame_index = 0;
     OverlayHook overlay;
+    bool imgui_started = false;
 
     std::mutex request_mutex;
     std::condition_variable_any request_cond;

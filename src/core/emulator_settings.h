@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-18  The FPS counter, the console language, the cursor and circle-as-enter input
+//               settings, and Vulkan host markers, as shadPS4 has them, for the devtools.
 
 #pragma once
 
@@ -15,6 +18,12 @@
 #include "common/types.h"
 
 #define EmulatorSettings (*EmulatorSettingsImpl::GetInstance())
+
+enum HideCursorState : int {
+    Never,
+    Idle,
+    Always,
+};
 
 // Which layer of a setting is read.
 enum class ConfigMode {
@@ -86,12 +95,18 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GameInstallDir, path, enabled)
 // -------------------------------
 struct GeneralSettings {
     Setting<std::vector<GameInstallDir>> install_dirs;
+    Setting<bool> show_fps_counter{false};
+    // The system language, as sceSystemServiceParamGetInt gives it: 1 is English (US).
+    Setting<int> console_language{1};
 
     void ResetGameSpecific() {
         install_dirs.reset_game_specific();
+        show_fps_counter.reset_game_specific();
+        console_language.reset_game_specific();
     }
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GeneralSettings, install_dirs)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GeneralSettings, install_dirs, show_fps_counter,
+                                   console_language)
 
 // -------------------------------
 // Log settings
@@ -149,6 +164,25 @@ struct DebugSettings {
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(DebugSettings, config_version)
 
 // -------------------------------
+// Input settings
+// -------------------------------
+struct InputSettings {
+    Setting<int> cursor_state{HideCursorState::Idle}; // specific
+    // Seconds without moving before the cursor is hidden, when cursor_state is Idle.
+    Setting<int> cursor_hide_timeout{5}; // specific
+    // Circle confirms and cross cancels, as on Japanese consoles.
+    Setting<bool> is_circle_enter{false}; // specific
+
+    void ResetGameSpecific() {
+        cursor_state.reset_game_specific();
+        cursor_hide_timeout.reset_game_specific();
+        is_circle_enter.reset_game_specific();
+    }
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(InputSettings, cursor_state, cursor_hide_timeout,
+                                   is_circle_enter)
+
+// -------------------------------
 // GPU settings
 // -------------------------------
 struct GPUSettings {
@@ -180,13 +214,16 @@ struct VulkanSettings {
     // The physical device's index; -1 picks the best one.
     Setting<s32> gpu_id{-1};
     Setting<bool> vkvalidation_enabled{false};
+    // Labels the host's command buffers for graphics debuggers.
+    Setting<bool> vkhost_markers{false};
 
     void ResetGameSpecific() {
         gpu_id.reset_game_specific();
         vkvalidation_enabled.reset_game_specific();
+        vkhost_markers.reset_game_specific();
     }
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(VulkanSettings, gpu_id, vkvalidation_enabled)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(VulkanSettings, gpu_id, vkvalidation_enabled, vkhost_markers)
 
 // -------------------------------
 // Main manager
@@ -229,6 +266,7 @@ private:
     GeneralSettings m_general{};
     LogSettings m_log{};
     DebugSettings m_debug{};
+    InputSettings m_input{};
     GPUSettings m_gpu{};
     VulkanSettings m_vulkan{};
     ConfigMode m_configMode{ConfigMode::Default};
@@ -252,6 +290,10 @@ public:
         (group).field.set(v, specific);                                                            \
     }
 
+    // General settings
+    SETTING_FORWARD_BOOL(m_general, ShowFpsCounter, show_fps_counter)
+    SETTING_FORWARD(m_general, ConsoleLanguage, console_language)
+
     // Log settings
     SETTING_FORWARD_BOOL(m_log, LogAppend, append)
     SETTING_FORWARD_BOOL(m_log, LogEnable, enable)
@@ -269,6 +311,11 @@ public:
     // Debug settings
     SETTING_FORWARD(m_debug, ConfigVersion, config_version)
 
+    // Input settings
+    SETTING_FORWARD(m_input, CursorState, cursor_state)
+    SETTING_FORWARD(m_input, CursorHideTimeout, cursor_hide_timeout)
+    SETTING_FORWARD_BOOL(m_input, CircleEnter, is_circle_enter)
+
     // GPU settings
     SETTING_FORWARD(m_gpu, WindowWidth, window_width)
     SETTING_FORWARD(m_gpu, WindowHeight, window_height)
@@ -280,6 +327,7 @@ public:
     // Vulkan settings
     SETTING_FORWARD(m_vulkan, GpuId, gpu_id)
     SETTING_FORWARD_BOOL(m_vulkan, VkValidationEnabled, vkvalidation_enabled)
+    SETTING_FORWARD_BOOL(m_vulkan, VkHostMarkersEnabled, vkhost_markers)
 
 #undef SETTING_FORWARD
 #undef SETTING_FORWARD_BOOL

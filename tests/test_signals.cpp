@@ -18,6 +18,7 @@
 #include "common/path_util.h"
 #include "common/signal_context.h"
 #include "common/singleton.h"
+#include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
 #include "core/kernel/dynlib.h"
 #include "core/kernel/exec.h"
@@ -52,10 +53,12 @@ namespace {
 		0xCD, 0x44, 0xC3, 0xCC, 0xCC, 0xCC,
 		// 0x20: call 0x00; ret
 		0xE8, 0xDB, 0xFF, 0xFF, 0xFF, 0xC3,
+		// 0x26: sub rsp, 8; call rdi; add rsp, 8; ret
+		0x48, 0x83, 0xEC, 0x08, 0xFF, 0xD7, 0x48, 0x83, 0xC4, 0x08, 0xC3,
 	};
 // clang-format on
 constexpr u64 READ = 0x00, WRITE = 0x04, ILLEGAL = 0x08, FATAL_ERROR = 0x0B, OTHER_INT = 0x1A,
-              CALLS_READ = 0x20;
+              CALLS_READ = 0x20, CALLS_RDI = 0x26;
 
 using Guest = u64(PS5_SYSV_ABI*)(u64, u64);
 
@@ -236,10 +239,49 @@ TEST_F(SignalsTest, UnhandledRead) {
     }
 }
 
+TEST_F(SignalsTest, StubCallsNameTheirCaller) {
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, root / "log");
+    Common::Log::Setup("crash.txt");
+    AeroLib::ResetStubCalls();
+    const auto stub = AeroLib::GetStub("callerStub");
+    const auto other = AeroLib::GetStub("otherStub");
+    // From the game's code: callerStub once, otherStub twice. From here, outside its modules:
+    // callerStub three times.
+    EXPECT_EQ(Call(CALLS_RDI, stub), 0u);
+    EXPECT_EQ(Call(CALLS_RDI, other), 0u);
+    EXPECT_EQ(Call(CALLS_RDI, other), 0u);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(reinterpret_cast<u64(PS5_SYSV_ABI*)()>(stub)(), 0u);
+    }
+    AeroLib::LogStubCalls();
+    AeroLib::ResetStubCalls();
+    AeroLib::LogStubCalls();
+    Common::Log::Shutdown();
+    const auto log = ReadLog();
+    EXPECT_TRUE(Has(log, "Stub: Unknown (nid: callerStub) called from eboot.bin+0x2c\n"))
+        << "the return address, after the call: " << log;
+    EXPECT_TRUE(Has(log, "Stub: Unknown (nid: callerStub) called from 0x")) << log;
+    // By module, then most called first.
+    const auto summary = log.find("Stub calls: 6 calls of 2 functions from 2 callers, by caller");
+    ASSERT_NE(summary, std::string::npos) << log;
+    const auto lines = log.substr(summary);
+    const auto eboot_other = lines.find("  eboot.bin: Unknown (otherStub) x2\n");
+    const auto eboot = lines.find("  eboot.bin: Unknown (callerStub) x1\n");
+    const auto outside = lines.find("  outside the modules: Unknown (callerStub) x3\n");
+    ASSERT_NE(eboot_other, std::string::npos) << log;
+    ASSERT_NE(eboot, std::string::npos) << log;
+    ASSERT_NE(outside, std::string::npos) << log;
+    EXPECT_LT(eboot_other, eboot);
+    EXPECT_LT(eboot, outside);
+    EXPECT_NE(lines.find("No stubs were called"), std::string::npos) << "after ResetStubCalls";
+}
+
 TEST_F(SignalsTest, UnhandledWrite) {
     EXPECT_DEATH(
         {
             LogToFile();
+            // A stub the game called, which the report ends with.
+            reinterpret_cast<u64(PS5_SYSV_ABI*)()>(AeroLib::GetStub("crashStub"))();
             Call(WRITE, 0x20, 7);
         },
         "crash test: logging to crash.txt");
@@ -247,6 +289,8 @@ TEST_F(SignalsTest, UnhandledWrite) {
     EXPECT_TRUE(Has(log, "Unhandled access violation: write to 0x20")) << log;
     EXPECT_TRUE(Has(log, "eboot.bin+0x4: mov [rdi], rsi")) << log;
     EXPECT_TRUE(Has(log, "rsi=0000000000000007")) << log;
+    EXPECT_TRUE(Has(log, "Stub calls: 1 call of 1 function from 1 caller, by caller")) << log;
+    EXPECT_TRUE(Has(log, "  outside the modules: Unknown (crashStub) x1")) << log;
 }
 
 TEST_F(SignalsTest, UnhandledIllegalInstruction) {

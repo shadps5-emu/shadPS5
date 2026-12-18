@@ -9,6 +9,7 @@
 //               faults, such as C++ exceptions. No guest signal handlers or thread suspension
 //               (SIGUSR1, SIGSLEEP) yet.
 //   2026-12-13  Modules are found through the new linker.
+//   2026-12-17  The crash report ends with the stub calls.
 
 #include <array>
 #include <cstdlib>
@@ -21,6 +22,7 @@
 #include "common/decoder.h"
 #include "common/logging/log.h"
 #include "common/signal_context.h"
+#include "core/aerolib/stubs.h"
 #include "core/kernel/dynlib.h"
 #include "core/signals.h"
 #include "core/tls.h"
@@ -149,6 +151,8 @@ bool GetPs5FatalError(u64 address, u32* code) {
     } else {
         LOG_CRITICAL(Core, "  the stack at {:#x} can't be read", regs.rsp);
     }
+    // The stubs the game called, which may be why it faulted.
+    AeroLib::LogStubCalls();
     Common::Log::Flush();
 
     Signals::Instance()->RemoveHandlers();

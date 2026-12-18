@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
+//   2026-12-18  ImGui, for the devtools.
 
 #include "common/logging/classes.h"
 
@@ -26,6 +27,8 @@ std::string_view NameOf(Class log_class) {
         return "Debug";
     case Class::Frontend:
         return "Frontend";
+    case Class::ImGui:
+        return "ImGui";
     case Class::Kernel:
         return "Kernel";
     case Class::Kernel_Event:

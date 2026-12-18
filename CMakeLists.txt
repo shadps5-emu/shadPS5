@@ -213,6 +213,26 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/kernel/vm_object.h
          src/core/cpu_patches.cpp
          src/core/cpu_patches.h
+         src/core/debug_state.cpp
+         src/core/debug_state.h
+         src/core/devtools/guest_code.cpp
+         src/core/devtools/guest_code.h
+         src/core/devtools/help.txt
+         src/core/devtools/layer.cpp
+         src/core/devtools/layer.h
+         src/core/devtools/widget/disassembler.cpp
+         src/core/devtools/widget/disassembler.h
+         src/core/devtools/widget/frame_graph.cpp
+         src/core/devtools/widget/frame_graph.h
+         src/core/devtools/widget/memory_map.cpp
+         src/core/devtools/widget/imgui_memory_editor.h
+         src/core/devtools/widget/memory_map.h
+         src/core/devtools/widget/memory_search.cpp
+         src/core/devtools/widget/memory_search.h
+         src/core/devtools/widget/memory_viewer.cpp
+         src/core/devtools/widget/memory_viewer.h
+         src/core/devtools/widget/module_list.cpp
+         src/core/devtools/widget/module_list.h
          src/core/emulator_settings.cpp
          src/core/emulator_settings.h
          src/core/file_format/npbind.cpp
@@ -327,6 +347,21 @@ set(VIDEO_CORE src/video_core/renderer_vulkan/vk_common.cpp
                src/video_core/renderer_vulkan/vk_swapchain.h
 )
 
+set(IMGUI src/imgui/imgui_config.h
+          src/imgui/imgui_layer.h
+          src/imgui/imgui_std.h
+          src/imgui/renderer/font_data.cpp
+          src/imgui/renderer/font_data.h
+          src/imgui/renderer/font_stack.cpp
+          src/imgui/renderer/font_stack.h
+          src/imgui/renderer/imgui_core.cpp
+          src/imgui/renderer/imgui_core.h
+          src/imgui/renderer/imgui_impl_sdl3.cpp
+          src/imgui/renderer/imgui_impl_sdl3.h
+          src/imgui/renderer/imgui_impl_vulkan.cpp
+          src/imgui/renderer/imgui_impl_vulkan.h
+)
+
 set(EMULATOR src/command_line.cpp
              src/command_line.h
              src/emulator.cpp
@@ -354,6 +389,12 @@ if (WIN32)
 endif()
 
 add_subdirectory(externals)
+
+# ImGui's settings, for Dear_ImGui and everything built with it. shadPS4 sets it on each.
+target_compile_definitions(Dear_ImGui PUBLIC IMGUI_USER_CONFIG="${PROJECT_SOURCE_DIR}/src/imgui/imgui_config.h")
+
+# ImGui's fonts, embedded as compressed arrays
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/src/imgui/renderer)
 
 # The guest's address ranges are reserved at the same addresses on the host, so the executable
 # must load above them, as in shadPS4. Linux loads it around 0x550000000000 already. For every
@@ -384,6 +425,7 @@ add_executable(shadPS5
     ${COMMON}
     ${CORE}
     ${VIDEO_CORE}
+    ${IMGUI}
     ${EMULATOR}
 )
 
@@ -397,7 +439,9 @@ target_link_libraries(shadPS5 PRIVATE libdeflate::libdeflate_static)
 target_link_libraries(shadPS5 PRIVATE Boost::headers)
 target_link_libraries(shadPS5 PRIVATE xbyak::xbyak)
 target_link_libraries(shadPS5 PRIVATE Zydis::Zydis)
-target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 Vulkan::Headers)
+target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 Vulkan::Headers Dear_ImGui)
+add_dependencies(shadPS5 ImGui_Resources)
+target_include_directories(shadPS5 PRIVATE ${IMGUI_RESOURCES_INCLUDE})
 target_compile_options(shadPS5 PRIVATE ${SHADPS5_WARNINGS})
 shadps5_guest_address_space(shadPS5)
 

@@ -9,6 +9,7 @@
 //   2026-12-15  LoadNeededSharedObjects takes the HLE modules.
 //   2026-12-15  The module param's fields named as the PS5 has them: entry count, then the PS4 and
 //               PS5 SDK versions.
+//   2026-12-18  DescribeSymbolName, for the devtools.
 
 #pragma once
 
@@ -248,6 +249,10 @@ struct LibraryInfo {
     }
 
     std::string_view ObjGetStr(u64 offset) const;
+
+    // The symbol name at offset in the string table, as "nid (library)" or its name, for the
+    // devtools.
+    std::string DescribeSymbolName(u64 offset) const;
 
     const LibraryEntry* GetSubModule(u16 id) const;
     const LibraryEntry* GetSubLib(u16 id) const;

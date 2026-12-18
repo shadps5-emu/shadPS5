@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
+//   2026-12-18  ImGui, for the devtools.
 
 #pragma once
 
@@ -23,6 +24,7 @@ enum class Class {
     Config,            ///< Emulator configuration (including commandline)
     Debug,             ///< Debugging tools
     Frontend,          ///< Emulator UI
+    ImGui,             ///< ImGui
     Kernel,            ///< The HLE implementation of the PS5 kernel.
     Kernel_Event,      ///< The event management implementation of the kernel.
     Kernel_Fs,         ///< The filesystem implementation of the kernel.

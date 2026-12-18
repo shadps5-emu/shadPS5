@@ -17,6 +17,7 @@
 //               against the game's SDK, which stands in for the system software's. A failed start
 //               is ESTART for a game built with PS5 SDK 9.00 or newer, as the PS5's libkernel has
 //               it. The dynlib load and object-member wrappers are declared for libSceSysmodule.
+//   2026-12-17  exit logs the stub calls before it ends the emulator.
 
 #include <algorithm>
 #include <array>
@@ -27,6 +28,7 @@
 
 #include "common/assert.h"
 #include "common/logging/log.h"
+#include "core/aerolib/stubs.h"
 #include "core/kernel/dynlib.h"
 #include "core/kernel/exec.h"
 #include "core/libraries/kernel/kernel.h"
@@ -472,6 +474,8 @@ u32 PS5_SYSV_ABI posix_getuid() {
 }
 
 s32 PS5_SYSV_ABI exit(s32 status) {
+    // The stubs the game called, before the emulator ends.
+    Core::AeroLib::LogStubCalls();
     UNREACHABLE_MSG("Exiting with status code {}", status);
     return 0;
 }

@@ -17,6 +17,8 @@
 //               game.
 //   2026-12-15  /system_ex/ is a system folder too, as libSceSysmodule loads modules from
 //               /system_ex/common_ex/lib.
+//   2026-12-18  Loaded objects go in the devtools module list. DescribeSymbolName, for the
+//               devtools.
 
 #include <algorithm>
 #include <array>
@@ -37,6 +39,7 @@
 #include "common/signal_context.h"
 #include "common/singleton.h"
 #include "core/aerolib/aerolib.h"
+#include "core/devtools/widget/module_list.h"
 #include "core/emulator_settings.h"
 #include "core/file_sys/fs.h"
 #include "core/kernel/dynlib.h"
@@ -333,6 +336,8 @@ LibraryInfo* DynlibsInfo::DoLoadObject(std::string_view requested_path,
         return nullptr;
     }
     AllocateReloBits(*obj);
+    Devtools::Widget::ModuleList::AddModule(Basename(resolved_path),
+                                            resolved_path.starts_with("/system"), true);
     return LinkObject(std::move(obj));
 }
 
@@ -2547,6 +2552,21 @@ std::string_view LibraryInfo::ObjGetStr(u64 offset) const {
 const LibraryEntry* LibraryInfo::GetSubModule(u16 id) const {
     const auto entry = std::ranges::find(lib_modules, id, &LibraryEntry::id);
     return entry == lib_modules.end() ? nullptr : &*entry;
+}
+
+std::string LibraryInfo::DescribeSymbolName(u64 offset) const {
+    if (!rel_data || !rel_data->str_table || offset >= rel_data->str_table_size) {
+        return {};
+    }
+    const std::string_view raw = rel_data->str_table + offset;
+    const auto parsed = ParseSymbolName(*this, raw);
+    if (!parsed) {
+        return std::string{raw};
+    }
+    if (!parsed->mangled) {
+        return std::string{parsed->nid};
+    }
+    return fmt::format("{} ({})", parsed->nid, parsed->library);
 }
 
 const LibraryEntry* LibraryInfo::GetSubLib(u16 id) const {

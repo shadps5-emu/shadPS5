@@ -19,6 +19,7 @@
 #include "common/scm_rev.h"
 #include "common/singleton.h"
 #include "common/thread.h"
+#include "core/aerolib/stubs.h"
 #include "core/emulator_settings.h"
 #include "core/file_format/param.h"
 #include "core/file_sys/fs.h"
@@ -83,6 +84,8 @@ void Emulator::ReleaseGame() {
     Libraries::VideoOut::Reset();
     // The event queues the last game made; their waiters wake.
     Libraries::Kernel::ResetEqueues();
+    // Calls counted before the game, too.
+    Core::AeroLib::ResetStubCalls();
     // The files the last game left open, the standard ones too.
     Common::Singleton<FileSys::HandleTable>::Instance()->Reset();
     // The system modules the last game loaded.
@@ -485,6 +488,7 @@ void Emulator::Start() {
     // TODO: end the game, and not the emulator, once every guest thread can be stopped.
     LOG_INFO(Frontend, "The window was closed");
     CloseWindow();
+    Core::AeroLib::LogStubCalls();
     Common::Log::Flush();
     std::_Exit(0);
 }

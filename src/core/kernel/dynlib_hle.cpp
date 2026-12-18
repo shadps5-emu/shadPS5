@@ -4,6 +4,7 @@
 // History:
 //   2026-12-13  From shadPS4's dynlib_hle.cpp: HLE modules as objects of the linker. Unresolved
 //               imports go to the AeroLib stubs. No devtools module list or sysmodule flags yet.
+//   2026-12-18  HLE modules go in the devtools module list.
 
 #include <algorithm>
 #include <cstring>
@@ -17,6 +18,7 @@
 #include "common/logging/log.h"
 #include "core/aerolib/aerolib.h"
 #include "core/aerolib/stubs.h"
+#include "core/devtools/widget/module_list.h"
 #include "core/kernel/dynlib.h"
 #include "core/kernel/kernel.h"
 
@@ -199,6 +201,7 @@ LibraryInfo* DynlibsInfo::CreateHleModule(const Libraries::HleModuleDefinition& 
     std::memcpy(object->info.name.data(), object->name.data(),
                 std::min(object->name.size(), object->info.name.size() - 1));
     error = KernelError::Ok;
+    Devtools::Widget::ModuleList::AddModule(path.substr(path.rfind('/') + 1), true, false);
     return LinkObject(std::move(object));
 }
 

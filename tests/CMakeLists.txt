@@ -195,9 +195,24 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/tls.cpp
 )
 
-# The window and the presenter.
+# The window and the presenter, with ImGui and the devtools they draw.
+list(TRANSFORM IMGUI PREPEND ${CMAKE_SOURCE_DIR}/ OUTPUT_VARIABLE IMGUI_SOURCES)
+function(shadps5_imgui target)
+    add_dependencies(${target} ImGui_Resources)
+    target_include_directories(${target} PRIVATE ${IMGUI_RESOURCES_INCLUDE})
+endfunction()
 set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/sdl_window.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/debug_state.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/layer.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/frame_graph.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/guest_code.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/disassembler.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_map.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_search.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_viewer.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/module_list.cpp
+    ${IMGUI_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_platform.cpp
@@ -219,7 +234,8 @@ set(FILE_SYS_TEST_SOURCES
 
 add_executable(shadps5_file_sys_test ${FILE_SYS_TEST_SOURCES})
 target_link_libraries(shadps5_file_sys_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
-    SDL3::SDL3 Vulkan::Headers)
+    SDL3::SDL3 Vulkan::Headers Dear_ImGui)
+shadps5_imgui(shadps5_file_sys_test)
 
 
 set(ADDRESS_SPACE_TEST_SOURCES
@@ -271,12 +287,20 @@ set(KERNEL_MEMORY_TEST_SOURCES
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
 
+    # The devtools' memory map, memory viewer and disassembler
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/guest_code.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/disassembler.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_map.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_search.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_viewer.cpp
+
     # Tests
     test_kernel_memory.cpp
 )
 
 add_executable(shadps5_kernel_memory_test ${KERNEL_MEMORY_TEST_SOURCES})
-target_link_libraries(shadps5_kernel_memory_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+target_link_libraries(shadps5_kernel_memory_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
+    Dear_ImGui)
 
 
 set(DYNLIB_TEST_SOURCES
@@ -285,12 +309,17 @@ set(DYNLIB_TEST_SOURCES
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
 
+    # The module list, which the linker adds to, and the disassembler, which reads its modules
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/guest_code.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/disassembler.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/module_list.cpp
+
     # Tests
     test_dynlib.cpp
 )
 
 add_executable(shadps5_dynlib_test ${DYNLIB_TEST_SOURCES})
-target_link_libraries(shadps5_dynlib_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+target_link_libraries(shadps5_dynlib_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers Dear_ImGui)
 
 
 set(SYSMODULE_TEST_SOURCES
@@ -413,7 +442,8 @@ set(PRESENTER_TEST_SOURCES
 
 add_executable(shadps5_presenter_test ${PRESENTER_TEST_SOURCES})
 target_link_libraries(shadps5_presenter_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
-    SDL3::SDL3 Vulkan::Headers)
+    SDL3::SDL3 Vulkan::Headers Dear_ImGui)
+shadps5_imgui(shadps5_presenter_test)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE
