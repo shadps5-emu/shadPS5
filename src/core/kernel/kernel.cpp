@@ -10,6 +10,7 @@
 //               caller. ProtectType takes the PS5's memory types. Rasterizer calls are TODOs.
 //   2026-12-14  MapMemory maps files and devices from the handle table, as shadPS4 does. No
 //               blockpools yet.
+//   2026-12-18  ReadMapped, for the devtools.
 
 #include "common/alignment.h"
 #include "common/assert.h"

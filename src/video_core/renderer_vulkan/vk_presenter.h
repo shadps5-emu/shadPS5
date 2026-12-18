@@ -7,6 +7,7 @@
 //               presents it, at every flip, or at every vblank once the game hasn't flipped for
 //               100 ms, or every 200 ms without vblanks. An overlay hook, for ImGui, draws over
 //               the frame. No game image, post-processing, FSR or screenshots yet.
+//   2026-12-18  ImGui draws as long as it has to, between frames.
 
 #pragma once
 

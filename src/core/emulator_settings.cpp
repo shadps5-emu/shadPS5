@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-18  The input settings are loaded and saved.
 
 #include <algorithm>
 #include <fstream>

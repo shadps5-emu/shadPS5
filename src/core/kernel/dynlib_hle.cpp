@@ -4,6 +4,7 @@
 // History:
 //   2026-12-13  From shadPS4's dynlib_hle.cpp: HLE modules as objects of the linker. Unresolved
 //               imports go to the AeroLib stubs. No devtools module list or sysmodule flags yet.
+//   2026-12-18  HLE modules go in the devtools module list.
 
 #include <algorithm>
 #include <cstring>

@@ -17,6 +17,8 @@
 //               game.
 //   2026-12-15  /system_ex/ is a system folder too, as libSceSysmodule loads modules from
 //               /system_ex/common_ex/lib.
+//   2026-12-18  Loaded objects go in the devtools module list. DescribeSymbolName, for the
+//               devtools.
 
 #include <algorithm>
 #include <array>

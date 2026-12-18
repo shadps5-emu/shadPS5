@@ -244,10 +244,15 @@ TEST_F(SignalsTest, StubCallsNameTheirCaller) {
     Common::Log::Setup("crash.txt");
     AeroLib::ResetStubCalls();
     const auto stub = AeroLib::GetStub("callerStub");
-    // Once from the game's code, and twice from here, outside its modules.
+    const auto other = AeroLib::GetStub("otherStub");
+    // From the game's code: callerStub once, otherStub twice. From here, outside its modules:
+    // callerStub three times.
     EXPECT_EQ(Call(CALLS_RDI, stub), 0u);
-    EXPECT_EQ(reinterpret_cast<u64(PS5_SYSV_ABI*)()>(stub)(), 0u);
-    EXPECT_EQ(reinterpret_cast<u64(PS5_SYSV_ABI*)()>(stub)(), 0u);
+    EXPECT_EQ(Call(CALLS_RDI, other), 0u);
+    EXPECT_EQ(Call(CALLS_RDI, other), 0u);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(reinterpret_cast<u64(PS5_SYSV_ABI*)()>(stub)(), 0u);
+    }
     AeroLib::LogStubCalls();
     AeroLib::ResetStubCalls();
     AeroLib::LogStubCalls();
@@ -256,14 +261,17 @@ TEST_F(SignalsTest, StubCallsNameTheirCaller) {
     EXPECT_TRUE(Has(log, "Stub: Unknown (nid: callerStub) called from eboot.bin+0x2c\n"))
         << "the return address, after the call: " << log;
     EXPECT_TRUE(Has(log, "Stub: Unknown (nid: callerStub) called from 0x")) << log;
-    // By module, most called first.
-    const auto summary = log.find("Stub calls: 3 of 2 functions, by caller");
+    // By module, then most called first.
+    const auto summary = log.find("Stub calls: 6 calls of 2 functions from 2 callers, by caller");
     ASSERT_NE(summary, std::string::npos) << log;
     const auto lines = log.substr(summary);
+    const auto eboot_other = lines.find("  eboot.bin: Unknown (otherStub) x2\n");
     const auto eboot = lines.find("  eboot.bin: Unknown (callerStub) x1\n");
-    const auto outside = lines.find("  outside the modules: Unknown (callerStub) x2\n");
+    const auto outside = lines.find("  outside the modules: Unknown (callerStub) x3\n");
+    ASSERT_NE(eboot_other, std::string::npos) << log;
     ASSERT_NE(eboot, std::string::npos) << log;
     ASSERT_NE(outside, std::string::npos) << log;
+    EXPECT_LT(eboot_other, eboot);
     EXPECT_LT(eboot, outside);
     EXPECT_NE(lines.find("No stubs were called"), std::string::npos) << "after ResetStubCalls";
 }
@@ -281,7 +289,7 @@ TEST_F(SignalsTest, UnhandledWrite) {
     EXPECT_TRUE(Has(log, "Unhandled access violation: write to 0x20")) << log;
     EXPECT_TRUE(Has(log, "eboot.bin+0x4: mov [rdi], rsi")) << log;
     EXPECT_TRUE(Has(log, "rsi=0000000000000007")) << log;
-    EXPECT_TRUE(Has(log, "Stub calls: 1 of 1 functions, by caller")) << log;
+    EXPECT_TRUE(Has(log, "Stub calls: 1 call of 1 function from 1 caller, by caller")) << log;
     EXPECT_TRUE(Has(log, "  outside the modules: Unknown (crashStub) x1")) << log;
 }
 

@@ -8,7 +8,7 @@
 //               game hasn't flipped for 100 ms, and every 200 ms without vblanks. The swapchain
 //               follows the window's size, and nothing is drawn while it's hidden. No game
 //               image, post-processing, FSR or screenshots yet.
-//   2026-12-08  shadPS4's ImGui, with the devtools layer, drawn over each frame before the
+//   2026-12-18  shadPS4's ImGui, with the devtools layer, drawn over each frame before the
 //               overlay hook.
 
 #include <algorithm>

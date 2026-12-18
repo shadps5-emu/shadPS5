@@ -9,6 +9,7 @@
 //   2026-12-15  LoadNeededSharedObjects takes the HLE modules.
 //   2026-12-15  The module param's fields named as the PS5 has them: entry count, then the PS4 and
 //               PS5 SDK versions.
+//   2026-12-18  DescribeSymbolName, for the devtools.
 
 #pragma once
 

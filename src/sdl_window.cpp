@@ -8,7 +8,7 @@
 //               or making the window are returned instead of stopping.
 //   2026-12-08  The window is made a Vulkan window: "flags" isn't an SDL property, so it was made
 //               with no graphics flag, which on macOS is an OpenGL window.
-//   2026-12-08  Events go to ImGui first, and the window's size too, as in shadPS4. F10 toggles
+//   2026-12-18  Events go to ImGui first, and the window's size too, as in shadPS4. F10 toggles
 //               the FPS counter, which shadPS4's input config binds.
 
 #include <string>

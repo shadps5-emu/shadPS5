@@ -6,13 +6,16 @@
 //               knows.
 //   2026-12-17  A stub's call names its caller's module and offset, and is counted for
 //               LogStubCalls.
+//   2026-12-18  LogStubCalls counts the functions and the callers apart.
 
 #include <algorithm>
 #include <chrono>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -86,11 +89,19 @@ void LogStubCalls() {
         return a.first.first != b.first.first ? a.first.first < b.first.first : a.second > b.second;
     });
     u64 total = 0;
+    std::set<u64> functions;
+    std::set<std::string_view> callers;
     for (const auto& call : calls) {
         total += call.second;
+        functions.insert(call.first.second);
+        callers.insert(call.first.first);
     }
     std::scoped_lock entries{g_stub_mutex};
-    LOG_WARNING(Core, "Stub calls: {} of {} functions, by caller", total, calls.size());
+    const auto count = [](u64 n, std::string_view what) {
+        return fmt::format("{} {}{}", n, what, n == 1 ? "" : "s");
+    };
+    LOG_WARNING(Core, "Stub calls: {} of {} from {}, by caller", count(total, "call"),
+                count(functions.size(), "function"), count(callers.size(), "caller"));
     for (const auto& [key, count] : calls) {
         const auto& e = g_stub_entries[key.second];
         LOG_WARNING(Core, "  {}: {} ({}) x{}", key.first, e.nid ? e.nid->name : "Unknown",

@@ -13,10 +13,10 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "common/singleton.h"
+#include "core/aerolib/stubs.h"
 #include "core/devtools/guest_code.h"
 #include "core/devtools/widget/disassembler.h"
 #include "core/devtools/widget/module_list.h"
-#include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
 #include "core/kernel/dynlib.h"
 #include "core/kernel/exec.h"
@@ -444,6 +444,50 @@ TEST_F(DynlibTest, ModuleList) {
     EXPECT_NE(text.find("| libGame.prx | Game Module | LLE |"), std::string::npos) << text;
     EXPECT_NE(text.find("| libkernel.sprx | System Module | HLE |"), std::string::npos) << text;
     EXPECT_EQ(text.find("eboot.bin"), std::string::npos) << text;
+
+    // A module is listed once, however often it's added; as LLE and HLE, it's listed twice.
+    Core::Devtools::Widget::ModuleList::AddModule("libGame.prx", false, true);
+    Core::Devtools::Widget::ModuleList::AddModule("libGame.prx", false, true);
+    const std::string again = TestImGui::DrawnText([&] { list.Draw(); });
+    const auto count = [](const std::string& in, const std::string& what) {
+        size_t n = 0;
+        for (auto at = in.find(what); at != std::string::npos; at = in.find(what, at + 1)) {
+            ++n;
+        }
+        return n;
+    };
+    EXPECT_EQ(count(again, "| libGame.prx |"), 1u) << again;
+    Core::Devtools::Widget::ModuleList::AddModule("libGame.prx", false, false);
+    const std::string both = TestImGui::DrawnText([&] { list.Draw(); });
+    EXPECT_EQ(count(both, "| libGame.prx |"), 2u) << both;
+    EXPECT_NE(both.find("| libGame.prx | Game Module | HLE |"), std::string::npos) << both;
+}
+
+TEST_F(DynlibTest, DescribeSymbolName) {
+    Ps5Module eboot = Eboot();
+    eboot.needed = {"libGame.prx"};
+    Write("sce_module/libGame.prx", GameLibrary().Build());
+    ASSERT_EQ(Exec(eboot.Build()), KernelError::Ok);
+    ASSERT_EQ(Link(), KernelError::Ok);
+    const LibraryInfo* game = nullptr;
+    for (const auto& object : dl().objects) {
+        if (object.name == "libGame.prx") {
+            game = &object;
+        }
+    }
+    ASSERT_NE(game, nullptr);
+    ASSERT_NE(game->rel_data, nullptr);
+    const std::string_view strings{game->rel_data->str_table, game->rel_data->str_table_size};
+    // Its symbols are "nid#L#M": the library they name is given.
+    const auto func = strings.find("funcA#");
+    ASSERT_NE(func, std::string_view::npos);
+    EXPECT_EQ(game->DescribeSymbolName(func), "funcA (libGame)");
+    // A string without one, its module name, is the NID itself.
+    const auto name = strings.find(std::string_view{"libGame\0", 8});
+    ASSERT_NE(name, std::string_view::npos);
+    EXPECT_EQ(game->DescribeSymbolName(name), "libGame");
+    // Past the table, nothing.
+    EXPECT_EQ(game->DescribeSymbolName(game->rel_data->str_table_size), "");
 }
 
 TEST_F(DynlibTest, DevtoolsDisassembler) {

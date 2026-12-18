@@ -5,6 +5,7 @@
 //   2026-12-13  From shadPS4's kernel.h: the memory manager. SetupMemoryRegions takes
 //               param.json's memory sizes. No rasterizer, SDK version, loading phase or devtools.
 //   2026-12-14  The vnode objects of mapped files, from shadPS4.
+//   2026-12-18  ReadMapped, for the devtools.
 
 #pragma once
 

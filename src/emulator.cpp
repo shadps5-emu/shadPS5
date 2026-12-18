@@ -1,10 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
-// History:
-//   2026-12-17  The stub calls are logged when the window is closed, and forgotten when a game is
-//               released.
-
 #include <algorithm>
 #include <array>
 #include <chrono>

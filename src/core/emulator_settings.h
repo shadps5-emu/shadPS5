@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-18  The FPS counter, the console language, the cursor and circle-as-enter input
+//               settings, and Vulkan host markers, as shadPS4 has them, for the devtools.
 
 #pragma once
 
