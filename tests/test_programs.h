@@ -33,7 +33,7 @@ alignas(256) constexpr std::array<u32, 8> PsConstant = {
 // A pixel shader sampling a texture at its interpolated input, its T# in s[0:7], its S# in
 // s[8:11], and scaling the sample with a constant buffer whose V# is in s[12:15], as the
 // game's do.
-alignas(256) constexpr std::array<u32, 27> PsTexture = {
+alignas(256) constexpr std::array<u32, 26> PsTexture = {
     0xBEFC0310,             // s_mov_b32 m0, s16
     0xF42C0406, 0xFA000000, // s_buffer_load_dwordx8 s[16:23], s[12:15], 0x0
     0xBEEA047E,             // s_mov_b64 vcc, exec
@@ -57,7 +57,7 @@ alignas(256) constexpr std::array<u32, 27> PsTexture = {
 
 // PsTexture with the sample's y in v9, an NSA address of its own, as the PS5's compiler puts
 // them: v5, where the y would be in a row, is zero.
-alignas(256) constexpr std::array<u32, 29> PsTextureNsa = {
+alignas(256) constexpr std::array<u32, 28> PsTextureNsa = {
     0xBEFC0310,                         // s_mov_b32 m0, s16
     0xF42C0406, 0xFA000000,             // s_buffer_load_dwordx8 s[16:23], s[12:15], 0x0
     0xBEEA047E,                         // s_mov_b64 vcc, exec
@@ -82,7 +82,7 @@ alignas(256) constexpr std::array<u32, 29> PsTextureNsa = {
 
 // A texel load at (0, 3) in every pixel, the 3 in v9, an NSA address of its own: v5, where
 // the y would be in a row, is zero.
-alignas(256) constexpr std::array<u32, 15> PsLoadNsa = {
+alignas(256) constexpr std::array<u32, 14> PsLoadNsa = {
     0xBEEA047E,                         // s_mov_b64 vcc, exec
     0x7E080280,                         // v_mov_b32 v4, 0
     0x7E0A0280,                         // v_mov_b32 v5, 0
@@ -97,7 +97,7 @@ alignas(256) constexpr std::array<u32, 15> PsLoadNsa = {
 };
 
 // The PS5's instructions the PS4 doesn't have, and V_CMPX, in a pixel shader.
-alignas(256) constexpr std::array<u32, 24> PsAlu = {
+alignas(256) constexpr std::array<u32, 23> PsAlu = {
     0xBFA00003,             // s_inst_prefetch 0x3
     0x98940100,             // s_lshl4_add_u32 s20, s0, s1
     0x9496FF02, 0x00080004, // s_bfe_u64 s[22:23], s[2:3], 0x80004
@@ -121,7 +121,7 @@ alignas(256) constexpr std::array<u32, 24> PsAlu = {
 // of the attribute table (s[14:15], user data 6) names the buffer whose V# it loads from the
 // buffer table (s[12:13], user data 4). It adds a constant buffer (s[8:11], user data 0) to
 // the position and exports it, a parameter and a primitive.
-alignas(256) constexpr std::array<u32, 39> VsFetch = {
+alignas(256) constexpr std::array<u32, 33> VsFetch = {
     0xF40001C7, 0xFA000000, // s_load_dword s7, s[14:15], 0x0
     0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
     0x8F6B8407,             // s_lshl_b32 vcc_hi, s7, 4
@@ -148,7 +148,7 @@ alignas(256) constexpr std::array<u32, 39> VsFetch = {
 
 // The same shader loading its V# from user data 0 itself, so it fetches nothing from the
 // tables: the s_load_dwordx4 of the buffer table reads s[8:11]'s V# instead.
-alignas(256) constexpr std::array<u32, 13> VsNoFetch = {
+alignas(256) constexpr std::array<u32, 12> VsNoFetch = {
     0xF4280604, 0xFA000000, // s_buffer_load_dwordx4 s[24:27], s[8:11], 0x0
     0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
     0xE0082000, 0x14020A05, // buffer_load_format_xyz v[10:12], v5, s[8:11], s20 idxen

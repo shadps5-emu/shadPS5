@@ -10,6 +10,7 @@
 //               (SIGUSR1, SIGSLEEP) yet.
 //   2026-12-13  Modules are found through the new linker.
 //   2026-12-17  The crash report ends with the stub calls.
+//   2026-12-18  Every handler is dispatched, same priorities in the order they were registered.
 
 #include <array>
 #include <cstdlib>
@@ -314,8 +315,8 @@ SignalDispatch::~SignalDispatch() {
 }
 
 bool SignalDispatch::DispatchAccessViolation(void* context, void* fault_address) const {
-    for (const auto& [handler, _] : access_violation_handlers) {
-        if (handler(context, fault_address)) {
+    for (const auto& entry : access_violation_handlers) {
+        if (entry.handler(context, fault_address)) {
             return true;
         }
     }
@@ -323,8 +324,8 @@ bool SignalDispatch::DispatchAccessViolation(void* context, void* fault_address)
 }
 
 bool SignalDispatch::DispatchIllegalInstruction(void* context) const {
-    for (const auto& [handler, _] : illegal_instruction_handlers) {
-        if (handler(context)) {
+    for (const auto& entry : illegal_instruction_handlers) {
+        if (entry.handler(context)) {
             return true;
         }
     }

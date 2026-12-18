@@ -4,6 +4,8 @@
 // History:
 //   2026-12-13  From shadPS4's vm_map.h. The PS5's AMPR and ACP prot bits, and the DmemCompat
 //               flag. No SDK version or rasterizer.
+//   2026-12-18  SetRasterizer, and UpgradeLock and UnmapFromGpu, as shadPS4's. Every mapping the
+//               GPU can address is a GPU mapping, whatever its protection, as shadps5test's.
 
 #pragma once
 
@@ -18,7 +20,14 @@
 #include "core/kernel/splay_tree.h"
 #include "core/kernel/vm_object.h"
 
+namespace Vulkan {
+class Rasterizer;
+}
+
 namespace Core {
+
+// The GPU addresses 40 bits.
+constexpr VAddr MaxGpuAddress = 0x10000000000;
 
 // The PS5 adds AMPR and ACP access to the PS4's bits.
 enum class MemoryProt : u16 {
@@ -154,9 +163,10 @@ struct VmMapEntry : SplayTreeNode {
         return True(eflags & VmEntryFlags::Dmem2);
     }
 
+    // Games draw from memory they map without the GPU bits, so every mapping the GPU can address
+    // is the GPU's, whatever its protection, as shadps5test does. Reservations are not.
     bool IsGpuMapping() const {
-        constexpr VAddr max_gpu_address{0x10000000000};
-        return True(protection & MemoryProt::GpuReadWrite) && end < max_gpu_address;
+        return object != nullptr && end < MaxGpuAddress;
     }
 };
 
@@ -219,6 +229,11 @@ public:
 
     VmMap(const VmMap&) = delete;
     VmMap& operator=(const VmMap&) = delete;
+
+    // The rasterizer that's told of the mappings, or null.
+    void SetRasterizer(Vulkan::Rasterizer* rasterizer_) {
+        rasterizer = rasterizer_;
+    }
 
     void Init(const boost::icl::interval_set<VAddr>& usable_regions);
 
@@ -295,6 +310,14 @@ public:
     VmMapLock lock;
 
 private:
+    // Upgrades the shared lock UnmapFromGpu downgraded to: false if the map may have changed
+    // meanwhile.
+    bool UpgradeLock();
+
+    // Unmaps ranges from the GPU under a shared lock, as the rasterizer may wait on the GPU's
+    // thread, which may map memory. False if the map may have changed.
+    bool UnmapFromGpu(const std::vector<std::pair<VAddr, u64>>& ranges);
+
     void EnsureObject(VmMapEntry* entry) {
         if (!entry->object) {
             ReplaceObject(entry);
@@ -323,6 +346,7 @@ private:
     Blockpool& blockpool;
     BudgetState& budget;
     FlexibleMemoryPool& flex_pool;
+    Vulkan::Rasterizer* rasterizer{};
     Tree m_tree;
     VmMapEntry m_header;
     VAddr m_min_offset{};

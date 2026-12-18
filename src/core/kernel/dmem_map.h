@@ -4,6 +4,7 @@
 // History:
 //   2026-12-13  From shadPS4's dmem_map.h. The PS5's memory types end at 21. No rasterizer
 //               yet.
+//   2026-12-18  SetRasterizer, as shadPS4's.
 
 #pragma once
 
@@ -16,6 +17,10 @@
 #include "core/kernel/errno.h"
 #include "core/kernel/rmap_splay_tree.h"
 #include "core/kernel/splay_tree.h"
+
+namespace Vulkan {
+class Rasterizer;
+}
 
 namespace Core {
 
@@ -131,6 +136,11 @@ public:
     // The PS5's memory types end at 21, the PS4's at 11.
     static constexpr u32 MTYPE_END = 21;
 
+    // The rasterizer that's told of the mappings, or null.
+    void SetRasterizer(Vulkan::Rasterizer* rasterizer_) {
+        rasterizer = rasterizer_;
+    }
+
     using Tree = SplayTree<DmemSplayTraits>;
 
     DmemManager(AddressSpace& impl_) : impl{impl_} {}
@@ -213,6 +223,8 @@ private:
     DmemRmap* FindOrCreateRmap(VmMap* vmspace);
 
     void UnlinkRmap(DmemRmap* rmap);
+
+    Vulkan::Rasterizer* rasterizer{};
 
 private:
     AddressSpace& impl;

@@ -213,6 +213,65 @@ function(shadps5_imgui target)
     add_dependencies(${target} ImGui_Resources)
     target_include_directories(${target} PRIVATE ${IMGUI_RESOURCES_INCLUDE})
 endfunction()
+# The shader recompiler, built once for the tests that compile shaders, and what its passes
+# need: the game code's signals and decoder, which each test brings.
+list(TRANSFORM SHADER_RECOMPILER PREPEND ${CMAKE_SOURCE_DIR}/ OUTPUT_VARIABLE SHADER_RECOMPILER_SOURCES)
+set_source_files_properties(${SHADER_RECOMPILER_SOURCES} PROPERTIES COMPILE_OPTIONS
+                            "${SHADPS4_CODE_WARNINGS}")
+add_library(shadps5_test_recompiler STATIC
+    ${SHADER_RECOMPILER_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/pixel_format.cpp
+)
+target_include_directories(shadps5_test_recompiler PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+)
+target_link_libraries(shadps5_test_recompiler PRIVATE spdlog::spdlog fmt::fmt sirit
+                      nlohmann_json::nlohmann_json tsl::robin_map xbyak::xbyak Zydis::Zydis
+                      magic_enum::magic_enum xxHash::xxhash Boost::headers)
+
+# The rasterizer, for the tests without one: the GPU and the memory manager call it. Linked
+# last, so the tests with the rasterizer use their own.
+add_library(shadps5_rasterizer_stub STATIC ${CMAKE_CURRENT_SOURCE_DIR}/stubs/rasterizer.cpp)
+target_include_directories(shadps5_rasterizer_stub PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
+# The rasterizer, which compiles a draw's shaders on the presenter's device, with its caches,
+# scheduler and host passes, as in shadPS4. Link shadps5_test_recompiler, sirit and VMA.
+set(RASTERIZER_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/common/number_utils.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/recursive_lock.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/slot_vector.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/tiling_ps5.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/buffer_cache/buffer.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/buffer_cache/buffer_cache.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/page_manager.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/oberon_to_vk.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_pipeline_common.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_resource_pool.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_runtime.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_scheduler.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_semaphore.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/texture_cache/blit_helper.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/texture_cache/host_compatibility.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/texture_cache/image.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/texture_cache/image_info.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/texture_cache/image_view.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/texture_cache/sampler.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/texture_cache/texture_cache.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/texture_cache/tile_manager.cpp
+)
+list(TRANSFORM SHADPS4_RENDERER_SOURCES PREPEND ${CMAKE_SOURCE_DIR}/
+     OUTPUT_VARIABLE TEST_SHADPS4_RENDERER_SOURCES)
+set_source_files_properties(
+    ${TEST_SHADPS4_RENDERER_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_shader_translate.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_rasterizer.cpp
+    PROPERTIES COMPILE_OPTIONS "${SHADPS4_CODE_WARNINGS}")
+
 # The shader recompiler's decoder, for the shader list's instructions.
 set(SHADER_DECODER_SOURCES
     ${CMAKE_SOURCE_DIR}/src/shader_recompiler/frontend/decode.cpp
@@ -223,6 +282,7 @@ set(SHADER_DECODER_SOURCES
 )
 
 set(PRESENT_SOURCES
+    ${RASTERIZER_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/sdl_window.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer_extra.cpp
@@ -236,8 +296,6 @@ set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/shader_list.cpp
     ${SHADER_DECODER_SOURCES}
     ${IMGUI_SOURCES}
-    ${CMAKE_SOURCE_DIR}/src/video_core/display_buffer.cpp
-    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_platform.cpp
@@ -260,7 +318,8 @@ set(FILE_SYS_TEST_SOURCES
 
 add_executable(shadps5_file_sys_test ${FILE_SYS_TEST_SOURCES})
 target_link_libraries(shadps5_file_sys_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
-    SDL3::SDL3 Vulkan::Headers Dear_ImGui)
+    SDL3::SDL3 Vulkan::Headers Dear_ImGui shadps5_test_recompiler sirit
+    GPUOpen::VulkanMemoryAllocator)
 shadps5_imgui(shadps5_file_sys_test)
 shadps5_host_shaders(shadps5_file_sys_test)
 
@@ -470,18 +529,15 @@ set(PRESENTER_TEST_SOURCES
 
 add_executable(shadps5_presenter_test ${PRESENTER_TEST_SOURCES})
 target_link_libraries(shadps5_presenter_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
-    SDL3::SDL3 Vulkan::Headers Dear_ImGui)
+    SDL3::SDL3 Vulkan::Headers Dear_ImGui shadps5_test_recompiler sirit
+    GPUOpen::VulkanMemoryAllocator)
 shadps5_imgui(shadps5_presenter_test)
 shadps5_host_shaders(shadps5_presenter_test)
 
-# The shader recompiler, and what its passes need: the game code's signals and decoder.
-list(TRANSFORM SHADER_RECOMPILER PREPEND ${CMAKE_SOURCE_DIR}/ OUTPUT_VARIABLE SHADER_RECOMPILER_SOURCES)
-set_source_files_properties(${SHADER_RECOMPILER_SOURCES} PROPERTIES COMPILE_OPTIONS
-                            "${SHADPS4_CODE_WARNINGS}")
+# The shader recompiler and the rasterizer, on the presenter's device.
 set(SHADER_TEST_SOURCES
     # Under test, with what it needs
-    ${SHADER_RECOMPILER_SOURCES}
-    ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/pixel_format.cpp
+    ${PRESENT_SOURCES}
     ${GAME_CODE_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
@@ -489,10 +545,17 @@ set(SHADER_TEST_SOURCES
     # Tests
     test_shader_decode.cpp
     test_shader_translate.cpp
+    test_rasterizer.cpp
+    test_gpu_layouts.cpp
+    test_tiling.cpp
 )
 
 add_executable(shadps5_shader_test ${SHADER_TEST_SOURCES})
-target_link_libraries(shadps5_shader_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers sirit)
+target_link_libraries(shadps5_shader_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
+    SDL3::SDL3 Vulkan::Headers Dear_ImGui shadps5_test_recompiler sirit
+    GPUOpen::VulkanMemoryAllocator)
+shadps5_imgui(shadps5_shader_test)
+shadps5_host_shaders(shadps5_shader_test)
 
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE
@@ -500,7 +563,11 @@ foreach(target IN LISTS TEST_TARGETS)
     )
     target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json tsl::robin_map
                           ZArchive::zarchive libdeflate::libdeflate_static xbyak::xbyak
-                          Zydis::Zydis Boost::headers xxHash::xxhash magic_enum::magic_enum)
+                          Zydis::Zydis Boost::headers xxHash::xxhash magic_enum::magic_enum
+                          Vulkan::Headers GPUOpen::VulkanMemoryAllocator shadps5_rasterizer_stub)
+    # The GPU includes the rasterizer's headers, which include the recompiler's.
+    target_include_directories(${target} PRIVATE
+        $<TARGET_PROPERTY:sirit,INTERFACE_INCLUDE_DIRECTORIES>)
     if (WIN32)
         target_link_libraries(${target} PRIVATE mincore)
     endif()
@@ -508,8 +575,16 @@ foreach(target IN LISTS TEST_TARGETS)
     # Every test program has core/kernel/address_space.cpp, as the file system maps files with
     # the memory manager. On macOS its zerofill sections only load with these link options.
     shadps5_guest_address_space(${target})
+    # The presenter's tests count frames against the clock, which a software Vulkan device
+    # under the other tests' load can't keep: they run alone.
+    if (target STREQUAL shadps5_presenter_test)
+        set(test_properties RUN_SERIAL TRUE)
+    else()
+        set(test_properties)
+    endif()
     gtest_discover_tests(${target}
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
         DISCOVERY_TIMEOUT 60
+        PROPERTIES ${test_properties}
     )
 endforeach()

@@ -8,6 +8,9 @@
 //               lock upgrade and file mappings are TODOs.
 //               Compiler warnings fixed.
 //   2026-12-14  A vnode object is mapped by its file, as shadPS4 has it.
+//   2026-12-18  As shadPS4's: mappings are registered with the rasterizer and GPU mappings mapped
+//               to it; GPU mappings are unmapped from it before the host unmaps them, under a
+//               shared lock. Protection changes keep them mapped, as shadps5test's.
 
 #include "common/assert.h"
 #include "core/file_sys/fs.h"
@@ -16,6 +19,7 @@
 #include "core/kernel/dmem_map.h"
 #include "core/kernel/vm_map.h"
 #include "core/tls.h"
+#include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 namespace Core {
 
@@ -361,9 +365,9 @@ KernelError VmMap::MapMemory(VAddr* out_addr, u64 size, MemoryProt prot, MemoryP
             // Read-only file mappings cannot be registered with userfaultfd in writeprotect mode.
             const bool read_only_file =
                 object->type == VmObjectType::Vnode && prot == MemoryProt::CpuRead;
-            // TODO: register the memory with the rasterizer, unless it is a blockpool or a
-            // read-only file (read_only_file).
-            static_cast<void>(read_only_file);
+            if (rasterizer && object->type != VmObjectType::Blockpool && !read_only_file) {
+                rasterizer->RegisterMemory(addr, size);
+            }
 
             if (object->IsDmem()) {
                 dmem.RmapInsert(this, addr, addr + size, offset);
@@ -374,7 +378,9 @@ KernelError VmMap::MapMemory(VAddr* out_addr, u64 size, MemoryProt prot, MemoryP
             SimplifyEntry(entry);
         }
 
-        // TODO: map GPU mappings that aren't blockpools to the rasterizer.
+        if (rasterizer && entry->IsGpuMapping() && !entry->IsBlockpool()) {
+            rasterizer->MapMemory(addr, size);
+        }
     }
 
     *out_addr = addr;
@@ -466,12 +472,19 @@ KernelError VmMap::Delete(VAddr start, VAddr end) {
         ClipStart(entry, start);
     }
 
-    // TODO: unmap GPU mappings from the rasterizer first, before the host unmaps.
+    // Perform early GPU unmaps, these need to run before host unmaps
+    std::vector<std::pair<VAddr, u64>> gpu_unmaps;
     for (auto temp = entry; temp != m_tree.end() && temp->start < end; ++temp) {
-        // Check for partial blockpool entries, these cannot be unmapped.
+        // Also check for partial blockpool entries, these cannot be unmapped.
         if (end < temp->end && temp->IsBlockpool()) {
             return KernelError::Intr;
         }
+        if (rasterizer && temp->IsGpuMapping()) {
+            gpu_unmaps.emplace_back(temp->start, std::min(temp->end, end) - temp->start);
+        }
+    }
+    if (!UnmapFromGpu(gpu_unmaps)) {
+        return Delete(start, end);
     }
 
     // Unmap each area in range
@@ -492,8 +505,10 @@ KernelError VmMap::Delete(VAddr start, VAddr end) {
                 dmem.RmapDelete(this, entry->start, entry->end, entry->offset);
             }
             u64 size_to_unmap = entry->Size();
-            // TODO: register the unmapped range with the rasterizer.
-            impl.Unmap(entry->start, &size_to_unmap);
+            const VAddr unmapped_addr = impl.Unmap(entry->start, &size_to_unmap);
+            if (rasterizer) {
+                rasterizer->RegisterMemory(unmapped_addr, size_to_unmap);
+            }
             if (entry->object && entry->object->type == VmObjectType::Default) {
                 std::vector<PhysRange> freed;
                 entry->object->ForEachBacking(
@@ -513,6 +528,30 @@ KernelError VmMap::Delete(VAddr start, VAddr end) {
     }
 
     return KernelError::Ok;
+}
+
+bool VmMap::UpgradeLock() {
+    if (lock.try_upgrade()) {
+        ++lock.timestamp;
+        return true;
+    }
+    const u32 last_timestamp = lock.timestamp;
+    lock.unlock_shared();
+    lock.SxLock::lock();
+    const bool unchanged = last_timestamp == lock.timestamp;
+    ++lock.timestamp;
+    return unchanged;
+}
+
+bool VmMap::UnmapFromGpu(const std::vector<std::pair<VAddr, u64>>& ranges) {
+    if (ranges.empty()) {
+        return true;
+    }
+    lock.downgrade();
+    for (const auto& [addr, size] : ranges) {
+        rasterizer->UnmapMemory(addr, size);
+    }
+    return UpgradeLock();
 }
 
 KernelError VmMap::Protect(DmemManager& dmem, VAddr start, VAddr end, MemoryProt new_prot,
@@ -571,9 +610,6 @@ KernelError VmMap::Protect(DmemManager& dmem, VAddr start, VAddr end, MemoryProt
             }
         }
 
-        // TODO: unmap from the rasterizer what loses its GPU protection, before the host
-        // protections change.
-
         // Apply protection changes
         while (entry != m_tree.end() && entry->start < end) {
             if (entry->IsBlockpool()) {
@@ -613,7 +649,6 @@ KernelError VmMap::Protect(DmemManager& dmem, VAddr start, VAddr end, MemoryProt
             if (auto prot = entry->protection; prot != old) {
                 impl.Protect(entry->start, entry->Size(), ToHostPerm(prot));
             }
-            // TODO: map to the rasterizer what gains GPU protection.
 
             SimplifyEntry(entry);
             ++entry;
@@ -691,9 +726,6 @@ KernelError VmMap::ProtectType(DmemManager& dmem, VAddr start, VAddr end, DmemMe
             ClipEnd(last_entry, end);
         }
 
-        // TODO: unmap from the rasterizer what loses its GPU protection, before the host
-        // protections change.
-
         // Apply protection changes
         for (auto cur = entry; cur != m_tree.end() && cur->start < end;) {
             const MemoryProt old_prot = cur->protection;
@@ -702,7 +734,6 @@ KernelError VmMap::ProtectType(DmemManager& dmem, VAddr start, VAddr end, DmemMe
             if (old_prot != new_prot) {
                 impl.Protect(cur->start, cur->Size(), ToHostPerm(new_prot));
             }
-            // TODO: map to the rasterizer what gains GPU protection.
             dmem.UpdateMtype(cur->offset, cur->offset + cur->Size(), new_mtype);
 
             SimplifyEntry(cur);

@@ -493,7 +493,7 @@ void Emulator::Start() {
     }
     // TODO: end the game, and not the emulator, once every guest thread can be stopped.
     LOG_INFO(Frontend, "The window was closed");
-    CloseWindow();
+    // The GPU and the game still run, so the presenter and its rasterizer stay until the exit.
     Core::AeroLib::LogStubCalls();
     Common::Log::Flush();
     std::_Exit(0);
@@ -526,7 +526,8 @@ bool Emulator::OpenWindow() {
     if (!m_window) {
         return false;
     }
-    m_presenter = Vulkan::Presenter::Create(*m_window);
+    // With the GPU, whose draws its rasterizer gets.
+    m_presenter = Vulkan::Presenter::Create(*m_window, &Libraries::Agc::Gpu());
     if (!m_presenter) {
         m_window.reset();
         return false;

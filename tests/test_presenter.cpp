@@ -22,12 +22,13 @@
 #include "core/devtools/widget/frame_graph.h"
 #include "core/devtools/widget/shader_list.h"
 #include "core/emulator_settings.h"
+#include "core/kernel/kernel.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/videoout/video_out.h"
 #include "imgui_text.h"
 #include "sdl_window.h"
 #include "shader_recompiler/frontend/instruction_text.h"
-#include "video_core/display_buffer.h"
+#include "video_core/amdgpu/oberon.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
@@ -290,9 +291,10 @@ void PS5_SYSV_ABI FramesAtFlipsAndVblanks(const Vulkan::Presenter& presenter) {
     std::this_thread::sleep_for(100ms);
     EXPECT_GE(FramesDuring(presenter, 200ms), 8u) << "the vblanks again";
 
-    // A frame per flip.
+    // A frame per flip, and the debug overlay counts each flip once.
     u64 flips = 0;
     const u64 start = frames();
+    const u32 counted = DebugState.GetFrameNum();
     for (int i = 0; i < 20; i++) {
         EXPECT_EQ(FlipBlack(handle), 0);
         EXPECT_EQ(WaitForFlip(eq), 0);
@@ -300,6 +302,8 @@ void PS5_SYSV_ABI FramesAtFlipsAndVblanks(const Vulkan::Presenter& presenter) {
     }
     EXPECT_TRUE(WaitFor([&] { return frames() - start >= flips - 2; }));
     EXPECT_LE(frames() - start, flips + 2);
+    std::this_thread::sleep_for(100ms);
+    EXPECT_EQ(DebugState.GetFrameNum() - counted, flips);
     EXPECT_EQ(DeleteQueue(eq), 0);
 }
 
@@ -423,13 +427,6 @@ s32 PS5_SYSV_ABI RegisterBuffers(s32 handle, u32* memory, size_t size) {
                                                             nullptr);
 }
 
-// The flips still queued.
-s32 PS5_SYSV_ABI FlipsPending(s32 handle) {
-    Libraries::VideoOut::FlipStatus status{};
-    EXPECT_EQ(Libraries::VideoOut::sceVideoOutGetFlipStatus(handle, &status), 0);
-    return status.flip_pending_num;
-}
-
 s32 PS5_SYSV_ABI Flip(s32 handle, s32 index) {
     return Libraries::VideoOut::sceVideoOutSubmitFlip(handle, index,
                                                       Libraries::VideoOut::FlipModeVsync, 0);
@@ -457,13 +454,93 @@ s32 PS5_SYSV_ABI Flip(s32 handle, s32 index) {
     return fn(eq);
 }
 
+// Whether the display window drew an image that isn't ImGui's fonts': the game's frame.
+bool DisplayShowsAFrame() {
+    const ImGuiWindow* display = ImGui::FindWindowByName("Display##game_display");
+    if (display == nullptr || display->DrawList == nullptr) {
+        return false;
+    }
+    for (const ImDrawCmd& cmd : display->DrawList->CmdBuffer) {
+        if (cmd.ElemCount != 0 && cmd.TexRef._TexData == nullptr &&
+            cmd.TexRef._TexID != ImTextureID_Invalid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The window's presenter with the GPU, which reads the flipped buffers from the game's memory,
+// and room there for a pair of tiled 1920 by 1080 display buffers.
+class GameBuffers {
+public:
+    static constexpr u64 Size = 2 * 15 * 9 * 128 * 128 * sizeof(u32);
+
+    GameBuffers(std::unique_ptr<Vulkan::Presenter>& presenter_, Frontend::WindowSDL& window)
+        : presenter{presenter_} {
+        EmulatorSettings.SetNullGPU(false);
+        presenter.reset();
+        errors = Vulkan::ValidationErrorCount();
+        presenter = Vulkan::Presenter::Create(window, &gpu);
+        if (presenter == nullptr || presenter->GetRasterizer() == nullptr ||
+            !memory->SetupMemoryRegions({})) {
+            return;
+        }
+        if (memory->GetDmemManager().Allocate(0, memory->GetTotalDirectSize(), Size, 64_KB, 3,
+                                              &phys) != Core::KernelError::Ok) {
+            return;
+        }
+        VAddr addr = 0;
+        if (memory->MapDirectMemory(&addr, Size, Core::DmemMemoryType::WcGarlic,
+                                    Core::MemoryProt::CpuReadWrite | Core::MemoryProt::GpuReadWrite,
+                                    Core::MemoryMapFlags::NoFlags, phys,
+                                    16) == Core::KernelError::Ok) {
+            pixels = reinterpret_cast<u32*>(addr);
+        }
+    }
+
+    ~GameBuffers() {
+        presenter.reset();
+        EXPECT_EQ(Vulkan::ValidationErrorCount(), errors)
+            << "everything made on the device is gone with it";
+        if (pixels != nullptr) {
+            EXPECT_EQ(memory->UnmapMemory(reinterpret_cast<VAddr>(pixels), Size),
+                      Core::KernelError::Ok);
+            EXPECT_EQ(memory->GetDmemManager().Free(phys, Size, false), Core::KernelError::Ok);
+        }
+        EXPECT_TRUE(memory->SetupMemoryRegions({}));
+        EmulatorSettings.SetNullGPU(null_gpu);
+    }
+
+    // The buffers' memory, or null without the GPU's presenter.
+    u32* Pixels() const {
+        return pixels;
+    }
+
+private:
+    std::unique_ptr<Vulkan::Presenter>& presenter;
+    const bool null_gpu = EmulatorSettings.IsNullGPU();
+    AmdGpu::Oberon gpu;
+    Core::MemoryManager* memory = Core::Memory::Instance();
+    u64 errors = 0;
+    PAddr phys = 0;
+    u32* pixels = nullptr;
+};
+
 } // namespace
 
+// With the GPU, a flip of a buffer in the game's memory prepares its frame on the GPU's thread,
+// and the vblank that shows the flip draws that frame in the display window. Black flips show
+// none.
 TEST_F(PresenterTest, FlipsShowTheGamesFrames) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+    }
+    GameBuffers game{presenter, *window};
+    ASSERT_NE(game.Pixels(), nullptr);
+    std::fill_n(game.Pixels(), GameBuffers::Size / sizeof(u32), 0xFF0080FFu);
     const s32 handle = CallSysv(OpenPortOrFlip, false);
     ASSERT_EQ(handle, 1);
-    std::vector<u32> memory(2 * 15 * 9 * 128 * 128, 0xFF0080FFu);
-    ASSERT_EQ(CallSysv(RegisterBuffers, handle, memory.data(), memory.size()), 0);
+    ASSERT_EQ(CallSysv(RegisterBuffers, handle, game.Pixels(), GameBuffers::Size / sizeof(u32)), 0);
     const auto eq = CallSysv(FlipQueue, handle);
     EXPECT_EQ(presenter->GameFramesPrepared(), 0u);
     const u32 flips_counted = DebugState.GetFrameNum();
@@ -471,24 +548,20 @@ TEST_F(PresenterTest, FlipsShowTheGamesFrames) {
     EXPECT_EQ(CallSysv(WaitForFlip, eq), 0);
     EXPECT_TRUE(WaitFor([&] { return DebugState.GetFrameNum() > flips_counted; }))
         << "the devtools count the flip";
-    EXPECT_EQ(presenter->GameFramesPrepared(), 1u) << "prepared before the flip was queued";
-    EXPECT_TRUE(WaitFor([&] { return presenter->GameFramesPresented() >= 1; }));
-
-    // Flips faster than the frames are shown reuse the frames that are free.
-    for (int i = 0; i < 12; i++) {
-        EXPECT_EQ(CallSysv(Flip, handle, i % 2), 0);
+    EXPECT_EQ(presenter->GameFramesPrepared(), 1u);
+    bool shown = false;
+    for (int i = 0; i < 10 && !shown; i++) {
+        AfterFrame([&] { shown = DisplayShowsAFrame(); });
     }
-    EXPECT_TRUE(WaitFor([&] { return CallSysv(FlipsPending, handle) == 0; }));
-    EXPECT_EQ(presenter->GameFramesPrepared(), 13u);
+    EXPECT_TRUE(shown);
 
     EXPECT_EQ(CallSysv(FlipBlack, handle), 0);
     EXPECT_EQ(CallSysv(WaitForFlip, eq), 0);
-    EXPECT_EQ(presenter->GameFramesPrepared(), 13u) << "no frame for a black flip";
-    std::this_thread::sleep_for(50ms);
-    const u64 shown = presenter->GameFramesPresented();
-    const u64 frames = Frames();
-    EXPECT_TRUE(WaitFor([&] { return Frames() > frames + 3; }));
-    EXPECT_EQ(presenter->GameFramesPresented(), shown) << "black";
+    EXPECT_EQ(presenter->GameFramesPrepared(), 1u) << "no frame for a black flip";
+    EXPECT_TRUE(WaitFor([&] {
+        AfterFrame([&] { shown = DisplayShowsAFrame(); });
+        return !shown;
+    }));
     EXPECT_EQ(CallSysv(DeleteQueue, eq), 0);
 }
 
@@ -614,16 +687,21 @@ u32 DemoOffset(u32 x, u32 y) {
 
 // What the window shows: the flipped buffer, detiled, fitted and with its sRGB values kept.
 TEST_F(PresenterTest, FlipsShowTheBuffersPixels) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+    }
+    GameBuffers game{presenter, *window};
+    u32* memory = game.Pixels();
+    ASSERT_NE(memory, nullptr);
     const s32 handle = CallSysv(OpenPortOrFlip, false);
     ASSERT_EQ(handle, 1);
     // The left half red, the right half a mid grey, as R, G, B, A bytes.
-    std::vector<u32> memory(2 * 15 * 9 * 128 * 128, 0);
     for (u32 y = 0; y < 1080; y++) {
         for (u32 x = 0; x < 1920; x++) {
             memory[DemoOffset(x, y)] = x < 960 ? 0xFF0000FFu : 0xFF808080u;
         }
     }
-    ASSERT_EQ(CallSysv(RegisterBuffers, handle, memory.data(), memory.size()), 0);
+    ASSERT_EQ(CallSysv(RegisterBuffers, handle, memory, GameBuffers::Size / sizeof(u32)), 0);
     const auto eq = CallSysv(FlipQueue, handle);
     // The window is 640 by 360: 16:9, as the buffer.
     Readback readback{*presenter, 640, 360};
@@ -659,27 +737,6 @@ TEST_F(PresenterTest, FlipsShowTheBuffersPixels) {
     EXPECT_EQ(CallSysv(DeleteQueue, eq), 0);
 }
 
-// A buffer it can't read gives its frame back: there are only four.
-TEST_F(PresenterTest, UnreadableBuffersFreeTheirFrames) {
-    std::vector<u32> pixels(64 * 64, 0xFF0000FFu);
-    Libraries::VideoOut::BufferAttribute2 attribute{};
-    attribute.tiling_mode = Libraries::VideoOut::TilingModeLinear;
-    attribute.pixel_format = 0x8000000022000000ULL;
-    attribute.width = 64;
-    attribute.height = 64;
-    attribute.pitch_in_pixel = 32; // under the width
-    const auto address = reinterpret_cast<VAddr>(pixels.data());
-    auto prepared = std::async(std::launch::async, [&] {
-        for (int i = 0; i < 8; i++) {
-            presenter->PrepareFrame(attribute, address);
-        }
-        attribute.pitch_in_pixel = 64;
-        presenter->PrepareFrame(attribute, address);
-    });
-    ASSERT_EQ(prepared.wait_for(5s), std::future_status::ready) << "a frame was kept";
-    EXPECT_EQ(presenter->GameFramesPrepared(), 1u);
-}
-
 TEST_F(PresenterTest, NullGpuNotice) {
     const auto display_vertices = [&] {
         int vertices = -1;
@@ -699,120 +756,6 @@ TEST_F(PresenterTest, NullGpuNotice) {
     EmulatorSettings.SetNullGPU(null_gpu);
     EXPECT_GE(without, 0);
     EXPECT_GT(with_notice, without + 100) << "its letters";
-}
-
-// --- Display buffers, read on the CPU ----------------------------------------------
-
-namespace {
-
-u32 DemoTileOffset(u32 x, u32 y) {
-    const auto bit = [](u32 v, u32 n) { return (v >> n) & 1u; };
-    return bit(x, 0) | bit(x, 1) << 1 | bit(y, 0) << 2 | bit(y, 1) << 3 | bit(y, 2) << 4 |
-           bit(x, 2) << 5 | (bit(x, 3) ^ bit(y, 3)) << 6 | (bit(x, 4) ^ bit(y, 4)) << 7 |
-           (bit(x, 6) ^ bit(y, 5)) << 8 | (bit(x, 5) ^ bit(y, 6)) << 9 | bit(y, 3) << 10 |
-           bit(x, 4) << 11 | bit(y, 6) << 12 | bit(x, 6) << 13 | bit(x, 7) << 14 | bit(x, 8) << 15;
-}
-
-u32 Pixel(u32 x, u32 y) {
-    return x | (y << 16);
-}
-
-} // namespace
-
-TEST(DisplayBufferTest, Formats) {
-    using VideoCore::DisplayFormat;
-    using VideoCore::GetDisplayFormat;
-    EXPECT_EQ(GetDisplayFormat(0x8000000022000000ULL), DisplayFormat::R8G8B8A8);
-    EXPECT_EQ(GetDisplayFormat(0x8000000000000000ULL), DisplayFormat::B8G8R8A8);
-    EXPECT_EQ(GetDisplayFormat(0x8100000022000000ULL), DisplayFormat::A2B10G10R10);
-    EXPECT_EQ(GetDisplayFormat(0x8100000600000000ULL), DisplayFormat::A2R10G10B10);
-    EXPECT_EQ(GetDisplayFormat(0xc001000622000000ULL), DisplayFormat::Unsupported) << "64 bits";
-}
-
-TEST(DisplayBufferTest, RenderTargetBlocks) {
-    // Each pixel of a block has its own element.
-    std::vector<bool> seen(128 * 128);
-    for (u32 y = 0; y < 128; y++) {
-        for (u32 x = 0; x < 128; x++) {
-            const u32 element = VideoCore::RenderTargetElement(x, y);
-            ASSERT_LT(element, seen.size());
-            EXPECT_FALSE(seen[element]) << x << ", " << y;
-            seen[element] = true;
-            EXPECT_EQ(element, DemoTileOffset(x, y)) << x << ", " << y;
-        }
-    }
-}
-
-TEST(DisplayBufferTest, ReadsTheDemosTiledBuffer) {
-    // 15 blocks a row, 9 rows of them.
-    std::vector<u32> tiled(15 * 9 * 128 * 128, 0xDEADBEEF);
-    for (u32 y = 0; y < 1080; y++) {
-        for (u32 x = 0; x < 1920; x++) {
-            tiled[DemoOffset(x, y)] = Pixel(x, y);
-        }
-    }
-    const VideoCore::DisplayBuffer buffer{
-        tiled.data(), 0x8000000022000000ULL, Libraries::VideoOut::TilingModeTile, 1920, 1080, 1920};
-    std::vector<u32> linear(1920 * 1080);
-    ASSERT_TRUE(VideoCore::ReadDisplayBuffer(buffer, linear));
-    u32 wrong = 0;
-    for (u32 y = 0; y < 1080; y++) {
-        for (u32 x = 0; x < 1920; x++) {
-            wrong += linear[y * 1920 + x] != Pixel(x, y) ? 1 : 0;
-        }
-    }
-    EXPECT_EQ(wrong, 0u);
-}
-
-TEST(DisplayBufferTest, TiledRowsRoundUpToWholeBlocks) {
-    // 200 pixels: two blocks a row, the second only partly used.
-    const u32 blocks_per_row = 2;
-    std::vector<u32> tiled(blocks_per_row * 2 * 128 * 128, 0xDEADBEEF);
-    for (u32 y = 0; y < 130; y++) {
-        for (u32 x = 0; x < 200; x++) {
-            tiled[(y / 128) * blocks_per_row * 128 * 128 + (x / 128) * 128 * 128 +
-                  VideoCore::RenderTargetElement(x, y)] = Pixel(x, y);
-        }
-    }
-    const VideoCore::DisplayBuffer buffer{
-        tiled.data(), 0x8000000022000000ULL, Libraries::VideoOut::TilingModeTile, 200, 130, 200};
-    std::vector<u32> linear(200 * 130);
-    ASSERT_TRUE(VideoCore::ReadDisplayBuffer(buffer, linear));
-    EXPECT_EQ(linear[129 * 200 + 5], Pixel(5, 129));
-    EXPECT_EQ(linear[129 * 200 + 199], Pixel(199, 129));
-}
-
-TEST(DisplayBufferTest, ReadsLinearBuffersWithAPitch) {
-    std::vector<u32> rows(4 * 3, 0xDEADBEEF);
-    for (u32 y = 0; y < 3; y++) {
-        for (u32 x = 0; x < 2; x++) {
-            rows[y * 4 + x] = Pixel(x, y);
-        }
-    }
-    const VideoCore::DisplayBuffer buffer{
-        rows.data(), 0x8000000000000000ULL, Libraries::VideoOut::TilingModeLinear, 2, 3, 4};
-    std::vector<u32> linear(6);
-    ASSERT_TRUE(VideoCore::ReadDisplayBuffer(buffer, linear));
-    EXPECT_EQ(linear, (std::vector<u32>{Pixel(0, 0), Pixel(1, 0), Pixel(0, 1), Pixel(1, 1),
-                                        Pixel(0, 2), Pixel(1, 2)}));
-}
-
-TEST(DisplayBufferTest, WhatItCantRead) {
-    std::vector<u32> pixels(4);
-    std::vector<u32> out(4);
-    VideoCore::DisplayBuffer buffer{
-        pixels.data(), 0xc001000622000000ULL, Libraries::VideoOut::TilingModeLinear, 2, 2, 2};
-    EXPECT_FALSE(VideoCore::ReadDisplayBuffer(buffer, out)) << "64 bits";
-    buffer.pixel_format = 0x8000000022000000ULL;
-    buffer.tiling_mode = 4;
-    EXPECT_FALSE(VideoCore::ReadDisplayBuffer(buffer, out)) << "tiling mode";
-    buffer.tiling_mode = Libraries::VideoOut::TilingModeLinear;
-    EXPECT_FALSE(VideoCore::ReadDisplayBuffer(buffer, std::span<u32>{out}.first(3))) << "too small";
-    buffer.pitch = 1;
-    EXPECT_FALSE(VideoCore::ReadDisplayBuffer(buffer, out)) << "pitch under the width";
-    buffer.pitch = 2;
-    buffer.data = nullptr;
-    EXPECT_FALSE(VideoCore::ReadDisplayBuffer(buffer, out));
 }
 
 TEST(FrameGraphTest, DrawCalls) {

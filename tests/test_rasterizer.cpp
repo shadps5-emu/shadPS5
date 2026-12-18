@@ -1,0 +1,615 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <bit>
+#include <cstring>
+#include <memory>
+#include <set>
+#include <span>
+
+#include <SDL3/SDL_hints.h>
+
+#include "core/emulator_settings.h"
+#include "core/kernel/address_space.h"
+#include "core/kernel/kernel.h"
+#include "core/libraries/agc/agc.h"
+#include "core/signals.h"
+#include "sdl_window.h"
+#include "video_core/amdgpu/oberon.h"
+#include "video_core/amdgpu/pixel_format.h"
+#include "video_core/amdgpu/shader_map.h"
+#include "video_core/amdgpu/tiling_ps5.h"
+#include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "video_core/renderer_vulkan/vk_platform.h"
+#include "video_core/renderer_vulkan/vk_rasterizer.h"
+#include "video_core/renderer_vulkan/vk_runtime.h"
+#include "video_core/renderer_vulkan/vk_scheduler.h"
+
+#include "test_programs.h"
+
+using AmdGpu::DataFormat;
+using AmdGpu::NumberFormat;
+using namespace TestPrograms;
+
+namespace {
+
+constexpr u32 Width = 64;
+constexpr u32 Height = 64;
+constexpr u64 GuestSize = 4_MB;
+// Where the guest memory's parts are: the render target, the texture, the vertices, the
+// constants and the tables.
+constexpr u64 TargetOffset = 0;
+constexpr u64 TextureOffset = 1_MB;
+constexpr u64 VerticesOffset = 2_MB;
+constexpr u64 ConstantsOffset = 2_MB + 0x1000;
+constexpr u64 TablesOffset = 2_MB + 0x2000;
+// The target's color before the draws.
+constexpr u32 Cleared = 0x11223344;
+
+std::array<u32, 3> DrawAuto() {
+    return {Libraries::Agc::Pm4Header(3, 0x2D, 0), 3, 2};
+}
+
+// The GPU drawing into the game's memory with the rasterizer bound to it, on a Vulkan device
+// with the validation layer: lavapipe, say. The tests are skipped without one. The rasterizer
+// is made before the memory's mapped, so the GPU's mappings are its, and linear targets are
+// read back to the memory once the GPU's submits are done.
+class RasterizerTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+            GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+        }
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+        window = Frontend::WindowSDL::Create(64, 64, "shadPS5 rasterizer test");
+        ASSERT_NE(window, nullptr);
+        instance = Vulkan::Instance::Create(-1, true);
+        if (instance == nullptr) {
+            GTEST_SKIP() << "no Vulkan device";
+        }
+        memory = Core::Memory::Instance();
+        ASSERT_TRUE(memory->SetupMemoryRegions({}));
+        null_gpu = EmulatorSettings.IsNullGPU();
+        readback_linear = EmulatorSettings.IsReadbackLinearImagesEnabled();
+        EmulatorSettings.SetNullGPU(false);
+        EmulatorSettings.SetReadbackLinearImagesEnabled(true);
+        AmdGpu::ShaderMapReset();
+        errors = Vulkan::ValidationErrorCount();
+
+        // As in the emulator, the lazy PLT handler is there before the rasterizer: the GPU's
+        // page tracking is still called.
+        Core::Signals::Instance()->RegisterAccessViolationHandler(
+            +[](void*, void*) { return false; }, 0);
+        gpu = std::make_unique<AmdGpu::Oberon>();
+        scheduler = std::make_unique<Vulkan::Scheduler>(*instance);
+        runtime = std::make_unique<Vulkan::Runtime>(*instance, *scheduler);
+        rasterizer =
+            std::make_unique<Vulkan::Rasterizer>(*instance, *scheduler, *runtime, gpu.get());
+
+        PAddr allocated = 0;
+        ASSERT_EQ(memory->GetDmemManager().Allocate(0, memory->GetTotalDirectSize(), GuestSize, 0,
+                                                    3, &allocated),
+                  Core::KernelError::Ok);
+        phys = allocated;
+        VAddr addr = 0;
+        ASSERT_EQ(memory->MapDirectMemory(&addr, GuestSize, Core::DmemMemoryType::WcGarlic,
+                                          guest_prot, Core::MemoryMapFlags::NoFlags, phys, 0),
+                  Core::KernelError::Ok);
+        guest = addr;
+        ASSERT_TRUE(rasterizer->IsMapped(guest, GuestSize)) << "mapped for the GPU";
+        std::fill_n(Target(), Width * Height, Cleared);
+    }
+
+    void TearDown() override {
+        if (guest != 0) {
+            EXPECT_EQ(memory->UnmapMemory(guest, GuestSize), Core::KernelError::Ok);
+            EXPECT_FALSE(rasterizer->IsMapped(guest, GuestSize)) << "unmapped for the GPU";
+        }
+        if (phys != PAddr(-1)) {
+            EXPECT_EQ(memory->GetDmemManager().Free(phys, GuestSize, false), Core::KernelError::Ok);
+        }
+        rasterizer.reset();
+        runtime.reset();
+        scheduler.reset();
+        gpu.reset();
+        const u64 before_device = Vulkan::ValidationErrorCount();
+        instance.reset();
+        EXPECT_EQ(Vulkan::ValidationErrorCount(), before_device)
+            << "everything made on the device is gone with it";
+        window.reset();
+        if (memory != nullptr) {
+            EXPECT_TRUE(memory->SetupMemoryRegions({})) << "the test left memory in use";
+            EmulatorSettings.SetNullGPU(null_gpu);
+            EmulatorSettings.SetReadbackLinearImagesEnabled(readback_linear);
+        }
+        AmdGpu::ShaderMapReset();
+        SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    }
+
+    template <typename T = u8>
+    T* At(u64 offset) {
+        return reinterpret_cast<T*>(guest + offset);
+    }
+
+    u32* Target() {
+        return At<u32>(TargetOffset);
+    }
+
+    u32 Pixel(u32 x, u32 y) {
+        return Target()[y * Width + x];
+    }
+
+    AmdGpu::Regs& Regs() {
+        return gpu->regs;
+    }
+
+    // Color buffer 0: the target, 64x64 of 8_8_8_8 unorm in the swizzle mode, and the
+    // viewport over it.
+    void SetTarget(u32 swizzle_mode = 0) {
+        auto& regs = Regs();
+        const VAddr address = guest + TargetOffset;
+        regs.color_buffers[0].base_address = static_cast<u32>(address >> 8);
+        regs.color_base_address_ext[0] = static_cast<u32>(address >> 40);
+        regs.color_buffers[0].info.format = u32(DataFormat::Format8_8_8_8);
+        regs.color_buffers[0].info.number_type = u32(NumberFormat::Unorm);
+        regs.color_attrib2[0].mip0_width = Width - 1;
+        regs.color_attrib2[0].mip0_height = Height - 1;
+        regs.color_attrib3[0].color_sw_mode = swizzle_mode;
+        regs.color_target_mask.raw = 0xF;
+        regs.color_shader_mask.raw = 0xF;
+        regs.viewports[0].xscale = Width / 2.0f;
+        regs.viewports[0].xoffset = Width / 2.0f;
+        regs.viewports[0].yscale = Height / 2.0f;
+        regs.viewports[0].yoffset = Height / 2.0f;
+        regs.primitive_type = AmdGpu::PrimitiveType::TriangleList;
+    }
+
+    // A pixel shader writing color buffer 0, with one interpolated input.
+    void SetPixelShader(std::span<const u32> code, u32 num_user_regs,
+                        AmdGpu::ShaderExportFormat export_format) {
+        const auto address = reinterpret_cast<VAddr>(code.data());
+        AmdGpu::ShaderMapAdd(address, {.code_size_bytes = static_cast<u32>(code.size_bytes()),
+                                       .hash = 0x5000 + address % 0x1000});
+        auto& regs = Regs();
+        regs.ps_program.address = address >> 8;
+        regs.ps_program.settings.num_vgprs = 1;
+        regs.ps_program.settings.num_user_regs = num_user_regs;
+        regs.ps_input_ena.persp_center_ena = 1;
+        regs.ps_input_addr.persp_center_ena = 1;
+        regs.num_interp = 1;
+        regs.color_export_format.raw = u32(export_format);
+    }
+
+    // An NGG vertex shader; when it fetches, its tables are in user data 4 and 6, and the
+    // vertices' V# in the buffer table: three positions in the guest's memory.
+    void SetVertexShader(std::span<const u32> code, bool fetches,
+                         const std::array<float, 9>& positions = {}) {
+        const auto address = reinterpret_cast<VAddr>(code.data());
+        AmdGpu::ShaderMapEntry entry{.code_size_bytes = static_cast<u32>(code.size_bytes()),
+                                     .hash = 0x6000 + address % 0x1000};
+        auto& regs = Regs();
+        regs.stage_enable.raw = static_cast<AmdGpu::ShaderStageEnable::VgtStages>(0x02002000);
+        regs.es_program_address = address >> 8;
+        regs.gs_program.settings.num_vgprs = 3;
+        if (fetches) {
+            entry.attrib_table_ud = 6;
+            entry.buffer_table_ud = 4;
+            entry.input_semantics = semantics;
+            float* vertices = At<float>(VerticesOffset);
+            std::ranges::copy(positions, vertices);
+            std::fill_n(At<float>(ConstantsOffset), 16, 0.0f);
+            u32* attrib_table = At<u32>(TablesOffset);
+            u32* buffer_table = At<u32>(TablesOffset + 0x100);
+            constexpr u32 AttribFormat = (Format32_32_32Float << 2) | 2;
+            attrib_table[0] = 0 | (AttribFormat << 5);
+            const auto buffer = MakeBuffer(vertices, 12, 3, Format32Float);
+            std::memcpy(buffer_table, &buffer, sizeof(buffer));
+            regs.gs_program.settings.num_user_regs = 8;
+            std::span<u32> ud{regs.gs_program.user_data};
+            Put(ud, 0, MakeBuffer(At(ConstantsOffset), 0, 64, Format32Float));
+            Put(ud, 4, buffer_table);
+            Put(ud, 6, attrib_table);
+        } else {
+            regs.gs_program.settings.num_user_regs = 0;
+        }
+        AmdGpu::ShaderMapAdd(address, entry);
+    }
+
+    // The textured pixel shader's 8x8 8_8_8_8 unorm texture of one color, in the swizzle mode,
+    // its sampler, and the constant buffer that scales its sample by one. The PS5's linear rows
+    // are 256 bytes apart; a tiled texture fills its 64 KB block.
+    void SetTexture(u32 color, u32 swizzle_mode = 0) {
+        u32* texels = At<u32>(TextureOffset);
+        std::fill_n(texels, swizzle_mode != 0 ? 64_KB / 4 : 8 * 64, color);
+        float* constants = At<float>(ConstantsOffset + 0x100);
+        std::fill_n(constants, 4, 1.0f);
+        std::fill_n(constants + 4, 4, 0.0f);
+        std::span<u32> ud{Regs().ps_program.user_data};
+        std::array<u32, 8> tsharp{};
+        const VAddr address = reinterpret_cast<VAddr>(texels);
+        tsharp[0] = static_cast<u32>(address >> 8);
+        tsharp[1] = static_cast<u32>(address >> 40) | (Format8_8_8_8Unorm << 20) | (3u << 30);
+        tsharp[2] = 1u | (7u << 14) | (1u << 31);
+        tsharp[3] = 0xFAC | (swizzle_mode << 20) | (9u << 28);
+        Put(ud, 0, tsharp);
+        Put(ud, 8, std::array<u32, 4>{});
+        Put(ud, 12, MakeBuffer(constants, 0, 32, Format32Float));
+    }
+
+    void Submit(std::span<const u32> dcb) {
+        gpu->SubmitGfx(dcb);
+        Sync();
+    }
+
+    // Waits for the GPU's submits, and for their work's read back to the memory: on the
+    // GPU's thread, as the rasterizer does it there once the submits are done.
+    void Sync() {
+        gpu->WaitGpuIdle();
+        gpu->SendCommand<true>([this] { rasterizer->OnSubmit(); });
+    }
+
+    bool NoValidationErrors() const {
+        return Vulkan::ValidationErrorCount() == errors;
+    }
+
+    // Draws from the game's vertices, then has the game write new ones and draws again.
+    void DrawThenWriteTheVertices();
+
+    Core::MemoryManager* memory{};
+    PAddr phys = PAddr(-1);
+    VAddr guest{};
+    Core::MemoryProt guest_prot = Core::MemoryProt::CpuReadWrite | Core::MemoryProt::GpuReadWrite;
+    bool null_gpu{};
+    bool readback_linear{};
+    u64 errors{};
+    std::unique_ptr<Frontend::WindowSDL> window;
+    std::unique_ptr<Vulkan::Instance> instance;
+    std::unique_ptr<AmdGpu::Oberon> gpu;
+    std::unique_ptr<Vulkan::Scheduler> scheduler;
+    std::unique_ptr<Vulkan::Runtime> runtime;
+    std::unique_ptr<Vulkan::Rasterizer> rasterizer;
+    // Semantic 0, in hardware slot 9, 3 components.
+    std::array<u32, 1> semantics = {0 | (9u << 8) | (3u << 16)};
+};
+
+// R, G, B and A of a pixel, as bytes.
+std::array<u32, 4> Rgba(u32 pixel) {
+    return {pixel & 0xFF, (pixel >> 8) & 0xFF, (pixel >> 16) & 0xFF, pixel >> 24};
+}
+
+} // namespace
+
+// The triangle over the target is drawn into the game's memory: (1, 0.5, 0, 1) everywhere.
+TEST_F(RasterizerTest, DrawsIntoTheGamesMemory) {
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    SetVertexShader(VsTriangle, false);
+    Submit(DrawAuto());
+    for (const auto& [x, y] : {std::pair{0u, 0u},
+                               {Width - 1, 0u},
+                               {0u, Height - 1},
+                               {Width - 1, Height - 1},
+                               {30u, 20u}}) {
+        SCOPED_TRACE(testing::Message() << x << ", " << y);
+        const auto rgba = Rgba(Pixel(x, y));
+        EXPECT_EQ(rgba[0], 0xFFu);
+        EXPECT_NEAR(rgba[1], 0x80u, 1u);
+        EXPECT_EQ(rgba[2], 0u);
+        EXPECT_EQ(rgba[3], 0xFFu);
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// An indexed draw of the same triangle, its 16-bit indices in the game's memory.
+TEST_F(RasterizerTest, DrawsIndexedFromTheGamesMemory) {
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    SetVertexShader(VsTriangle, false);
+    u16* indices = At<u16>(VerticesOffset + 0x800);
+    indices[0] = 0;
+    indices[1] = 1;
+    indices[2] = 2;
+    const VAddr address = guest + VerticesOffset + 0x800;
+    using Libraries::Agc::Pm4Header;
+    const std::array<u32, 10> draw = {
+        Pm4Header(3, 0x26, 0),
+        static_cast<u32>(address),
+        static_cast<u32>(address >> 32),
+        Pm4Header(2, 0x13, 0),
+        3,
+        Pm4Header(5, 0x35, 0),
+        3,
+        0,
+        3,
+        0,
+    };
+    Submit(draw);
+    const auto rgba = Rgba(Pixel(30, 20));
+    EXPECT_EQ(rgba[0], 0xFFu);
+    EXPECT_NEAR(rgba[1], 0x80u, 1u);
+    EXPECT_EQ(rgba[3], 0xFFu);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The vertex shader fetches its triangle from the game's memory: the target's top left half,
+// and what the draw didn't cover is as the game left it.
+TEST_F(RasterizerTest, FetchesVerticesFromTheGamesMemory) {
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    constexpr std::array<float, 9> Corner = {-1.0f, -1.0f, 0.0f, 1.0f, -1.0f,
+                                             0.0f,  -1.0f, 1.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Corner);
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Pixel(2, 2))[0], 0xFFu) << "drawn";
+    EXPECT_EQ(Rgba(Pixel(2, 2))[3], 0xFFu) << "drawn";
+    EXPECT_EQ(Pixel(Width - 3, Height - 3), Cleared) << "not drawn, uploaded from the memory";
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The pixel shader samples a texture in the game's memory.
+TEST_F(RasterizerTest, SamplesTexturesFromTheGamesMemory) {
+    SetTarget();
+    SetPixelShader(PsTexture, 16, AmdGpu::ShaderExportFormat::ABGR_FP16);
+    SetTexture(0x40302010);
+    constexpr std::array<float, 9> Screen = {-1.0f, -1.0f, 0.0f, 3.0f, -1.0f,
+                                             0.0f,  -1.0f, 3.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Screen);
+    Submit(DrawAuto());
+    EXPECT_EQ(Pixel(5, 5), 0x40302010u);
+    EXPECT_EQ(Pixel(Width - 1, Height - 1), 0x40302010u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The game's writes to the target between draws are seen: the second draw, over the top left
+// half, leaves the game's zeros in the rest.
+void RasterizerTest::DrawThenWriteTheVertices() {
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    SetVertexShader(VsTriangle, false);
+    Submit(DrawAuto());
+    ASSERT_EQ(Rgba(Pixel(Width - 3, Height - 3))[0], 0xFFu);
+    std::fill_n(Target(), Width * Height, 0u);
+    Regs().num_interp = 1;
+    constexpr std::array<float, 9> Corner = {-1.0f, -1.0f, 0.0f, 1.0f, -1.0f,
+                                             0.0f,  -1.0f, 1.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Corner);
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Pixel(2, 2))[0], 0xFFu);
+    EXPECT_EQ(Pixel(Width - 3, Height - 3), 0u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+TEST_F(RasterizerTest, SeesTheGamesWritesBetweenDraws) {
+    DrawThenWriteTheVertices();
+}
+
+// Games map memory the GPU reads without the GPU bits, and write to it after a draw: the write
+// faults on the page the GPU's copy watches, which the rasterizer must take.
+class RasterizerCpuMappedTest : public RasterizerTest {
+public:
+    RasterizerCpuMappedTest() {
+        guest_prot = Core::MemoryProt::CpuReadWrite;
+    }
+};
+
+TEST_F(RasterizerCpuMappedTest, SeesTheGamesWritesBetweenDraws) {
+    DrawThenWriteTheVertices();
+}
+
+// Flexible memory is the GPU's whatever its protection, and stays so when it changes, but a
+// reservation is not.
+TEST_F(RasterizerCpuMappedTest, MappingsAreTheGpusWhateverTheirProtection) {
+    using Core::MemoryMapFlags;
+    using Core::MemoryProt;
+    constexpr u64 Size = 64_KB;
+    VAddr flexible = 0;
+    ASSERT_EQ(memory->MapMemory(&flexible, Size, MemoryProt::CpuReadWrite, MemoryMapFlags::Anon, -1,
+                                0, ""),
+              Core::KernelError::Ok);
+    EXPECT_TRUE(rasterizer->IsMapped(flexible, Size));
+    EXPECT_EQ(memory->Protect(flexible, Size, MemoryProt::CpuRead), Core::KernelError::Ok);
+    EXPECT_TRUE(rasterizer->IsMapped(flexible, Size));
+    EXPECT_EQ(memory->UnmapMemory(flexible, Size), Core::KernelError::Ok);
+    EXPECT_FALSE(rasterizer->IsMapped(flexible, Size));
+
+    VAddr reserved = 0;
+    ASSERT_EQ(memory->MapMemory(&reserved, Size, MemoryProt::NoAccess,
+                                MemoryMapFlags::Shared | MemoryMapFlags::Void, -1, 0, ""),
+              Core::KernelError::Ok);
+    EXPECT_FALSE(rasterizer->IsMapped(reserved, Size));
+    EXPECT_EQ(memory->UnmapMemory(reserved, Size), Core::KernelError::Ok);
+}
+
+// A rect list's three corners make the whole rectangle, as the 2D games' draws do: drawn with
+// the tessellation stages it adds.
+TEST_F(RasterizerTest, DrawsRectLists) {
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    constexpr std::array<float, 9> Corner = {-1.0f, -1.0f, 0.0f, 1.0f, -1.0f,
+                                             0.0f,  -1.0f, 1.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Corner);
+    Regs().primitive_type = AmdGpu::PrimitiveType::RectList;
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Pixel(2, 2))[0], 0xFFu);
+    EXPECT_EQ(Rgba(Pixel(Width - 3, Height - 3))[0], 0xFFu) << "past the triangle";
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The GPU's draws compile their shaders on the rasterizer bound to it, as the game's do.
+TEST_F(RasterizerTest, GpuDrawsCompileShaders) {
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    SetVertexShader(VsFetch, true, std::array<float, 9>{});
+    // Twice: the second draw finds the modules.
+    const auto draw = DrawAuto();
+    std::array<u32, 6> dcb{};
+    std::ranges::copy(draw, dcb.begin());
+    std::ranges::copy(draw, dcb.begin() + 3);
+    Submit(dcb);
+    EXPECT_EQ(rasterizer->GetPipelineCache().NumModules(), 2u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// Without a primitive type, or with the color buffers off and no depth copy, nothing's drawn.
+TEST_F(RasterizerTest, FilteredDrawsAreSkipped) {
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    SetVertexShader(VsTriangle, false);
+    Regs().primitive_type = AmdGpu::PrimitiveType::None;
+    Submit(DrawAuto());
+    EXPECT_EQ(rasterizer->GetPipelineCache().NumModules(), 0u);
+    EXPECT_EQ(Pixel(0, 0), Cleared);
+}
+
+// A tiled target as big as this one isn't read back: the game's memory stays as it was.
+TEST_F(RasterizerTest, BigTiledTargetsAreNotReadBack) {
+    SetTarget(27);
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    SetVertexShader(VsTriangle, false);
+    Submit(DrawAuto());
+    EXPECT_EQ(rasterizer->GetPipelineCache().NumModules(), 2u) << "drawn";
+    EXPECT_EQ(Pixel(0, 0), Cleared);
+    EXPECT_EQ(Pixel(Width - 1, Height - 1), Cleared);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The PS5's NSA image addresses, each in its VGPR: the sample's y is v9's, not v5's, which is
+// next to the x. The texture's rows are each a color, repeated over the screen.
+TEST_F(RasterizerTest, SamplesWithNsaAddresses) {
+    SetTarget();
+    SetPixelShader(PsTextureNsa, 16, AmdGpu::ShaderExportFormat::ABGR_FP16);
+    SetTexture(0);
+    u32* texels = At<u32>(TextureOffset);
+    constexpr std::array<u32, 8> Rows = {0xFF000000, 0xFF000020, 0xFF002000, 0xFF200000,
+                                         0xFF002020, 0xFF200020, 0xFF202000, 0xFF202020};
+    for (u32 row = 0; row < 8; row++) {
+        std::fill_n(texels + row * 64, 64, Rows[row]);
+    }
+    constexpr std::array<float, 9> Screen = {-1.0f, -1.0f, 0.0f, 3.0f, -1.0f,
+                                             0.0f,  -1.0f, 3.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Screen);
+    Submit(DrawAuto());
+    std::set<u32> colors;
+    for (u32 y = 0; y < Height; y++) {
+        const u32 color = Pixel(5, y);
+        EXPECT_NE(std::ranges::find(Rows, color), Rows.end())
+            << "row " << y << ": " << std::hex << color;
+        EXPECT_EQ(Pixel(Width - 5, y), color) << "row " << y << ": a texture row is one color";
+        colors.insert(color);
+    }
+    EXPECT_EQ(colors.size(), Rows.size()) << "every texture row, down the screen";
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// An NSA texel load: its y is v9's.
+TEST_F(RasterizerTest, LoadsWithNsaAddresses) {
+    SetTarget();
+    SetPixelShader(PsLoadNsa, 16, AmdGpu::ShaderExportFormat::ABGR_FP16);
+    SetTexture(0xFF000000);
+    u32* texels = At<u32>(TextureOffset);
+    std::fill_n(texels + 3 * 64, 64, 0xFF200020u);
+    constexpr std::array<float, 9> Screen = {-1.0f, -1.0f, 0.0f, 3.0f, -1.0f,
+                                             0.0f,  -1.0f, 3.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Screen);
+    Submit(DrawAuto());
+    EXPECT_EQ(Pixel(5, 5), 0xFF200020u);
+    EXPECT_EQ(Pixel(Width - 1, Height - 1), 0xFF200020u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A tiled 8x8 target the game filled is detiled into the image, drawn over in its top left
+// half, and tiled back into the game's memory, as targets this small are read back: drawn
+// pixels and the game's, each at its tiled place.
+TEST_F(RasterizerTest, SmallTiledTargetsGoThroughTheTileManager) {
+    SetTarget(27);
+    auto& regs = Regs();
+    regs.color_attrib2[0].mip0_width = 7;
+    regs.color_attrib2[0].mip0_height = 7;
+    regs.viewports[0].xscale = 4.0f;
+    regs.viewports[0].xoffset = 4.0f;
+    regs.viewports[0].yscale = 4.0f;
+    regs.viewports[0].yoffset = 4.0f;
+    AmdGpu::TileBlockLayout block{};
+    ASSERT_TRUE(AmdGpu::GetBlockLayout(AmdGpu::TileBlockFamily::RenderTarget64KB, 4, block));
+    const auto tiled = [&](u32 x, u32 y) {
+        u32 offset = 0;
+        EXPECT_TRUE(AmdGpu::GetBlockOffset(block, x, y, 0, offset));
+        return At<u32>(TargetOffset + offset);
+    };
+    std::fill_n(Target(), 64_KB / 4, 0u);
+    for (u32 y = 0; y < 8; y++) {
+        for (u32 x = 0; x < 8; x++) {
+            *tiled(x, y) = 0x0A000000u | (y << 8) | x;
+        }
+    }
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    constexpr std::array<float, 9> Corner = {-1.0f, -1.0f, 0.0f, 1.0f, -1.0f,
+                                             0.0f,  -1.0f, 1.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Corner);
+    Submit(DrawAuto());
+    for (u32 y = 0; y < 8; y++) {
+        for (u32 x = 0; x < 8; x++) {
+            SCOPED_TRACE(testing::Message() << x << ", " << y);
+            if (x + y < 6) {
+                EXPECT_EQ(Rgba(*tiled(x, y))[0], 0xFFu) << "drawn";
+                EXPECT_EQ(Rgba(*tiled(x, y))[3], 0xFFu) << "drawn";
+            } else if (x + y > 8) {
+                EXPECT_EQ(*tiled(x, y), 0x0A000000u | (y << 8) | x) << "the game's";
+            }
+        }
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A tiled texture is detiled from the game's memory: its color is sampled, not the cleared
+// image's.
+TEST_F(RasterizerTest, SamplesTiledTexturesFromTheGamesMemory) {
+    SetTarget();
+    SetPixelShader(PsTexture, 16, AmdGpu::ShaderExportFormat::ABGR_FP16);
+    SetTexture(0x40302010, 9);
+    constexpr std::array<float, 9> Screen = {-1.0f, -1.0f, 0.0f, 3.0f, -1.0f,
+                                             0.0f,  -1.0f, 3.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Screen);
+    Submit(DrawAuto());
+    EXPECT_EQ(Pixel(5, 5), 0x40302010u);
+    EXPECT_EQ(Pixel(Width - 1, Height - 1), 0x40302010u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// With a null GPU, the rasterizer isn't bound: nothing's compiled or drawn.
+TEST(RasterizerNullGpuTest, CompilesNothing) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+    }
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    auto window = Frontend::WindowSDL::Create(64, 64, "shadPS5 rasterizer test");
+    ASSERT_NE(window, nullptr);
+    auto instance = Vulkan::Instance::Create(-1, true);
+    if (instance == nullptr) {
+        SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+        GTEST_SKIP() << "no Vulkan device";
+    }
+    const bool null_gpu = EmulatorSettings.IsNullGPU();
+    EmulatorSettings.SetNullGPU(true);
+    {
+        AmdGpu::Oberon gpu;
+        Vulkan::Scheduler scheduler{*instance};
+        Vulkan::Runtime runtime{*instance, scheduler};
+        Vulkan::Rasterizer rasterizer{*instance, scheduler, runtime, &gpu};
+        gpu.regs.primitive_type = AmdGpu::PrimitiveType::TriangleList;
+        gpu.SubmitGfx(DrawAuto());
+        gpu.WaitGpuIdle();
+        EXPECT_EQ(rasterizer.GetPipelineCache().NumModules(), 0u);
+    }
+    EmulatorSettings.SetNullGPU(null_gpu);
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+}

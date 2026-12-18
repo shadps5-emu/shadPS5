@@ -5,6 +5,7 @@
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
 //   2026-12-18  ImGui, for the devtools.
 //   2026-12-18  shadPS4's Render_Recompiler, for the shader recompiler.
+//   2026-12-18  shadPS4's Common_Memory, for the GPU's page tracking.
 
 #include "common/logging/classes.h"
 
@@ -16,6 +17,8 @@ std::string_view NameOf(Class log_class) {
         return "Log";
     case Class::Common:
         return "Common";
+    case Class::Common_Memory:
+        return "Common.Memory";
     case Class::Common_Filesystem:
         return "Common.Filesystem";
     case Class::Core:

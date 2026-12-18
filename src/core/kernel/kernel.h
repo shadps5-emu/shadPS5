@@ -6,6 +6,8 @@
 //               param.json's memory sizes. No rasterizer, SDK version, loading phase or devtools.
 //   2026-12-14  The vnode objects of mapped files, from shadPS4.
 //   2026-12-18  ReadMapped, for the devtools.
+//   2026-12-18  SetRasterizer, as shadPS4's: the blockpool, VM map and direct memory tell the
+//               rasterizer of their mappings.
 
 #pragma once
 
@@ -31,6 +33,10 @@ namespace Libraries::Kernel {
 struct ProsperoVirtualQueryInfo;
 }
 
+namespace Vulkan {
+class Rasterizer;
+}
+
 namespace Core {
 
 constexpr u64 DEFAULT_MAPPING_BASE = 0x200000000;
@@ -47,6 +53,15 @@ public:
 
     AddressSpace& GetAddressSpace() {
         return impl;
+    }
+
+    // As shadPS4's: the rasterizer the mappings are registered with, mapped to and unmapped
+    // from, or null.
+    void SetRasterizer(Vulkan::Rasterizer* rasterizer_) {
+        blockpool.SetRasterizer(rasterizer_);
+        vm_map.SetRasterizer(rasterizer_);
+        dmem.SetRasterizer(rasterizer_);
+        rasterizer = rasterizer_;
     }
 
     Blockpool& GetBlockpool() {
@@ -152,6 +167,7 @@ private:
     std::unordered_map<std::string, std::weak_ptr<VmObject>> vnode_objects;
     u64 total_direct_size{};
     u64 total_flexible_size{};
+    Vulkan::Rasterizer* rasterizer{};
 };
 
 using Memory = Common::Singleton<MemoryManager>;

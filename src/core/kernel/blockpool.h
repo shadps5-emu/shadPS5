@@ -4,6 +4,7 @@
 // History:
 //   2026-12-13  From shadPS4's blockpool.h. Queries fill the PS5's virtual query info. No
 //               rasterizer yet. Compiler warnings fixed.
+//   2026-12-18  SetRasterizer, as shadPS4's.
 
 #pragma once
 
@@ -16,6 +17,10 @@
 
 namespace Libraries::Kernel {
 struct ProsperoVirtualQueryInfo;
+}
+
+namespace Vulkan {
+class Rasterizer;
 }
 
 namespace Core {
@@ -60,6 +65,11 @@ public:
 
 public:
     explicit Blockpool(AddressSpace& impl_) : impl{impl_} {}
+
+    // The rasterizer that's told of the mappings, or null.
+    void SetRasterizer(Vulkan::Rasterizer* rasterizer_) {
+        rasterizer = rasterizer_;
+    }
     ~Blockpool() = default;
 
     constexpr static u64 ToBlocks(VAddr addr) {
@@ -184,6 +194,7 @@ private:
         char name[32];
     };
     std::map<VAddr, NameEntry> blockpool_names;
+    Vulkan::Rasterizer* rasterizer{};
 };
 
 } // namespace Core

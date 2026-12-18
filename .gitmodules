@@ -60,3 +60,6 @@
 [submodule "externals/glslang"]
 	path = externals/glslang
 	url = https://github.com/shadexternals/glslang.git
+[submodule "externals/vma"]
+	path = externals/vma
+	url = https://github.com/shadexternals/VulkanMemoryAllocator.git

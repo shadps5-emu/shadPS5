@@ -8,6 +8,8 @@
 //               diagnostics yet.
 //   2026-12-18  shadPS4's Check helpers, which stop on a failed Vulkan call, for the post-process
 //               pass.
+//   2026-12-18  ValidationErrorCount.
+//   2026-12-18  shadPS4's Check helpers, which stop on a failed Vulkan call, for the caches.
 
 #pragma once
 
@@ -36,6 +38,9 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::WindowSDL& e
 vk::UniqueInstance CreateInstance(bool enable_validation);
 
 vk::UniqueDebugUtilsMessengerEXT CreateDebugCallback(vk::Instance instance);
+
+/// The errors the debug callback has had since the program started.
+u64 ValidationErrorCount();
 
 template <typename T>
 concept VulkanHandleType = vk::isVulkanHandleType<T>::value;
