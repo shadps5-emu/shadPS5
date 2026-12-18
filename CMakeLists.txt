@@ -174,6 +174,7 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/spin_lock.cpp
            src/common/spin_lock.h
            src/common/string_util.cpp
+           src/common/string_literal.h
            src/common/string_util.h
            src/common/thread.cpp
            src/common/thread.h
@@ -224,6 +225,7 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/devtools/guest_code.h
          src/core/devtools/help.txt
          src/core/devtools/layer.cpp
+         src/core/devtools/layer_extra.cpp
          src/core/devtools/layer.h
          src/core/devtools/widget/disassembler.cpp
          src/core/devtools/widget/disassembler.h
@@ -486,6 +488,10 @@ set(VIDEO_CORE src/video_core/amdgpu/oberon.cpp
                src/video_core/amdgpu/resource.h
                src/video_core/amdgpu/swizzle.h
                src/video_core/amdgpu/tiling.h
+               src/video_core/display_buffer.cpp
+               src/video_core/display_buffer.h
+               src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
+               src/video_core/renderer_vulkan/host_passes/pp_pass.h
                src/video_core/renderer_vulkan/vk_common.cpp
                src/video_core/renderer_vulkan/vk_common.h
                src/video_core/renderer_vulkan/vk_instance.cpp
@@ -494,6 +500,8 @@ set(VIDEO_CORE src/video_core/amdgpu/oberon.cpp
                src/video_core/renderer_vulkan/vk_platform.h
                src/video_core/renderer_vulkan/vk_presenter.cpp
                src/video_core/renderer_vulkan/vk_presenter.h
+               src/video_core/renderer_vulkan/vk_shader_util.cpp
+               src/video_core/renderer_vulkan/vk_shader_util.h
                src/video_core/renderer_vulkan/vk_swapchain.cpp
                src/video_core/renderer_vulkan/vk_swapchain.h
 )
@@ -555,6 +563,7 @@ if (WIN32)
 endif()
 
 add_subdirectory(externals)
+add_subdirectory(src/video_core/host_shaders)
 
 # ImGui's settings, for Dear_ImGui and everything built with it. shadPS4 sets it on each.
 target_compile_definitions(Dear_ImGui PUBLIC IMGUI_USER_CONFIG="${PROJECT_SOURCE_DIR}/src/imgui/imgui_config.h")
@@ -609,6 +618,8 @@ target_link_libraries(shadPS5 PRIVATE Zydis::Zydis magic_enum::magic_enum xxHash
 target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 Vulkan::Headers Dear_ImGui)
 add_dependencies(shadPS5 ImGui_Resources)
 target_include_directories(shadPS5 PRIVATE ${IMGUI_RESOURCES_INCLUDE})
+add_dependencies(shadPS5 host_shaders)
+target_include_directories(shadPS5 PRIVATE ${HOST_SHADERS_INCLUDE})
 target_compile_options(shadPS5 PRIVATE ${SHADPS5_WARNINGS})
 shadps5_guest_address_space(shadPS5)
 

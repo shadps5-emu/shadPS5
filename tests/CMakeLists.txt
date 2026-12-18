@@ -202,6 +202,12 @@ set(GAME_CODE_SOURCES
 
 # The window and the presenter, with ImGui and the devtools they draw.
 list(TRANSFORM IMGUI PREPEND ${CMAKE_SOURCE_DIR}/ OUTPUT_VARIABLE IMGUI_SOURCES)
+# The presenter's host shaders, compiled to SPIR-V headers.
+function(shadps5_host_shaders target)
+    add_dependencies(${target} host_shaders)
+    target_include_directories(${target} PRIVATE ${HOST_SHADERS_INCLUDE})
+endfunction()
+
 function(shadps5_imgui target)
     add_dependencies(${target} ImGui_Resources)
     target_include_directories(${target} PRIVATE ${IMGUI_RESOURCES_INCLUDE})
@@ -218,6 +224,7 @@ set(SHADER_DECODER_SOURCES
 set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/sdl_window.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/layer_extra.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/frame_graph.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/guest_code.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/disassembler.cpp
@@ -228,10 +235,13 @@ set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/shader_list.cpp
     ${SHADER_DECODER_SOURCES}
     ${IMGUI_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/video_core/display_buffer.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_platform.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_presenter.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_shader_util.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_swapchain.cpp
 )
 
@@ -251,6 +261,7 @@ add_executable(shadps5_file_sys_test ${FILE_SYS_TEST_SOURCES})
 target_link_libraries(shadps5_file_sys_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
     SDL3::SDL3 Vulkan::Headers Dear_ImGui)
 shadps5_imgui(shadps5_file_sys_test)
+shadps5_host_shaders(shadps5_file_sys_test)
 
 
 set(ADDRESS_SPACE_TEST_SOURCES
@@ -460,6 +471,7 @@ add_executable(shadps5_presenter_test ${PRESENTER_TEST_SOURCES})
 target_link_libraries(shadps5_presenter_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
     SDL3::SDL3 Vulkan::Headers Dear_ImGui)
 shadps5_imgui(shadps5_presenter_test)
+shadps5_host_shaders(shadps5_presenter_test)
 
 # The shader recompiler, and what its passes need: the game code's signals and decoder.
 list(TRANSFORM SHADER_RECOMPILER PREPEND ${CMAKE_SOURCE_DIR}/ OUTPUT_VARIABLE SHADER_RECOMPILER_SOURCES)
