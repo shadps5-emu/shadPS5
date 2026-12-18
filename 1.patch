@@ -1,0 +1,461 @@
+diff --git a/src/core/libraries/agc/agc.cpp b/src/core/libraries/agc/agc.cpp
+index 340af3b..7f92de6 100644
+--- a/src/core/libraries/agc/agc.cpp
++++ b/src/core/libraries/agc/agc.cpp
+@@ -27,6 +27,8 @@
+ //   2026-12-18  A submitted command buffer goes to the GPU's command processor, made at the first
+ //               submit, which runs it on its own thread. Gpu, ResetGpu and WaitGpuIdle. RunFlip
+ //               runs a flip block for it, with the label write main's walk did.
++//   2026-12-18  AgcDcbContextStateOp_0100 and its size: the PS5's packet sizes and allocations,
++//               with the operation as a USERDATA_2 tag in the first and NOPs after.
+ 
+ #include <algorithm>
+ #include <array>
+@@ -600,6 +602,77 @@ u32* PS5_SYSV_ABI sceAgcDcbResetQueue(CommandBuffer* buf, u32 op, u32 state) {
+     return cmd;
+ }
+ 
++// The sizes of what sceAgcDcbContextStateOp_0100 writes, in dwords; 0 for no operation it knows.
++static u32 ContextStateOpSizeDw(u32 op) {
++    switch (op) {
++    case Pm4::ContextStateOp::Clear:
++        return 5;
++    case Pm4::ContextStateOp::Push:
++    case Pm4::ContextStateOp::Pop:
++        return 27;
++    case Pm4::ContextStateOp::PushClear:
++        return 32;
++    default:
++        return 0;
++    }
++}
++
++u32* PS5_SYSV_ABI sceAgcDcbContextStateOp_0100(CommandBuffer* buf, u32 op) {
++    LOG_DEBUG(Lib_Agc, "op = {}", op);
++    if (buf == nullptr || ContextStateOpSizeDw(op) == 0) {
++        LOG_ERROR(Lib_Agc, "Can't write the context state operation: buf = {}, op = {}",
++                  fmt::ptr(buf), op);
++        return nullptr;
++    }
++    using namespace Pm4;
++    // The PS5's packet sizes and allocations: the first carries the operation, as a tag in
++    // USERDATA_2, and the others are NOPs. The PS5's save and restore the context in memory of
++    // the driver's own.
++    u32* first = nullptr;
++    const auto append = [&](u32 size_dw) {
++        u32* cmd = AllocateDW(buf, size_dw);
++        if (cmd == nullptr) {
++            return false;
++        }
++        std::fill_n(cmd, size_dw, 0u);
++        if (first == nullptr) {
++            first = cmd;
++            cmd[0] = Pm4Header(3, IT_SET_UCONFIG_REG, 1);
++            cmd[1] = SQ_THREAD_TRACE_USERDATA_2;
++            cmd[2] = USERDATA_TAG_CONTEXT_STATE | op;
++            if (size_dw > 3) {
++                cmd[3] = Pm4Header(size_dw - 3, IT_NOP, 0);
++            }
++        } else {
++            cmd[0] = Pm4Header(size_dw, IT_NOP, 0);
++        }
++        return true;
++    };
++    const auto append_save_restore = [&] {
++        return ReserveDW(buf, 22) && append(5) && append(8) && append(9);
++    };
++    bool complete = false;
++    switch (op) {
++    case ContextStateOp::Clear:
++        complete = append(5);
++        break;
++    case ContextStateOp::Push:
++        complete = append_save_restore() && append(3) && append(2);
++        break;
++    case ContextStateOp::Pop:
++        complete = append(3) && append_save_restore() && append(2);
++        break;
++    case ContextStateOp::PushClear:
++        complete = append_save_restore() && append(3) && append(2) && append(5);
++        break;
++    }
++    return complete ? first : nullptr;
++}
++
++u64 PS5_SYSV_ABI sceAgcDcbContextStateOpGetSize(u32 op) {
++    return u64{ContextStateOpSizeDw(op)} * sizeof(u32);
++}
++
+ s32 PS5_SYSV_ABI sceAgcCreatePrimState(ShaderRegister* cx_regs, ShaderRegister* uc_regs,
+                                        const Shader* hs, const Shader* gs, u32 prim_type) {
+     LOG_DEBUG(Lib_Agc, "hs = {}, gs = {}, prim_type = {}", fmt::ptr(hs), fmt::ptr(gs), prim_type);
+@@ -1102,6 +1175,8 @@ void RegisterLib(HleModuleDefinition& module) {
+     lib.Export<&sceAgcDcbSetUcRegistersIndirect>("hvUfkUIQcOE");
+     lib.Export<&sceAgcDcbSetFlip>("YUeqkyT7mEQ");
+     lib.Export<&sceAgcSuspendPoint>("h9z6+0hEydk");
++    lib.Export<&sceAgcDcbContextStateOp_0100>("qj7QZpgr9Uw");
++    lib.Export<&sceAgcDcbContextStateOpGetSize>("H6vHS5cidSA");
+     lib.Export<&sceAgcDcbSetIndexSize>("GIIW2J37e70");
+     lib.Export<&sceAgcDcbSetIndexBuffer>("l4fM9K-Lyks");
+     lib.Export<&sceAgcDcbDrawIndexOffset>("B+aG9DUnTKA");
+diff --git a/src/core/libraries/agc/agc.h b/src/core/libraries/agc/agc.h
+index bb8cf6a..32229cc 100644
+--- a/src/core/libraries/agc/agc.h
++++ b/src/core/libraries/agc/agc.h
+@@ -11,6 +11,8 @@
+ //               their names, and the packet writers for draws, events and memory acquires.
+ //   2026-12-18  The queue reset bits for the state it clears. RunFlip, Gpu, ResetGpu, which stops
+ //               the GPU and drops what's queued, and WaitGpuIdle.
++//   2026-12-18  The context state operations, the tag that carries them and the queue reset's
++//               PopContext bit.
+ 
+ #pragma once
+ 
+@@ -202,6 +204,8 @@ constexpr u32 SQ_THREAD_TRACE_USERDATA_2 = 0x342;
+ // a block of fixed size; a reset carries its operations in bits 0 to 15.
+ constexpr u32 USERDATA_TAG_FLIP = 0xC7000000;
+ constexpr u32 USERDATA_TAG_RESET_QUEUE = 0xCE000000;
++// sceAgcDcbContextStateOp_0100's operation is in bits 0 to 7.
++constexpr u32 USERDATA_TAG_CONTEXT_STATE = 0xCA000000;
+ constexpr u32 FLIP_PACKET_DW = 64;
+ 
+ // What sceAgcDcbResetQueue resets.
+@@ -213,7 +217,16 @@ constexpr u32 InstanceCount = 1u << 3;
+ constexpr u32 IndexAttributes = 1u << 4;
+ constexpr u32 BaseIndirectPointers = 1u << 5;
+ constexpr u32 FlushCaches = 1u << 6;
++constexpr u32 PopContext = 1u << 10;
+ } // namespace ResetQueueOp
++
++// What sceAgcDcbContextStateOp_0100 does with the context registers. One context can be pushed.
++namespace ContextStateOp {
++constexpr u32 Clear = 0;
++constexpr u32 Push = 1;
++constexpr u32 Pop = 2;
++constexpr u32 PushClear = 3;
++} // namespace ContextStateOp
+ } // namespace Pm4
+ 
+ // The dwords of a register indirect packet.
+@@ -232,6 +245,8 @@ s32 PS5_SYSV_ABI sceAgcGetDataPacketPayloadAddress(u32** addr, u32* cmd, s32 typ
+ u32* PS5_SYSV_ABI sceAgcDcbSetFlip(CommandBuffer* buf, u32 video_out_handle,
+                                    s32 display_buffer_index, u32 flip_mode, s64 flip_arg);
+ s32 PS5_SYSV_ABI sceAgcSuspendPoint();
++u32* PS5_SYSV_ABI sceAgcDcbContextStateOp_0100(CommandBuffer* buf, u32 op);
++u64 PS5_SYSV_ABI sceAgcDcbContextStateOpGetSize(u32 op);
+ u32* PS5_SYSV_ABI sceAgcDcbSetIndexSize(CommandBuffer* buf, u8 index_size, u8 cache_policy);
+ u32* PS5_SYSV_ABI sceAgcDcbSetIndexBuffer(CommandBuffer* buf, u64 index_addr);
+ u32* PS5_SYSV_ABI sceAgcDcbDrawIndexOffset(CommandBuffer* buf, u32 index_offset, u32 index_count,
+diff --git a/src/video_core/amdgpu/oberon.cpp b/src/video_core/amdgpu/oberon.cpp
+index e41b31e..1b1351d 100644
+--- a/src/video_core/amdgpu/oberon.cpp
++++ b/src/video_core/amdgpu/oberon.cpp
+@@ -12,6 +12,9 @@
+ //   2026-12-18  A flip is run by the AGC's RunFlip, which writes the shown buffer's label as
+ //               the flip walk before it did. An event write with an address is logged and skipped:
+ //               sceAgcDcbEventWrite writes one for ZPASS_DONE.
++//   2026-12-18  The context state operations, from a tag in USERDATA_2: clear, push and pop of
++//               the context registers, one pushed at a time, and a queue reset pops a pushed
++//               context first.
+ 
+ #include <algorithm>
+ #include <cstring>
+@@ -94,13 +97,54 @@ void Oberon::Process(std::stop_token stoken) {
+     }
+ }
+ 
++void Oberon::ResetContext() {
++    std::fill_n(regs.reg_array.begin() + Regs::ContextRegWordOffset, Regs::NumContextRegs, 0u);
++}
++
++void Oberon::ContextState(u32 op) {
++    namespace ContextStateOp = Libraries::Agc::Pm4::ContextStateOp;
++    const auto context = regs.reg_array.begin() + Regs::ContextRegWordOffset;
++    switch (op) {
++    case ContextStateOp::Clear:
++        ResetContext();
++        break;
++    case ContextStateOp::Push:
++    case ContextStateOp::PushClear:
++        if (saved_context) {
++            LOG_ERROR(Render, "A context is pushed already: the push is ignored");
++            break;
++        }
++        saved_context.emplace();
++        std::copy_n(context, Regs::NumContextRegs, saved_context->begin());
++        if (op == ContextStateOp::PushClear) {
++            ResetContext();
++        }
++        break;
++    case ContextStateOp::Pop:
++        if (!saved_context) {
++            LOG_ERROR(Render, "No context is pushed: the pop is ignored");
++            break;
++        }
++        std::copy(saved_context->begin(), saved_context->end(), context);
++        saved_context.reset();
++        break;
++    default:
++        LOG_ERROR(Render, "Unknown context state operation {}", op);
++        break;
++    }
++}
++
+ void Oberon::ResetQueue(u32 op) {
+     namespace ResetQueueOp = Libraries::Agc::Pm4::ResetQueueOp;
+     const auto clear = [this](u32 offset, u32 count) {
+         std::fill_n(regs.reg_array.begin() + offset, count, 0u);
+     };
++    // A pushed context is popped first.
++    if ((op & ResetQueueOp::PopContext) != 0 && saved_context) {
++        ContextState(Libraries::Agc::Pm4::ContextStateOp::Pop);
++    }
+     if ((op & ResetQueueOp::CxState) != 0) {
+-        clear(Regs::ContextRegWordOffset, Regs::NumContextRegs);
++        ResetContext();
+     }
+     if ((op & ResetQueueOp::ShState) != 0) {
+         clear(Regs::ShRegWordOffset, Regs::NumShRegs);
+@@ -209,6 +253,9 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
+                     if ((tag & 0xFF000000u) == Pm4::USERDATA_TAG_RESET_QUEUE) {
+                         ResetQueue(tag & 0xFFFu);
+                     }
++                    if ((tag & 0xFF000000u) == Pm4::USERDATA_TAG_CONTEXT_STATE) {
++                        ContextState(tag & 0xFFu);
++                    }
+                 }
+                 ASSERT_MSG(set_data->reg_offset + count - 1 <= Regs::NumUconfigRegs,
+                            "Uconfig registers {:#x} and on, {} of them",
+diff --git a/src/video_core/amdgpu/oberon.h b/src/video_core/amdgpu/oberon.h
+index e3f1fbf..9538cad 100644
+--- a/src/video_core/amdgpu/oberon.h
++++ b/src/video_core/amdgpu/oberon.h
+@@ -6,14 +6,18 @@
+ //               and tasks, and the register state. No constant engine, compute queues,
+ //               rasterizer, video out port or commands yet. The index and draw state is kept
+ //               here, as the PS4's named registers that shadPS4 keeps it in moved on the PS5.
++//   2026-12-18  The context state operations: one pushed context, cleared, pushed and popped by
++//               a tag.
+ 
+ #pragma once
+ 
++#include <array>
+ #include <atomic>
+ #include <condition_variable>
+ #include <coroutine>
+ #include <exception>
+ #include <mutex>
++#include <optional>
+ #include <span>
+ #include <stop_token>
+ #include <thread>
+@@ -98,6 +102,10 @@ private:
+ 
+     // The PS5's: a SET_UCONFIG_REG of USERDATA_2 that resets the queue clears the state it names.
+     void ResetQueue(u32 op);
++    // The context registers are cleared.
++    void ResetContext();
++    // The PS5's: a tag in USERDATA_2 clears, pushes or pops the context registers.
++    void ContextState(u32 op);
+     // The PS5's register indirect packets.
+     void SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 num_regs,
+                          const char* space);
+@@ -113,6 +121,8 @@ private:
+     std::mutex submit_mutex;
+     std::condition_variable_any submit_cv;
+     std::thread::id gpu_id;
++    // The context registers a push saved, for the pop.
++    std::optional<std::array<u32, Regs::NumContextRegs>> saved_context;
+ };
+ 
+ } // namespace AmdGpu
+diff --git a/tests/test_agc.cpp b/tests/test_agc.cpp
+index a28f3eb..f204b9d 100644
+--- a/tests/test_agc.cpp
++++ b/tests/test_agc.cpp
+@@ -104,7 +104,7 @@ TEST(AgcTest, Registered) {
+     EXPECT_EQ(lib.name, "libSceAgc");
+     EXPECT_EQ(lib.module, "libSceAgc");
+     EXPECT_EQ(lib.version, 1);
+-    EXPECT_EQ(lib.exports.size(), 38u);
++    EXPECT_EQ(lib.exports.size(), 40u);
+     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
+         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
+             return std::strcmp(e.nid, nid) == 0;
+@@ -281,6 +281,8 @@ using SizeFn = u64(PS5_SYSV_ABI*)();
+ using RangeFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, const u32*, u32);
+ using RangeSizeFn = u32(PS5_SYSV_ABI*)(u32);
+ using ResetQueueFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, u32);
++using ContextStateFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32);
++using ContextStateSizeFn = u64(PS5_SYSV_ABI*)(u32);
+ using PayloadFn = s32(PS5_SYSV_ABI*)(u32**, u32*, s32);
+ using PrimStateFn = s32(PS5_SYSV_ABI*)(ShaderRegister*, ShaderRegister*, const Shader*,
+                                        const Shader*, u32);
+@@ -523,6 +525,60 @@ TEST(AgcTest, ShRangeQueueResetAndPayloads) {
+     EXPECT_EQ(payload(&addr, nullptr, 0), PROSPERO_AGC_ERROR_INVALID_PACKET);
+ }
+ 
++TEST(AgcTest, ContextStateOps) {
++    const auto write = Agc<ContextStateFn>("qj7QZpgr9Uw");
++    const auto size = Agc<ContextStateSizeFn>("H6vHS5cidSA");
++    ASSERT_NE(write, nullptr);
++    ASSERT_NE(size, nullptr);
++    // The PS5's packet sizes: the operation in the first, NOPs after.
++    const std::vector<std::vector<u32>> packets = {
++        {5}, {5, 8, 9, 3, 2}, {3, 5, 8, 9, 2}, {5, 8, 9, 3, 2, 5}};
++    for (u32 op = 0; op < 4; op++) {
++        SCOPED_TRACE(op);
++        TestCommandBuffer cb{64};
++        u32* cmd = write(&cb.buf, op);
++        ASSERT_EQ(cmd, cb.memory.data()) << "the first packet";
++        u32 total = 0;
++        for (const u32 dw : packets[op]) {
++            total += dw;
++        }
++        EXPECT_EQ(cb.Used(), total);
++        EXPECT_EQ(size(op), total * 4u);
++        EXPECT_EQ(cmd[0], Header(3, 0x79, 1));
++        EXPECT_EQ(cmd[1], 0x342u);
++        EXPECT_EQ(cmd[2], 0xCA000000u | op);
++        u32 at = 0;
++        for (size_t i = 0; i < packets[op].size(); i++) {
++            const u32 dw = packets[op][i];
++            if (i == 0) {
++                if (dw > 3) {
++                    EXPECT_EQ(cmd[3], Header(dw - 3, 0x10));
++                }
++            } else {
++                EXPECT_EQ(cmd[at], Header(dw, 0x10)) << "packet " << i;
++            }
++            for (u32 j = (i == 0 ? std::min(dw, 4u) : 1); j < dw; j++) {
++                EXPECT_EQ(cmd[at + j], 0u) << "packet " << i << ", dword " << j;
++            }
++            at += dw;
++        }
++        EXPECT_EQ(cb.memory[total], 0xDEADBEEFu);
++    }
++    // What it doesn't know, or no buffer.
++    TestCommandBuffer cb{64};
++    EXPECT_EQ(write(&cb.buf, 4), nullptr);
++    EXPECT_EQ(size(4), 0u);
++    EXPECT_EQ(write(nullptr, 0), nullptr);
++    EXPECT_EQ(cb.Used(), 0u);
++    // Too little room.
++    TestCommandBuffer small{26};
++    EXPECT_EQ(write(&small.buf, 1), nullptr);
++    // The save and restore packets go in whole or not at all.
++    TestCommandBuffer tiny{20};
++    EXPECT_EQ(write(&tiny.buf, 1), nullptr);
++    EXPECT_EQ(tiny.Used(), 0u);
++}
++
+ TEST(AgcTest, PrimState) {
+     const auto create = Agc<PrimStateFn>("D9sr1xGUriE");
+     ShaderSpecialRegs gs_regs{};
+diff --git a/tests/test_oberon.cpp b/tests/test_oberon.cpp
+index cf0a2fe..8442d39 100644
+--- a/tests/test_oberon.cpp
++++ b/tests/test_oberon.cpp
+@@ -28,6 +28,11 @@ struct Dcb {
+         return *this;
+     }
+ 
++    // A tag in USERDATA_2, which names an operation.
++    Dcb& Tag(u32 tag) {
++        return Put({Pm4Header(3, 0x79, 1), 0x342, tag});
++    }
++
+     // A register indirect packet over pairs of offsets and values.
+     Dcb& Indirect(u32 opcode, const std::vector<u32>& pairs, u32 num_regs) {
+         const auto address = reinterpret_cast<u64>(pairs.data());
+@@ -114,6 +119,90 @@ TEST(OberonTest, QueueReset) {
+     EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 1u);
+ }
+ 
++TEST(OberonTest, ContextStateOperations) {
++    static const std::vector<u32> three = {0x20, 3};
++    static const std::vector<u32> five = {0x20, 5};
++    static const std::vector<u32> seven = {0x20, 7};
++    const auto value = [](const Oberon& gpu) { return gpu.regs.reg_array[Cx(0x20)]; };
++
++    // A push saves the context, a pop puts it back.
++    Oberon gpu;
++    RunOn(gpu, Dcb{}.Indirect(0x9F, three, 1).Tag(0xCA000001u).Indirect(0x9F, five, 1));
++    EXPECT_EQ(value(gpu), 5u);
++    RunOn(gpu, Dcb{}.Tag(0xCA000002u));
++    EXPECT_EQ(value(gpu), 3u);
++    // Popped once only.
++    RunOn(gpu, Dcb{}.Indirect(0x9F, five, 1).Tag(0xCA000002u));
++    EXPECT_EQ(value(gpu), 5u) << "nothing pushed";
++
++    // One context is pushed: a second push is ignored.
++    Oberon once;
++    RunOn(once, Dcb{}
++                    .Indirect(0x9F, three, 1)
++                    .Tag(0xCA000001u)
++                    .Indirect(0x9F, five, 1)
++                    .Tag(0xCA000001u)
++                    .Indirect(0x9F, seven, 1)
++                    .Tag(0xCA000002u));
++    EXPECT_EQ(value(once), 3u);
++
++    // A clear zeros the context; a push and clear saves first.
++    Oberon cleared;
++    RunOn(cleared, Dcb{}.Indirect(0x9F, three, 1).Tag(0xCA000003u));
++    EXPECT_EQ(value(cleared), 0u);
++    RunOn(cleared, Dcb{}.Tag(0xCA000002u));
++    EXPECT_EQ(value(cleared), 3u);
++    RunOn(cleared, Dcb{}.Tag(0xCA000000u));
++    EXPECT_EQ(value(cleared), 0u);
++    RunOn(cleared, Dcb{}.Indirect(0x9F, five, 1).Tag(0xCA000004u));
++    EXPECT_EQ(value(cleared), 5u) << "an operation it doesn't know";
++
++    // A queue reset pops a pushed context first, then clears what it names.
++    Oberon popped;
++    RunOn(popped, Dcb{}
++                      .Indirect(0x9F, three, 1)
++                      .Tag(0xCA000001u)
++                      .Indirect(0x9F, five, 1)
++                      .Tag(0xCE000000u | 0x400));
++    EXPECT_EQ(value(popped), 3u);
++    RunOn(popped, Dcb{}.Tag(0xCA000001u).Indirect(0x9F, five, 1).Tag(0xCE000000u | 0x401));
++    EXPECT_EQ(value(popped), 0u);
++    RunOn(popped, Dcb{}.Indirect(0x9F, seven, 1).Tag(0xCA000002u));
++    EXPECT_EQ(value(popped), 7u) << "the reset popped it";
++}
++
++// sceAgcDcbContextStateOp_0100's packets, as the GPU runs them.
++TEST(OberonTest, AgcContextStatePackets) {
++    using Libraries::Agc::CommandBuffer;
++    std::vector<u32> memory(256, 0xDEADBEEF);
++    CommandBuffer buf{};
++    buf.bottom = memory.data();
++    buf.top = memory.data() + memory.size();
++    buf.cursor_up = buf.bottom;
++    buf.cursor_down = buf.top;
++    const auto write = [&](u32 operation) {
++        u32* const cmd = Libraries::Agc::sceAgcDcbContextStateOp_0100(&buf, operation);
++        Dcb dcb;
++        dcb.dwords.assign(cmd, buf.cursor_up);
++        return dcb;
++    };
++    static const std::vector<u32> three = {0x20, 3};
++    static const std::vector<u32> five = {0x20, 5};
++    Oberon gpu;
++    RunOn(gpu, Dcb{}.Indirect(0x9F, three, 1));
++    RunOn(gpu, write(3));
++    EXPECT_EQ(gpu.regs.reg_array[Cx(0x20)], 0u) << "pushed and cleared";
++    RunOn(gpu, Dcb{}.Indirect(0x9F, five, 1));
++    RunOn(gpu, write(2));
++    EXPECT_EQ(gpu.regs.reg_array[Cx(0x20)], 3u) << "popped";
++    RunOn(gpu, write(1));
++    RunOn(gpu, write(0));
++    EXPECT_EQ(gpu.regs.reg_array[Cx(0x20)], 0u) << "cleared";
++    RunOn(gpu, write(2));
++    EXPECT_EQ(gpu.regs.reg_array[Cx(0x20)], 3u) << "popped";
++    EXPECT_EQ(buf.cursor_up - buf.bottom, 32 + 27 + 27 + 5 + 27);
++}
++
+ TEST(OberonTest, DrawsAndTheirState) {
+     DebugState.IncFlipFrameNum();
+     const float before = DebugState.GetDrawCallsAvg();

@@ -881,6 +881,8 @@ void* PS5_SYSV_ABI GpuFlips(void*) {
     const Libraries::Agc::Packet flip{memory.data(), 64, 0, {}};
     EXPECT_EQ(submit(&flip), PROSPERO_OK);
     EXPECT_EQ(WaitForFlip(eq), -7);
+    // The GPU runs it on its own thread.
+    Libraries::Agc::WaitGpuIdle();
     EXPECT_EQ(labels[1], 1u);
     EXPECT_EQ(labels[0], 0u);
     FlipStatus status{};
@@ -889,13 +891,13 @@ void* PS5_SYSV_ABI GpuFlips(void*) {
     EXPECT_EQ(status.gc_queue_num, 0);
     EXPECT_EQ(status.count, 1u);
 
-    // Among other packets: a filler dword, a register set to USERDATA_2 that isn't a flip, and a
-    // blank flip that writes no label, even with an address.
+    // Among other packets: a filler dword, a register set to USERDATA_2 without R, which isn't a
+    // flip, and a blank flip that writes no label, even with an address.
     labels[1] = 0;
     cb.cursor_up = cb.bottom;
     EXPECT_NE(Hle<IndexSizeFn>("libSceAgc", "GIIW2J37e70")(&cb, 1, 0), nullptr);
     memory[3] = 0x80000000u;
-    memory[4] = 0xC0027600u;
+    memory[4] = 0xC0027900u;
     memory[5] = 0x342u;
     memory[6] = 0xC7010000u;
     memory[7] = 0;
@@ -909,6 +911,7 @@ void* PS5_SYSV_ABI GpuFlips(void*) {
     const Libraries::Agc::Packet blank{memory.data(), 72, 0, {}};
     EXPECT_EQ(submit(&blank), PROSPERO_OK);
     EXPECT_EQ(WaitForFlip(eq), 9);
+    Libraries::Agc::WaitGpuIdle();
     EXPECT_EQ(labels[1], 0u);
     EXPECT_EQ(GetFlipStatus()(handle, &status), PROSPERO_OK);
     EXPECT_EQ(status.current_buffer, BufferIndexBlank);
@@ -956,22 +959,29 @@ void* PS5_SYSV_ABI GpuFlips(void*) {
     EXPECT_EQ(Hle<SubmitDcbFn>("libSceAgcDriver", "AhGvpITrf4M")(&blank), PROSPERO_OK);
     EXPECT_EQ(WaitForFlip(eq), 9);
 
-    // One cut short, or broken, does nothing: a bad block, a flip without R, or a packet of
-    // unknown type before it.
+    // One cut short, or with a broken block, does nothing. The GPU runs each on its own thread,
+    // so each is done before the buffer changes. A flip without R, or a packet of unknown type,
+    // stops the emulator (OberonTest).
     const Libraries::Agc::Packet cut{memory.data(), 71, 0, {}};
     EXPECT_EQ(submit(&cut), PROSPERO_OK);
+    Libraries::Agc::WaitGpuIdle();
     memory[8 + 10] = 0;
     EXPECT_EQ(submit(&blank), PROSPERO_OK);
+    Libraries::Agc::WaitGpuIdle();
+    // A broken block ends its buffer: the flip after it isn't run.
+    constexpr u32 FlipDw = Libraries::Agc::Pm4::FLIP_PACKET_DW;
+    std::vector<u32> broken_then_whole(memory.begin() + 8, memory.begin() + 8 + FlipDw);
+    broken_then_whole.insert(broken_then_whole.end(), memory.begin() + 8,
+                             memory.begin() + 8 + FlipDw);
+    broken_then_whole[FlipDw + 10] = 0xC0064900u;
+    const Libraries::Agc::Packet two_flips{broken_then_whole.data(), 2 * FlipDw, 0, {}};
+    EXPECT_EQ(submit(&two_flips), PROSPERO_OK);
+    Libraries::Agc::WaitGpuIdle();
     memory[8 + 10] = 0xC0064900u;
     memory[8 + 4] = 0;
     EXPECT_EQ(submit(&blank), PROSPERO_OK);
+    Libraries::Agc::WaitGpuIdle();
     memory[8 + 4] = 0xC0043704u;
-    memory[8] = 0xC0027900u;
-    EXPECT_EQ(submit(&blank), PROSPERO_OK);
-    memory[8] = 0xC0027904u;
-    memory[3] = 0x40000000u;
-    EXPECT_EQ(submit(&blank), PROSPERO_OK);
-    memory[3] = 0x80000000u;
     ProsperoKernelEvent ev{};
     int out = -1;
     EXPECT_EQ(WaitOne(eq, &ev, &out, 100'000), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
@@ -993,6 +1003,7 @@ void* PS5_SYSV_ABI GpuFlips(void*) {
     EXPECT_NE(set_flip(&cb, handle, 0, FlipModeVsync, 11), nullptr);
     EXPECT_EQ(Close()(handle), PROSPERO_OK);
     EXPECT_EQ(submit(&flip), PROSPERO_OK);
+    Libraries::Agc::WaitGpuIdle();
     EXPECT_EQ(labels[0], 1u) << "the GPU still writes the label";
     EXPECT_EQ(DeleteEqueue()(eq), PROSPERO_OK);
     return nullptr;

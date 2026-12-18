@@ -28,6 +28,7 @@
 #include "core/kernel/dynlib.h"
 #include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
+#include "core/libraries/agc/agc.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libs.h"
@@ -83,7 +84,9 @@ void Emulator::ReleaseGame() {
     }
     // The wrappers that logged the last game's exceptions, once its imports are gone.
     Core::ExceptionLog::Reset();
-    // The last game's video out ports and vblank thread, before the queues their events are in.
+    // The GPU stops first, as it flips, then the last game's video out ports and vblank thread,
+    // before the queues their events are in.
+    Libraries::Agc::ResetGpu();
     Libraries::VideoOut::Reset();
     // The event queues the last game made; their waiters wake.
     Libraries::Kernel::ResetEqueues();
