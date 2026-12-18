@@ -6,6 +6,8 @@
 //               settings, and Vulkan host markers, as shadPS4 has them, for the devtools.
 //   2026-12-18  Debug log_exceptions and GPU dump_shaders, as shadPS4 has dump_shaders.
 //   2026-12-18  Debug shader_collect, for the shader list.
+//   2026-12-18  shadPS4's GPU direct_memory_access_enabled and inline_fetch_shader, which its
+//               shader recompiler reads.
 
 #pragma once
 
@@ -204,6 +206,10 @@ struct GPUSettings {
     Setting<std::string> present_mode{"Mailbox"};
     // Writes the shaders the game creates to the user directory's shader dump folder.
     Setting<bool> dump_shaders{false};
+    // Shaders read buffers through their addresses, where the device can.
+    Setting<bool> direct_memory_access_enabled{false};
+    // The PS4's fetch shaders are inlined; read only.
+    Setting<bool> inline_fetch_shader{false};
 
     void ResetGameSpecific() {
         window_width.reset_game_specific();
@@ -213,10 +219,13 @@ struct GPUSettings {
         full_screen_mode.reset_game_specific();
         present_mode.reset_game_specific();
         dump_shaders.reset_game_specific();
+        direct_memory_access_enabled.reset_game_specific();
+        inline_fetch_shader.reset_game_specific();
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GPUSettings, window_width, window_height, null_gpu, full_screen,
-                                   full_screen_mode, present_mode, dump_shaders)
+                                   full_screen_mode, present_mode, dump_shaders,
+                                   direct_memory_access_enabled, inline_fetch_shader)
 
 // -------------------------------
 // Vulkan settings
@@ -300,6 +309,10 @@ public:
     void Set##Name(bool v, bool specific = false) {                                                \
         (group).field.set(v, specific);                                                            \
     }
+#define SETTING_FORWARD_BOOL_READONLY(group, Name, field)                                          \
+    bool Is##Name() const {                                                                        \
+        return (group).field.get(m_configMode);                                                    \
+    }
 
     // General settings
     SETTING_FORWARD_BOOL(m_general, ShowFpsCounter, show_fps_counter)
@@ -337,6 +350,8 @@ public:
     SETTING_FORWARD(m_gpu, FullScreenMode, full_screen_mode)
     SETTING_FORWARD(m_gpu, PresentMode, present_mode)
     SETTING_FORWARD_BOOL(m_gpu, DumpShaders, dump_shaders)
+    SETTING_FORWARD_BOOL(m_gpu, DirectMemoryAccessEnabled, direct_memory_access_enabled)
+    SETTING_FORWARD_BOOL_READONLY(m_gpu, InlineFetchShader, inline_fetch_shader)
 
     // Vulkan settings
     SETTING_FORWARD(m_vulkan, GpuId, gpu_id)

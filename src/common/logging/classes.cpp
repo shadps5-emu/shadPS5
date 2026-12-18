@@ -4,6 +4,7 @@
 // History:
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
 //   2026-12-18  ImGui, for the devtools.
+//   2026-12-18  shadPS4's Render_Recompiler, for the shader recompiler.
 
 #include "common/logging/classes.h"
 
@@ -51,6 +52,8 @@ std::string_view NameOf(Class log_class) {
         return "Render";
     case Class::Render_Vulkan:
         return "Render.Vulkan";
+    case Class::Render_Recompiler:
+        return "Render.Recompiler";
     case Class::Tty:
         return "Tty";
     case Class::Count:

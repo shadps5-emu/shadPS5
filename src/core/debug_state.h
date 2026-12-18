@@ -10,6 +10,7 @@
 //               games create shaders on any thread.
 //   2026-12-18  shadPS4's draw call count, which the command processor counts, and its average,
 //               taken at each flip. No dispatch count yet.
+//   2026-12-18  A shader dump keeps its instructions as text, once shown, for the shader list.
 
 #pragma once
 
@@ -37,8 +38,8 @@ struct ShaderDump {
     u64 address = 0;  // its code
     u32 size = 0;     // the binary's, in bytes
     std::string header;
-    std::vector<u32> isa;         // the program, without the data after it
-    std::string cache_isa_text{}; // its dwords as text, once shown
+    std::vector<u32> isa;           // the program, without the data after it
+    std::string cache_isa_disasm{}; // its instructions as text, once shown
 };
 
 class DebugStateImpl {
