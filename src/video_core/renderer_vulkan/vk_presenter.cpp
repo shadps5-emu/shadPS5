@@ -163,8 +163,7 @@ void Presenter::PresentThread(std::stop_token token) {
     while (!token.stop_requested()) {
         {
             std::unique_lock lock{request_mutex};
-            const auto timeout =
-                ImGui::Core::MustKeepDrawing() ? KeepDrawingTimeout : IdleTimeout;
+            const auto timeout = ImGui::Core::MustKeepDrawing() ? KeepDrawingTimeout : IdleTimeout;
             request_cond.wait_for(lock, token, timeout, [this] { return frame_requested; });
             if (token.stop_requested()) {
                 break;
@@ -254,8 +253,8 @@ bool Presenter::DrawFrame() {
         .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
         .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
         .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-        .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentRead |
-                         vk::AccessFlagBits2::eColorAttachmentWrite,
+        .dstAccessMask =
+            vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite,
     };
     cmdbuf.pipelineBarrier2(vk::DependencyInfo{
         .memoryBarrierCount = 1,

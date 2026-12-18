@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-17  From shadPS4's memory_map.cpp, on VmMap and DmemManager. The ranges are copied
-//               under their locks and drawn after. A virtual range's row opens the memory viewer when double-clicked.
+//               under their locks and drawn after. A virtual range's row opens the memory viewer
+//               when double-clicked.
 
 #include <cinttypes>
 #include <cstdio>
@@ -12,8 +13,8 @@
 #include <vector>
 #include <imgui.h>
 
-#include "core/devtools/widget/memory_map.h"
 #include "core/devtools/guest_code.h"
+#include "core/devtools/widget/memory_map.h"
 #include "core/kernel/kernel.h"
 
 using namespace ImGui;
@@ -35,16 +36,16 @@ std::string ProtName(MemoryProt prot) {
     const auto bit = [prot](MemoryProt flag, char letter) {
         return True(prot & flag) ? letter : '-';
     };
-    return {bit(MemoryProt::CpuRead, 'r'),  bit(MemoryProt::CpuWrite, 'w'),
-            bit(MemoryProt::CpuExec, 'x'),  ' ',
-            bit(MemoryProt::GpuRead, 'r'),  bit(MemoryProt::GpuWrite, 'w')};
+    return {bit(MemoryProt::CpuRead, 'r'), bit(MemoryProt::CpuWrite, 'w'),
+            bit(MemoryProt::CpuExec, 'x'), ' ',
+            bit(MemoryProt::GpuRead, 'r'), bit(MemoryProt::GpuWrite, 'w')};
 }
 
 const char* MtypeName(DmemMemoryType mtype) {
     static constexpr const char* Names[] = {
-        "WbOnion",           "WbOnionNonVolatile", "WcGarlicVolatile", "WcGarlic",
-        "WtOnionVolatile",   "WtOnionNonVolatile", "WpOnionVolatile",  "WpOnionNonVolatile",
-        "UcGarlicVolatile",  "UcGarlicNonVolatile", "WbGarlic",
+        "WbOnion",          "WbOnionNonVolatile",  "WcGarlicVolatile", "WcGarlic",
+        "WtOnionVolatile",  "WtOnionNonVolatile",  "WpOnionVolatile",  "WpOnionNonVolatile",
+        "UcGarlicVolatile", "UcGarlicNonVolatile", "WbGarlic",
     };
     const auto index = static_cast<u32>(mtype);
     return index < std::size(Names) ? Names[index] : "Other";
@@ -55,8 +56,8 @@ std::vector<Row> VirtualRows() {
     std::shared_lock lock{map.lock};
     std::vector<Row> rows;
     for (const auto& entry : map.GetTree()) {
-        rows.push_back({entry.start, entry.Size(), GuestCode::EntryTypeName(entry), ProtName(entry.protection),
-                        entry.name});
+        rows.push_back({entry.start, entry.Size(), GuestCode::EntryTypeName(entry),
+                        ProtName(entry.protection), entry.name});
     }
     return rows;
 }
@@ -106,11 +107,10 @@ void MemoryMapViewer::Draw() {
             TableNextRow();
             TableNextColumn();
             PushID(reinterpret_cast<void*>(row.start));
-            const bool clicked =
-                Selectable("##row", false,
-                           ImGuiSelectableFlags_SpanAllColumns |
-                               ImGuiSelectableFlags_AllowDoubleClick |
-                               ImGuiSelectableFlags_AllowOverlap);
+            const bool clicked = Selectable("##row", false,
+                                            ImGuiSelectableFlags_SpanAllColumns |
+                                                ImGuiSelectableFlags_AllowDoubleClick |
+                                                ImGuiSelectableFlags_AllowOverlap);
             PopID();
             if (showing_vma && clicked && IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
                 on_open_address) {

@@ -8,7 +8,6 @@
 
 #include <imgui.h>
 
-
 using namespace ImGui;
 
 namespace Core::Devtools::Widget {

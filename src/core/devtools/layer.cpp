@@ -17,8 +17,8 @@
 #include "core/emulator_settings.h"
 #include "imgui/imgui_std.h"
 #include "imgui_internal.h"
-#include "widget/frame_graph.h"
 #include "widget/disassembler.h"
+#include "widget/frame_graph.h"
 #include "widget/memory_map.h"
 #include "widget/memory_viewer.h"
 #include "widget/module_list.h"
@@ -38,7 +38,6 @@ static Widget::ModuleList module_list;
 static Widget::MemoryMapViewer memory_map;
 static Widget::Disassembler disassembler;
 static Widget::MemoryViewer memory_viewer;
-
 
 // clang-format off
 static std::string help_text =

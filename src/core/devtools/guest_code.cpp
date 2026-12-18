@@ -35,7 +35,8 @@ bool HasCode(const LibraryInfo& object) {
 
 LibraryInfo* ObjectAt(DynlibsInfo& dynlib, u64 address) {
     for (auto& object : dynlib.objects) {
-        if (HasCode(object) && address >= object.mapbase && address - object.mapbase < object.mapsize) {
+        if (HasCode(object) && address >= object.mapbase &&
+            address - object.mapbase < object.mapsize) {
             return &object;
         }
     }
@@ -51,8 +52,8 @@ std::vector<CodeRange> CodeOf(const LibraryInfo& object) {
     std::vector<CodeRange> code;
     for (const auto& phdr : object.elf.GetProgramHeader()) {
         if (IsCodeSegment(phdr)) {
-            code.push_back({object.relocbase + phdr.p_vaddr,
-                            object.relocbase + phdr.p_vaddr + phdr.p_memsz});
+            code.push_back(
+                {object.relocbase + phdr.p_vaddr, object.relocbase + phdr.p_vaddr + phdr.p_memsz});
         }
     }
     std::ranges::sort(code, {}, &CodeRange::start);
@@ -132,8 +133,7 @@ std::string ImportName(DynlibsInfo& dynlib, MemoryManager& memory, u64 slot) {
             const auto& entry = table[i];
             const auto type = entry.GetType();
             if (entry.rel_offset != offset ||
-                (type != R_X86_64_JUMP_SLOT && type != R_X86_64_GLOB_DAT &&
-                 type != R_X86_64_64) ||
+                (type != R_X86_64_JUMP_SLOT && type != R_X86_64_GLOB_DAT && type != R_X86_64_64) ||
                 entry.GetSymbol() >= symbol_count) {
                 continue;
             }

@@ -54,9 +54,9 @@ static u64 PS5_SYSV_ABI CommonStub(u64 index) {
     const auto return_address = reinterpret_cast<VAddr>(__builtin_return_address(0));
     const auto* module = CurProc().p_dynlib.GetLibByAddr(return_address, 7);
     const std::string module_name = module != nullptr ? module->name : OUTSIDE_MODULES;
-    const std::string caller =
-        module != nullptr ? fmt::format("{}+{:#x}", module->name, return_address - module->image_base)
-                          : fmt::format("{:#x}", return_address);
+    const std::string caller = module != nullptr ? fmt::format("{}+{:#x}", module->name,
+                                                               return_address - module->image_base)
+                                                 : fmt::format("{:#x}", return_address);
     if (e.nid) {
         LOG_ERROR(Core, "Stub: {} (nid: {}) called from {}", e.nid->name, e.nid->nid, caller);
     } else {
