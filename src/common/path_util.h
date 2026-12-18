@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project
+//   2026-12-18  ShadPS4's ShaderDir, for the shader dumps.
 
 #pragma once
 
@@ -14,10 +15,11 @@
 namespace Common::FS {
 
 enum class PathType {
-    UserDir,  // Where shadPS5 stores its data.
-    LogDir,   // Where log files are stored.
-    CacheDir, // Where pipeline,shader cache,zar meta is stored.
-    Ps5Dir,   // The PS5's root folder, "/".
+    UserDir,   // Where shadPS5 stores its data.
+    LogDir,    // Where log files are stored.
+    CacheDir,  // Where pipeline,shader cache,zar meta is stored.
+    Ps5Dir,    // The PS5's root folder, "/".
+    ShaderDir, // Where shaders are stored.
 };
 
 constexpr auto PORTABLE_DIR = "user";
@@ -26,6 +28,7 @@ constexpr auto PORTABLE_DIR = "user";
 constexpr auto LOG_DIR = "log";
 constexpr auto CACHE_DIR = "cache";
 constexpr auto PS5_DIR = "ps5";
+constexpr auto SHADER_DIR = "shader";
 
 // Filenames
 constexpr auto LOG_FILE = "shad_log.txt";

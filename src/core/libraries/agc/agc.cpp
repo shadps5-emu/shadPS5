@@ -23,6 +23,7 @@
 //               bad event type stops the emulator; instances and memory acquires return null
 //               instead. Each packet of a submitted buffer is logged at Trace with its opcode's
 //               name.
+//   2026-12-18  A created shader is dumped, when dump_shaders is on.
 
 #include <algorithm>
 #include <array>
@@ -36,6 +37,7 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/libraries/agc/agc.h"
+#include "core/libraries/agc/shader_dump.h"
 #include "core/libraries/error_codes.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
@@ -430,6 +432,7 @@ s32 PS5_SYSV_ABI sceAgcCreateShader(Shader** dst, void* header, const volatile v
         LOG_ERROR(Lib_Agc, "Shader type {} has no program address register", h->type);
         return result;
     }
+    OnShaderCreated(*h);
     *dst = h;
     return PROSPERO_OK;
 }

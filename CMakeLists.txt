@@ -184,6 +184,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/aerolib/aerolib.inl
          src/core/aerolib/stubs.cpp
          src/core/aerolib/stubs.h
+         src/core/exception_log.cpp
+         src/core/exception_log.h
          src/core/kernel/address_space.cpp
          src/core/kernel/address_space.h
          src/core/kernel/blockpool.cpp
@@ -233,6 +235,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/devtools/widget/memory_viewer.h
          src/core/devtools/widget/module_list.cpp
          src/core/devtools/widget/module_list.h
+         src/core/devtools/widget/shader_list.cpp
+         src/core/devtools/widget/shader_list.h
          src/core/emulator_settings.cpp
          src/core/emulator_settings.h
          src/core/file_format/npbind.cpp
@@ -281,6 +285,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/agc/agc.cpp
          src/core/libraries/agc/agc.h
          src/core/libraries/agc/agc_register_defaults.inc
+         src/core/libraries/agc/shader_dump.cpp
+         src/core/libraries/agc/shader_dump.h
          src/core/libraries/videoout/video_out.cpp
          src/core/libraries/videoout/video_out.h
          src/core/libraries/videoout/videoout_error.h
@@ -438,7 +444,7 @@ target_link_libraries(shadPS5 PRIVATE tsl::robin_map ZArchive::zarchive)
 target_link_libraries(shadPS5 PRIVATE libdeflate::libdeflate_static)
 target_link_libraries(shadPS5 PRIVATE Boost::headers)
 target_link_libraries(shadPS5 PRIVATE xbyak::xbyak)
-target_link_libraries(shadPS5 PRIVATE Zydis::Zydis)
+target_link_libraries(shadPS5 PRIVATE Zydis::Zydis xxHash::xxhash)
 target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 Vulkan::Headers Dear_ImGui)
 add_dependencies(shadPS5 ImGui_Resources)
 target_include_directories(shadPS5 PRIVATE ${IMGUI_RESOURCES_INCLUDE})

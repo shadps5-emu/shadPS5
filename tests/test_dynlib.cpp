@@ -6,6 +6,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -17,10 +18,13 @@
 #include "core/devtools/guest_code.h"
 #include "core/devtools/widget/disassembler.h"
 #include "core/devtools/widget/module_list.h"
+#include "core/emulator_settings.h"
+#include "core/exception_log.h"
 #include "core/file_sys/fs.h"
 #include "core/kernel/dynlib.h"
 #include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
+#include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/libs.h"
 #include "elf_builder.h"
@@ -608,4 +612,194 @@ TEST_F(DynlibTest, HleModules) {
         exports += library.exports.size();
     }
     EXPECT_GE(exports, 80u);
+}
+
+// --- Logging the game's exceptions ------------------------------------------------
+
+namespace {
+
+// What the wrapped functions got.
+struct Thrown {
+    u64 args[3]{};
+    int calls = 0;
+};
+Thrown g_thrown;
+
+void PS5_SYSV_ABI FakeThrow(u64 a0, u64 a1, u64 a2) {
+    g_thrown.args[0] = a0;
+    g_thrown.args[1] = a1;
+    g_thrown.args[2] = a2;
+    g_thrown.calls++;
+}
+
+using ThrowFn = void(PS5_SYSV_ABI*)(u64, u64, u64);
+
+// As the game calls it. A guest-ABI caller: MinGW's GCC can't make this call from a test.
+PS5_SYSV_ABI void CallAsTheGame(VAddr function, u64 a0, u64 a1, u64 a2) {
+    reinterpret_cast<ThrowFn>(function)(a0, a1, a2);
+}
+
+// An Itanium type_info: a vtable, then the mangled name.
+struct FakeTypeInfo {
+    const void* vtable;
+    const char* name;
+};
+
+// The eboot imports __cxa_throw and funcA from libGame, through its PLT. Its code at 0 calls
+// rdi with the next three arguments: mov rax, rdi; mov rdi, rsi; mov rsi, rdx; mov rdx, rcx;
+// sub rsp, 8; call rax; add rsp, 8; ret. The call returns to 0x12.
+Ps5Module Thrower() {
+    Ps5Module eboot = Eboot();
+    eboot.code = {0x48, 0x89, 0xF8, 0x48, 0x89, 0xF7, 0x48, 0x89, 0xD6, 0x48, 0x89, 0xCA,
+                  0x48, 0x83, 0xEC, 0x08, 0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x08, 0xC3};
+    eboot.needed = {"libGame.prx"};
+    eboot.symbols = {{"vkuuLfhnSZI", 2, 2}, {"funcA", 2, 2}};
+    eboot.jmprels = {
+        {Ps5Module::PLTGOT, TestElf::R_JUMP_SLOT, 1},
+        {Ps5Module::PLTGOT + 8, TestElf::R_JUMP_SLOT, 2},
+    };
+    return eboot;
+}
+
+// libGame, with __cxa_throw at 0x10 as well.
+Ps5Module ThrowingLibrary() {
+    Ps5Module lib = GameLibrary();
+    lib.symbols.push_back({"vkuuLfhnSZI", 0, 0, 2, 0x10});
+    return lib;
+}
+
+} // namespace
+
+TEST_F(DynlibTest, ExceptionLog) {
+    Common::Log::Setup("exceptions.txt");
+    const auto real = reinterpret_cast<VAddr>(&FakeThrow);
+    g_thrown = {};
+
+    // Off, as it is by default: nothing wrapped.
+    EmulatorSettings.SetLogExceptions(false);
+    EXPECT_EQ(Core::ExceptionLog::Hook("vkuuLfhnSZI", real), real);
+
+    EmulatorSettings.SetLogExceptions(true);
+    EXPECT_EQ(Core::ExceptionLog::Hook("funcA", real), real) << "not a throw";
+    EXPECT_EQ(Core::ExceptionLog::Hook("vkuuLfhnSZI", 0), 0u) << "nothing to wrap";
+    const VAddr thrower = Core::ExceptionLog::Hook("vkuuLfhnSZI", real);
+    EXPECT_NE(thrower, real);
+    EXPECT_EQ(Core::ExceptionLog::Hook("vkuuLfhnSZI", real), thrower) << "one wrapper";
+    const VAddr rethrower = Core::ExceptionLog::Hook("ZL9FV4mJXxo", real);
+    const VAddr out_of_range = Core::ExceptionLog::Hook("ozMAr28BwSY", real);
+    EXPECT_NE(rethrower, thrower);
+
+    // __cxa_throw: logged, then called with the same arguments.
+    const FakeTypeInfo type{nullptr, "St12out_of_range"};
+    u64 object[4] = {0x11, 0x22, 0x33, 0x44};
+    CallAsTheGame(thrower, reinterpret_cast<u64>(object), reinterpret_cast<u64>(&type), 0x5678);
+    EXPECT_EQ(g_thrown.calls, 1);
+    EXPECT_EQ(g_thrown.args[0], reinterpret_cast<u64>(object));
+    EXPECT_EQ(g_thrown.args[1], reinterpret_cast<u64>(&type));
+    EXPECT_EQ(g_thrown.args[2], 0x5678u);
+    const char message[] = "invalid vector<T> subscript";
+    CallAsTheGame(out_of_range, reinterpret_cast<u64>(message), 0, 0);
+    EXPECT_EQ(g_thrown.args[0], reinterpret_cast<u64>(message));
+    CallAsTheGame(rethrower, 0, 0, 0);
+    EXPECT_EQ(g_thrown.calls, 3);
+
+    // Through the linker: the eboot's PLT import of __cxa_throw from libGame is wrapped; its
+    // import of funcA isn't.
+    Write("sce_module/libGame.prx", ThrowingLibrary().Build());
+    ASSERT_EQ(Exec(Thrower().Build()), KernelError::Ok);
+    ASSERT_EQ(Link(), KernelError::Ok);
+    const LibraryInfo* game = nullptr;
+    for (const auto& object : dl().objects) {
+        if (object.name == "libGame.prx") {
+            game = &object;
+        }
+    }
+    ASSERT_NE(game, nullptr);
+    const VAddr base = dl().libprogram->relocbase;
+    const VAddr bound = Read(base + Ps5Module::PLTGOT);
+    EXPECT_NE(bound, game->relocbase + 0x10) << "wrapped";
+    EXPECT_NE(bound, 0u);
+    EXPECT_EQ(Read(base + Ps5Module::PLTGOT + 8), game->relocbase + 0x20);
+
+    // A message in the guest's memory is logged; the type's name stays: other words aren't text.
+    const VAddr data = base + Ps5Module::DATA;
+    Libraries::Kernel::ProsperoVirtualQueryInfo info{};
+    ASSERT_EQ(memory->VirtualQuery(data, 0, &info), KernelError::Ok);
+    ASSERT_TRUE((info.protection & 2) != 0) << "writable";
+    std::memcpy(reinterpret_cast<void*>(data), "parse error - unexpected end of input", 38);
+    std::memcpy(reinterpret_cast<void*>(data + 0x40), "\x01\x02", 3);
+    static const char host_text[] = "host memory";
+    u64 with_message[4] = {0x11, reinterpret_cast<u64>(host_text), data, data + 0x40};
+    CallAsTheGame(thrower, reinterpret_cast<u64>(with_message), reinterpret_cast<u64>(&type), 0);
+
+    // From the game's code: the caller is named by its module. Text the guest can't read isn't.
+    const VAddr relro = base + Ps5Module::RELRO;
+    ASSERT_EQ(memory->Protect(relro, 0x4000, MemoryProt::CpuReadWrite), KernelError::Ok);
+    std::memcpy(reinterpret_cast<void*>(relro), "unreadable", 11);
+    ASSERT_EQ(memory->Protect(relro, 0x4000, MemoryProt::NoAccess), KernelError::Ok);
+    u64 hidden[4] = {0x55, relro, 0, 0};
+    const FakeTypeInfo game_type{nullptr, "St13runtime_error"};
+    CallAsTheGame(base, thrower, reinterpret_cast<u64>(hidden), reinterpret_cast<u64>(&game_type));
+
+    // Off again: bound as it is.
+    EmulatorSettings.SetLogExceptions(false);
+    Release();
+    ASSERT_EQ(Exec(Thrower().Build()), KernelError::Ok);
+    ASSERT_EQ(Link(), KernelError::Ok);
+    for (const auto& object : dl().objects) {
+        if (object.name == "libGame.prx") {
+            game = &object;
+        }
+    }
+    EXPECT_EQ(Read(dl().libprogram->relocbase + Ps5Module::PLTGOT), game->relocbase + 0x10)
+        << "off again";
+
+    // The reset lets the wrappers go: a new one is made.
+    Core::ExceptionLog::Reset();
+    EmulatorSettings.SetLogExceptions(true);
+    Core::ExceptionLog::Hook("ZL9FV4mJXxo", real);
+    EmulatorSettings.SetLogExceptions(false);
+
+    Common::Log::Shutdown();
+    std::ifstream in{root / "log" / "exceptions.txt"};
+    const std::string log{std::istreambuf_iterator<char>(in), {}};
+    EXPECT_NE(log.find("The game throws "), std::string::npos) << log;
+    EXPECT_NE(log.find("St12out_of_range"), std::string::npos) << log;
+#if __has_include(<cxxabi.h>)
+    EXPECT_NE(log.find("std::out_of_range (St12out_of_range)"), std::string::npos)
+        << "demangled: " << log;
+#endif
+    EXPECT_NE(log.find(fmt::format("object {:#x}, starting 0x11 0x22 0x33 0x44",
+                                   reinterpret_cast<u64>(object))),
+              std::string::npos)
+        << log;
+    EXPECT_NE(log.find("in thread (no guest thread)"), std::string::npos) << log;
+    // The caller: the call in CallAsTheGame, outside the modules.
+    // The type is demangled only where the host has cxxabi.h: not with clang-cl.
+    const auto from = log.find(" from 0x", log.find("St12out_of_range"));
+    ASSERT_NE(from, std::string::npos) << log;
+    const u64 caller = std::stoull(log.substr(from + 6, 18), nullptr, 16);
+    EXPECT_GT(caller, reinterpret_cast<u64>(&CallAsTheGame));
+    EXPECT_LT(caller, reinterpret_cast<u64>(&CallAsTheGame) + 0x100);
+    size_t made = 0;
+    for (auto at = log.find("Logging the calls of ZL9FV4mJXxo"); at != std::string::npos;
+         at = log.find("Logging the calls of ZL9FV4mJXxo", at + 1)) {
+        made++;
+    }
+    EXPECT_EQ(made, 2u) << "made again after the reset";
+    EXPECT_NE(log.find("The game throws std::out_of_range from "), std::string::npos) << log;
+    EXPECT_NE(log.find(": invalid vector<T> subscript"), std::string::npos) << log;
+    EXPECT_NE(log.find("The game rethrows from "), std::string::npos) << log;
+    EXPECT_NE(log.find("Logging the calls of vkuuLfhnSZI"), std::string::npos) << log;
+    EXPECT_NE(log.find("  word 2 points to \"parse error - unexpected end of input\""),
+              std::string::npos)
+        << log;
+    EXPECT_EQ(log.find("word 3 points"), std::string::npos) << "not text: " << log;
+    EXPECT_EQ(log.find("word 1 points"), std::string::npos) << "host memory isn't read: " << log;
+    // Its line, whether the type is demangled or not.
+    const auto runtime_error = log.find("St13runtime_error");
+    ASSERT_NE(runtime_error, std::string::npos) << log;
+    const auto line = log.substr(runtime_error, log.find('\n', runtime_error) - runtime_error);
+    EXPECT_NE(line.find(" from eboot.bin+0x12 in thread"), std::string::npos) << line;
+    EXPECT_EQ(log.find("unreadable"), std::string::npos) << "no access: " << log;
 }

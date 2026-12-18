@@ -13,9 +13,12 @@
 #include <SDL3/SDL_video.h>
 
 #include "common/logging/log.h"
+#include "core/debug_state.h"
+#include "core/devtools/widget/shader_list.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/videoout/video_out.h"
+#include "imgui_text.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
@@ -361,4 +364,78 @@ TEST_F(PresenterTest, StopsFramesWhenGone) {
     presenter = Vulkan::Presenter::Create(*window);
     ASSERT_NE(presenter, nullptr);
     EXPECT_TRUE(WaitFor([&] { return Frames() >= 1; }));
+}
+
+// --- The shader list --------------------------------------------------------------
+
+TEST(ShaderListTest, ProgramText) {
+    using Core::Devtools::Widget::ProgramText;
+    EXPECT_EQ(ProgramText({}), "");
+    const std::vector<u32> isa = {0xBE8003FF, 0x00000001, 0xBF810000, 0x12, 0xABCDEF01};
+    EXPECT_EQ(ProgramText(isa), "000000: be8003ff 00000001 bf810000 00000012\n000010: abcdef01");
+}
+
+TEST(ShaderListTest, Window) {
+    struct Reset {
+        ~Reset() {
+            EmulatorSettings.SetShaderCollect(false);
+            std::scoped_lock lock{DebugState.shader_dump_list_mutex};
+            DebugState.shader_dump_list.clear();
+        }
+    } reset;
+    Core::Devtools::Widget::ShaderList list;
+    list.open = true;
+    const auto draw = [&] { list.Draw(); };
+    EXPECT_NE(TestImGui::DrawnText(draw).find("Enable 'shader_collect' in config to see shaders"),
+              std::string::npos);
+
+    // One shader, collected once.
+    EmulatorSettings.SetShaderCollect(true);
+    const std::string name = "ps_0x0123456789abcdef";
+    DebugStateType::ShaderDump dump{
+        .name = name,
+        .address = 0x12'3456'7800,
+        .size = 0x40,
+        .header = "type: ps (1)\n",
+        .isa = {0xBE8003FF, 0x00000001, 0xBF810000, 0x12, 0xABCDEF01},
+    };
+    DebugState.CollectShader(dump);
+    DebugState.CollectShader(dump);
+    {
+        std::scoped_lock lock{DebugState.shader_dump_list_mutex};
+        ASSERT_EQ(DebugState.shader_dump_list.size(), 1u) << "once, by name";
+    }
+
+    // Listed, and opened in a window of its own.
+    TestImGui::Session session;
+    const std::string listed = session.Frame(draw);
+    EXPECT_NE(listed.find(name), std::string::npos) << listed;
+    session.Frame(draw);
+    const ImGuiWindow* window = ImGui::FindWindowByName("Shader list");
+    ASSERT_NE(window, nullptr);
+    // The search box, then the first shader's button.
+    const ImVec2 button{window->ContentRegionRect.Min.x + 40.0f,
+                        window->ContentRegionRect.Min.y + ImGui::GetFrameHeightWithSpacing() +
+                            8.0f};
+    session.Click(button, draw);
+    const std::string opened = session.Frame(draw);
+    EXPECT_NE(opened.find("Shader " + name), std::string::npos) << opened;
+    EXPECT_NE(opened.find("Code at 0000001234567800, 64 bytes"), std::string::npos) << opened;
+
+    // Its program first, as hex dwords.
+    EXPECT_NE(opened.find("000000: be8003ff 00000001 bf810000 00000012"), std::string::npos)
+        << opened;
+    EXPECT_EQ(opened.find("type: ps (1)"), std::string::npos) << "not the header: " << opened;
+
+    // Then its header, a click away.
+    const ImGuiWindow* shader_window = ImGui::FindWindowByName(("Shader " + name).c_str());
+    ASSERT_NE(shader_window, nullptr);
+    const ImVec2 toggle{shader_window->ContentRegionRect.Min.x + 20.0f,
+                        shader_window->ContentRegionRect.Min.y +
+                            ImGui::GetFrameHeightWithSpacing() * 2 + 8.0f};
+    session.Click(toggle, draw);
+    const std::string header = session.Frame(draw);
+    EXPECT_NE(header.find("type: ps (1)"), std::string::npos) << "its header: " << header;
+    session.Click(toggle, draw);
+    EXPECT_EQ(session.Frame(draw).find("type: ps (1)"), std::string::npos) << "and back";
 }
