@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-17  From shadPS4's memory_map.cpp, on VmMap and DmemManager. The ranges are copied
-//               under their locks and drawn after. No memory viewer to open yet.
+//               under their locks and drawn after. A virtual range's row opens the memory viewer when double-clicked.
 
 #include <cinttypes>
 #include <cstdio>
@@ -13,6 +13,7 @@
 #include <imgui.h>
 
 #include "core/devtools/widget/memory_map.h"
+#include "core/devtools/guest_code.h"
 #include "core/kernel/kernel.h"
 
 using namespace ImGui;
@@ -28,25 +29,6 @@ struct Row {
     std::string prot;
     std::string name;
 };
-
-const char* EntryType(const VmMapEntry& entry) {
-    if (entry.IsDmem()) {
-        return "Direct";
-    }
-    if (entry.IsBlockpool()) {
-        return "Pooled";
-    }
-    if (True(entry.eflags & (VmEntryFlags::GrowsUp | VmEntryFlags::GrowsDown))) {
-        return "Stack";
-    }
-    if (entry.object && entry.object->type == VmObjectType::Vnode) {
-        return "File";
-    }
-    if (!entry.object && entry.max_protection == MemoryProt::NoAccess) {
-        return "Reserved";
-    }
-    return "Anonymous";
-}
 
 // CPU read, write and execute, then GPU read and write.
 std::string ProtName(MemoryProt prot) {
@@ -73,7 +55,7 @@ std::vector<Row> VirtualRows() {
     std::shared_lock lock{map.lock};
     std::vector<Row> rows;
     for (const auto& entry : map.GetTree()) {
-        rows.push_back({entry.start, entry.Size(), EntryType(entry), ProtName(entry.protection),
+        rows.push_back({entry.start, entry.Size(), GuestCode::EntryTypeName(entry), ProtName(entry.protection),
                         entry.name});
     }
     return rows;
@@ -123,6 +105,18 @@ void MemoryMapViewer::Draw() {
         for (const Row& row : rows) {
             TableNextRow();
             TableNextColumn();
+            PushID(reinterpret_cast<void*>(row.start));
+            const bool clicked =
+                Selectable("##row", false,
+                           ImGuiSelectableFlags_SpanAllColumns |
+                               ImGuiSelectableFlags_AllowDoubleClick |
+                               ImGuiSelectableFlags_AllowOverlap);
+            PopID();
+            if (showing_vma && clicked && IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
+                on_open_address) {
+                on_open_address(row.start);
+            }
+            SameLine(0.0f, 0.0f);
             Text("%" PRIX64, row.start);
             TableNextColumn();
             Text("%" PRIX64, row.size);

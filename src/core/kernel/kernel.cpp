@@ -88,6 +88,20 @@ void MemoryManager::CopySparseMemory(VAddr virtual_addr, u8* dest, u64 size) {
     }
 }
 
+u64 MemoryManager::ReadMapped(VAddr address, void* dest, u64 size) {
+    std::shared_lock lk{vm_map.lock};
+    const auto [it, found] = vm_map.LookupEntryReadOnly(address);
+    constexpr auto readable = MemoryProt::CpuRead | MemoryProt::GpuRead | MemoryProt::CpuExec;
+    if (!found || False(it->protection & readable)) {
+        return 0;
+    }
+    const u64 count = std::min<u64>(size, it->end - address);
+    // The host maps what the guest can read, anonymous memory and files too, which have no
+    // backing pages for CopySparseMemory.
+    std::memcpy(dest, reinterpret_cast<const void*>(address), count);
+    return count;
+}
+
 bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {
     const auto& backing_pages = impl.BackingPages();
     VAddr virtual_addr = std::bit_cast<VAddr>(address);

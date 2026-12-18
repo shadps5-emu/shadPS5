@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-08  From shadPS4's layer.cpp: the FPS counter, and with Ctrl+F10 the menu bar and the
-//               frame info, with the help. The module list is under Debug. The memory map is too. No disassembler, memory
-//               viewer, pausing, frame dumps, shaders, options or volume yet.
+//               frame info, with the help. The Debug menu has the module list, memory map,
+//               disassembler and memory viewer, which open one another. No pausing, frame
+//               dumps, shaders, options or volume yet.
 
 #include "layer.h"
 
@@ -17,7 +18,9 @@
 #include "imgui/imgui_std.h"
 #include "imgui_internal.h"
 #include "widget/frame_graph.h"
+#include "widget/disassembler.h"
 #include "widget/memory_map.h"
+#include "widget/memory_viewer.h"
 #include "widget/module_list.h"
 
 using namespace ImGui;
@@ -33,6 +36,8 @@ static float fps_scale = 1.0f;
 static Widget::FrameGraph frame_graph;
 static Widget::ModuleList module_list;
 static Widget::MemoryMapViewer memory_map;
+static Widget::Disassembler disassembler;
+static Widget::MemoryViewer memory_viewer;
 
 
 // clang-format off
@@ -52,7 +57,9 @@ void L::DrawMenuBar() {
         }
 
         if (BeginMenu("Debug")) {
+            MenuItem("Disassembler", nullptr, &disassembler.open);
             MenuItem("Memory map", nullptr, &memory_map.open);
+            MenuItem("Memory viewer", nullptr, &memory_viewer.open);
             MenuItem("Module list", nullptr, &module_list.open);
             ImGui::EndMenu();
         }
@@ -93,6 +100,8 @@ void L::DrawAdvanced() {
     if (memory_map.open) {
         memory_map.Draw();
     }
+    disassembler.Draw();
+    memory_viewer.Draw();
     if (module_list.open) {
         module_list.Draw();
     }
@@ -122,6 +131,14 @@ static void LoadSettings(const char* line) {
         DebugState.IsShowingDebugMenuBar() = i != 0;
         return;
     }
+    if (sscanf(line, "show_disassembler=%d", &i) == 1) {
+        disassembler.open = i != 0;
+        return;
+    }
+    if (sscanf(line, "show_memory_viewer=%d", &i) == 1) {
+        memory_viewer.open = i != 0;
+        return;
+    }
     if (sscanf(line, "show_memory_map=%d", &i) == 1) {
         memory_map.open = i != 0;
         return;
@@ -140,6 +157,14 @@ void L::SetupSettings() {
     frame_graph.is_open = true;
     show_simple_fps = EmulatorSettings.IsShowFpsCounter();
     visibility_toggled = show_simple_fps;
+
+    // The windows open one another.
+    memory_map.on_open_address = [](u64 address) { memory_viewer.GoTo(address); };
+    disassembler.on_show_memory = [](u64 address) { memory_viewer.GoTo(address); };
+    memory_viewer.on_disassemble = [](u64 address) {
+        disassembler.open = true;
+        disassembler.GoTo(address);
+    };
 
     using SettingLoader = void (*)(const char*);
 
@@ -163,6 +188,8 @@ void L::SetupSettings() {
         buf->appendf("fps_scale=%f\n", fps_scale);
         buf->appendf("show_advanced_debug=%d\n", DebugState.IsShowingDebugMenuBar());
         buf->appendf("show_frame_graph=%d\n", frame_graph.is_open);
+        buf->appendf("show_disassembler=%d\n", disassembler.open);
+        buf->appendf("show_memory_viewer=%d\n", memory_viewer.open);
         buf->appendf("show_memory_map=%d\n", memory_map.open);
         buf->appendf("show_module_list=%d\n", module_list.open);
         buf->append("\n");

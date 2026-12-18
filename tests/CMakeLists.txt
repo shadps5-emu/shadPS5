@@ -206,7 +206,11 @@ set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/debug_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/frame_graph.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/guest_code.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/disassembler.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_map.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_search.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_viewer.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/module_list.cpp
     ${IMGUI_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
@@ -283,8 +287,12 @@ set(KERNEL_MEMORY_TEST_SOURCES
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
 
-    # The devtools' memory map
+    # The devtools' memory map, memory viewer and disassembler
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/guest_code.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/disassembler.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_map.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_search.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_viewer.cpp
 
     # Tests
     test_kernel_memory.cpp
@@ -301,7 +309,9 @@ set(DYNLIB_TEST_SOURCES
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
 
-    # The module list, which the linker adds to
+    # The module list, which the linker adds to, and the disassembler, which reads its modules
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/guest_code.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/disassembler.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/module_list.cpp
 
     # Tests

@@ -2552,6 +2552,21 @@ const LibraryEntry* LibraryInfo::GetSubModule(u16 id) const {
     return entry == lib_modules.end() ? nullptr : &*entry;
 }
 
+std::string LibraryInfo::DescribeSymbolName(u64 offset) const {
+    if (!rel_data || !rel_data->str_table || offset >= rel_data->str_table_size) {
+        return {};
+    }
+    const std::string_view raw = rel_data->str_table + offset;
+    const auto parsed = ParseSymbolName(*this, raw);
+    if (!parsed) {
+        return std::string{raw};
+    }
+    if (!parsed->mangled) {
+        return std::string{parsed->nid};
+    }
+    return fmt::format("{} ({})", parsed->nid, parsed->library);
+}
+
 const LibraryEntry* LibraryInfo::GetSubLib(u16 id) const {
     const auto entry = std::ranges::find(lib_table, id, &LibraryEntry::id);
     return entry == lib_table.end() ? nullptr : &*entry;

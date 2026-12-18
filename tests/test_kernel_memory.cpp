@@ -8,6 +8,7 @@
 #include <string>
 
 #include "core/devtools/widget/memory_map.h"
+#include "core/devtools/widget/memory_viewer.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
@@ -192,6 +193,47 @@ TEST_F(KernelMemoryTest, DevtoolsMemoryMap) {
     const std::string row =
         fmt::format("| {:X} | 10000 | Anonymous | rw- -- | mine |", reinterpret_cast<u64>(addr));
     EXPECT_NE(text.find(row), std::string::npos) << text;
+}
+
+TEST_F(KernelMemoryTest, ReadMapped) {
+    void* addr = nullptr;
+    ASSERT_EQ(sceKernelMapNamedFlexibleMemory(&addr, 64_KB, RW, 0, "mine"), PROSPERO_OK);
+    const u32 value = 0xDEADBEEF;
+    std::memcpy(addr, &value, sizeof(value));
+
+    u8 buffer[8]{};
+    EXPECT_EQ(memory->ReadMapped(reinterpret_cast<u64>(addr), buffer, sizeof(buffer)), 8u);
+    u32 read = 0;
+    std::memcpy(&read, buffer, sizeof(read));
+    EXPECT_EQ(read, value);
+
+    // It stops at the end of the mapping, and reads nothing past it.
+    const u64 last = reinterpret_cast<u64>(addr) + 64_KB - 4;
+    EXPECT_EQ(memory->ReadMapped(last, buffer, sizeof(buffer)), 4u);
+    EXPECT_EQ(memory->ReadMapped(last + 4, buffer, sizeof(buffer)), 0u);
+
+    // No access, no read.
+    ASSERT_EQ(sceKernelMprotect(addr, 64_KB, 0), PROSPERO_OK);
+    EXPECT_EQ(memory->ReadMapped(reinterpret_cast<u64>(addr), buffer, sizeof(buffer)), 0u);
+}
+
+TEST_F(KernelMemoryTest, DevtoolsMemoryViewer) {
+    void* addr = nullptr;
+    ASSERT_EQ(sceKernelMapNamedFlexibleMemory(&addr, 64_KB, RW, 0, "mine"), PROSPERO_OK);
+    const u8 bytes[] = {0xDE, 0xAD, 0xBE, 0xEF};
+    std::memcpy(addr, bytes, sizeof(bytes));
+
+    Core::Devtools::Widget::MemoryViewer viewer;
+    viewer.GoTo(reinterpret_cast<u64>(addr), 4);
+    const std::string text = TestImGui::DrawnText([&] { viewer.Draw(); });
+    EXPECT_NE(text.find("DE  AD  BE  EF"), std::string::npos) << text;
+    EXPECT_EQ(text.find("not readable"), std::string::npos) << text;
+
+    // Past the mapping, the pages can't be read.
+    Core::Devtools::Widget::MemoryViewer past;
+    past.GoTo(reinterpret_cast<u64>(addr) + 64_KB);
+    const std::string unreadable = TestImGui::DrawnText([&] { past.Draw(); });
+    EXPECT_NE(unreadable.find("nothing readable"), std::string::npos) << unreadable;
 }
 
 TEST_F(KernelMemoryTest, ProtectAndUnmap) {

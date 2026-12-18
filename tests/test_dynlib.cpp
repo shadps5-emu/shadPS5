@@ -13,6 +13,8 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "common/singleton.h"
+#include "core/devtools/guest_code.h"
+#include "core/devtools/widget/disassembler.h"
 #include "core/devtools/widget/module_list.h"
 #include "core/aerolib/stubs.h"
 #include "core/file_sys/fs.h"
@@ -442,6 +444,48 @@ TEST_F(DynlibTest, ModuleList) {
     EXPECT_NE(text.find("| libGame.prx | Game Module | LLE |"), std::string::npos) << text;
     EXPECT_NE(text.find("| libkernel.sprx | System Module | HLE |"), std::string::npos) << text;
     EXPECT_EQ(text.find("eboot.bin"), std::string::npos) << text;
+}
+
+TEST_F(DynlibTest, DevtoolsDisassembler) {
+    Ps5Module eboot = Eboot();
+    // call +5, mov eax, 1, ret
+    eboot.code = {0xE8, 0x05, 0x00, 0x00, 0x00, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3};
+    ASSERT_EQ(Exec(eboot.Build()), KernelError::Ok);
+    ASSERT_EQ(Link(), KernelError::Ok);
+    const LibraryInfo* module = dl().libprogram;
+    ASSERT_NE(module, nullptr);
+
+    const auto modules = Core::Devtools::GuestCode::ListModules(dl());
+    ASSERT_EQ(modules.size(), 1u) << "the HLE libraries have no code to show";
+    const auto& listed = modules.front();
+    EXPECT_EQ(listed.name, "eboot.bin");
+    EXPECT_EQ(listed.base, module->relocbase);
+    EXPECT_EQ(listed.entry, module->relocbase + TestElf::ENTRY);
+    ASSERT_FALSE(listed.code.empty());
+    EXPECT_EQ(listed.code.front().start, module->relocbase);
+
+    const auto reader = Core::Devtools::GuestCode::LiveReader(dl(), *Core::Memory::Instance());
+    const auto lines = Core::Devtools::GuestCode::Disassemble(reader, module->relocbase, 3);
+    ASSERT_EQ(lines.size(), 3u);
+    EXPECT_TRUE(lines[0].is_branch);
+    EXPECT_TRUE(lines[0].is_call);
+    EXPECT_EQ(lines[0].target, module->relocbase + 10);
+    EXPECT_EQ(lines[0].comment, "eboot.bin+0xa");
+    EXPECT_EQ(lines[1].length, 5u);
+    EXPECT_NE(lines[1].text.find("mov eax"), std::string::npos) << lines[1].text;
+    EXPECT_NE(lines[2].text.find("ret"), std::string::npos) << lines[2].text;
+    EXPECT_FALSE(lines[0].patched);
+
+    // Outside the code, nothing is read.
+    u8 byte = 0;
+    EXPECT_EQ(reader.read(module->relocbase + 0x10000000, &byte, 1), 0u);
+
+    Core::Devtools::Widget::Disassembler window;
+    window.open = true;
+    window.GoTo(module->relocbase);
+    const std::string text = TestImGui::DrawnText([&] { window.Draw(); });
+    EXPECT_NE(text.find("call"), std::string::npos) << text;
+    EXPECT_NE(text.find("eboot.bin+0x0"), std::string::npos) << text;
 }
 
 TEST_F(DynlibTest, NeededModulesOfNeededModules) {

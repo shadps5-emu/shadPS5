@@ -249,6 +249,10 @@ struct LibraryInfo {
 
     std::string_view ObjGetStr(u64 offset) const;
 
+    // The symbol name at offset in the string table, as "nid (library)" or its name, for the
+    // devtools.
+    std::string DescribeSymbolName(u64 offset) const;
+
     const LibraryEntry* GetSubModule(u16 id) const;
     const LibraryEntry* GetSubLib(u16 id) const;
 

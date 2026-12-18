@@ -102,6 +102,13 @@ public:
     void CopySparseMemory(VAddr source, u8* dest, u64 size);
 
     /**
+     * Copies mapped memory the guest can read, under the map's lock so it can't be unmapped
+     * meanwhile. Stops at the end of the mapping that holds `address`.
+     * @return how many bytes were copied: 0 where nothing readable is mapped.
+     */
+    u64 ReadMapped(VAddr address, void* dest, u64 size);
+
+    /**
      * Splits the game's memory into flexible and direct memory, as param.json asks.
      * @return false when the sizes don't fit, or memory is in use.
      */

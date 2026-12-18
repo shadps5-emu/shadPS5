@@ -215,13 +215,22 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/cpu_patches.h
          src/core/debug_state.cpp
          src/core/debug_state.h
+         src/core/devtools/guest_code.cpp
+         src/core/devtools/guest_code.h
          src/core/devtools/help.txt
          src/core/devtools/layer.cpp
          src/core/devtools/layer.h
+         src/core/devtools/widget/disassembler.cpp
+         src/core/devtools/widget/disassembler.h
          src/core/devtools/widget/frame_graph.cpp
          src/core/devtools/widget/frame_graph.h
          src/core/devtools/widget/memory_map.cpp
+         src/core/devtools/widget/imgui_memory_editor.h
          src/core/devtools/widget/memory_map.h
+         src/core/devtools/widget/memory_search.cpp
+         src/core/devtools/widget/memory_search.h
+         src/core/devtools/widget/memory_viewer.cpp
+         src/core/devtools/widget/memory_viewer.h
          src/core/devtools/widget/module_list.cpp
          src/core/devtools/widget/module_list.h
          src/core/emulator_settings.cpp
