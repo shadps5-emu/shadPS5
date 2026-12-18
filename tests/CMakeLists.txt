@@ -190,6 +190,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/shader_dump.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/oberon.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/shader_map.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule_internal.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/videoout/video_out.cpp
@@ -487,6 +488,7 @@ set(SHADER_TEST_SOURCES
 
     # Tests
     test_shader_decode.cpp
+    test_shader_translate.cpp
 )
 
 add_executable(shadps5_shader_test ${SHADER_TEST_SOURCES})

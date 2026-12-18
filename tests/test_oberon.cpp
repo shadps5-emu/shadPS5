@@ -12,6 +12,7 @@
 #include "core/libraries/agc/agc.h"
 #include "core/libraries/error_codes.h"
 #include "video_core/amdgpu/oberon.h"
+#include "video_core/amdgpu/shader_map.h"
 
 using AmdGpu::Oberon;
 using AmdGpu::Regs;
@@ -324,9 +325,11 @@ TEST(OberonTest, AgcGpuResets) {
     DebugState.IncFlipFrameNum();
     EXPECT_FLOAT_EQ(DebugState.GetDrawCallsAvg(), before + (2.0f - before) * 0.05f);
 
-    // The state goes with it.
+    // The state goes with it, and the shaders the game made.
     EXPECT_EQ(Gpu().num_indices, 3u);
+    AmdGpu::ShaderMapAdd(0x1000, {.code_size_bytes = 4});
     ResetGpu();
     EXPECT_EQ(Gpu().num_indices, 0u);
+    EXPECT_FALSE(AmdGpu::ShaderMapFind(0x1000).has_value());
     ResetGpu();
 }

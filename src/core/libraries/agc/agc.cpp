@@ -29,6 +29,7 @@
 //               runs a flip block for it, with the label write main's walk did.
 //   2026-12-18  AgcDcbContextStateOp_0100 and its size: the PS5's packet sizes and allocations,
 //               with the operation as a USERDATA_2 tag in the first and NOPs after.
+//   2026-12-18  ResetGpu forgets the shader map.
 
 #include <algorithm>
 #include <array>
@@ -49,6 +50,7 @@
 #include "core/libraries/libs.h"
 #include "core/libraries/videoout/video_out.h"
 #include "video_core/amdgpu/oberon.h"
+#include "video_core/amdgpu/shader_map.h"
 
 namespace Libraries::Agc {
 
@@ -1114,6 +1116,7 @@ void WaitGpuIdle() {
 void ResetGpu() {
     std::scoped_lock lock{g_gpu_mutex};
     g_oberon.reset();
+    AmdGpu::ShaderMapReset();
 }
 
 s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet) {

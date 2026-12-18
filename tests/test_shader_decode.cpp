@@ -435,6 +435,7 @@ TEST(ShaderDecodeTest, UnknownAndIllegal) {
     EXPECT_DEATH(DecodeOne({0x020002fa, 0xff015001}), ""); // DPP row share
     EXPECT_DEATH(DecodeOne({0xc82b0100}), "");             // VINTRP's fourth
     EXPECT_EQ(DecodeOne({0xbf810000}).opcode, Opcode::S_ENDPGM) << "a known one doesn't";
+    EXPECT_EQ(DecodeOne({0xbf9f0000}).opcode, Opcode::S_CODE_END) << "gfx10's padding";
 
     // For the shader list it's UNKNOWN, in the category of its encoding.
     GcnInst inst = DecodeOne({0xbe807f02}, false); // SOP1 0x7f
