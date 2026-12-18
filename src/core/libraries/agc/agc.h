@@ -7,6 +7,8 @@
 //               write and patch register packets.
 //   2026-12-16  The flip, index and draw packets, the submit packet, and libSceAgcDriver.
 //   2026-12-16  AgcDriverSubmitMultiDcbs.
+//   2026-12-18  The opcodes for draws, event writes and memory acquires,
+//               their names, and the packet writers for draws, events and memory acquires.
 
 #pragma once
 
@@ -160,14 +162,19 @@ constexpr u32 Pm4PacketSizeDw(u32 header) {
     return (header & 0x3FFFFF00u) == 0x3FFF1000u ? 1u : ((header >> 16) & 0x3FFFu) + 2u;
 }
 
+// A type 3 packet's opcode's name, or "" for one that isn't known.
+const char* Pm4OpcodeName(u32 opcode);
+
 namespace Pm4 {
 constexpr u32 IT_NOP = 0x10;
 constexpr u32 IT_SET_BASE = 0x11;
 constexpr u32 IT_INDEX_BUFFER_SIZE = 0x13;
 constexpr u32 IT_INDEX_BASE = 0x26;
+constexpr u32 IT_DRAW_INDEX_AUTO = 0x2D;
 constexpr u32 IT_NUM_INSTANCES = 0x2F;
 constexpr u32 IT_DRAW_INDEX_OFFSET_2 = 0x35;
 constexpr u32 IT_WRITE_DATA = 0x37;
+constexpr u32 IT_EVENT_WRITE = 0x46;
 constexpr u32 IT_RELEASE_MEM = 0x49;
 constexpr u32 IT_ACQUIRE_MEM = 0x58;
 constexpr u32 IT_SET_SH_REG_INDIRECT = 0x63;
@@ -220,6 +227,17 @@ u32* PS5_SYSV_ABI sceAgcDcbSetIndexSize(CommandBuffer* buf, u8 index_size, u8 ca
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexBuffer(CommandBuffer* buf, u64 index_addr);
 u32* PS5_SYSV_ABI sceAgcDcbDrawIndexOffset(CommandBuffer* buf, u32 index_offset, u32 index_count,
                                            u64 modifier);
+u64 PS5_SYSV_ABI sceAgcDcbDrawIndexOffsetGetSize();
+u32* PS5_SYSV_ABI sceAgcDcbSetNumInstances(CommandBuffer* buf, u32 num_instances);
+u64 PS5_SYSV_ABI sceAgcDcbSetNumInstancesGetSize();
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndexAuto(CommandBuffer* buf, u32 index_count, u64 modifier);
+u64 PS5_SYSV_ABI sceAgcDcbDrawIndexAutoGetSize();
+u32* PS5_SYSV_ABI sceAgcDcbEventWrite(CommandBuffer* buf, u8 event_type,
+                                      const volatile void* address);
+u64 PS5_SYSV_ABI sceAgcDcbEventWriteGetSize(u8 event_type);
+u32* PS5_SYSV_ABI sceAgcDcbAcquireMem(CommandBuffer* buf, u8 engine, u32 cb_db_op, u32 gcr_cntl,
+                                      const volatile void* base, u64 size_bytes, u32 poll_cycles);
+u64 PS5_SYSV_ABI sceAgcDcbAcquireMemGetSize();
 
 struct Packet {
     u32* addr;
