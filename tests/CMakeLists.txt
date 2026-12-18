@@ -24,6 +24,7 @@ set(TEST_TARGETS
     shadps5_equeue_test
     shadps5_videoout_test
     shadps5_presenter_test
+    shadps5_shader_test
 )
 
 # The guest's address space, and what it needs.
@@ -205,6 +206,15 @@ function(shadps5_imgui target)
     add_dependencies(${target} ImGui_Resources)
     target_include_directories(${target} PRIVATE ${IMGUI_RESOURCES_INCLUDE})
 endfunction()
+# The shader recompiler's decoder, for the shader list's instructions.
+set(SHADER_DECODER_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/shader_recompiler/frontend/decode.cpp
+    ${CMAKE_SOURCE_DIR}/src/shader_recompiler/frontend/format.cpp
+    ${CMAKE_SOURCE_DIR}/src/shader_recompiler/frontend/instruction.cpp
+    ${CMAKE_SOURCE_DIR}/src/shader_recompiler/frontend/instruction_text.cpp
+    ${CMAKE_SOURCE_DIR}/src/shader_recompiler/frontend/opcodes_ps5.cpp
+)
+
 set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/sdl_window.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer.cpp
@@ -216,6 +226,7 @@ set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/memory_viewer.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/module_list.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/shader_list.cpp
+    ${SHADER_DECODER_SOURCES}
     ${IMGUI_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
@@ -450,13 +461,32 @@ target_link_libraries(shadps5_presenter_test PRIVATE GTest::gtest_main spdlog::s
     SDL3::SDL3 Vulkan::Headers Dear_ImGui)
 shadps5_imgui(shadps5_presenter_test)
 
+# The shader recompiler, and what its passes need: the game code's signals and decoder.
+list(TRANSFORM SHADER_RECOMPILER PREPEND ${CMAKE_SOURCE_DIR}/ OUTPUT_VARIABLE SHADER_RECOMPILER_SOURCES)
+set_source_files_properties(${SHADER_RECOMPILER_SOURCES} PROPERTIES COMPILE_OPTIONS
+                            "${SHADPS4_CODE_WARNINGS}")
+set(SHADER_TEST_SOURCES
+    # Under test, with what it needs
+    ${SHADER_RECOMPILER_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/pixel_format.cpp
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_shader_decode.cpp
+)
+
+add_executable(shadps5_shader_test ${SHADER_TEST_SOURCES})
+target_link_libraries(shadps5_shader_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers sirit)
+
 foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE
         ${CMAKE_SOURCE_DIR}/src
     )
     target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json tsl::robin_map
                           ZArchive::zarchive libdeflate::libdeflate_static xbyak::xbyak
-                          Zydis::Zydis Boost::headers xxHash::xxhash)
+                          Zydis::Zydis Boost::headers xxHash::xxhash magic_enum::magic_enum)
     if (WIN32)
         target_link_libraries(${target} PRIVATE mincore)
     endif()

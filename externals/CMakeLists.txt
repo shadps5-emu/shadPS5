@@ -70,6 +70,17 @@ if (NOT TARGET xxHash::xxhash)
     add_library(xxHash::xxhash ALIAS xxhash)
 endif()
 
+# magic_enum
+if (NOT TARGET magic_enum::magic_enum)
+    add_subdirectory(magic_enum)
+endif()
+
+# sirit
+add_subdirectory(sirit)
+if (WIN32)
+    target_compile_options(sirit PRIVATE $<$<CXX_COMPILER_ID:Clang>:-Wno-error=unused-command-line-argument>)
+endif()
+
 # robin-map
 if (NOT TARGET tsl::robin_map)
     add_subdirectory(robin-map)
