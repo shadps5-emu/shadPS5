@@ -355,6 +355,10 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/thread.h
          src/core/tls.cpp
          src/core/tls.h
+         src/core/user_manager.cpp
+         src/core/user_manager.h
+         src/core/user_settings.cpp
+         src/core/user_settings.h
 )
 
 set(SHADER_RECOMPILER src/shader_recompiler/backend/bindings.h
