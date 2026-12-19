@@ -24,6 +24,8 @@
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/tile_manager.h"
 
+#include "vulkan_window.h"
+
 using AmdGpu::SwizzleMode;
 using AmdGpu::TileBlockFamily;
 using AmdGpu::TileBlockLayout;
@@ -141,6 +143,9 @@ protected:
     void SetUp() override {
         // The device is made with SDL's video, as the emulator's is.
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+        if (!CanMakeVulkanWindows()) {
+            GTEST_SKIP() << "SDL can't load Vulkan, which the emulator's windows need";
+        }
         window = Frontend::WindowSDL::Create(64, 64, "shadPS5 tiling test");
         ASSERT_NE(window, nullptr);
         instance = Vulkan::Instance::Create(-1, true);

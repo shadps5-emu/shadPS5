@@ -9,6 +9,7 @@
 //   2026-12-18  shadPS4's DMA_DATA, WAIT_REG_MEM and RELEASE_MEM, and the PS5's WAIT_REG_MEM_64. A
 //               release's performance counter and interrupts aren't kept: the command processor is
 //               told of an interrupt. One with the context id only writes nothing.
+//   2026-12-19  The waits read their memory through a non-const atomic_ref, which libc++ has.
 
 #pragma once
 
@@ -441,7 +442,7 @@ struct PM4CmdWaitRegMem {
 
     bool Test(std::span<const u32> regs) const {
         const u32 value = mem_space.Value() == MemSpace::Memory
-                              ? std::atomic_ref<const u32>{*Address()}.load()
+                              ? std::atomic_ref<u32>{*Address()}.load()
                               : regs[Reg()];
         return WaitTest<u32>(function.Value(), value, mask, ref);
     }
@@ -463,13 +464,13 @@ struct PM4CmdWaitRegMem64 {
     u32 mask_hi;
     u32 poll_interval;
 
-    const u64* Address() const {
-        return std::bit_cast<const u64*>(u64(poll_addr_lo & ~0x7u) |
-                                         (u64(poll_addr_hi & 0x3FFFFu) << 32));
+    u64* Address() const {
+        return std::bit_cast<u64*>(u64(poll_addr_lo & ~0x7u) |
+                                   (u64(poll_addr_hi & 0x3FFFFu) << 32));
     }
 
     bool Test() const {
-        const u64 value = std::atomic_ref<const u64>{*Address()}.load();
+        const u64 value = std::atomic_ref<u64>{*Address()}.load();
         return WaitTest<u64>(function.Value(), value, mask_lo | u64(mask_hi) << 32,
                              ref_lo | u64(ref_hi) << 32);
     }

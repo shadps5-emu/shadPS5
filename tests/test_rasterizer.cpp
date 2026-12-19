@@ -30,6 +30,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
 #include "test_programs.h"
+#include "vulkan_window.h"
 
 using AmdGpu::DataFormat;
 using AmdGpu::NumberFormat;
@@ -65,6 +66,9 @@ protected:
             GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
         }
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+        if (!CanMakeVulkanWindows()) {
+            GTEST_SKIP() << "SDL can't load Vulkan, which the emulator's windows need";
+        }
         window = Frontend::WindowSDL::Create(64, 64, "shadPS5 rasterizer test");
         ASSERT_NE(window, nullptr);
         instance = Vulkan::Instance::Create(-1, true);
@@ -591,6 +595,10 @@ TEST(RasterizerNullGpuTest, CompilesNothing) {
         GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
     }
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    if (!CanMakeVulkanWindows()) {
+        SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+        GTEST_SKIP() << "SDL can't load Vulkan, which the emulator's windows need";
+    }
     auto window = Frontend::WindowSDL::Create(64, 64, "shadPS5 rasterizer test");
     ASSERT_NE(window, nullptr);
     auto instance = Vulkan::Instance::Create(-1, true);

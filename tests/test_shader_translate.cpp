@@ -36,6 +36,7 @@
 #include "video_core/texture_cache/blit_helper.h"
 
 #include "test_programs.h"
+#include "vulkan_window.h"
 
 using AmdGpu::DataFormat;
 using AmdGpu::NumberFormat;
@@ -190,6 +191,9 @@ class ShaderCompileTest : public ::testing::Test {
 protected:
     void SetUp() override {
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+        if (!CanMakeVulkanWindows()) {
+            GTEST_SKIP() << "SDL can't load Vulkan, which the emulator's windows need";
+        }
         // SDL names the instance's extensions once its video is up, which a window does.
         window = Frontend::WindowSDL::Create(64, 64, "shadPS5 shader test");
         ASSERT_NE(window, nullptr);
