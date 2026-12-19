@@ -346,6 +346,9 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/sysmodule/sysmodule_internal.cpp
          src/core/libraries/sysmodule/sysmodule_internal.h
          src/core/libraries/sysmodule/sysmodule_table.h
+         src/core/libraries/User_service/user_service.cpp
+         src/core/libraries/User_service/user_service.h
+         src/core/libraries/User_service/user_service_error.h
          src/core/libraries/libs.h
          src/core/loader/elf.cpp
          src/core/loader/elf.h

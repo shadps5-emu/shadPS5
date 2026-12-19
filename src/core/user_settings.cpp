@@ -1,5 +1,9 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-17 - Copied from shadPS4 Emulator Project
+//   2026-12-19 - Load removes the users whose ID isn't in the range of a user's ID.
 
 #include <algorithm>
 #include <fstream>
@@ -99,7 +103,8 @@ bool UserSettingsImpl::Load() {
             m_userManager.GetUsers() = default_users;
         }
 
-        if (m_userManager.GetUsers().commit_hash != Common::g_scm_rev)
+        if (m_userManager.RemoveInvalidUsers() ||
+            m_userManager.GetUsers().commit_hash != Common::g_scm_rev)
             Save();
 
         return true;
