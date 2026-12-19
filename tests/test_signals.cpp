@@ -89,6 +89,27 @@ bool SecondHandler(void* context, void*) {
     return true;
 }
 
+std::atomic<bool> g_same_priority = false;
+std::atomic<int> g_earlier_order = 0;
+std::atomic<int> g_later_order = 0;
+
+bool EarlierHandler(void*, void*) {
+    if (g_same_priority) {
+        g_earlier_order = ++g_order;
+    }
+    return false;
+}
+
+// Skips the 3-byte instruction that faulted.
+bool LaterHandler(void* context, void*) {
+    if (!g_same_priority) {
+        return false;
+    }
+    g_later_order = ++g_order;
+    Common::IncrementRip(context, 3);
+    return true;
+}
+
 bool SkipIllegal(void* context) {
     if (!g_skip_faults) {
         return false;
@@ -211,6 +232,20 @@ TEST_F(SignalsTest, HandlersInPriorityOrder) {
     Call(WRITE, reinterpret_cast<u64>(&value), 5);
     EXPECT_EQ(value, 5u) << "no fault, no handler";
     EXPECT_EQ(g_second_calls, 2);
+}
+
+// Handlers of the same priority are all kept, in the order they came: the lazy PLT handler and
+// the GPU's page tracking both had the first priority, and the second was lost.
+TEST_F(SignalsTest, HandlersOfTheSamePriority) {
+    auto* signals = Signals::Instance();
+    signals->RegisterAccessViolationHandler(EarlierHandler, 15);
+    signals->RegisterAccessViolationHandler(LaterHandler, 15);
+    g_same_priority = true;
+    g_order = g_earlier_order = g_later_order = 0;
+    Call(READ, 0x10);
+    g_same_priority = false;
+    EXPECT_NE(g_earlier_order, 0);
+    EXPECT_GT(g_later_order, g_earlier_order) << "the later one too, after";
 }
 
 TEST_F(SignalsTest, HandledIllegalInstruction) {

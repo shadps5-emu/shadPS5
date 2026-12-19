@@ -8,6 +8,8 @@
 //               allocated is ENOENT, also below every allocation, and the available memory below
 //               every allocation is found. Rasterizer calls are TODOs.
 //               Compiler warnings fixed.
+//   2026-12-18  As shadPS4's: a direct memory mapping is registered with the rasterizer, and mapped
+//               to it when the GPU can address it, whatever its protection, as shadps5test's.
 
 #include <algorithm>
 #include "common/alignment.h"
@@ -16,6 +18,7 @@
 #include "core/kernel/dmem_map.h"
 #include "core/kernel/kernel.h"
 #include "core/kernel/vm_map.h"
+#include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 namespace Core {
 
@@ -279,8 +282,13 @@ KernelError DmemManager::MapDirectMemory(VmMap& map, VAddr* out_addr, u64 length
             }
 
             impl.Map(vaddr + (cursor - phys_addr), entry_end - cursor, cursor);
-            // TODO: register the memory with the rasterizer, and map it to the GPU when prot
-            // has GPU access.
+            if (rasterizer) {
+                rasterizer->RegisterMemory(vaddr + (cursor - phys_addr), entry_end - cursor);
+                // GPU mapping, whatever the protection, as long as the GPU can address it.
+                if (vaddr + (entry_end - phys_addr) < MaxGpuAddress) {
+                    rasterizer->MapMemory(vaddr + (cursor - phys_addr), entry_end - cursor);
+                }
+            }
 
             cursor = entry_end;
             ++dentry;

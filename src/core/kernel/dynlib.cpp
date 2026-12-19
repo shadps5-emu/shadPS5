@@ -20,7 +20,8 @@
 //   2026-12-18  Loaded objects go in the devtools module list. DescribeSymbolName, for the
 //               devtools.
 //   2026-12-18  With log_exceptions on, an object's PLT imports of the C++ throw functions are
-//               bound to wrappers that log their calls.
+//               bound to wrappers that log their calls. The lazy PLT fault handler runs after the
+//               GPU's page tracking and the SRT walker.
 
 #include <algorithm>
 #include <array>
@@ -379,8 +380,12 @@ void DynlibsInfo::AbortExec() {
 KernelError DynlibsInfo::ProcInitializeStep1(ExecImageParams& image, LibraryInfo*& object) {
     object = nullptr;
     std::call_once(lazy_plt_handler_once, [] {
+        // After the GPU's page tracking (0) and the SRT walker (1): their faults come each frame,
+        // and this one takes the linker's lock.
+        constexpr u32 priority = 2;
         Signals::Instance()->RegisterAccessViolationHandler(
-            +[](void* context, void*) { return CurProc().p_dynlib.ResolveLazyPlt(context); }, 0);
+            +[](void* context, void*) { return CurProc().p_dynlib.ResolveLazyPlt(context); },
+            priority);
     });
     std::scoped_lock lock{sx_bind};
     if (libprogram || pending_exec || image.lib_path.empty()) {

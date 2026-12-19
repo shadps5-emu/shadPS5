@@ -1,0 +1,891 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include <SDL3/SDL_hints.h>
+
+#include "common/logging/log.h"
+#include "common/path_util.h"
+#include "core/emulator_settings.h"
+#include "core/libraries/agc/agc.h"
+#include "sdl_window.h"
+#include "shader_recompiler/frontend/fetch_shader.h"
+#include "shader_recompiler/info.h"
+#include "shader_recompiler/resource.h"
+#include "video_core/amdgpu/oberon.h"
+#include "video_core/amdgpu/pixel_format.h"
+#include "video_core/amdgpu/resource.h"
+#include "video_core/amdgpu/shader_map.h"
+#include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "video_core/renderer_vulkan/vk_platform.h"
+#include "video_core/renderer_vulkan/vk_runtime.h"
+#include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/texture_cache/blit_helper.h"
+
+#include "test_programs.h"
+#include "vulkan_window.h"
+
+using AmdGpu::DataFormat;
+using AmdGpu::NumberFormat;
+
+namespace {
+
+using namespace TestPrograms;
+
+// The descriptors' layouts, as the PS5's are.
+TEST(Ps5Descriptors, Gfx10Formats) {
+    EXPECT_EQ(AmdGpu::Gfx10Format(0).data_format, DataFormat::FormatInvalid);
+    EXPECT_EQ(AmdGpu::Gfx10Format(1).data_format, DataFormat::Format8);
+    EXPECT_EQ(AmdGpu::Gfx10Format(1).num_format, NumberFormat::Unorm);
+    EXPECT_EQ(AmdGpu::Gfx10Format(13).data_format, DataFormat::Format16);
+    EXPECT_EQ(AmdGpu::Gfx10Format(13).num_format, NumberFormat::Float);
+    EXPECT_EQ(AmdGpu::Gfx10Format(Format32Float).data_format, DataFormat::Format32);
+    EXPECT_EQ(AmdGpu::Gfx10Format(Format32Float).num_format, NumberFormat::Float);
+    EXPECT_EQ(AmdGpu::Gfx10Format(30).data_format, DataFormat::Format10_11_11);
+    EXPECT_EQ(AmdGpu::Gfx10Format(43).data_format, DataFormat::Format11_11_10);
+    EXPECT_EQ(AmdGpu::Gfx10Format(43).num_format, NumberFormat::Float);
+    EXPECT_EQ(AmdGpu::Gfx10Format(44).data_format, DataFormat::Format10_10_10_2);
+    EXPECT_EQ(AmdGpu::Gfx10Format(50).data_format, DataFormat::Format2_10_10_10);
+    EXPECT_EQ(AmdGpu::Gfx10Format(Format8_8_8_8Unorm).data_format, DataFormat::Format8_8_8_8);
+    EXPECT_EQ(AmdGpu::Gfx10Format(Format8_8_8_8Unorm).num_format, NumberFormat::Unorm);
+    EXPECT_EQ(AmdGpu::Gfx10Format(61).num_format, NumberFormat::Sint);
+    EXPECT_EQ(AmdGpu::Gfx10Format(64).data_format, DataFormat::Format32_32);
+    EXPECT_EQ(AmdGpu::Gfx10Format(71).data_format, DataFormat::Format16_16_16_16);
+    EXPECT_EQ(AmdGpu::Gfx10Format(71).num_format, NumberFormat::Float);
+    EXPECT_EQ(AmdGpu::Gfx10Format(Format32_32_32Float).data_format, DataFormat::Format32_32_32);
+    EXPECT_EQ(AmdGpu::Gfx10Format(77).data_format, DataFormat::Format32_32_32_32);
+    EXPECT_EQ(AmdGpu::Gfx10Format(77).num_format, NumberFormat::Float);
+    EXPECT_EQ(AmdGpu::Gfx10Format(78).data_format, DataFormat::FormatInvalid);
+    EXPECT_EQ(AmdGpu::Gfx10Format(130).data_format, DataFormat::Format8_8_8_8);
+    EXPECT_EQ(AmdGpu::Gfx10Format(130).num_format, NumberFormat::Srgb);
+    EXPECT_EQ(AmdGpu::Gfx10Format(133).data_format, DataFormat::Format5_6_5);
+    EXPECT_EQ(AmdGpu::Gfx10Format(169).data_format, DataFormat::FormatBc1);
+    EXPECT_EQ(AmdGpu::Gfx10Format(170).num_format, NumberFormat::Srgb);
+    EXPECT_EQ(AmdGpu::Gfx10Format(176).data_format, DataFormat::FormatBc4);
+    EXPECT_EQ(AmdGpu::Gfx10Format(176).num_format, NumberFormat::Snorm);
+    EXPECT_EQ(AmdGpu::Gfx10Format(182).data_format, DataFormat::FormatBc7);
+    EXPECT_EQ(AmdGpu::Gfx10Format(182).num_format, NumberFormat::Srgb);
+    EXPECT_EQ(AmdGpu::Gfx10Format(183).data_format, DataFormat::FormatInvalid);
+}
+
+TEST(Ps5Descriptors, BufferLayout) {
+    // A V# as a game writes it: a 48-bit address, a stride of 12, 7 records, XYZ1, the
+    // format 32_32_32_FLOAT and the index stride 3.
+    const std::array<u32, 4> words = {0x89ABCDEF, 0x000C4567, 7,
+                                      0x3AC | (Format32_32_32Float << 12) | (3u << 21)};
+    AmdGpu::Buffer buffer;
+    std::memcpy(&buffer, words.data(), sizeof(buffer));
+    EXPECT_EQ(buffer.base_address, 0x456789ABCDEFULL);
+    EXPECT_EQ(buffer.GetStride(), 12u);
+    EXPECT_EQ(buffer.num_records, 7u);
+    EXPECT_EQ(buffer.GetSize(), 84u);
+    EXPECT_EQ(buffer.format, Format32_32_32Float);
+    EXPECT_EQ(buffer.GetDataFmt(), DataFormat::Format32_32_32);
+    EXPECT_EQ(buffer.GetNumberFmt(), NumberFormat::Float);
+    EXPECT_EQ(buffer.index_stride, 3u);
+    EXPECT_EQ(buffer.GetIndexStride(), 64u);
+    EXPECT_EQ(buffer.GetElementSize(), 4u);
+    const auto dst = buffer.DstSelect();
+    EXPECT_EQ(dst.r, AmdGpu::CompSwizzle::Red);
+    EXPECT_EQ(dst.g, AmdGpu::CompSwizzle::Green);
+    EXPECT_EQ(dst.b, AmdGpu::CompSwizzle::Blue);
+    EXPECT_EQ(dst.a, AmdGpu::CompSwizzle::One);
+    EXPECT_TRUE(buffer.Valid());
+    EXPECT_FALSE(buffer.swizzle_enable);
+}
+
+TEST(Ps5Descriptors, ImageLayout) {
+    // A T# of a 1280x720 2D image with 11 levels, 8_8_8_8_UNORM and the RGBA swizzle,
+    // tiled, at 0x12'3456'7800.
+    std::array<u32, 8> words{};
+    words[0] = 0x34567800 >> 8 | (0x12u << 24);
+    words[1] = (Format8_8_8_8Unorm << 20) | (1279u & 3) << 30;
+    words[2] = (1279u >> 2) | (719u << 14) | (1u << 31);
+    words[3] = 0xFAC | (10u << 16) | (9u << 20) | (9u << 28);
+    AmdGpu::Image image;
+    std::memcpy(&image, words.data(), sizeof(image));
+    EXPECT_EQ(image.Address(), 0x1234567800ULL);
+    EXPECT_EQ(image.Width(), 1279u);
+    EXPECT_EQ(image.Pitch(), 1280u);
+    EXPECT_EQ(image.height, 719u);
+    EXPECT_EQ(image.GetType(), AmdGpu::ImageType::Color2D);
+    EXPECT_EQ(image.GetDataFmt(), DataFormat::Format8_8_8_8);
+    EXPECT_EQ(image.GetNumberFmt(), NumberFormat::Unorm);
+    EXPECT_EQ(image.NumLevels(), 11u);
+    EXPECT_EQ(image.NumLayers(), 1u);
+    EXPECT_TRUE(image.IsTiled());
+    EXPECT_TRUE(image.Valid());
+    const auto dst = image.DstSelect();
+    EXPECT_EQ(dst.r, AmdGpu::CompSwizzle::Red);
+    EXPECT_EQ(dst.a, AmdGpu::CompSwizzle::Alpha);
+
+    // A 2D array's last layer is its depth field, and its first is base_array.
+    words[3] = 0xFAC | (13u << 28);
+    words[4] = 5u | (2u << 16);
+    std::memcpy(&image, words.data(), sizeof(image));
+    EXPECT_EQ(image.GetType(), AmdGpu::ImageType::Color2DArray);
+    EXPECT_EQ(image.NumLayers(), 6u);
+    EXPECT_EQ(image.base_array, 2u);
+    EXPECT_EQ(image.NumViewLayers(true), 4u);
+    EXPECT_FALSE(image.IsTiled());
+
+    // A null T# is a linear 2D image.
+    const auto null_color = AmdGpu::Image::Null(false);
+    EXPECT_EQ(null_color.GetDataFmt(), DataFormat::Format8_8_8_8);
+    EXPECT_FALSE(null_color.IsTiled());
+    EXPECT_EQ(AmdGpu::Image::Null(true).GetDataFmt(), DataFormat::Format32);
+    EXPECT_EQ(AmdGpu::Image::Null(true).GetNumberFmt(), NumberFormat::Float);
+}
+
+TEST(Ps5Descriptors, ShaderProgramUserData) {
+    // The PS5's 32 user data: the count's top bit is RSRC2's bit 27.
+    AmdGpu::ShaderProgram program{};
+    program.settings.num_user_regs = 8;
+    EXPECT_EQ(program.NumUserRegs(), 8u);
+    std::array<u32, 4> words{};
+    std::memcpy(words.data(), &program, sizeof(words));
+    EXPECT_EQ(words[3], 8u << 1);
+    words[3] |= 1u << 27;
+    std::memcpy(&program, words.data(), sizeof(words));
+    EXPECT_EQ(program.NumUserRegs(), 40u);
+    words[2] = 1u << 29;
+    std::memcpy(&program, words.data(), sizeof(words));
+    EXPECT_EQ(program.settings.gs_vgpr_comp_cnt, 1u);
+}
+
+TEST(ShaderMap, AddFindReset) {
+    AmdGpu::ShaderMapReset();
+    EXPECT_FALSE(AmdGpu::ShaderMapFind(0x1000).has_value());
+    AmdGpu::ShaderMapAdd(0x1000, {.code_size_bytes = 64, .hash = 0x1234, .attrib_table_ud = 6});
+    AmdGpu::ShaderMapAdd(0x2000, {.code_size_bytes = 32, .hash = 0x5678});
+    const auto found = AmdGpu::ShaderMapFind(0x1000);
+    ASSERT_TRUE(found.has_value());
+    EXPECT_EQ(found->code_size_bytes, 64u);
+    EXPECT_EQ(found->hash, 0x1234u);
+    EXPECT_EQ(found->attrib_table_ud, 6);
+    EXPECT_EQ(found->buffer_table_ud, -1);
+    EXPECT_FALSE(AmdGpu::ShaderMapFind(0x1004).has_value());
+    AmdGpu::ShaderMapAdd(0x1000, {.code_size_bytes = 16, .hash = 0x9999});
+    EXPECT_EQ(AmdGpu::ShaderMapFind(0x1000)->hash, 0x9999u);
+    AmdGpu::ShaderMapReset();
+    EXPECT_FALSE(AmdGpu::ShaderMapFind(0x1000).has_value());
+    EXPECT_FALSE(AmdGpu::ShaderMapFind(0x2000).has_value());
+}
+
+// The pipeline cache compiling a draw's shaders on a Vulkan device with the validation layer,
+// as the game's draws do: lavapipe, say. The tests are skipped without one.
+class ShaderCompileTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+        if (!CanMakeVulkanWindows()) {
+            GTEST_SKIP() << "SDL can't load Vulkan, which the emulator's windows need";
+        }
+        // SDL names the instance's extensions once its video is up, which a window does.
+        window = Frontend::WindowSDL::Create(64, 64, "shadPS5 shader test");
+        ASSERT_NE(window, nullptr);
+        instance = Vulkan::Instance::Create(-1, true);
+        if (instance == nullptr) {
+            GTEST_SKIP() << "no Vulkan device";
+        }
+        gpu = std::make_unique<AmdGpu::Oberon>();
+        scheduler = std::make_unique<Vulkan::Scheduler>(*instance);
+        runtime = std::make_unique<Vulkan::Runtime>(*instance, *scheduler);
+        // The page shift's the buffer cache's, which the flat buffer's reads use: 2 GB here.
+        cache = std::make_unique<Vulkan::PipelineCache>(*instance, *scheduler, gpu.get(), 31);
+        AmdGpu::ShaderMapReset();
+        errors = Vulkan::ValidationErrorCount();
+    }
+
+    void TearDown() override {
+        pipeline.reset();
+        pipeline_layout.reset();
+        set_layout.reset();
+        cache.reset();
+        runtime.reset();
+        scheduler.reset();
+        gpu.reset();
+        instance.reset();
+        window.reset();
+        AmdGpu::ShaderMapReset();
+        SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    }
+
+    AmdGpu::Regs& Regs() {
+        return gpu->regs;
+    }
+
+    // A pixel shader writing color buffer 0, of 8_8_8_8 unorm, with one interpolated input.
+    void SetPixelShader(std::span<const u32> code, u32 num_user_regs, u32 export_format) {
+        const auto address = reinterpret_cast<VAddr>(code.data());
+        AmdGpu::ShaderMapAdd(address, {.code_size_bytes = static_cast<u32>(code.size_bytes()),
+                                       .hash = 0x5000 + address % 0x1000});
+        auto& regs = Regs();
+        regs.ps_program.address = address >> 8;
+        regs.ps_program.settings.num_vgprs = 1;
+        regs.ps_program.settings.num_user_regs = num_user_regs;
+        regs.ps_input_ena.persp_center_ena = 1;
+        regs.ps_input_addr.persp_center_ena = 1;
+        regs.num_interp = 1;
+        regs.color_control.mode = AmdGpu::ColorControl::OperationMode::Normal;
+        regs.color_target_mask.raw = 0xF;
+        regs.color_shader_mask.raw = 0xF;
+        regs.color_export_format.raw = export_format;
+        regs.color_buffers[0].base_address = 0x100;
+        regs.color_buffers[0].info.format = u32(DataFormat::Format8_8_8_8);
+    }
+
+    // An NGG vertex shader, its tables in user data 4 and 6 when it fetches.
+    void SetVertexShader(std::span<const u32> code, bool fetches) {
+        const auto address = reinterpret_cast<VAddr>(code.data());
+        AmdGpu::ShaderMapEntry entry{.code_size_bytes = static_cast<u32>(code.size_bytes()),
+                                     .hash = 0x6000 + address % 0x1000};
+        if (fetches) {
+            entry.attrib_table_ud = 6;
+            entry.buffer_table_ud = 4;
+            entry.input_semantics = semantics;
+        }
+        AmdGpu::ShaderMapAdd(address, entry);
+        auto& regs = Regs();
+        regs.stage_enable.raw = static_cast<AmdGpu::ShaderStageEnable::VgtStages>(0x02002000);
+        regs.es_program_address = address >> 8;
+        regs.gs_program.settings.num_vgprs = 3;
+        regs.gs_program.settings.num_user_regs = 8;
+        std::span<u32> ud{regs.gs_program.user_data};
+        Put(ud, 0, MakeBuffer(constants.data(), 0, sizeof(constants), Format32Float));
+        Put(ud, 4, buffer_table.data());
+        Put(ud, 6, attrib_table.data());
+    }
+
+    // The texture, sampler and constant buffer the textured pixel shader reads.
+    void SetTextureUserData() {
+        std::span<u32> ud{Regs().ps_program.user_data};
+        std::array<u32, 8> tsharp{};
+        tsharp[0] = static_cast<u32>(reinterpret_cast<VAddr>(texels.data()) >> 8);
+        tsharp[1] = static_cast<u32>(reinterpret_cast<VAddr>(texels.data()) >> 40) |
+                    (Format8_8_8_8Unorm << 20) | (3u << 30);
+        tsharp[2] = 1u | (7u << 14) | (1u << 31);
+        tsharp[3] = 0xFAC | (9u << 28);
+        Put(ud, 0, tsharp);
+        Put(ud, 12, MakeBuffer(constants.data(), 0, sizeof(constants), Format32Float));
+    }
+
+    // The vertex attribute semantic 0 reads: 3 floats from buffer 0, at offset 0.
+    void SetVertexTables() {
+        constexpr u32 AttribFormat = (Format32_32_32Float << 2) | 2;
+        attrib_table[0] = 0 | (AttribFormat << 5);
+        const auto buffer = MakeBuffer(vertices.data(), 12, 3, Format32Float);
+        std::memcpy(buffer_table.data(), &buffer, sizeof(buffer));
+    }
+
+    bool Compile() {
+        return cache->RefreshGraphicsKey();
+    }
+
+    const Shader::Info* StageInfo(Shader::SwStage stage) {
+        return cache->GetStageInfos()[static_cast<u32>(stage)];
+    }
+
+    vk::ShaderModule StageModule(Shader::SwStage stage) {
+        return cache->GetStageModules()[static_cast<u32>(stage)];
+    }
+
+    bool NoValidationErrors() const {
+        return Vulkan::ValidationErrorCount() == errors;
+    }
+
+    // A graphics pipeline of the stages, as shadPS4's GraphicsPipeline lays out their
+    // descriptors, for lavapipe to compile: the vertex input reads vertices.
+    vk::Result BuildPipeline() {
+        return CreatePipeline(vk::Format::eR8G8B8A8Unorm, true);
+    }
+
+    vk::Result CreatePipeline(vk::Format color_format, bool vertex_input) {
+        const auto device = instance->GetDevice();
+        std::vector<vk::DescriptorSetLayoutBinding> bindings;
+        std::vector<vk::PipelineShaderStageCreateInfo> stages;
+        u32 binding = 0;
+        for (const auto stage : {Shader::SwStage::Fragment, Shader::SwStage::Vertex}) {
+            const auto* info = StageInfo(stage);
+            if (info == nullptr) {
+                continue;
+            }
+            const auto bit = stage == Shader::SwStage::Fragment ? vk::ShaderStageFlagBits::eFragment
+                                                                : vk::ShaderStageFlagBits::eVertex;
+            for (size_t i = 0; i < info->buffers.size(); i++) {
+                bindings.push_back({binding++, vk::DescriptorType::eStorageBuffer, 1, bit});
+            }
+            for (const auto& image : info->images) {
+                bindings.push_back({binding++,
+                                    image.is_written ? vk::DescriptorType::eStorageImage
+                                                     : vk::DescriptorType::eSampledImage,
+                                    1, bit});
+            }
+            for (size_t i = 0; i < info->samplers.size(); i++) {
+                bindings.push_back({binding++, vk::DescriptorType::eSampler, 1, bit});
+            }
+            stages.push_back({.stage = bit, .module = StageModule(stage), .pName = "main"});
+        }
+        set_bindings = bindings;
+        auto [set_result, set] = device.createDescriptorSetLayoutUnique(
+            {.flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
+             .bindingCount = static_cast<u32>(bindings.size()),
+             .pBindings = bindings.data()});
+        if (set_result != vk::Result::eSuccess) {
+            return set_result;
+        }
+        set_layout = std::move(set);
+        const vk::PushConstantRange push_constants = {
+            .stageFlags = vk::ShaderStageFlagBits::eAllGraphics,
+            .offset = 0,
+            .size = sizeof(Shader::PushData),
+        };
+        const vk::DescriptorSetLayout set_layouts[] = {*set_layout};
+        auto [layout_result, layout] =
+            device.createPipelineLayoutUnique({.setLayoutCount = 1,
+                                               .pSetLayouts = set_layouts,
+                                               .pushConstantRangeCount = 1,
+                                               .pPushConstantRanges = &push_constants});
+        if (layout_result != vk::Result::eSuccess) {
+            return layout_result;
+        }
+        pipeline_layout = std::move(layout);
+        const vk::VertexInputBindingDescription vertex_binding = {0, 12,
+                                                                  vk::VertexInputRate::eVertex};
+        const vk::VertexInputAttributeDescription vertex_attribute = {
+            0, 0, vk::Format::eR32G32B32Sfloat, 0};
+        const vk::PipelineVertexInputStateCreateInfo vertex_input_state = {
+            .vertexBindingDescriptionCount = vertex_input ? 1u : 0u,
+            .pVertexBindingDescriptions = &vertex_binding,
+            .vertexAttributeDescriptionCount = vertex_input ? 1u : 0u,
+            .pVertexAttributeDescriptions = &vertex_attribute,
+        };
+        const vk::PipelineInputAssemblyStateCreateInfo input_assembly = {
+            .topology = vk::PrimitiveTopology::eTriangleList};
+        const vk::PipelineViewportStateCreateInfo viewport = {.viewportCount = 1,
+                                                              .scissorCount = 1};
+        const vk::PipelineRasterizationStateCreateInfo rasterization = {.lineWidth = 1.0f};
+        const vk::PipelineMultisampleStateCreateInfo multisample = {
+            .rasterizationSamples = vk::SampleCountFlagBits::e1};
+        const vk::PipelineColorBlendAttachmentState blend_attachment = {
+            .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                              vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA};
+        const vk::PipelineColorBlendStateCreateInfo blend = {.attachmentCount = 1,
+                                                             .pAttachments = &blend_attachment};
+        const vk::DynamicState dynamic_states[] = {vk::DynamicState::eViewport,
+                                                   vk::DynamicState::eScissor};
+        const vk::PipelineDynamicStateCreateInfo dynamic = {.dynamicStateCount = 2,
+                                                            .pDynamicStates = dynamic_states};
+        const vk::PipelineRenderingCreateInfo rendering = {
+            .colorAttachmentCount = 1, .pColorAttachmentFormats = &color_format};
+        const vk::GraphicsPipelineCreateInfo pipeline_ci = {
+            .pNext = &rendering,
+            .stageCount = static_cast<u32>(stages.size()),
+            .pStages = stages.data(),
+            .pVertexInputState = &vertex_input_state,
+            .pInputAssemblyState = &input_assembly,
+            .pViewportState = &viewport,
+            .pRasterizationState = &rasterization,
+            .pMultisampleState = &multisample,
+            .pColorBlendState = &blend,
+            .pDynamicState = &dynamic,
+            .layout = *pipeline_layout,
+        };
+        auto [result, created] = device.createGraphicsPipelineUnique({}, pipeline_ci);
+        pipeline = std::move(created);
+        return result;
+    }
+
+    // Memory of the type the requirements allow with the properties.
+    vk::UniqueDeviceMemory Allocate(vk::MemoryRequirements requirements,
+                                    vk::MemoryPropertyFlags flags) {
+        const auto properties = instance->GetPhysicalDevice().getMemoryProperties();
+        for (u32 type = 0; type < properties.memoryTypeCount; type++) {
+            if ((requirements.memoryTypeBits & (1u << type)) != 0 &&
+                (properties.memoryTypes[type].propertyFlags & flags) == flags) {
+                auto [result, memory] = instance->GetDevice().allocateMemoryUnique(
+                    {.allocationSize = requirements.size, .memoryTypeIndex = type});
+                return result == vk::Result::eSuccess ? std::move(memory)
+                                                      : vk::UniqueDeviceMemory{};
+            }
+        }
+        return {};
+    }
+
+    // Draws the stages' triangle on a pixel of 32-bit uints, with every storage buffer the
+    // pixel shader's flattened user data, and reads the pixel back.
+    std::optional<std::array<u32, 4>> Render() {
+        if (CreatePipeline(vk::Format::eR32G32B32A32Uint, false) != vk::Result::eSuccess) {
+            return std::nullopt;
+        }
+        const auto device = instance->GetDevice();
+        constexpr auto HostFlags =
+            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+
+        // The pixel, and a buffer to read it back into.
+        auto [image_result, image] = device.createImageUnique({
+            .imageType = vk::ImageType::e2D,
+            .format = vk::Format::eR32G32B32A32Uint,
+            .extent = {1, 1, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage =
+                vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc,
+        });
+        if (image_result != vk::Result::eSuccess) {
+            return std::nullopt;
+        }
+        auto image_memory = Allocate(device.getImageMemoryRequirements(*image), {});
+        if (!image_memory ||
+            device.bindImageMemory(*image, *image_memory, 0) != vk::Result::eSuccess) {
+            return std::nullopt;
+        }
+        const vk::ImageSubresourceRange range = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+        auto [view_result, view] =
+            device.createImageViewUnique({.image = *image,
+                                          .viewType = vk::ImageViewType::e2D,
+                                          .format = vk::Format::eR32G32B32A32Uint,
+                                          .subresourceRange = range});
+        if (view_result != vk::Result::eSuccess) {
+            return std::nullopt;
+        }
+        const auto make_buffer = [&](vk::DeviceSize size, vk::BufferUsageFlags usage) {
+            auto [result, buffer] = device.createBufferUnique({.size = size, .usage = usage});
+            EXPECT_EQ(result, vk::Result::eSuccess);
+            auto memory = Allocate(device.getBufferMemoryRequirements(*buffer), HostFlags);
+            EXPECT_EQ(device.bindBufferMemory(*buffer, *memory, 0), vk::Result::eSuccess);
+            return std::pair{std::move(buffer), std::move(memory)};
+        };
+        auto [readback, readback_memory] = make_buffer(16, vk::BufferUsageFlagBits::eTransferDst);
+        auto [flat, flat_memory] = make_buffer(4096, vk::BufferUsageFlagBits::eStorageBuffer);
+        {
+            const auto* ps = StageInfo(Shader::SwStage::Fragment);
+            auto [map_result, data] = device.mapMemory(*flat_memory, 0, 4096);
+            EXPECT_EQ(map_result, vk::Result::eSuccess);
+            std::memset(data, 0, 4096);
+            std::memcpy(data, ps->flattened_ud_buf.data(),
+                        ps->flattened_ud_buf.size() * sizeof(u32));
+            device.unmapMemory(*flat_memory);
+        }
+
+        // One draw, as the presenter records its frames.
+        auto [pool_result, pool] = device.createCommandPoolUnique(
+            {.queueFamilyIndex = instance->GetGraphicsQueueFamilyIndex()});
+        auto [cmdbufs_result, cmdbufs] =
+            device.allocateCommandBuffersUnique({.commandPool = *pool,
+                                                 .level = vk::CommandBufferLevel::ePrimary,
+                                                 .commandBufferCount = 1});
+        if (pool_result != vk::Result::eSuccess || cmdbufs_result != vk::Result::eSuccess) {
+            return std::nullopt;
+        }
+        const auto cmdbuf = *cmdbufs[0];
+        EXPECT_EQ(cmdbuf.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}),
+                  vk::Result::eSuccess);
+        const vk::ImageMemoryBarrier2 to_attachment = {
+            .srcStageMask = vk::PipelineStageFlagBits2::eTopOfPipe,
+            .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+            .oldLayout = vk::ImageLayout::eUndefined,
+            .newLayout = vk::ImageLayout::eColorAttachmentOptimal,
+            .image = *image,
+            .subresourceRange = range,
+        };
+        cmdbuf.pipelineBarrier2(
+            {.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_attachment});
+        const vk::RenderingAttachmentInfo attachment = {
+            .imageView = *view,
+            .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+            .loadOp = vk::AttachmentLoadOp::eClear,
+            .storeOp = vk::AttachmentStoreOp::eStore,
+            .clearValue =
+                vk::ClearValue{vk::ClearColorValue{}.setUint32({0xDEAD, 0xDEAD, 0xDEAD, 0xDEAD})},
+        };
+        cmdbuf.beginRendering({.renderArea = {{0, 0}, {1, 1}},
+                               .layerCount = 1,
+                               .colorAttachmentCount = 1,
+                               .pColorAttachments = &attachment});
+        cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline);
+        const vk::DescriptorBufferInfo flat_info = {*flat, 0, vk::WholeSize};
+        std::vector<vk::WriteDescriptorSet> writes;
+        for (const auto& binding : set_bindings) {
+            writes.push_back({.dstBinding = binding.binding,
+                              .descriptorCount = 1,
+                              .descriptorType = vk::DescriptorType::eStorageBuffer,
+                              .pBufferInfo = &flat_info});
+        }
+        cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, *pipeline_layout, 0, writes);
+        Shader::PushData push_data{
+            .xoffset = 0.0f, .yoffset = 0.0f, .xscale = 1.0f, .yscale = 1.0f};
+        cmdbuf.pushConstants(*pipeline_layout, vk::ShaderStageFlagBits::eAllGraphics, 0,
+                             sizeof(push_data), &push_data);
+        cmdbuf.setViewport(0, vk::Viewport{0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f});
+        cmdbuf.setScissor(0, vk::Rect2D{{0, 0}, {1, 1}});
+        cmdbuf.draw(3, 1, 0, 0);
+        cmdbuf.endRendering();
+        const vk::ImageMemoryBarrier2 to_transfer = {
+            .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eCopy,
+            .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
+            .oldLayout = vk::ImageLayout::eColorAttachmentOptimal,
+            .newLayout = vk::ImageLayout::eTransferSrcOptimal,
+            .image = *image,
+            .subresourceRange = range,
+        };
+        cmdbuf.pipelineBarrier2(
+            {.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_transfer});
+        cmdbuf.copyImageToBuffer(
+            *image, vk::ImageLayout::eTransferSrcOptimal, *readback,
+            vk::BufferImageCopy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                .imageExtent = {1, 1, 1}});
+        EXPECT_EQ(cmdbuf.end(), vk::Result::eSuccess);
+        auto [fence_result, fence] = device.createFenceUnique({});
+        const vk::SubmitInfo submit = {.commandBufferCount = 1, .pCommandBuffers = &cmdbuf};
+        if (fence_result != vk::Result::eSuccess ||
+            instance->GetGraphicsQueue().submit(submit, *fence) != vk::Result::eSuccess ||
+            device.waitForFences(*fence, true, 10'000'000'000ULL) != vk::Result::eSuccess) {
+            return std::nullopt;
+        }
+        std::array<u32, 4> pixel{};
+        auto [map_result, data] = device.mapMemory(*readback_memory, 0, 16);
+        EXPECT_EQ(map_result, vk::Result::eSuccess);
+        std::memcpy(pixel.data(), data, sizeof(pixel));
+        device.unmapMemory(*readback_memory);
+        return pixel;
+    }
+
+    // A pixel shader exporting four uints to a 32_32_32_32 uint color buffer, with the user
+    // data, and the triangle's vertex shader.
+    void SetRenderShaders(std::span<const u32> ps, std::span<const u32> user_data) {
+        SetPixelShader(ps, static_cast<u32>(user_data.size()),
+                       u32(AmdGpu::ShaderExportFormat::ABGR_32));
+        auto& regs = Regs();
+        regs.num_interp = 0;
+        regs.color_buffers[0].info.format = u32(DataFormat::Format32_32_32_32);
+        regs.color_buffers[0].info.number_type = u32(NumberFormat::Uint);
+        std::ranges::copy(user_data, regs.ps_program.user_data.begin());
+        SetVertexShader(VsTriangle, false);
+        regs.gs_program.settings.num_user_regs = 0;
+    }
+
+    std::unique_ptr<Frontend::WindowSDL> window;
+    std::unique_ptr<Vulkan::Instance> instance;
+    std::unique_ptr<AmdGpu::Oberon> gpu;
+    std::unique_ptr<Vulkan::Scheduler> scheduler;
+    std::unique_ptr<Vulkan::Runtime> runtime;
+    std::unique_ptr<Vulkan::PipelineCache> cache;
+    u64 errors{};
+    std::vector<vk::DescriptorSetLayoutBinding> set_bindings;
+    vk::UniqueDescriptorSetLayout set_layout;
+    vk::UniquePipelineLayout pipeline_layout;
+    vk::UniquePipeline pipeline;
+
+    // Semantic 0, in hardware slot 9, 3 components.
+    std::array<u32, 1> semantics = {0 | (9u << 8) | (3u << 16)};
+    std::array<u32, 4> attrib_table{};
+    alignas(16) std::array<u32, 16> buffer_table{};
+    alignas(16) std::array<float, 16> constants{};
+    alignas(16) std::array<float, 9> vertices{};
+    alignas(256) std::array<u32, 64> texels{};
+};
+
+TEST_F(ShaderCompileTest, ConstantPixelShader) {
+    SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
+    SetVertexTables();
+    SetVertexShader(VsFetch, true);
+    ASSERT_TRUE(Compile());
+    const auto* ps = StageInfo(Shader::SwStage::Fragment);
+    ASSERT_NE(ps, nullptr);
+    EXPECT_EQ(ps->mrt_mask, 1u);
+    EXPECT_TRUE(ps->images.empty());
+    EXPECT_NE(StageModule(Shader::SwStage::Fragment), vk::ShaderModule{});
+    EXPECT_EQ(cache->NumModules(), 2u);
+    EXPECT_TRUE(NoValidationErrors());
+    EXPECT_EQ(BuildPipeline(), vk::Result::eSuccess);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+TEST_F(ShaderCompileTest, TexturedPixelShader) {
+    SetPixelShader(PsTexture, 16, u32(AmdGpu::ShaderExportFormat::ABGR_FP16));
+    SetTextureUserData();
+    SetVertexTables();
+    SetVertexShader(VsFetch, true);
+    ASSERT_TRUE(Compile());
+    const auto* ps = StageInfo(Shader::SwStage::Fragment);
+    ASSERT_NE(ps, nullptr);
+    ASSERT_EQ(ps->images.size(), 1u);
+    EXPECT_EQ(ps->images[0].GetSharp(*ps).GetDataFmt(), DataFormat::Format8_8_8_8);
+    EXPECT_EQ(ps->samplers.size(), 1u);
+    EXPECT_EQ(ps->buffers.size(), 1u);
+    EXPECT_TRUE(ps->loads.Get(Shader::IR::Attribute::Param0));
+    EXPECT_TRUE(NoValidationErrors());
+    EXPECT_EQ(BuildPipeline(), vk::Result::eSuccess);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+TEST_F(ShaderCompileTest, Ps5AluInstructions) {
+    SetPixelShader(PsAlu, 6, u32(AmdGpu::ShaderExportFormat::ABGR_32));
+    SetVertexTables();
+    SetVertexShader(VsFetch, true);
+    ASSERT_TRUE(Compile());
+    EXPECT_NE(StageModule(Shader::SwStage::Fragment), vk::ShaderModule{});
+    EXPECT_TRUE(NoValidationErrors());
+    EXPECT_EQ(BuildPipeline(), vk::Result::eSuccess);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+TEST_F(ShaderCompileTest, VertexShaderFetchesFromItsTables) {
+    SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
+    SetVertexTables();
+    SetVertexShader(VsFetch, true);
+    ASSERT_TRUE(Compile());
+    const auto* vs = StageInfo(Shader::SwStage::Vertex);
+    ASSERT_NE(vs, nullptr);
+    EXPECT_TRUE(vs->vertex_fetch.Valid());
+    // The attribute is a vertex input: the fetch's buffer isn't a buffer of the shader's, only
+    // the constant buffer is, and the shader reads nothing from the tables itself.
+    EXPECT_TRUE(vs->loads.Get(Shader::IR::Attribute::Param0));
+    EXPECT_FALSE(LoadsFormatted(*vs));
+    ASSERT_EQ(GuestBuffers(*vs), 1u);
+    EXPECT_EQ(vs->buffers[0].GetSharp(*vs).base_address, reinterpret_cast<VAddr>(constants.data()));
+    EXPECT_FALSE(vs->has_flatbuf);
+    // The position and the parameter are exported, and the primitive isn't.
+    EXPECT_TRUE(vs->stores.GetAny(Shader::IR::Attribute::Position0));
+    EXPECT_TRUE(vs->stores.GetAny(Shader::IR::Attribute::Param0));
+
+    Shader::Gcn::FetchShaderData fetch;
+    ASSERT_TRUE(Shader::Gcn::ParseFetchShader(*vs, fetch));
+    ASSERT_EQ(fetch.attributes.size(), 1u);
+    const auto& attrib = fetch.attributes[0];
+    EXPECT_EQ(attrib.num_elements, 3u);
+    EXPECT_EQ(attrib.GetStepRate(), Shader::Gcn::VertexAttribute::InstanceIdType::None);
+    const auto sharp = attrib.GetSharp(*vs);
+    EXPECT_EQ(sharp.base_address, reinterpret_cast<VAddr>(vertices.data()));
+    EXPECT_EQ(sharp.GetStride(), 12u);
+    // The attribute's format, and not the V#'s.
+    EXPECT_EQ(sharp.GetDataFmt(), DataFormat::Format32_32_32);
+    EXPECT_EQ(sharp.GetNumberFmt(), NumberFormat::Float);
+    EXPECT_EQ(sharp.DstSelect().a, AmdGpu::CompSwizzle::One);
+    EXPECT_TRUE(NoValidationErrors());
+    EXPECT_EQ(BuildPipeline(), vk::Result::eSuccess);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+TEST_F(ShaderCompileTest, AttributeOffsetAndInstanceRate) {
+    SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
+    SetVertexTables();
+    // Buffer 1, 16 bytes in, per instance, with the V#'s own format.
+    attrib_table[0] = 1 | (16u << 14) | (1u << 26);
+    const auto buffer = MakeBuffer(vertices.data(), 12, 3, Format32_32_32Float);
+    std::memcpy(buffer_table.data() + 4, &buffer, sizeof(buffer));
+    SetVertexShader(VsFetch, true);
+    ASSERT_TRUE(Compile());
+    const auto* vs = StageInfo(Shader::SwStage::Vertex);
+    ASSERT_NE(vs, nullptr);
+    Shader::Gcn::FetchShaderData fetch;
+    ASSERT_TRUE(Shader::Gcn::ParseFetchShader(*vs, fetch));
+    ASSERT_EQ(fetch.attributes.size(), 1u);
+    const auto& attrib = fetch.attributes[0];
+    EXPECT_EQ(attrib.GetStepRate(), Shader::Gcn::VertexAttribute::InstanceIdType::Plain);
+    const auto sharp = attrib.GetSharp(*vs);
+    EXPECT_EQ(sharp.base_address, reinterpret_cast<VAddr>(vertices.data()) + 16);
+    EXPECT_EQ(sharp.DstSelect().a, AmdGpu::CompSwizzle::Alpha);
+    EXPECT_TRUE(vs->loads.Get(Shader::IR::Attribute::Param0));
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+TEST_F(ShaderCompileTest, VertexFetchOfAnotherSemantic) {
+    SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
+    // The shader loads semantic 2's dword of the attribute table, its only input.
+    alignas(256) static std::array<u32, VsFetch.size()> vs = VsFetch;
+    vs[1] = 0xFA000008; // s_load_dword s7, s[14:15], 0x8
+    semantics[0] = 2 | (9u << 8) | (3u << 16);
+    SetVertexTables();
+    attrib_table[2] = attrib_table[0];
+    attrib_table[0] = 0;
+    SetVertexShader(vs, true);
+    ASSERT_TRUE(Compile());
+    const auto* vs_info = StageInfo(Shader::SwStage::Vertex);
+    ASSERT_NE(vs_info, nullptr);
+    EXPECT_TRUE(vs_info->loads.Get(Shader::IR::Attribute::Param0));
+    EXPECT_FALSE(LoadsFormatted(*vs_info));
+    Shader::Gcn::FetchShaderData fetch;
+    ASSERT_TRUE(Shader::Gcn::ParseFetchShader(*vs_info, fetch));
+    ASSERT_EQ(fetch.attributes.size(), 1u);
+    EXPECT_EQ(fetch.attributes[0].semantic, 2u);
+    EXPECT_EQ(fetch.attributes[0].GetSharp(*vs_info).GetDataFmt(), DataFormat::Format32_32_32);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+TEST_F(ShaderCompileTest, VertexShaderWithoutTablesLoadsItsBuffer) {
+    SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
+    SetVertexShader(VsNoFetch, false);
+    // The vertices' V#, with a stride, which the load indexes.
+    Put(std::span<u32>{Regs().gs_program.user_data}, 0,
+        MakeBuffer(vertices.data(), 12, 3, Format32_32_32Float));
+    ASSERT_TRUE(Compile());
+    const auto* vs = StageInfo(Shader::SwStage::Vertex);
+    ASSERT_NE(vs, nullptr);
+    EXPECT_FALSE(vs->vertex_fetch.Valid());
+    EXPECT_FALSE(vs->loads.Get(Shader::IR::Attribute::Param0));
+    EXPECT_TRUE(LoadsFormatted(*vs));
+    EXPECT_FALSE(vs->has_flatbuf);
+    // The load's index, v5, is the vertex's.
+    EXPECT_TRUE(vs->loads.Get(Shader::IR::Attribute::VertexId));
+    EXPECT_FALSE(vs->loads.Get(Shader::IR::Attribute::InstanceId));
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The shaders run on the device: the PS5's instructions compute what the hardware would.
+TEST_F(ShaderCompileTest, RunsScalarInstructions) {
+    const std::array<u32, 4> user_data = {0x01234567, 0x00000100, 0x89ABCDEF, 0x00FEDCBA};
+    SetRenderShaders(PsScalarAlu, user_data);
+    ASSERT_TRUE(Compile());
+    const auto pixel = Render();
+    ASSERT_TRUE(pixel.has_value());
+    // (s0 << 4) + s1.
+    EXPECT_EQ((*pixel)[0], (user_data[0] << 4) + user_data[1]);
+    // 40 bits of s[2:3] from bit 8.
+    const u64 s23 = user_data[2] | (u64{user_data[3]} << 32);
+    const u64 field = (s23 >> 8) & ((u64{1} << 40) - 1);
+    EXPECT_EQ((*pixel)[1], static_cast<u32>(field));
+    EXPECT_EQ((*pixel)[2], static_cast<u32>(field >> 32));
+    // ~0 & EXEC leaves the lanes on: SCC is set.
+    EXPECT_EQ((*pixel)[3], 7u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The hints and debugger branches compile, and run as if they weren't there. The program
+// doesn't start with the PS4's s_mov_b32 vcc_hi, which is logged at Debug: the PS5's don't.
+TEST_F(ShaderCompileTest, RunsPastHintsAndDebuggerBranches) {
+    const std::array<u32, 2> user_data = {0x11111111, 0x22222222};
+    SetRenderShaders(PsHints, user_data);
+    const auto saved_log_dir = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
+    const auto log_dir = std::filesystem::temp_directory_path() / "shadps5_shader_hints";
+    // A run that crashed may have left its log, which would be appended to.
+    std::filesystem::remove_all(log_dir);
+    std::filesystem::create_directories(log_dir);
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, log_dir);
+    Common::Log::Setup("shader.txt");
+    const bool compiled = Compile();
+    Common::Log::Shutdown();
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, saved_log_dir);
+    std::ifstream log_file(log_dir / "shader.txt");
+    const std::string log{std::istreambuf_iterator<char>{log_file}, {}};
+    log_file.close();
+    std::filesystem::remove_all(log_dir);
+    ASSERT_TRUE(compiled);
+    const auto first = log.find("First instruction is not");
+    ASSERT_NE(first, std::string::npos) << log;
+    const auto newline = log.rfind('\n', first);
+    const auto line_start = newline == std::string::npos ? 0 : newline;
+    const auto line = log.substr(line_start, first - line_start);
+    EXPECT_NE(line.find("<Debug>"), std::string::npos) << line;
+    const auto pixel = Render();
+    ASSERT_TRUE(pixel.has_value());
+    for (u32 i = 0; i < 4; i++) {
+        EXPECT_EQ((*pixel)[i], user_data[1]) << i;
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+TEST_F(ShaderCompileTest, RunsVectorInstructions) {
+    const std::array<u32, 3> user_data = {0x01234567, 0x00000100, 0x89ABCDEF};
+    SetRenderShaders(PsVectorAlu, user_data);
+    ASSERT_TRUE(Compile());
+    const auto pixel = Render();
+    ASSERT_TRUE(pixel.has_value());
+    const u32 xad = (user_data[0] ^ user_data[1]) + user_data[2];
+    const u32 sub = user_data[1] - user_data[0];
+    const u32 subrev = user_data[0] - user_data[1];
+    EXPECT_EQ((*pixel)[0], xad);
+    EXPECT_EQ((*pixel)[1], user_data[0] + user_data[1]);
+    EXPECT_EQ((*pixel)[2], sub);
+    EXPECT_EQ((*pixel)[3], subrev ^ sub ^ xad);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+TEST_F(ShaderCompileTest, RunsDot2AndCompareToExec) {
+    // Pairs of 16-bit floats: (2, 3) and (4, 0.5).
+    const std::array<u32, 2> user_data = {0x42004000, 0x38004400};
+    SetRenderShaders(PsDot, user_data);
+    ASSERT_TRUE(Compile());
+    const auto pixel = Render();
+    ASSERT_TRUE(pixel.has_value());
+    // 1 + 2 * 4 + 3 * 0.5.
+    EXPECT_EQ(std::bit_cast<float>((*pixel)[0]), 10.5f);
+    // V_CMPX left VCC 0: V_CNDMASK picks 1.0.
+    EXPECT_EQ(std::bit_cast<float>((*pixel)[1]), 1.0f);
+    EXPECT_EQ((*pixel)[2], user_data[1]);
+    EXPECT_EQ((*pixel)[3], user_data[0]);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+TEST_F(ShaderCompileTest, ProgramsAndPermutationsAreCached) {
+    SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
+    SetVertexTables();
+    SetVertexShader(VsFetch, true);
+    ASSERT_TRUE(Compile());
+    EXPECT_EQ(cache->NumModules(), 2u);
+    const auto ps_module = StageModule(Shader::SwStage::Fragment);
+    ASSERT_TRUE(Compile());
+    EXPECT_EQ(cache->NumModules(), 2u);
+    EXPECT_EQ(StageModule(Shader::SwStage::Fragment), ps_module);
+    // Another export format is another permutation of the pixel shader.
+    Regs().color_export_format.raw = u32(AmdGpu::ShaderExportFormat::AR_32);
+    ASSERT_TRUE(Compile());
+    EXPECT_EQ(cache->NumModules(), 3u);
+    EXPECT_NE(StageModule(Shader::SwStage::Fragment), ps_module);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+TEST_F(ShaderCompileTest, UnknownProgramIsNotCompiled) {
+    SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
+    SetVertexTables();
+    SetVertexShader(VsFetch, true);
+    // A vertex shader the game didn't make.
+    Regs().es_program_address = reinterpret_cast<VAddr>(VsNoFetch.data()) >> 8;
+    EXPECT_FALSE(Compile());
+    EXPECT_EQ(StageInfo(Shader::SwStage::Vertex), nullptr);
+    EXPECT_NE(StageInfo(Shader::SwStage::Fragment), nullptr);
+    EXPECT_EQ(cache->NumModules(), 1u);
+}
+
+TEST_F(ShaderCompileTest, OnlyNggVertexStages) {
+    SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
+    SetVertexTables();
+    SetVertexShader(VsFetch, true);
+    // The hull stage too: tessellation, which isn't done yet.
+    Regs().stage_enable.raw = static_cast<AmdGpu::ShaderStageEnable::VgtStages>(0x02002004);
+    EXPECT_FALSE(Compile());
+    EXPECT_EQ(StageInfo(Shader::SwStage::Vertex), nullptr);
+    // No primitive generation: the PS4's vertex stage.
+    Regs().stage_enable.raw = static_cast<AmdGpu::ShaderStageEnable::VgtStages>(0);
+    EXPECT_FALSE(Compile());
+}
+
+TEST_F(ShaderCompileTest, NoPixelShader) {
+    SetVertexTables();
+    SetVertexShader(VsFetch, true);
+    ASSERT_TRUE(Compile());
+    EXPECT_EQ(StageInfo(Shader::SwStage::Fragment), nullptr);
+    EXPECT_NE(StageInfo(Shader::SwStage::Vertex), nullptr);
+    EXPECT_EQ(cache->NumModules(), 1u);
+}
+
+} // namespace

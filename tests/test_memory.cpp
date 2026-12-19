@@ -231,13 +231,13 @@ TEST_F(MemoryTest, MappingArguments) {
               KernelError::Inval);
     // And for mappings placed after a hint, and stacks.
     addr = 0xfc00000000ULL - 16_KB;
-    EXPECT_EQ(memory->MapMemory(&addr, 32_KB, MemoryProt::CpuReadWrite, MemoryMapFlags::Anon, -1,
-                                0, ""),
-              KernelError::NoMem);
+    EXPECT_EQ(
+        memory->MapMemory(&addr, 32_KB, MemoryProt::CpuReadWrite, MemoryMapFlags::Anon, -1, 0, ""),
+        KernelError::NoMem);
     addr = 0xfc00000000ULL + 32_KB;
-    EXPECT_EQ(memory->MapMemory(&addr, 32_KB, MemoryProt::CpuReadWrite, MemoryMapFlags::Stack, -1,
-                                0, ""),
-              KernelError::NoMem);
+    EXPECT_EQ(
+        memory->MapMemory(&addr, 32_KB, MemoryProt::CpuReadWrite, MemoryMapFlags::Stack, -1, 0, ""),
+        KernelError::NoMem);
     PAddr phys = 0;
     ASSERT_EQ(memory->GetDmemManager().Allocate(0, DEFAULT_DIRECT, 32_KB, 0, 3, &phys),
               KernelError::Ok);

@@ -11,6 +11,8 @@
 //   2026-12-14  MapMemory maps files and devices from the handle table, as shadPS4 does. No
 //               blockpools yet.
 //   2026-12-18  ReadMapped, for the devtools.
+//   2026-12-18  As shadPS4's: a pool unmap unmaps GPU mappings from the rasterizer, and
+//               InvalidateMemory invalidates its copies of the range.
 
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -19,6 +21,7 @@
 #include "core/file_sys/fs.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
+#include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 namespace Core {
 
@@ -168,7 +171,9 @@ KernelError MemoryManager::PoolUnmap(VAddr virtual_addr, u64 size) {
     }
 
     if (size) {
-        // TODO: unmap GPU mappings from the rasterizer.
+        if (rasterizer && entry->IsGpuMapping()) {
+            rasterizer->UnmapMemory(virtual_addr, size);
+        }
         blockpool.Unmap(*entry, virtual_addr, size);
     }
 
@@ -492,9 +497,9 @@ void MemoryManager::NameVirtualRange(VAddr start, u64 size, std::string_view nam
 }
 
 void MemoryManager::InvalidateMemory(const VAddr addr, const u64 size) const {
-    // TODO: invalidate the rasterizer's copies of the range.
-    static_cast<void>(addr);
-    static_cast<void>(size);
+    if (rasterizer) {
+        rasterizer->InvalidateMemory(addr, size);
+    }
 }
 
 } // namespace Core

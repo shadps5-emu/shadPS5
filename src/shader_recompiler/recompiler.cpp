@@ -3,6 +3,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-18  The translator looks for the PS5's vertex fetch before translating.
+//   2026-12-18  Dead code goes before the resource passes in a vertex shader with the PS5's vertex
+//               fetch, whose tables' and V#s' loads its loads of the vertex inputs leave dead.
+//   2026-12-18  The PS4's first instruction missing is logged at Debug: the PS5's shaders don't
+//               start with it.
 
 #include <unordered_map>
 
@@ -39,6 +44,7 @@ IR::BlockList GenerateBlocks(const IR::AbstractSyntaxList& syntax_list) {
 void EmitControlFlowGraph(IR::Program& program, Pools& pools, Gcn::CFG& cfg,
                           RuntimeInfo& runtime_info, const Profile& profile) {
     Gcn::Translator translator{program.info, runtime_info, profile};
+    translator.ScanVertexFetch(program.ins_list);
     for (auto& block : cfg) {
         const u32 start = block.begin_index;
         const u32 size = block.end_index - start + 1;
@@ -143,10 +149,10 @@ IR::Program CloneProgram(const IR::Program& program, Pools& pools) {
 
 IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Info& info,
                              RuntimeInfo& runtime_info, const Profile& profile) {
-    // Ensure first instruction is expected.
+    // Ensure first instruction is expected. The PS4's shaders start with it; the PS5's don't.
     constexpr u32 token_mov_vcchi = 0xBEEB03FF;
     if (code[0] != token_mov_vcchi) {
-        LOG_WARNING(Render_Recompiler, "First instruction is not s_mov_b32 vcc_hi, #imm");
+        LOG_DEBUG(Render_Recompiler, "First instruction is not s_mov_b32 vcc_hi, #imm");
     }
 
     Gcn::GcnCodeSlice slice(code.data(), code.data() + code.size());
@@ -197,6 +203,11 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
         Shader::Optimization::DomainShaderTransform(program, runtime_info);
     }
     Shader::Optimization::RingAccessElimination(program, runtime_info);
+    if (info.vertex_fetch.Valid()) {
+        // The PS5's vertex fetch leaves the loads of its tables and V#s dead: they go before the
+        // resource passes look for the pointers and sharps they load.
+        Shader::Optimization::DeadCodeEliminationPass(program);
+    }
     Shader::IR::DumpProgram(program, info, "pre-res-discover.");
     auto resources = Shader::Optimization::ResourceDiscoverPass(program, profile);
     Shader::Optimization::FlattenExtendedUserdataPass(program);

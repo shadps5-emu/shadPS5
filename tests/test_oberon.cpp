@@ -3,7 +3,10 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <initializer_list>
 #include <thread>
 #include <vector>
@@ -12,6 +15,7 @@
 #include "core/libraries/agc/agc.h"
 #include "core/libraries/error_codes.h"
 #include "video_core/amdgpu/oberon.h"
+#include "video_core/amdgpu/shader_map.h"
 
 using AmdGpu::Oberon;
 using AmdGpu::Regs;
@@ -55,6 +59,20 @@ constexpr u32 Cx(u32 offset) {
 }
 constexpr u32 Uc(u32 offset) {
     return Regs::UconfigRegWordOffset + offset;
+}
+
+// A 64-bit address's dwords.
+u32 Lo(const volatile void* address) {
+    return static_cast<u32>(reinterpret_cast<u64>(address));
+}
+u32 Hi(const volatile void* address) {
+    return static_cast<u32>(reinterpret_cast<u64>(address) >> 32);
+}
+
+// Whether the GPU is still busy after a while.
+bool StillBusy(const Oberon& gpu) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    return !gpu.IsGpuIdle();
 }
 
 } // namespace
@@ -109,6 +127,7 @@ TEST(OberonTest, QueueReset) {
               filled().Indirect(0x9F, cx, 1).Put({Pm4Header(3, 0x79, 1), 0x342, 0xCE000000u | op}));
         const auto& regs = gpu.regs.reg_array;
         EXPECT_EQ(regs[Cx(0x20)], (op & 1) != 0 ? 0u : 3u);
+        EXPECT_EQ(regs[Cx(0x202)], 0x00CC0010u) << "the context's defaults are kept";
         EXPECT_EQ(regs[Sh(0x10)], (op & 2) != 0 ? 0u : 1u);
         EXPECT_EQ(regs[Uc(0x243)], (op & 4) != 0 ? 0u : 2u);
         EXPECT_EQ(regs[Uc(0x342)], 0xCE000000u | op) << "the tag is written after";
@@ -171,7 +190,7 @@ TEST(OberonTest, ContextStateOperations) {
     EXPECT_EQ(value(popped), 7u) << "the reset popped it";
 }
 
-// sceAgcDcbContextStateOp_0100's packets, as the GPU runs them.
+// sceAgcDcbContextStateOp's packets, as the GPU runs them.
 TEST(OberonTest, AgcContextStatePackets) {
     using Libraries::Agc::CommandBuffer;
     std::vector<u32> memory(256, 0xDEADBEEF);
@@ -203,15 +222,33 @@ TEST(OberonTest, AgcContextStatePackets) {
     EXPECT_EQ(buf.cursor_up - buf.bottom, 32 + 27 + 27 + 5 + 27);
 }
 
+TEST(OberonTest, ContextDefaults) {
+    // The PS5's: games rely on them, as they never write some, like CB_COLOR_CONTROL.
+    Oberon gpu;
+    const auto& regs = gpu.regs;
+    EXPECT_EQ(regs.reg_array[Cx(0x202)], 0x00CC0010u);
+    EXPECT_EQ(regs.color_control.mode, AmdGpu::ColorControl::OperationMode::Normal);
+    EXPECT_EQ(regs.reg_array[Cx(0x1E0)], 0x20010001u) << "the first target's blend";
+    EXPECT_EQ(regs.reg_array[Cx(0x0D)], 0x40004000u) << "the window scissor's bottom right";
+    EXPECT_EQ(regs.reg_array[Cx(0x206)], 0x43Fu);
+    EXPECT_EQ(regs.reg_array[Cx(0x0E)], 0u) << "others are zero";
+    // A context reset puts them back.
+    static const std::vector<u32> cleared = {0x202, 0};
+    RunOn(gpu, Dcb{}.Indirect(0x9F, cleared, 1));
+    EXPECT_EQ(regs.reg_array[Cx(0x202)], 0u);
+    RunOn(gpu, Dcb{}.Put({Pm4Header(3, 0x79, 1), 0x342, 0xCE000001u}));
+    EXPECT_EQ(regs.reg_array[Cx(0x202)], 0x00CC0010u);
+}
+
 TEST(OberonTest, DrawsAndTheirState) {
     DebugState.IncFlipFrameNum();
     const float before = DebugState.GetDrawCallsAvg();
     Oberon gpu;
     Dcb dcb;
-    dcb.Put({0x80000000u})               // filler
-        .Put({Pm4Header(2, 0x10, 0), 0}) // NOP
-        .Put({0xFFFF1000u})              // the longest NOP: one dword
-        .Put({Pm4Header(3, 0x26, 0), 0x89ABCDEF, 0x12})
+    dcb.Put({0x80000000u})                              // filler
+        .Put({Pm4Header(2, 0x10, 0), 0})                // NOP
+        .Put({0xFFFF1000u})                             // the longest NOP: one dword
+        .Put({Pm4Header(3, 0x26, 0), 0x89ABCDEE, 0x12}) // 2-byte aligned
         .Put({Pm4Header(2, 0x13, 0), 300})
         .Put({Pm4Header(2, 0x2F, 0), 4})
         .Put({Pm4Header(4, 0x11, 0) | 2, 1, 0x1000, 0x10005})
@@ -220,19 +257,18 @@ TEST(OberonTest, DrawsAndTheirState) {
         .Put({Pm4Header(8, 0x58, 0), 0x86007FC0, 0xFFFFFFFE, 0xFF, 1, 0, 0x19, 0xC3E1})
         .Put({Pm4Header(5, 0x35, 0), 36, 12, 36, 0x20});
     RunOn(gpu, dcb);
-    EXPECT_EQ(gpu.index_base_address, 0x12'89ABCDEFull);
+    EXPECT_EQ(gpu.regs.index_base_address.Address(), 0x12'89ABCDEEull);
     EXPECT_EQ(gpu.index_buffer_num_indices, 300u);
-    EXPECT_EQ(gpu.num_instances, 4u);
+    EXPECT_EQ(gpu.regs.num_instances.NumInstances(), 4u);
     EXPECT_EQ(gpu.dispatch_indirect_args_addr, 0x5'0000'1000ull) << "16 bits of the high word";
     EXPECT_EQ(gpu.indirect_args_addr, 0x6'0000'2000ull);
-    EXPECT_EQ(gpu.max_index_size, 36u);
-    EXPECT_EQ(gpu.index_offset, 12u);
-    EXPECT_EQ(gpu.num_indices, 36u);
-    EXPECT_EQ(gpu.draw_initiator, 0x20u);
+    EXPECT_EQ(gpu.regs.max_index_size, 36u);
+    EXPECT_EQ(gpu.regs.num_indices, 36u);
+    EXPECT_EQ(gpu.regs.draw_initiator, 0x20u);
     RunOn(gpu, Dcb{}.Put({Pm4Header(3, 0x2D, 0), 6, 0x2}));
-    EXPECT_EQ(gpu.num_indices, 6u);
-    EXPECT_EQ(gpu.draw_initiator, 0x2u);
-    EXPECT_EQ(gpu.index_offset, 12u) << "an auto draw has none";
+    EXPECT_EQ(gpu.regs.num_indices, 6u);
+    EXPECT_EQ(gpu.regs.draw_initiator, 0x2u);
+    EXPECT_EQ(gpu.regs.max_index_size, 36u) << "an auto draw has none";
 
     // Two draws in this frame.
     DebugState.IncFlipFrameNum();
@@ -267,6 +303,221 @@ TEST(OberonTest, PacketPastTheEndEndsTheBuffer) {
     EXPECT_EQ(other.regs.reg_array[Sh(0x12)], 0u);
 }
 
+TEST(OberonTest, DmaDataWithoutARasterizer) {
+    Oberon gpu;
+    std::vector<u32> dst(8, 0xDEADBEEF);
+    const std::vector<u32> src = {1, 2, 3, 4};
+    Dcb dcb;
+    // A fill of two dwords, and a copy of three, from memory or through L2.
+    dcb.Put({Pm4Header(7, 0x50, 0), (2u << 29) | (1u << 31), 0x5A5A5A5A, 0, Lo(&dst[1]),
+             Hi(&dst[1]), 8})
+        .Put({Pm4Header(7, 0x50, 0), 0, Lo(src.data()), Hi(src.data()), Lo(&dst[4]), Hi(&dst[4]),
+              12})
+        .Put({Pm4Header(7, 0x50, 0), (3u << 29) | (3u << 20), Lo(&src[3]), Hi(&src[3]), Lo(&dst[0]),
+              Hi(&dst[0]), 4})
+        // GDS, a register and shadPS4's skipped address: nothing.
+        .Put({Pm4Header(7, 0x50, 0), (2u << 29) | (1u << 20), 7, 0, 0, 0, 4})
+        .Put({Pm4Header(7, 0x50, 0), (1u << 29), 0, 0, Lo(&dst[7]), Hi(&dst[7]), 4})
+        .Put({Pm4Header(7, 0x50, 0), (2u << 29), 9, 0, Lo(&dst[7]), Hi(&dst[7]), 4 | (1u << 27)})
+        .Put({Pm4Header(7, 0x50, 0), 0, Lo(&dst[7]), Hi(&dst[7]), Lo(&dst[6]), Hi(&dst[6]),
+              4 | (1u << 26)})
+        .Put({Pm4Header(7, 0x50, 0), (2u << 29), 9, 0, 0x3022C, 0, 4});
+    RunOn(gpu, dcb);
+    EXPECT_EQ(dst, (std::vector<u32>{4, 0x5A5A5A5A, 0x5A5A5A5A, 0xDEADBEEF, 1, 2, 3, 0xDEADBEEF}));
+}
+
+TEST(OberonTest, ReleaseMemWrites) {
+    Oberon gpu;
+    alignas(8) u64 labels[6] = {~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
+    Dcb dcb;
+    const auto release = [&](u32 int_sel, u32 data_sel, const volatile void* address, u64 data) {
+        dcb.Put({Pm4Header(8, 0x49, 0), 0x14u | (5u << 8), (int_sel << 24) | (data_sel << 29),
+                 Lo(address), Hi(address), static_cast<u32>(data), static_cast<u32>(data >> 32),
+                 3});
+    };
+    const u64 before = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           std::chrono::high_resolution_clock::now().time_since_epoch())
+                           .count();
+    release(0, 1, &labels[0], 0x1'0000'0002ull);
+    release(3, 2, &labels[1], 0x1'0000'0002ull);
+    release(0, 3, &labels[2], 0);
+    release(2, 0, &labels[3], 5);       // an interrupt alone
+    release(4, 1, nullptr, 0);          // the context id alone
+    release(0, 5, &labels[4], 0x10000); // from GDS, which there's none of
+    release(1, 0, &labels[5], 7);
+    RunOn(gpu, dcb);
+    EXPECT_EQ(labels[0], 0xFFFFFFFF'00000002ull) << "32 bits";
+    EXPECT_EQ(labels[1], 0x1'0000'0002ull);
+    EXPECT_GE(labels[2], before) << "the time";
+    EXPECT_NE(labels[2], ~0ull);
+    EXPECT_EQ(labels[3], ~0ull);
+    EXPECT_EQ(labels[4], ~0ull);
+    EXPECT_EQ(labels[5], ~0ull);
+}
+
+TEST(OberonTest, WaitsUntilTheirTestPasses) {
+    Oberon gpu;
+    alignas(8) u32 flag = 0;
+    alignas(8) u64 flag64 = 0;
+    // 32 bits, under a mask, equal to 2; then a register set that shows it's done.
+    Dcb dcb;
+    dcb.Put({Pm4Header(7, 0x3C, 0), 0x10u | 3u, Lo(&flag), Hi(&flag), 2, 0xF, 1})
+        .Put({Pm4Header(3, 0x76, 0), 0x10, 1});
+    gpu.SubmitGfx(dcb.dwords);
+    EXPECT_TRUE(StillBusy(gpu));
+    std::atomic_ref<u32>{flag}.store(0x31); // 1 under the mask: still waiting
+    EXPECT_TRUE(StillBusy(gpu));
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 0u);
+    std::atomic_ref<u32>{flag}.store(0x32);
+    gpu.WaitGpuIdle();
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 1u);
+
+    // 64 bits: the high dword counts, and the address is 8-byte aligned.
+    Dcb dcb64;
+    dcb64
+        .Put({Pm4Header(9, 0x93, 0), 0x10u | 5u, Lo(&flag64) | 4, Hi(&flag64), 0, 1, 0, 0xFFFFFFFF,
+              1})
+        .Put({Pm4Header(3, 0x76, 0), 0x10, 2});
+    gpu.SubmitGfx(dcb64.dwords);
+    EXPECT_TRUE(StillBusy(gpu));
+    std::atomic_ref<u64>{flag64}.store(0xFFFFFFFF);
+    EXPECT_TRUE(StillBusy(gpu));
+    std::atomic_ref<u64>{flag64}.store(0x1'0000'0000ull);
+    gpu.WaitGpuIdle();
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 2u);
+
+    // On a register, and each comparison.
+    const u32 reg = Sh(0x20);
+    const auto passes = [&](u32 function, u32 value, u32 ref) {
+        // Before the GPU, which may read it until it stops.
+        const Dcb wait = Dcb{}.Put({Pm4Header(7, 0x3C, 0), function, reg, 0, ref, 0xFF, 1});
+        Oberon other;
+        other.regs.reg_array[reg] = value;
+        other.SubmitGfx(wait.dwords);
+        const bool busy = StillBusy(other);
+        other.regs.reg_array[reg] = 0;
+        if (busy) {
+            // Its test passes now, whichever it is, or the GPU stops with it waiting.
+            return false;
+        }
+        return true;
+    };
+    EXPECT_TRUE(passes(0, 1, 2)); // always
+    EXPECT_TRUE(passes(1, 1, 2)); // less than
+    EXPECT_FALSE(passes(1, 2, 2));
+    EXPECT_TRUE(passes(2, 2, 2)); // less than or equal
+    EXPECT_FALSE(passes(2, 3, 2));
+    EXPECT_TRUE(passes(3, 0x102, 2)); // equal, under the mask
+    EXPECT_FALSE(passes(3, 3, 2));
+    EXPECT_TRUE(passes(4, 3, 2)); // not equal
+    EXPECT_FALSE(passes(4, 2, 2));
+    EXPECT_TRUE(passes(5, 2, 2)); // greater than or equal
+    EXPECT_FALSE(passes(5, 1, 2));
+    EXPECT_TRUE(passes(6, 3, 2)); // greater than
+    EXPECT_FALSE(passes(6, 2, 2));
+}
+
+TEST(OberonTest, AWaitingGpuStops) {
+    alignas(8) u32 flag = 0;
+    Dcb dcb;
+    dcb.Put({Pm4Header(7, 0x3C, 0), 0x10u | 3u, Lo(&flag), Hi(&flag), 1, 1, 1});
+    {
+        Oberon gpu;
+        gpu.SubmitGfx(dcb.dwords);
+        gpu.SubmitGfx(dcb.dwords);
+        EXPECT_TRUE(StillBusy(gpu));
+    }
+    // And a submit after a wait runs once it's done.
+    const Dcb after = Dcb{}.Put({Pm4Header(3, 0x76, 0), 0x10, 5});
+    Oberon gpu;
+    gpu.SubmitGfx(dcb.dwords);
+    gpu.SubmitGfx(after.dwords);
+    EXPECT_TRUE(StillBusy(gpu));
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 0u);
+    std::atomic_ref<u32>{flag}.store(1);
+    gpu.WaitGpuIdle();
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 5u);
+}
+
+// The game's: packets written in a scratch buffer, copied into the command buffer, and patched
+// there. The DMA clears the label, the end of pipe writes 1 to it, and the wait waits for that.
+TEST(OberonTest, AgcSyncBlockAsTheGameBuildsIt) {
+    using namespace Libraries::Agc;
+    std::vector<u32> scratch(64, 0xDEADBEEF);
+    CommandBuffer cb{};
+    cb.bottom = scratch.data();
+    cb.top = scratch.data() + scratch.size();
+    cb.cursor_up = cb.bottom;
+    cb.cursor_down = cb.top;
+    u32* nop = sceAgcCbNop(&cb, 10);
+    u32* dma = sceAgcDcbDmaData(&cb, 0, 0, 0, 0, 2, 0, 0, 4, 0, 0, 1);
+    u32* eop = sceAgcCbReleaseMem(&cb, 0x14, 0, 1, 3, nullptr, 1, 1, 0, 1, 0, 0);
+    u32* wait = sceAgcDcbWaitRegMem(&cb, 0, 3, 0, 3, nullptr, 1, 0xFFFFFFFF, 0x190);
+    ASSERT_TRUE(nop && dma && eop && wait);
+    const auto used = static_cast<u32>(cb.cursor_up - cb.bottom);
+    EXPECT_EQ(used, 10u + 7 + 8 + 14);
+
+    std::vector<u32> dcb(used + 3);
+    std::memcpy(dcb.data(), scratch.data(), used * sizeof(u32));
+    const auto moved = [&](u32* cmd) { return dcb.data() + (cmd - scratch.data()); };
+    u32* payload = nullptr;
+    ASSERT_EQ(sceAgcGetDataPacketPayloadAddress(&payload, moved(nop), 0), PROSPERO_OK);
+    // The label is in the NOP's payload, 8-byte aligned.
+    auto* label = reinterpret_cast<u32*>((reinterpret_cast<uintptr_t>(payload) + 7) & ~7ull);
+    *label = 0xDEADBEEF;
+    EXPECT_EQ(sceAgcDmaDataPatchSetDstAddressOrOffset(moved(dma), reinterpret_cast<u64>(label)),
+              PROSPERO_OK);
+    EXPECT_EQ(sceAgcQueueEndOfPipeActionPatchAddress(moved(eop), reinterpret_cast<u64*>(label)),
+              PROSPERO_OK);
+    EXPECT_EQ(sceAgcWaitRegMemPatchAddress(moved(wait), label), PROSPERO_OK);
+    // A register set after it, which shows it's done.
+    dcb[used] = Pm4Header(3, 0x76, 0);
+    dcb[used + 1] = 0x10;
+    dcb[used + 2] = 7;
+
+    Oberon gpu;
+    gpu.SubmitGfx(dcb);
+    gpu.WaitGpuIdle();
+    EXPECT_EQ(*label, 1u);
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 7u);
+    EXPECT_EQ(gpu.regs.reg_array[Uc(0x342)], Pm4::USERDATA_TAG_WAIT_END) << "the closing tag";
+
+    // Without the end of pipe, the DMA's zero is waited on.
+    dcb[10 + 7] = Pm4Header(8, 0x10, 0);
+    Oberon other;
+    other.SubmitGfx(dcb);
+    EXPECT_TRUE(StillBusy(other));
+    EXPECT_EQ(*label, 0u);
+    std::atomic_ref<u32>{*label}.store(1);
+    other.WaitGpuIdle();
+    EXPECT_EQ(other.regs.reg_array[Sh(0x10)], 7u);
+}
+
+// The game's other block: a copy through L2 of 8 bytes, its source patched to a NOP's payload.
+TEST(OberonTest, AgcCopyFromANopsPayload) {
+    using namespace Libraries::Agc;
+    std::vector<u32> dcb(16, 0xDEADBEEF);
+    CommandBuffer cb{};
+    cb.bottom = dcb.data();
+    cb.top = dcb.data() + dcb.size();
+    cb.cursor_up = cb.bottom;
+    cb.cursor_down = cb.top;
+    alignas(8) u64 dst = 0;
+    u32* nop = sceAgcCbNop(&cb, 3);
+    u32* copy = sceAgcDcbDmaData(&cb, 0, 0, 0, reinterpret_cast<u64>(&dst), 3, 0, 0, 8, 0, 0, 1);
+    ASSERT_TRUE(nop && copy);
+    u32* payload = nullptr;
+    ASSERT_EQ(sceAgcGetDataPacketPayloadAddress(&payload, nop, 0), PROSPERO_OK);
+    *reinterpret_cast<u64*>(payload) = 0x1'0000'0001ull;
+    EXPECT_EQ(
+        sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate(copy, reinterpret_cast<u64>(payload)),
+        PROSPERO_OK);
+    Oberon gpu;
+    gpu.SubmitGfx({dcb.data(), static_cast<size_t>(cb.cursor_up - cb.bottom)});
+    gpu.WaitGpuIdle();
+    EXPECT_EQ(dst, 0x1'0000'0001ull);
+}
+
 TEST(OberonTest, WhatItDoesNotKnowStops) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     const auto stops = [](const Dcb& dcb) {
@@ -286,10 +537,24 @@ TEST(OberonTest, WhatItDoesNotKnowStops) {
     stops(Dcb{}.Indirect(0x64, uc_past, 1));                         // uconfig past the array
     stops(Dcb{}.Put({Pm4Header(4, 0x9F, 0), 0, 0, 1}));              // an indirect packet of 4
     stops(Dcb{}.Put({Pm4Header(5, 0x9F, 0), 0, 0, 0x80000000u, 1})); // regs at null
-    stops(Dcb{}.Put({Pm4Header(6, 0x37, 1), 0x06010000, 0xC343, 0, 1, 2})); // WRITE_DATA alone
-    stops(Dcb{}.Put({Pm4Header(4, 0x11, 0), 2, 0x1000, 0}));                // a base that isn't 1
-    stops(Dcb{}.Put({Pm4Header(3, 0x76, 0), 0x2FFF, 1}));                   // SH past the array
-    stops(Dcb{}.Put({Pm4Header(3, 0x79, 0), 0x1000, 1})); // uconfig past the array
+    stops(Dcb{}.Put({Pm4Header(4, 0x11, 0), 2, 0x1000, 0}));         // a base that isn't 1
+    stops(Dcb{}.Put({Pm4Header(3, 0x76, 0), 0x2FFF, 1}));            // SH past the array
+    stops(Dcb{}.Put({Pm4Header(3, 0x79, 0), 0x1000, 1}));            // uconfig past the array
+
+    // A wait's reserved test, a 64-bit wait on a register, and releases of data not kept.
+    stops(Dcb{}.Put({Pm4Header(7, 0x3C, 0), 7, 0, 0, 0, 0, 1}));
+    static u64 label = 0;
+    // One that would pass, if memory were read.
+    stops(Dcb{}.Put({Pm4Header(9, 0x93, 0), 3, static_cast<u32>(reinterpret_cast<u64>(&label)),
+                     static_cast<u32>(reinterpret_cast<u64>(&label) >> 32), 0, 0, 0, 0, 1}));
+    const auto release = [](u32 data_sel, u32 int_sel = 0) {
+        return Dcb{}.Put({Pm4Header(8, 0x49, 0), 0x14, (int_sel << 24) | (data_sel << 29),
+                          static_cast<u32>(reinterpret_cast<u64>(&label)),
+                          static_cast<u32>(reinterpret_cast<u64>(&label) >> 32), 0, 0, 0});
+    };
+    stops(release(4)); // the performance counter
+    stops(release(6));
+    stops(release(1, 1)); // an interrupt alone with data
 
     // And what it knows doesn't.
     EXPECT_EXIT(
@@ -324,9 +589,11 @@ TEST(OberonTest, AgcGpuResets) {
     DebugState.IncFlipFrameNum();
     EXPECT_FLOAT_EQ(DebugState.GetDrawCallsAvg(), before + (2.0f - before) * 0.05f);
 
-    // The state goes with it.
-    EXPECT_EQ(Gpu().num_indices, 3u);
+    // The state goes with it, and the shaders the game made.
+    EXPECT_EQ(Gpu().regs.num_indices, 3u);
+    AmdGpu::ShaderMapAdd(0x1000, {.code_size_bytes = 4});
     ResetGpu();
-    EXPECT_EQ(Gpu().num_indices, 0u);
+    EXPECT_EQ(Gpu().regs.num_indices, 0u);
+    EXPECT_FALSE(AmdGpu::ShaderMapFind(0x1000).has_value());
     ResetGpu();
 }

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-08  From shadPS4's layer.h. No quit window or volume yet.
+//   2026-12-18  shadPS4's DrawNullGpuNotice, for the presenter's "Display" window.
 
 #pragma once
 #include <string>
@@ -17,6 +18,9 @@ public:
 
     void Draw() override;
     bool ShouldKeepDrawing() override;
+
+    // Must be inside a window
+    static void DrawNullGpuNotice();
 
 private:
     static void DrawMenuBar();

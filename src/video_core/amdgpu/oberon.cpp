@@ -15,10 +15,23 @@
 //   2026-12-18  The context state operations, from a tag in USERDATA_2: clear, push and pop of
 //               the context registers, one pushed at a time, and a queue reset pops a pushed
 //               context first.
+//   2026-12-18  The draws go to the rasterizer, if one is bound.
+//   2026-12-18  shadPS4's command queue, run on the GPU's thread before each packet, and its flush:
+//               once the submits are done, the rasterizer sends their work to the host GPU. The
+//               draw state is in the registers, as shadPS4 keeps it.
+//   2026-12-18  The registers start at the PS5's context defaults, and a context reset goes back to
+//               them.
+//   2026-12-18  shadPS4's DMA_DATA, WAIT_REG_MEM and RELEASE_MEM, and the PS5's WAIT_REG_MEM_64. A
+//               wait gives the GPU's thread back until its test passes. With no rasterizer, a DMA
+//               to or from memory is done on the CPU and one with GDS is skipped. Interrupts are
+//               logged, as nothing takes them yet.
 
 #include <algorithm>
 #include <cstring>
 #include <functional>
+#ifdef __linux__
+#include <unistd.h>
+#endif
 
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -27,6 +40,7 @@
 #include "core/libraries/agc/agc.h"
 #include "video_core/amdgpu/oberon.h"
 #include "video_core/amdgpu/pm4_cmds.h"
+#include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 namespace AmdGpu {
 
@@ -45,6 +59,7 @@ static std::span<const u32> NextPacket(std::span<const u32> span, size_t offset)
 }
 
 Oberon::Oberon() {
+    regs.SetDefaults();
     process_thread = std::jthread{std::bind_front(&Oberon::Process, this)};
 }
 
@@ -57,20 +72,40 @@ Oberon::~Oberon() {
     }
 }
 
+void Oberon::ProcessCommands() {
+    // Process incoming commands with high priority
+    while (num_commands) {
+        Common::UniqueFunction<void> callback{};
+        {
+            std::scoped_lock lk{submit_mutex};
+            callback = std::move(command_queue.front());
+            command_queue.pop();
+            --num_commands;
+        }
+        callback();
+    }
+}
+
 void Oberon::Process(std::stop_token stoken) {
     Common::SetCurrentThreadName("shadPS5:GpuCommandProcessor");
     gpu_id = std::this_thread::get_id();
+#ifdef __linux__
+    gpu_tid = static_cast<u32>(gettid());
+#endif
 
     while (!stoken.stop_requested()) {
         {
             std::unique_lock lk{submit_mutex};
-            submit_cv.wait(lk, stoken, [this] { return num_submits != 0; });
+            submit_cv.wait(lk, stoken, [this] { return num_commands || num_submits; });
         }
         if (stoken.stop_requested()) {
             break;
         }
 
-        while (num_submits && !stoken.stop_requested()) {
+        bool submitted = false;
+        while ((num_submits || num_commands) && !stoken.stop_requested()) {
+            ProcessCommands();
+
             auto& queue = gfx_queue;
 
             Task::Handle task{};
@@ -82,6 +117,11 @@ void Oberon::Process(std::stop_token stoken) {
                 task = queue.submits.front();
             }
             task.resume();
+            submitted = true;
+            if (!task.done()) {
+                // A wait: other threads run before it's tested again.
+                std::this_thread::yield();
+            }
 
             if (task.done()) {
                 task.destroy();
@@ -94,11 +134,22 @@ void Oberon::Process(std::stop_token stoken) {
                 submit_cv.notify_all();
             }
         }
+
+        // The submits are done: their work goes to the host GPU, as shadPS4 sends it at the
+        // PS4's submit done.
+        if (submitted) {
+            std::scoped_lock lock{rasterizer_mutex};
+            if (rasterizer) {
+                rasterizer->OnSubmit();
+                rasterizer->Flush();
+            }
+        }
     }
 }
 
 void Oberon::ResetContext() {
     std::fill_n(regs.reg_array.begin() + Regs::ContextRegWordOffset, Regs::NumContextRegs, 0u);
+    regs.SetDefaults();
 }
 
 void Oberon::ContextState(u32 op) {
@@ -184,6 +235,61 @@ void Oberon::SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 n
                             raw_offset, pairs[1], num_regs);
         }
         regs.reg_array[base + offset] = pairs[1];
+    }
+}
+
+void Oberon::Draw(bool is_indexed, u32 index_offset) {
+    std::scoped_lock lock{rasterizer_mutex};
+    if (rasterizer) {
+        rasterizer->Draw(is_indexed, index_offset);
+    }
+}
+
+void Oberon::DmaData(const PM4DmaData* dma_data) {
+    // shadPS4's: a DMA to this register is skipped.
+    if (dma_data->dst_addr_lo == 0x3022C) {
+        return;
+    }
+    if (dma_data->command.das != 0 || dma_data->command.sas != 0) {
+        LOG_ERROR(Render, "A DMA to or from a register: src_sel = {}, dst_sel = {}",
+                  u32(dma_data->src_sel), u32(dma_data->dst_sel));
+        return;
+    }
+    const bool src_memory =
+        dma_data->src_sel == DmaDataSrc::Memory || dma_data->src_sel == DmaDataSrc::MemoryUsingL2;
+    const bool dst_memory =
+        dma_data->dst_sel == DmaDataDst::Memory || dma_data->dst_sel == DmaDataDst::MemoryUsingL2;
+    std::scoped_lock lock{rasterizer_mutex};
+    if (!rasterizer) {
+        if (dma_data->src_sel == DmaDataSrc::Data && dst_memory) {
+            u32* buffer = dma_data->DstAddress<u32*>();
+            std::fill(buffer, buffer + dma_data->NumBytes() / sizeof(u32), dma_data->data);
+        } else if (src_memory && dst_memory) {
+            std::memmove(dma_data->DstAddress<void*>(), dma_data->SrcAddress<const void*>(),
+                         dma_data->NumBytes());
+        } else {
+            LOG_WARNING(Render, "No GDS for a DMA: src_sel = {}, dst_sel = {}",
+                        u32(dma_data->src_sel), u32(dma_data->dst_sel));
+        }
+        return;
+    }
+    if (dma_data->src_sel == DmaDataSrc::Data && dma_data->dst_sel == DmaDataDst::Gds) {
+        rasterizer->FillBuffer(dma_data->dst_addr_lo, dma_data->NumBytes(), dma_data->data, true);
+    } else if (src_memory && dma_data->dst_sel == DmaDataDst::Gds) {
+        rasterizer->CopyBuffer(dma_data->dst_addr_lo, dma_data->SrcAddress<VAddr>(),
+                               dma_data->NumBytes(), true, false);
+    } else if (dma_data->src_sel == DmaDataSrc::Data && dst_memory) {
+        rasterizer->FillBuffer(dma_data->DstAddress<VAddr>(), dma_data->NumBytes(), dma_data->data,
+                               false);
+    } else if (dma_data->src_sel == DmaDataSrc::Gds && dst_memory) {
+        rasterizer->CopyBuffer(dma_data->DstAddress<VAddr>(), dma_data->src_addr_lo,
+                               dma_data->NumBytes(), false, true);
+    } else if (src_memory && dst_memory) {
+        rasterizer->CopyBuffer(dma_data->DstAddress<VAddr>(), dma_data->SrcAddress<VAddr>(),
+                               dma_data->NumBytes(), false, false);
+    } else {
+        UNREACHABLE_MSG("DmaData src_sel = {}, dst_sel = {}", u32(dma_data->src_sel),
+                        u32(dma_data->dst_sel));
     }
 }
 
@@ -282,36 +388,39 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
             case PM4ItOpcode::DrawIndexOffset2: {
                 const auto* draw_index_off =
                     reinterpret_cast<const PM4CmdDrawIndexOffset2*>(header);
-                max_index_size = draw_index_off->max_size;
-                index_offset = draw_index_off->index_offset;
-                num_indices = draw_index_off->index_count;
-                draw_initiator = draw_index_off->draw_initiator;
+                regs.max_index_size = draw_index_off->max_size;
+                regs.num_indices = draw_index_off->index_count;
+                regs.draw_initiator = draw_index_off->draw_initiator;
                 LOG_DEBUG(Render,
                           "DrawIndexOffset2: {} indices from {} at {:#x}, {} instances, "
                           "initiator {:#x}",
-                          num_indices, index_offset, index_base_address, num_instances,
-                          draw_initiator);
+                          regs.num_indices, draw_index_off->index_offset,
+                          regs.index_base_address.Address(), regs.num_instances.NumInstances(),
+                          regs.draw_initiator);
                 DebugState.IncDrawCall();
+                Draw(true, draw_index_off->index_offset);
                 break;
             }
             case PM4ItOpcode::DrawIndexAuto: {
                 const auto* draw_index = reinterpret_cast<const PM4CmdDrawIndexAuto*>(header);
-                num_indices = draw_index->index_count;
-                draw_initiator = draw_index->draw_initiator;
+                regs.num_indices = draw_index->index_count;
+                regs.draw_initiator = draw_index->draw_initiator;
                 LOG_DEBUG(Render, "DrawIndexAuto: {} indices, {} instances, initiator {:#x}",
-                          num_indices, num_instances, draw_initiator);
+                          regs.num_indices, regs.num_instances.NumInstances(), regs.draw_initiator);
                 DebugState.IncDrawCall();
+                Draw(false);
                 break;
             }
             case PM4ItOpcode::NumInstances: {
                 const auto* num_instances_packet =
                     reinterpret_cast<const PM4CmdDrawNumInstances*>(header);
-                num_instances = num_instances_packet->num_instances;
+                regs.num_instances.num_instances = num_instances_packet->num_instances;
                 break;
             }
             case PM4ItOpcode::IndexBase: {
                 const auto* index_base = reinterpret_cast<const PM4CmdDrawIndexBase*>(header);
-                index_base_address = index_base->addr_lo | (u64{index_base->addr_hi} << 32);
+                regs.index_base_address.base_addr_lo = index_base->addr_lo;
+                regs.index_base_address.base_addr_hi = index_base->addr_hi;
                 break;
             }
             case PM4ItOpcode::IndexBufferSize: {
@@ -342,6 +451,48 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
             }
             case PM4ItOpcode::AcquireMem: {
                 // const auto* acquire_mem = reinterpret_cast<PM4CmdAcquireMem*>(header);
+                break;
+            }
+            case PM4ItOpcode::DmaData: {
+                const auto* dma_data = reinterpret_cast<const PM4DmaData*>(header);
+                DmaData(dma_data);
+                break;
+            }
+            case PM4ItOpcode::WaitRegMem: {
+                const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
+                while (!wait_reg_mem->Test(regs.reg_array)) {
+                    co_yield {};
+                }
+                break;
+            }
+            case PM4ItOpcode::WaitRegMem64: {
+                const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem64*>(header);
+                ASSERT_MSG(wait_reg_mem->mem_space == 1, "A 64-bit wait on a register");
+                while (!wait_reg_mem->Test()) {
+                    co_yield {};
+                }
+                break;
+            }
+            case PM4ItOpcode::ReleaseMem: {
+                const auto* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(header);
+                std::scoped_lock lock{rasterizer_mutex};
+                if (rasterizer) {
+                    rasterizer->OnFence();
+                }
+                release_mem->SignalFence(
+                    [header] {
+                        // The PS5's: the context id is the packet's last dword.
+                        LOG_DEBUG(Render, "End-of-pipe interrupt, context {:#x}",
+                                  reinterpret_cast<const u32*>(header)[7]);
+                    },
+                    [this](VAddr dst, u16 gds_index, u16 num_dwords) {
+                        if (rasterizer) {
+                            rasterizer->CopyBuffer(dst, gds_index, num_dwords * sizeof(u32), false,
+                                                   true);
+                        } else {
+                            LOG_WARNING(Render, "No GDS to copy {} dwords from", num_dwords);
+                        }
+                    });
                 break;
             }
             default:

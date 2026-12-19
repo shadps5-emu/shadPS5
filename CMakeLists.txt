@@ -129,6 +129,7 @@ message("-- end git things, remote: ${GIT_REMOTE_NAME}, branch: ${GIT_BRANCH}, l
 
 
 set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
+           src/common/adaptive_mutex.h
            src/common/alignment.h
            src/common/arch.h
            src/common/assert.cpp
@@ -147,6 +148,8 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/error.cpp
            src/common/error.h
            src/common/hash.h
+           src/common/incremental_id.h
+           src/common/interval_set.h
            src/common/io_file.cpp
            src/common/io_file.h
            src/common/kraken.cpp
@@ -157,12 +160,17 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/logging/log.cpp
            src/common/logging/log.h
            src/common/logging/log_file_sink.h
+           src/common/lru_cache.h
            src/common/multi_level_page_table.h
            src/common/ntapi.cpp
            src/common/ntapi.h
+           src/common/number_utils.cpp
+           src/common/number_utils.h
            src/common/object_pool.h
            src/common/path_util.cpp
            src/common/path_util.h
+           src/common/recursive_lock.cpp
+           src/common/recursive_lock.h
            src/common/scm_rev.h
            src/common/scope_exit.h
            src/common/sha1.h
@@ -171,15 +179,19 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/shared_first_mutex.h
            src/common/slab_heap.h
            src/common/singleton.h
+           src/common/slot_vector.cpp
+           src/common/slot_vector.h
            src/common/spin_lock.cpp
            src/common/spin_lock.h
            src/common/string_util.cpp
+           src/common/string_literal.h
            src/common/string_util.h
            src/common/thread.cpp
            src/common/thread.h
            src/common/sx_lock.cpp
            src/common/sx_lock.h
            src/common/types.h
+           src/common/unique_function.h
 )
 
 set(CORE src/core/aerolib/aerolib.cpp
@@ -224,6 +236,7 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/devtools/guest_code.h
          src/core/devtools/help.txt
          src/core/devtools/layer.cpp
+         src/core/devtools/layer_extra.cpp
          src/core/devtools/layer.h
          src/core/devtools/widget/disassembler.cpp
          src/core/devtools/widget/disassembler.h
@@ -474,28 +487,88 @@ set(SHADER_RECOMPILER src/shader_recompiler/backend/bindings.h
                       src/shader_recompiler/specialization.h
 )
 
-set(VIDEO_CORE src/video_core/amdgpu/oberon.cpp
+set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
+               src/video_core/amdgpu/oberon.cpp
                src/video_core/amdgpu/oberon.h
                src/video_core/amdgpu/pm4_cmds.h
                src/video_core/amdgpu/pm4_opcodes.h
                src/video_core/amdgpu/pixel_format.cpp
                src/video_core/amdgpu/pixel_format.h
                src/video_core/amdgpu/regs.h
+               src/video_core/amdgpu/regs_color.h
+               src/video_core/amdgpu/regs_depth.h
+               src/video_core/amdgpu/regs_primitive.h
                src/video_core/amdgpu/regs_shader.h
+               src/video_core/amdgpu/regs_texture.h
                src/video_core/amdgpu/regs_vertex.h
                src/video_core/amdgpu/resource.h
+               src/video_core/amdgpu/shader_map.cpp
+               src/video_core/amdgpu/shader_map.h
                src/video_core/amdgpu/swizzle.h
                src/video_core/amdgpu/tiling.h
+               src/video_core/amdgpu/tiling_ps5.cpp
+               src/video_core/amdgpu/tiling_ps5.h
+               src/video_core/buffer_cache/buffer.cpp
+               src/video_core/buffer_cache/buffer.h
+               src/video_core/buffer_cache/buffer_cache.cpp
+               src/video_core/buffer_cache/buffer_cache.h
+               src/video_core/buffer_cache/memory_tracker.h
+               src/video_core/buffer_cache/range_set.h
+               src/video_core/buffer_cache/region_definitions.h
+               src/video_core/buffer_cache/region_manager.h
+               src/video_core/page_manager.cpp
+               src/video_core/page_manager.h
+               src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
+               src/video_core/renderer_vulkan/host_passes/pp_pass.h
+               src/video_core/renderer_vulkan/oberon_to_vk.cpp
+               src/video_core/renderer_vulkan/oberon_to_vk.h
                src/video_core/renderer_vulkan/vk_common.cpp
                src/video_core/renderer_vulkan/vk_common.h
                src/video_core/renderer_vulkan/vk_instance.cpp
+               src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+               src/video_core/renderer_vulkan/vk_graphics_pipeline.h
                src/video_core/renderer_vulkan/vk_instance.h
+               src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+               src/video_core/renderer_vulkan/vk_pipeline_cache.h
+               src/video_core/renderer_vulkan/vk_pipeline_common.cpp
+               src/video_core/renderer_vulkan/vk_pipeline_common.h
                src/video_core/renderer_vulkan/vk_platform.cpp
                src/video_core/renderer_vulkan/vk_platform.h
                src/video_core/renderer_vulkan/vk_presenter.cpp
                src/video_core/renderer_vulkan/vk_presenter.h
+               src/video_core/renderer_vulkan/vk_rasterizer.cpp
+               src/video_core/renderer_vulkan/vk_rasterizer.h
+               src/video_core/renderer_vulkan/vk_resource_pool.cpp
+               src/video_core/renderer_vulkan/vk_resource_pool.h
+               src/video_core/renderer_vulkan/vk_runtime.cpp
+               src/video_core/renderer_vulkan/vk_runtime.h
+               src/video_core/renderer_vulkan/vk_scheduler.cpp
+               src/video_core/renderer_vulkan/vk_scheduler.h
+               src/video_core/renderer_vulkan/vk_semaphore.cpp
+               src/video_core/renderer_vulkan/vk_semaphore.h
+               src/video_core/renderer_vulkan/vk_shader_util.cpp
+               src/video_core/renderer_vulkan/vk_shader_util.h
+               src/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
+               src/video_core/renderer_vulkan/vk_staging_buffer_pool.h
                src/video_core/renderer_vulkan/vk_swapchain.cpp
                src/video_core/renderer_vulkan/vk_swapchain.h
+               src/video_core/texture_cache/blit_helper.cpp
+               src/video_core/texture_cache/blit_helper.h
+               src/video_core/texture_cache/host_compatibility.cpp
+               src/video_core/texture_cache/host_compatibility.h
+               src/video_core/texture_cache/image.cpp
+               src/video_core/texture_cache/image.h
+               src/video_core/texture_cache/image_info.cpp
+               src/video_core/texture_cache/image_info.h
+               src/video_core/texture_cache/image_view.cpp
+               src/video_core/texture_cache/image_view.h
+               src/video_core/texture_cache/sampler.cpp
+               src/video_core/texture_cache/sampler.h
+               src/video_core/texture_cache/texture_cache.cpp
+               src/video_core/texture_cache/texture_cache.h
+               src/video_core/texture_cache/tile_manager.cpp
+               src/video_core/texture_cache/tile_manager.h
+               src/video_core/texture_cache/types.h
 )
 
 set(IMGUI src/imgui/imgui_config.h
@@ -542,6 +615,40 @@ else()
 endif()
 set_source_files_properties(${SHADER_RECOMPILER} PROPERTIES COMPILE_OPTIONS
                             "${SHADPS4_CODE_WARNINGS}")
+# shadPS4's renderer, and the files that call it, are built as the recompiler is.
+set(SHADPS4_RENDERER_SOURCES src/common/number_utils.cpp
+                             src/core/kernel/blockpool.cpp
+                             src/core/kernel/dmem_map.cpp
+                             src/core/kernel/kernel.cpp
+                             src/core/kernel/vm_map.cpp
+                             src/video_core/amdgpu/oberon.cpp
+                             src/video_core/buffer_cache/buffer.cpp
+                             src/video_core/buffer_cache/buffer_cache.cpp
+                             src/video_core/page_manager.cpp
+                             src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
+                             src/video_core/renderer_vulkan/oberon_to_vk.cpp
+                             src/video_core/renderer_vulkan/vk_common.cpp
+                             src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+                             src/video_core/renderer_vulkan/vk_instance.cpp
+                             src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+                             src/video_core/renderer_vulkan/vk_pipeline_common.cpp
+                             src/video_core/renderer_vulkan/vk_presenter.cpp
+                             src/video_core/renderer_vulkan/vk_rasterizer.cpp
+                             src/video_core/renderer_vulkan/vk_resource_pool.cpp
+                             src/video_core/renderer_vulkan/vk_runtime.cpp
+                             src/video_core/renderer_vulkan/vk_scheduler.cpp
+                             src/video_core/renderer_vulkan/vk_semaphore.cpp
+                             src/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
+                             src/video_core/texture_cache/blit_helper.cpp
+                             src/video_core/texture_cache/host_compatibility.cpp
+                             src/video_core/texture_cache/image.cpp
+                             src/video_core/texture_cache/image_info.cpp
+                             src/video_core/texture_cache/image_view.cpp
+                             src/video_core/texture_cache/sampler.cpp
+                             src/video_core/texture_cache/texture_cache.cpp
+                             src/video_core/texture_cache/tile_manager.cpp)
+set_source_files_properties(${SHADPS4_RENDERER_SOURCES} PROPERTIES COMPILE_OPTIONS
+                            "${SHADPS4_CODE_WARNINGS}")
 
 if (WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -555,6 +662,7 @@ if (WIN32)
 endif()
 
 add_subdirectory(externals)
+add_subdirectory(src/video_core/host_shaders)
 
 # ImGui's settings, for Dear_ImGui and everything built with it. shadPS4 sets it on each.
 target_compile_definitions(Dear_ImGui PUBLIC IMGUI_USER_CONFIG="${PROJECT_SOURCE_DIR}/src/imgui/imgui_config.h")
@@ -607,8 +715,11 @@ target_link_libraries(shadPS5 PRIVATE Boost::headers)
 target_link_libraries(shadPS5 PRIVATE xbyak::xbyak)
 target_link_libraries(shadPS5 PRIVATE Zydis::Zydis magic_enum::magic_enum xxHash::xxhash sirit)
 target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 Vulkan::Headers Dear_ImGui)
+target_link_libraries(shadPS5 PRIVATE GPUOpen::VulkanMemoryAllocator)
 add_dependencies(shadPS5 ImGui_Resources)
 target_include_directories(shadPS5 PRIVATE ${IMGUI_RESOURCES_INCLUDE})
+add_dependencies(shadPS5 host_shaders)
+target_include_directories(shadPS5 PRIVATE ${HOST_SHADERS_INCLUDE})
 target_compile_options(shadPS5 PRIVATE ${SHADPS5_WARNINGS})
 shadps5_guest_address_space(shadPS5)
 

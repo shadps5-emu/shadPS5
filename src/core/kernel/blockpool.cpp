@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-13  From shadPS4's blockpool.cpp. Rasterizer calls are TODOs. Compiler warnings fixed.
+//   2026-12-18  As shadPS4's: committed blocks are registered with the rasterizer, and mapped to it
+//               when they're GPU mappings.
 
 #include <algorithm>
 #include <cstring>
@@ -12,6 +14,7 @@
 #include "core/kernel/dmem_map.h"
 #include "core/kernel/vm_map.h"
 #include "core/libraries/kernel/memory.h"
+#include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 namespace Core {
 
@@ -56,7 +59,9 @@ bool Blockpool::Map(VmMapEntry& entry, VAddr addr, u64 size, MemoryProt prot, s3
         const u32 start_block = block - pending_blocks + 1;
         impl.Map(addr + ToBytes(start_block), ToBytes(pending_blocks),
                  ToBytes(vm_blocks[start_block].block));
-        // TODO: register the memory with the rasterizer.
+        if (rasterizer) {
+            rasterizer->RegisterMemory(addr + ToBytes(start_block), ToBytes(pending_blocks));
+        }
         pending_blocks = 0;
     };
 
@@ -72,7 +77,9 @@ bool Blockpool::Map(VmMapEntry& entry, VAddr addr, u64 size, MemoryProt prot, s3
         map_memory();
     }
 
-    // TODO: map GPU mappings to the rasterizer.
+    if (rasterizer && entry.IsGpuMapping()) {
+        rasterizer->MapMemory(addr, size);
+    }
 
     return true;
 }
@@ -95,8 +102,10 @@ void Blockpool::Unmap(VmMapEntry& entry, VAddr addr, u64 size) {
     }
 
     u64 size_to_unmap = size;
-    // TODO: register the unmapped range with the rasterizer.
-    impl.Unmap(addr, &size_to_unmap);
+    const VAddr unmapped_addr = impl.Unmap(addr, &size_to_unmap);
+    if (rasterizer) {
+        rasterizer->RegisterMemory(unmapped_addr, size_to_unmap);
+    }
 }
 
 static void ProtectCommittedRuns(AddressSpace& impl, VAddr base, const DmemBlock* blocks,

@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-18  A T#'s width through Width(), as it is over two dwords on the PS5.
+//   2026-12-18  A V#'s and T#'s data format is the one the PS5's single format field gives.
 
 #pragma once
 
@@ -114,7 +116,7 @@ struct StageSpecialization {
                                                            : 1);
                              }
                              spec.num_class = AmdGpu::GetNumberClass(sharp.GetNumberFmt());
-                             spec.data_format = AmdGpu::DataFormat(sharp.data_format);
+                             spec.data_format = sharp.RawDataFmt();
                              spec.dst_sel = sharp.DstSelect();
                          });
         }
@@ -125,7 +127,7 @@ struct StageSpecialization {
                          spec.is_formatted = desc.is_formatted;
                          spec.swizzle_enable = sharp.swizzle_enable;
                          if (spec.is_formatted) {
-                             spec.data_format = sharp.data_format;
+                             spec.data_format = static_cast<u32>(sharp.RawDataFmt());
                              spec.num_format = static_cast<u32>(sharp.GetNumberFmt());
                              spec.dst_sel = sharp.DstSelect();
                              spec.num_conversion = sharp.GetNumberConversion();
@@ -141,7 +143,7 @@ struct StageSpecialization {
                          spec.is_integer = AmdGpu::IsInteger(sharp.GetNumberFmt());
                          spec.is_storage = desc.is_written;
                          if (spec.is_storage) {
-                             spec.data_format = AmdGpu::DataFormat(sharp.data_format);
+                             spec.data_format = sharp.RawDataFmt();
                              spec.dst_sel = sharp.DstSelect();
                          } else {
                              spec.is_srgb = sharp.GetNumberFmt() == AmdGpu::NumberFormat::Srgb;
@@ -151,7 +153,7 @@ struct StageSpecialization {
                      });
         ForEachSharp(binding, fmasks, info->fmasks,
                      [](auto& spec, const auto& desc, AmdGpu::Image sharp) {
-                         spec.width = sharp.width;
+                         spec.width = sharp.Width();
                          spec.height = sharp.height;
                      });
         ForEachSharp(samplers, info->samplers,
