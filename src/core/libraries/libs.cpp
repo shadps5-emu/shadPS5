@@ -10,6 +10,7 @@
 //               are shadPS4's, by the PS5 sysmodule table's names, from shadps5test.
 //   2026-12-16  libSceVideoOut is HLE.
 //   2026-12-16  libSceAgcDriver is HLE.
+//   2026-12-19  libSceUserService is HLE.
 
 #include <algorithm>
 #include <array>
@@ -19,6 +20,7 @@
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/sysmodule/sysmodule.h"
+#include "core/libraries/user_service/user_service.h"
 #include "core/libraries/videoout/video_out.h"
 
 namespace Libraries {
@@ -28,6 +30,7 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libSceAgc.sprx", Libraries::Agc::RegisterLib},
     {"libSceAgcDriver.sprx", Libraries::Agc::RegisterDriverLib},
     {"libSceSysmodule.sprx", Libraries::SysModule::RegisterLib},
+    {"libSceUserService.sprx", Libraries::UserService::RegisterLib},
     {"libSceVideoOut.sprx", Libraries::VideoOut::RegisterLib}};
 
 // System modules that load as LLE when the game ships them or the firmware has them, with the HLE

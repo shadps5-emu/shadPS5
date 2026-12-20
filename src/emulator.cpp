@@ -33,10 +33,12 @@
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/sysmodule/sysmodule.h"
+#include "core/libraries/user_service/user_service.h"
 #include "core/libraries/videoout/video_out.h"
 #include "core/loader/elf.h"
 #include "core/signals.h"
 #include "core/thread.h"
+#include "core/user_settings.h"
 #include "emulator.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
@@ -88,6 +90,7 @@ void Emulator::ReleaseGame() {
     // before the queues their events are in.
     Libraries::Agc::ResetGpu();
     Libraries::VideoOut::Reset();
+    Libraries::UserService::Reset();
     // The event queues the last game made; their waiters wake.
     Libraries::Kernel::ResetEqueues();
     // Calls counted before the game, too.
@@ -384,6 +387,9 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
 
         // Faults in the game's code are reported, and the CPU patches can handle some.
         Signals::Instance();
+        // Only player 1 is logged in, as shadPS4 does with no controller: the others log in
+        // with their controllers.
+        UserManagement.LoginUser(UserManagement.GetUserByPlayerIndex(1), 1);
         auto& process = CurProc();
         Libraries::InitHLELibs(process.hle_modules);
         // execve: the eboot, libkernel and the stack. The game's other modules are loaded by

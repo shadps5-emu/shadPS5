@@ -16,6 +16,7 @@ set(TEST_TARGETS
     shadps5_kernel_memory_test
     shadps5_dynlib_test
     shadps5_sysmodule_test
+    shadps5_user_service_test
     shadps5_pthread_test
     shadps5_time_test
     shadps5_signals_test
@@ -193,6 +194,9 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/shader_map.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule_internal.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/user_service/user_service.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/user_manager.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/user_settings.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/videoout/video_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
     ${MEMORY_MANAGER_SOURCES}
@@ -420,6 +424,19 @@ set(SYSMODULE_TEST_SOURCES
 
 add_executable(shadps5_sysmodule_test ${SYSMODULE_TEST_SOURCES})
 target_link_libraries(shadps5_sysmodule_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+
+# libSceUserService and the users it lists
+set(USER_SERVICE_TEST_SOURCES
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_user_service.cpp
+)
+
+add_executable(shadps5_user_service_test ${USER_SERVICE_TEST_SOURCES})
+target_link_libraries(shadps5_user_service_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 
 
 set(PTHREAD_TEST_SOURCES

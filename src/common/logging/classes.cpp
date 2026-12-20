@@ -6,6 +6,7 @@
 //   2026-12-18  ImGui, for the devtools.
 //   2026-12-18  shadPS4's Render_Recompiler, for the shader recompiler.
 //   2026-12-18  shadPS4's Common_Memory, for the GPU's page tracking.
+//   2026-12-19  shadPS4's Lib_UserService, for libSceUserService.
 
 #include "common/logging/classes.h"
 
@@ -47,6 +48,8 @@ std::string_view NameOf(Class log_class) {
         return "Lib.Kernel";
     case Class::Lib_SysModule:
         return "Lib.SysModule";
+    case Class::Lib_UserService:
+        return "Lib.UserService";
     case Class::Lib_VideoOut:
         return "Lib.VideoOut";
     case Class::Loader:

@@ -346,6 +346,9 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/sysmodule/sysmodule_internal.cpp
          src/core/libraries/sysmodule/sysmodule_internal.h
          src/core/libraries/sysmodule/sysmodule_table.h
+         src/core/libraries/user_service/user_service.cpp
+         src/core/libraries/user_service/user_service.h
+         src/core/libraries/user_service/user_service_error.h
          src/core/libraries/libs.h
          src/core/loader/elf.cpp
          src/core/loader/elf.h
@@ -355,6 +358,10 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/thread.h
          src/core/tls.cpp
          src/core/tls.h
+         src/core/user_manager.cpp
+         src/core/user_manager.h
+         src/core/user_settings.cpp
+         src/core/user_settings.h
 )
 
 set(SHADER_RECOMPILER src/shader_recompiler/backend/bindings.h
