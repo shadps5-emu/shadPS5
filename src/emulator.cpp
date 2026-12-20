@@ -389,9 +389,7 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         Signals::Instance();
         // Only player 1 is logged in, as shadPS4 does with no controller: the others log in
         // with their controllers.
-        for (s32 i = 1; i <= 4; i++) {
-            UserManagement.LoginUser(UserManagement.GetUserByPlayerIndex(i), i);
-        }
+        UserManagement.LoginUser(UserManagement.GetUserByPlayerIndex(1), 1);
         auto& process = CurProc();
         Libraries::InitHLELibs(process.hle_modules);
         // execve: the eboot, libkernel and the stack. The game's other modules are loaded by
