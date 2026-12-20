@@ -3,14 +3,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-17  From shadPS4's userservice.
-//   2026-12-19  Modifications for shadPS5.
+//   2026-12-20  Added Initialize, GetInitialUser and GetLoginUserIdList
 
 #pragma once
 
+#include <vector>
 #include "common/types.h"
 
-namespace Core::Loader {
-class SymbolsResolver;
+namespace Libraries {
+struct HleModuleDefinition;
 }
 
 namespace Libraries::UserService {
@@ -101,13 +102,11 @@ using ProsperoUserServiceEventCallback =
     PS5_SYSV_ABI void (*)(const ProsperoUserServiceEvent* event, void* userdata);
 
 void AddUserServiceEvent(const ProsperoUserServiceEvent e);
-/// Terminates the service, as a game that ends leaves it.
 void Reset();
 
 s32 PS5_SYSV_ABI sceUserServiceGetInitialUser(int* user_id);
 s32 PS5_SYSV_ABI sceUserServiceGetLoginUserIdList(ProsperoUserServiceLoginUserIdList* userIdList);
 s32 PS5_SYSV_ABI sceUserServiceInitialize(const ProsperoUserServiceInitializeParams* initParams);
 
-
-void RegisterLib(Core::Loader::SymbolsResolver* sym);
+void RegisterLib(HleModuleDefinition& module);
 } // namespace Libraries::UserService

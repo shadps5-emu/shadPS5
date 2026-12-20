@@ -44,6 +44,7 @@
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/libs.h"
+#include "core/user_settings.h"
 #include "elf_builder.h"
 #include "emulator.h"
 #include "sdl_window.h"
@@ -1652,6 +1653,24 @@ TEST_F(RunTest, EbootDetails) {
     EXPECT_EQ(info.CompiledSdkVer(), 0x02000009u);
     EXPECT_EQ(info.CompiledPs4SdkVer(), 0x08050001u);
     EXPECT_EQ(info.GetGameFolder(), folder);
+}
+
+// A game starts with player 1 logged in, as on shadPS4 with no controller; the other players
+// log in with their controllers.
+TEST_F(RunTest, OnlyPlayerOneIsLoggedIn) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "games can't run here";
+    }
+    UserSettingsImpl::SetInstance(std::make_shared<UserSettingsImpl>());
+    UserManagement.GetUsers() = UserManagement.CreateDefaultUsers();
+    ASSERT_TRUE(emulator->Run(folder, {}));
+    const auto users = UserManagement.GetLoggedInUsers();
+    ASSERT_NE(users[0], nullptr);
+    EXPECT_EQ(users[0]->player_index, 1);
+    for (int i = 1; i < 4; i++) {
+        EXPECT_EQ(users[i], nullptr) << "player " << i + 1;
+    }
+    UserSettingsImpl::SetInstance(nullptr);
 }
 
 // The shaders a game creates are dumped in a folder named for its title ID.

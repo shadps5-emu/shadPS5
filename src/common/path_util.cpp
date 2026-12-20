@@ -7,6 +7,7 @@
 //   2026-11-22  Modifications done : Only use portable user folder , adapt FindGameByID for ps5
 //   2026-12-14  Games found by ID may be .pkg files too
 //   2026-12-18  ShadPS4's ShaderDir, for the shader dumps.
+//   2026-12-19  shadPS4's HomeDir, where the users' directories are: the PS5's /user/home.
 
 #include <fstream>
 #include <unordered_map>
@@ -95,6 +96,7 @@ static auto UserPaths = [] {
     create_path(PathType::ShaderDir, user_dir / SHADER_DIR);
     CreatePs5Folders(user_dir / PS5_DIR);
     create_path(PathType::Ps5Dir, user_dir / PS5_DIR);
+    create_path(PathType::HomeDir, (user_dir / PS5_DIR / HOME_DIR).make_preferred());
 
     return paths;
 }();

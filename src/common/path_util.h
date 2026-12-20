@@ -5,6 +5,7 @@
 // History:
 //   2026-11-19  Copied from shadPS4 Emulator Project
 //   2026-12-18  ShadPS4's ShaderDir, for the shader dumps.
+//   2026-12-19  shadPS4's HomeDir, where the users' directories are: the PS5's /user/home.
 
 #pragma once
 
@@ -20,6 +21,7 @@ enum class PathType {
     CacheDir,  // Where pipeline,shader cache,zar meta is stored.
     Ps5Dir,    // The PS5's root folder, "/".
     ShaderDir, // Where shaders are stored.
+    HomeDir,   // Where the users' directories are, the PS5's /user/home.
 };
 
 constexpr auto PORTABLE_DIR = "user";
@@ -28,6 +30,7 @@ constexpr auto PORTABLE_DIR = "user";
 constexpr auto LOG_DIR = "log";
 constexpr auto CACHE_DIR = "cache";
 constexpr auto PS5_DIR = "ps5";
+constexpr auto HOME_DIR = "user/home";
 constexpr auto SHADER_DIR = "shader";
 
 // Filenames

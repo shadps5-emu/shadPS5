@@ -12,6 +12,7 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "core/emulator_settings.h"
+#include "core/user_settings.h"
 #include "emulator.h"
 
 int main(int argc, char** argv) {
@@ -29,6 +30,7 @@ int main(int argc, char** argv) {
     LOG_INFO(Loader, "Command line: {}", cli.full_line);
 
     EmulatorSettings.Load();
+    UserSettings.Load();
     Common::Log::ApplySettings();
 
     if (cli.add_game_folder) {

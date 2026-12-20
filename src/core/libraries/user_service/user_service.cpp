@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-17  From shadPS4's userservice.
-//   2026-12-19  Modifications for shadPS5.
+//   2026-12-20  Added Initialize, GetInitialUser and GetLoginUserIdList
 
 #include <algorithm>
 #include <cstring>
@@ -20,15 +20,16 @@
 
 namespace Libraries::UserService {
 
-
-namespace {
-
+/**
+ * Helper functions
+ *
+ */
 struct UserServiceEventCallbackEntry {
     ProsperoUserServiceEventCallback func{nullptr};
     void* userdata{nullptr};
 };
 
-// The service's state, as Initialize makes it and Terminate clears it.
+// The service's state, as Initialize makes it and a game's end clears it.
 std::mutex g_mutex;
 bool g_initialized = false;
 std::deque<ProsperoUserServiceEvent> g_events;
@@ -40,31 +41,6 @@ constexpr s32 MaxPriority = Libraries::Kernel::PROSPERO_KERNEL_PRIO_FIFO_HIGHEST
 bool IsInitialized() {
     std::scoped_lock lock{g_mutex};
     return g_initialized;
-}
-
-// 1 when the user is logged in, 0 when not.
-s32 IsLoggedIn(s32 user_id) {
-    if (!IsInitialized()) {
-        return PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED;
-    }
-    for (const auto* user : UserManagement.GetLoggedInUsers()) {
-        if (user != nullptr && user->user_id == user_id) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-s32 CheckLoggedIn(s32 user_id) {
-    const s32 logged_in = IsLoggedIn(user_id);
-    if (logged_in == PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED) {
-        return logged_in;
-    }
-    if (logged_in != 1) {
-        LOG_ERROR(Lib_UserService, "user_id {} isn't logged in", user_id);
-        return PROSPERO_USER_SERVICE_ERROR_NOT_LOGGED_IN;
-    }
-    return PROSPERO_OK;
 }
 
 s32 InitializeService(s32 priority) {
@@ -83,8 +59,6 @@ s32 InitializeService(s32 priority) {
     g_initialized = true;
     return PROSPERO_OK;
 }
-
-} // namespace
 
 void Reset() {
     std::scoped_lock lock{g_mutex};
@@ -111,10 +85,25 @@ void AddUserServiceEvent(const ProsperoUserServiceEvent e) {
         }
     }
 }
+/**
+ * user service functions
+ *
+ */
+s32 PS5_SYSV_ABI sceUserServiceInitialize(const ProsperoUserServiceInitializeParams* initParams) {
+    if (initParams == nullptr) {
+        return InitializeService(Libraries::Kernel::PROSPERO_KERNEL_PRIO_FIFO_DEFAULT);
+    }
+    if (initParams->priority < MinPriority || initParams->priority > MaxPriority) {
+        LOG_ERROR(Lib_UserService, "invalid priority {}", initParams->priority);
+        return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
+    }
+    return InitializeService(initParams->priority);
+}
 
 s32 PS5_SYSV_ABI sceUserServiceGetInitialUser(int* user_id) {
     LOG_DEBUG(Lib_UserService, "called");
     if (!IsInitialized()) {
+        LOG_ERROR(Lib_UserService, "userservice not init");
         return PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED;
     }
     if (user_id == nullptr) {
@@ -126,6 +115,7 @@ s32 PS5_SYSV_ABI sceUserServiceGetInitialUser(int* user_id) {
 }
 s32 PS5_SYSV_ABI sceUserServiceGetLoginUserIdList(ProsperoUserServiceLoginUserIdList* userIdList) {
     if (!IsInitialized()) {
+        LOG_ERROR(Lib_UserService, "userservice not init");
         return PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED;
     }
     if (userIdList == nullptr) {
@@ -151,25 +141,12 @@ s32 PS5_SYSV_ABI sceUserServiceGetLoginUserIdList(ProsperoUserServiceLoginUserId
     }
     return PROSPERO_OK;
 }
-s32 PS5_SYSV_ABI sceUserServiceInitialize(const ProsperoUserServiceInitializeParams* initParams) {
-    if (initParams == nullptr) {
-        return InitializeService(Libraries::Kernel::PROSPERO_KERNEL_PRIO_FIFO_DEFAULT);
-    }
-    if (initParams->priority < MinPriority || initParams->priority > MaxPriority) {
-        LOG_ERROR(Lib_UserService, "invalid priority {}", initParams->priority);
-        return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
-    }
-    return InitializeService(initParams->priority);
+
+void RegisterLib(HleModuleDefinition& module) {
+    auto& lib = module.AddLibrary("libSceUserService", 1, "libSceUserService");
+    lib.Export<&sceUserServiceGetInitialUser>("CdWp0oHWGr0");
+    lib.Export<&sceUserServiceGetLoginUserIdList>("fPhymKNvK-A");
+    lib.Export<&sceUserServiceInitialize>("j3YMu1MVNNo");
 }
-
-void RegisterLib(Core::Loader::SymbolsResolver* sym) {
-    LIB_FUNCTION("CdWp0oHWGr0", "libSceUserService", 1, "libSceUserService",
-                 sceUserServiceGetInitialUser);
-    LIB_FUNCTION("fPhymKNvK-A", "libSceUserService", 1, "libSceUserService",
-                 sceUserServiceGetLoginUserIdList);
-    LIB_FUNCTION("j3YMu1MVNNo", "libSceUserService", 1, "libSceUserService",
-                 sceUserServiceInitialize);
-
-};
 
 } // namespace Libraries::UserService

@@ -14,6 +14,7 @@
 //               savedata_prospero, savedata_prospero_meta/user and trophy2/nobackup/data, and
 //               /system_data's priv/home/<ID> and savedata_prospero/<ID>/db/user. shadPS5's
 //               inputs are in the user directory's inputs/<ID in hex>, not in the PS5's folders.
+//   2026-12-19  Four default users, shadPS5 to shadPS5-4, at player indices 1 to 4.
 
 #include <algorithm>
 #include <filesystem>
@@ -30,12 +31,18 @@ namespace fs = std::filesystem;
 
 namespace {
 
+std::string UserDirName(s32 user_id) {
+    return fmt::format("{:08x}", static_cast<u32>(user_id));
+}
+
 // The user's folders in /system_data.
 std::array<fs::path, 2> SystemDataDirs(s32 user_id) {
     const auto name = UserDirName(user_id);
     return {Common::FS::GetPs5Path("/system_data/priv/home") / name,
             Common::FS::GetPs5Path("/system_data/savedata_prospero") / name};
 }
+
+} // namespace
 
 fs::path UserManager::GetHomeDir(s32 user_id) {
     return Common::FS::GetUserPath(Common::FS::PathType::HomeDir) / UserDirName(user_id);
@@ -145,19 +152,19 @@ Users UserManager::CreateDefaultUsers() {
             .user_id = Libraries::UserService::PROSPERO_USER_SERVICE_USER_ID_FIRST + 1,
             .user_name = "shadPS5-2",
             .user_color = 1,
-            .player_index = 1,
+            .player_index = 2,
         },
         {
             .user_id = Libraries::UserService::PROSPERO_USER_SERVICE_USER_ID_FIRST + 2,
             .user_name = "shadPS5-3",
             .user_color = 1,
-            .player_index = 1,
+            .player_index = 3,
         },
         {
             .user_id = Libraries::UserService::PROSPERO_USER_SERVICE_USER_ID_FIRST + 3,
             .user_name = "shadPS5-4",
             .user_color = 1,
-            .player_index = 1,
+            .player_index = 4,
         },
     };
 
