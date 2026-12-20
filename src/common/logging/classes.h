@@ -7,6 +7,7 @@
 //   2026-12-18  shadPS4's Render_Recompiler, for the shader recompiler.
 //   2026-12-18  shadPS4's Common_Memory, for the GPU's page tracking.
 //   2026-12-19  shadPS4's Lib_UserService, for libSceUserService.
+//   2026-12-20  shadPS4's Lib_Pad, for libScePad.
 
 #pragma once
 
@@ -35,6 +36,7 @@ enum class Class {
     Kernel_Vmm,        ///< The virtual memory implementation of the kernel.
     Lib_Agc,           ///< The LibSceAgc implementation.
     Lib_Kernel,        ///< The LibKernel implementation.
+    Lib_Pad,           ///< The LibScePad implementation.
     Lib_SysModule,     ///< The libSceSysmodule implementation.
     Lib_UserService,   ///< The LibSceUserService implementation.
     Lib_VideoOut,      ///< The libSceVideoOut implementation.

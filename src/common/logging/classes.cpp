@@ -7,6 +7,7 @@
 //   2026-12-18  shadPS4's Render_Recompiler, for the shader recompiler.
 //   2026-12-18  shadPS4's Common_Memory, for the GPU's page tracking.
 //   2026-12-19  shadPS4's Lib_UserService, for libSceUserService.
+//   2026-12-20  shadPS4's Lib_Pad, for libScePad.
 
 #include "common/logging/classes.h"
 
@@ -46,6 +47,8 @@ std::string_view NameOf(Class log_class) {
         return "Lib.Agc";
     case Class::Lib_Kernel:
         return "Lib.Kernel";
+    case Class::Lib_Pad:
+        return "Lib.Pad";
     case Class::Lib_SysModule:
         return "Lib.SysModule";
     case Class::Lib_UserService:
