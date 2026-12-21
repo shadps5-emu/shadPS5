@@ -6,12 +6,14 @@
 //               the presenter makes its surface through SDL. Create fails instead of stopping,
 //               so the emulator can run without a window.
 //   2026-12-20  The pad's input: the window's keys and gamepads, through the default bindings.
+//   2026-12-21  Each gamepad has its own bindings, so that each drives its own player.
 
 #pragma once
 
 #include <atomic>
 #include <memory>
 #include <string_view>
+#include <unordered_map>
 
 #include "common/types.h"
 #include "input/default_bindings.h"
@@ -62,7 +64,7 @@ private:
     bool Init(std::string_view window_title);
     void OnResize();
     void HandleEvent(const SDL_Event& event);
-    bool HandleInputEvent(const SDL_Event& event);
+    void HandleInputEvent(const SDL_Event& event);
 
     // Read by the presenter's thread.
     std::atomic<s32> width;
@@ -70,7 +72,9 @@ private:
     SDL_Window* window{};
     bool sdl_started{};
     bool gamepads_started{};
+    // The keyboard's, and each gamepad's by its SDL id.
     Input::DefaultBindings bindings;
+    std::unordered_map<int, Input::DefaultBindings> pad_bindings;
     std::atomic<bool> is_shown{true};
     bool is_open{true};
 };

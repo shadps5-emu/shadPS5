@@ -19,6 +19,7 @@
 //               stick dead zones and whether the pad is connected, always a standard pad.
 //               scePadSetMotionSensorState accepts any handle, as shadPS4's: no motion is read.
 //               Registered in the HLE module.
+//   2026-12-21  A user's standard port is the pad of their player, 1 to 4, not only player 1's.
 
 #include <algorithm>
 #include <mutex>
@@ -160,14 +161,14 @@ int PS5_SYSV_ABI scePadOpen(ProsperoUserServiceUserId userId, s32 type, s32 inde
     const s32 new_handle = g_next_handle++;
     g_handles[{userId, type, index}] = new_handle;
 
-    // One player: the standard port of the user on player 1's seat.
-    auto* controller = Input::GetController();
+    // The standard port is the user's player's pad; it reads disconnected while no device drives
+    // it.
+    auto* controller = u != nullptr && type == PROSPERO_PAD_PORT_TYPE_STANDARD
+                           ? Input::GetController(u->player_index)
+                           : nullptr;
     auto& pad = g_pads[new_handle];
     pad.user_id = userId;
-    pad.controller = u != nullptr && type == PROSPERO_PAD_PORT_TYPE_STANDARD &&
-                             u->player_index == 1 && controller != nullptr
-                         ? controller
-                         : &g_unconnected_controller;
+    pad.controller = controller != nullptr ? controller : &g_unconnected_controller;
     LOG_INFO(Lib_Pad,
              "called user_id = {}, type = {}, index = {}, player index = {}, out handle = {}",
              userId, type, index, u != nullptr ? u->player_index : 0, new_handle);

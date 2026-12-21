@@ -6,10 +6,15 @@
 //               scePadReadState and scePadSetLightBar: one player's GameController with its
 //               connections, whole-state writes and light bar through SDL. No history, motion,
 //               touch or vibration.
+//   2026-12-21  Four players' pads, one per login slot. Each gamepad belongs to a player, or
+//               to none until a button on it opens the user picker; the choice is saved in the
+//               user's device fields, which give the gamepad back to its user when it comes back.
+//               The keyboard is player 1's. Each device's own state, merged per player.
 
 #pragma once
 
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -86,16 +91,57 @@ private:
     ControllerState m_state;
 };
 
-/// Makes the pad and connects the keyboard to it. Player 1 should be logged in first: the light
-/// bar starts in their colour.
+/// The players a console has pads for, one per login slot.
+constexpr int MaxPlayers = 4;
+
+/// What tells one gamepad from another, as SDL gives it and users.json keeps it.
+struct DeviceInfo {
+    std::string name;
+    std::string guid;
+    std::string serial;
+    std::string path;
+};
+
+/// A user the picker offers for a new controller.
+struct PickerUser {
+    s32 user_id;
+    std::string name;
+    u32 colour;
+    bool logged_in;
+};
+
+/// The user picker: open while an unassigned gamepad chooses its user.
+struct Picker {
+    bool open = false;
+    int device = -1;
+    std::string device_name;
+    std::vector<PickerUser> users;
+    int selected = 0;
+};
+
+/// Makes the players' pads and gives the keyboard to player 1, who should be logged in first:
+/// the light bar starts in their colour. The gamepads SDL has open connect as they would.
 void Initialize();
 void Shutdown();
 
-/// The one player's pad, or null before Initialize.
-GameController* GetController();
+/// A player's pad, 1 to MaxPlayers, or null before Initialize or for another number.
+GameController* GetController(int player_index = 1);
 
-void Connect(int id);
+/// A gamepad comes: back to the user it is saved for, else to no one until it picks its user.
+void Connect(int id, const DeviceInfo& info);
+/// A gamepad goes: its user stays logged in, and their pad reads disconnected.
 void Disconnect(int id);
-void SetPadState(const PadInputState& state);
+/// A gamepad's button, as SDL numbers them. True when it was the picker's: a gamepad without a
+/// user opens the picker with any button, then chooses with the d-pad, confirms with the
+/// bottom face button and cancels with the right one.
+bool PadButton(int id, int sdl_button, bool down);
+/// A device's whole state, from its own bindings. Each player's pad is their devices' merged.
+void SetDeviceState(int id, const PadInputState& state);
+/// The player a device drives, 0 for none.
+int PlayerOfDevice(int id);
+/// The picker as it is now.
+Picker GetPicker();
+/// SDL's description of an open gamepad.
+DeviceInfo DescribeGamepad(int id);
 
 } // namespace Input

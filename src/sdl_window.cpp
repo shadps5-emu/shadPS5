@@ -13,6 +13,9 @@
 //   2026-12-20  The shadPS4 pad input, with its default bindings fixed: keys and
 //               SDL gamepads drive the pad, gamepads connect as they're added, and losing the
 //               focus lets go of every key. SDL's gamepads are started with the window.
+//   2026-12-21  The keyboard and each gamepad have their own bindings and drive their own
+//               player. A gamepad comes with SDL's description, which gives it back to its saved
+//               user; a button on a gamepad without a user goes to the user picker, not the game.
 
 #include <string>
 #include <SDL3/SDL_events.h>
@@ -138,9 +141,7 @@ void WindowSDL::RequestClose() {
 }
 
 void WindowSDL::HandleEvent(const SDL_Event& event) {
-    if (HandleInputEvent(event)) {
-        Input::SetPadState(bindings.GetPadState());
-    }
+    HandleInputEvent(event);
     switch (event.type) {
     case SDL_EVENT_WINDOW_RESIZED:
     case SDL_EVENT_WINDOW_MAXIMIZED:
@@ -173,41 +174,72 @@ void WindowSDL::HandleEvent(const SDL_Event& event) {
     }
 }
 
-// Keys and gamepads go to the bindings; true when the pad changed.
-bool WindowSDL::HandleInputEvent(const SDL_Event& event) {
+// Keys go to the keyboard's bindings and each gamepad to its own; each device's state then goes
+// to the player it drives.
+void WindowSDL::HandleInputEvent(const SDL_Event& event) {
     switch (event.type) {
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
-        return !event.key.repeat &&
-               bindings.KeyEvent(static_cast<int>(event.key.key), event.type == SDL_EVENT_KEY_DOWN);
-    case SDL_EVENT_GAMEPAD_ADDED:
-        if (SDL_OpenGamepad(event.gdevice.which) == nullptr) {
-            LOG_ERROR(Frontend, "Can't open gamepad {}: {}", event.gdevice.which, SDL_GetError());
-            return false;
+        if (!event.key.repeat &&
+            bindings.KeyEvent(static_cast<int>(event.key.key), event.type == SDL_EVENT_KEY_DOWN)) {
+            Input::SetDeviceState(Input::HOST_INPUT_CONTROLLER_ID, bindings.GetPadState());
         }
-        LOG_INFO(Frontend, "Gamepad {} connected: {}", event.gdevice.which,
+        break;
+    case SDL_EVENT_GAMEPAD_ADDED: {
+        const int id = static_cast<int>(event.gdevice.which);
+        if (SDL_OpenGamepad(event.gdevice.which) == nullptr) {
+            LOG_ERROR(Frontend, "Can't open gamepad {}: {}", id, SDL_GetError());
+            break;
+        }
+        LOG_INFO(Frontend, "Gamepad {} connected: {}", id,
                  SDL_GetGamepadNameForID(event.gdevice.which));
-        Input::Connect(static_cast<int>(event.gdevice.which));
-        return true;
-    case SDL_EVENT_GAMEPAD_REMOVED:
-        LOG_INFO(Frontend, "Gamepad {} disconnected", event.gdevice.which);
-        Input::Disconnect(static_cast<int>(event.gdevice.which));
+        pad_bindings[id] = {};
+        Input::Connect(id, Input::DescribeGamepad(id));
+        break;
+    }
+    case SDL_EVENT_GAMEPAD_REMOVED: {
+        const int id = static_cast<int>(event.gdevice.which);
+        LOG_INFO(Frontend, "Gamepad {} disconnected", id);
+        Input::Disconnect(id);
+        pad_bindings.erase(id);
         if (auto* pad = SDL_GetGamepadFromID(event.gdevice.which); pad != nullptr) {
             SDL_CloseGamepad(pad);
         }
-        return true;
+        break;
+    }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-    case SDL_EVENT_GAMEPAD_BUTTON_UP:
-        return bindings.PadButtonEvent(event.gbutton.button,
-                                       event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
-    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-        return bindings.PadAxisEvent(event.gaxis.axis, event.gaxis.value);
+    case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+        const int id = static_cast<int>(event.gbutton.which);
+        const bool down = event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+        // A gamepad without a user is the picker's.
+        if (Input::PadButton(id, event.gbutton.button, down)) {
+            break;
+        }
+        auto& pad = pad_bindings[id];
+        if (pad.PadButtonEvent(event.gbutton.button, down)) {
+            Input::SetDeviceState(id, pad.GetPadState());
+        }
+        break;
+    }
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+        const int id = static_cast<int>(event.gaxis.which);
+        auto& pad = pad_bindings[id];
+        if (pad.PadAxisEvent(event.gaxis.axis, event.gaxis.value)) {
+            Input::SetDeviceState(id, pad.GetPadState());
+        }
+        break;
+    }
     case SDL_EVENT_WINDOW_FOCUS_LOST:
-        // A key whose release the window won't see would stay down.
+        // A key or button whose release the window won't see would stay down.
         bindings.ReleaseAll();
-        return true;
+        Input::SetDeviceState(Input::HOST_INPUT_CONTROLLER_ID, bindings.GetPadState());
+        for (auto& [id, pad] : pad_bindings) {
+            pad.ReleaseAll();
+            Input::SetDeviceState(id, pad.GetPadState());
+        }
+        break;
     default:
-        return false;
+        break;
     }
 }
 

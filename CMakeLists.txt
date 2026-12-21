@@ -600,6 +600,8 @@ set(INPUT src/input/controller.cpp
           src/input/controller.h
           src/input/default_bindings.cpp
           src/input/default_bindings.h
+          src/input/user_picker.cpp
+          src/input/user_picker.h
 )
 
 set(EMULATOR src/command_line.cpp

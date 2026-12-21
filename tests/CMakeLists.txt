@@ -292,6 +292,7 @@ set(PRESENT_SOURCES
     ${RASTERIZER_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/sdl_window.cpp
     ${CMAKE_SOURCE_DIR}/src/input/default_bindings.cpp
+    ${CMAKE_SOURCE_DIR}/src/input/user_picker.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer_extra.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/frame_graph.cpp

@@ -82,10 +82,16 @@ u32 Bit(ProsperoPadButtonDataOffset button) {
 class PadTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        root = std::filesystem::temp_directory_path() / "shadps5_pad_test";
+        // Each test its own folder: ctest runs them side by side.
+        root = std::filesystem::temp_directory_path() / "shadps5_pad_test" /
+               ::testing::UnitTest::GetInstance()->current_test_info()->name();
         std::filesystem::remove_all(root);
         saved_home = Common::FS::GetUserPath(Common::FS::PathType::HomeDir);
+        saved_user_dir = Common::FS::GetUserPath(Common::FS::PathType::UserDir);
         Common::FS::SetUserPath(Common::FS::PathType::HomeDir, root / "ps5" / "user" / "home");
+        // Picking a controller's user saves users.json here.
+        std::filesystem::create_directories(root);
+        Common::FS::SetUserPath(Common::FS::PathType::UserDir, root);
         UserSettingsImpl::SetInstance(std::make_shared<UserSettingsImpl>());
         UserManagement.GetUsers() = UserManagement.CreateDefaultUsers();
         UserManagement.LoginUser(Player1(), 1);
@@ -96,13 +102,16 @@ protected:
         Input::Shutdown();
         UserManagement.LogoutUser(Player1());
         Libraries::Pad::Reset();
+        Libraries::UserService::Reset();
         UserSettingsImpl::SetInstance(nullptr);
         Common::FS::SetUserPath(Common::FS::PathType::HomeDir, saved_home);
+        Common::FS::SetUserPath(Common::FS::PathType::UserDir, saved_user_dir);
         std::filesystem::remove_all(root);
     }
 
     std::filesystem::path root;
     std::filesystem::path saved_home;
+    std::filesystem::path saved_user_dir;
 
     static User* Player1() {
         return UserManagement.GetUserByPlayerIndex(1);
@@ -157,7 +166,7 @@ TEST_F(PadTest, OpensReadsAndLightsPlayer1sPad) {
     held.buttons = Bit(ProsperoPadButtonDataOffset::Cross);
     held.axes[0] = 0;
     held.axes[4] = 255;
-    Input::SetPadState(held);
+    Input::SetDeviceState(Input::HOST_INPUT_CONTROLLER_ID, held);
     ASSERT_EQ(ReadState()(handle, &data), PROSPERO_OK);
     EXPECT_EQ(Bit(data.buttons), Bit(ProsperoPadButtonDataOffset::Cross));
     EXPECT_EQ(data.leftStick.x, 0);
@@ -322,4 +331,307 @@ TEST(DefaultBindingsTest, GamepadsPressButtonsSticksAndTriggers) {
 
     EXPECT_TRUE(bindings.PadAxisEvent(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0));
     EXPECT_EQ(bindings.GetPadState().buttons & Bit(ProsperoPadButtonDataOffset::R2), 0u);
+}
+
+// ---- Players: which user each controller is ----
+
+namespace {
+
+using Input::DeviceInfo;
+using Input::PadInputState;
+
+constexpr int Pad1 = 101;
+constexpr int Pad2 = 102;
+
+const DeviceInfo DualSense{.name = "DualSense", .guid = "0300aa", .serial = "s-1", .path = "p1"};
+const DeviceInfo OtherPad{.name = "Xbox", .guid = "0300bb", .serial = "", .path = "p2"};
+
+// A press and release on a gamepad, as the window gives them; true when the picker took it.
+bool Press(int id, int button) {
+    const bool taken = Input::PadButton(id, button, true);
+    Input::PadButton(id, button, false);
+    return taken;
+}
+
+u32 Buttons(int player) {
+    Input::ControllerState state;
+    bool connected = false;
+    int count = 0;
+    Input::GetController(player)->ReadState(&state, &connected, &count);
+    return state.buttons;
+}
+
+bool Connected(int player) {
+    Input::ControllerState state;
+    bool connected = false;
+    int count = 0;
+    Input::GetController(player)->ReadState(&state, &connected, &count);
+    return connected;
+}
+
+User* UserAt(int index) {
+    return &UserManagement.GetUsers().user[index];
+}
+
+} // namespace
+
+// A new controller belongs to no one: its first button opens the picker and doesn't reach the
+// game. The picker offers player 1, who has only the keyboard, and the users who can log in.
+TEST_F(PadTest, ANewControllerAsksWhoItIs) {
+    Input::Connect(Pad1, DualSense);
+    EXPECT_EQ(Input::PlayerOfDevice(Pad1), 0);
+    EXPECT_FALSE(Input::GetPicker().open);
+
+    EXPECT_TRUE(Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH));
+    const auto picker = Input::GetPicker();
+    ASSERT_TRUE(picker.open);
+    EXPECT_EQ(picker.device, Pad1);
+    EXPECT_EQ(picker.device_name, "DualSense");
+    ASSERT_EQ(picker.users.size(), 4u);
+    EXPECT_EQ(picker.users[0].name, "shadPS5");
+    EXPECT_TRUE(picker.users[0].logged_in);
+    EXPECT_EQ(picker.users[1].name, "shadPS5-2");
+    EXPECT_FALSE(picker.users[1].logged_in);
+    EXPECT_EQ(picker.selected, 0);
+    EXPECT_EQ(Buttons(1), 0u) << "the press wasn't the game's";
+}
+
+// Picking a logged out user logs them in on their seat, gives them the controller and saves it.
+TEST_F(PadTest, PickingAUserLogsThemIn) {
+    using namespace Libraries::UserService;
+    ASSERT_EQ(sceUserServiceInitialize(nullptr), PROSPERO_OK);
+    ProsperoUserServiceEvent event{};
+    while (sceUserServiceGetEvent(&event) == PROSPERO_OK) {
+    }
+    Input::Connect(Pad1, DualSense);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_EAST); // opens it
+    Press(Pad1, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    EXPECT_EQ(Input::GetPicker().selected, 1);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_DPAD_UP);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_DPAD_UP);
+    EXPECT_EQ(Input::GetPicker().selected, 3) << "it wraps";
+    Press(Pad1, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+
+    EXPECT_FALSE(Input::GetPicker().open);
+    EXPECT_EQ(Input::PlayerOfDevice(Pad1), 2);
+    auto* player2 = UserManagement.GetUserByPlayerIndex(2);
+    ASSERT_NE(player2, nullptr);
+    EXPECT_EQ(player2->user_name, "shadPS5-2");
+    EXPECT_TRUE(player2->logged_in);
+    ASSERT_EQ(sceUserServiceGetEvent(&event), PROSPERO_OK);
+    EXPECT_EQ(event.event, ProsperoUserServiceEventType::Login);
+    EXPECT_EQ(event.userId, player2->user_id);
+
+    // Saved for next time.
+    EXPECT_EQ(player2->device_guid, "0300aa");
+    EXPECT_EQ(player2->device_serial, "s-1");
+    EXPECT_EQ(player2->device_path, "p1");
+    // users.json has it: a fresh load reads it back.
+    UserSettingsImpl::SetInstance(std::make_shared<UserSettingsImpl>());
+    UserSettings.Load();
+    const auto& saved = UserManagement.GetAllUsers();
+    const auto it = std::find_if(saved.begin(), saved.end(),
+                                 [](const User& u) { return u.user_name == "shadPS5-2"; });
+    ASSERT_NE(it, saved.end());
+    EXPECT_EQ(it->device_serial, "s-1");
+}
+
+// Once it is a player's, the controller drives that player's pad and no other.
+TEST_F(PadTest, EachControllerDrivesItsPlayer) {
+    // The light bar takes the user's colour when they get the controller, whatever the seat's.
+    UserAt(1)->user_color = 4;
+    Input::Connect(Pad1, DualSense);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+    ASSERT_EQ(Input::PlayerOfDevice(Pad1), 2);
+    const auto pink = Input::g_user_colours[3];
+    EXPECT_EQ(Input::GetController(2)->GetLightBar().r, pink.r);
+    EXPECT_EQ(Input::GetController(2)->GetLightBar().b, pink.b);
+    UserAt(1)->user_color = 2;
+    EXPECT_FALSE(Input::PadButton(Pad1, SDL_GAMEPAD_BUTTON_SOUTH, true)) << "the game's now";
+
+    PadInputState cross;
+    cross.buttons = Bit(ProsperoPadButtonDataOffset::Cross);
+    Input::SetDeviceState(Pad1, cross);
+    EXPECT_EQ(Buttons(2), Bit(ProsperoPadButtonDataOffset::Cross));
+    EXPECT_EQ(Buttons(1), 0u);
+    EXPECT_TRUE(Connected(2));
+    EXPECT_FALSE(Connected(3));
+
+    // Player 2's game handle reads it, in player 2's colour.
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    const int handle = Open()(UserManagement.GetUserByPlayerIndex(2)->user_id, 0, 0, nullptr);
+    ASSERT_GT(handle, 0);
+    ProsperoPadData data{};
+    ASSERT_EQ(ReadState()(handle, &data), PROSPERO_OK);
+    EXPECT_TRUE(data.connected);
+    EXPECT_EQ(Bit(data.buttons), Bit(ProsperoPadButtonDataOffset::Cross));
+    const auto red = Input::g_user_colours[1];
+    EXPECT_EQ(Input::GetController(2)->GetLightBar().r, red.r);
+    EXPECT_EQ(Input::GetController(2)->GetLightBar().b, red.b);
+}
+
+// Player 1 can take a controller too; the keyboard stays theirs, and the two together make
+// their pad.
+TEST_F(PadTest, Player1sKeyboardAndController) {
+    Input::Connect(Pad1, DualSense);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH); // shadPS5, first
+    ASSERT_EQ(Input::PlayerOfDevice(Pad1), 1);
+    EXPECT_EQ(Input::PlayerOfDevice(Input::HOST_INPUT_CONTROLLER_ID), 1);
+
+    PadInputState keys;
+    keys.buttons = Bit(ProsperoPadButtonDataOffset::Square);
+    keys.axes[0] = 0; // left stick all the way left
+    Input::SetDeviceState(Input::HOST_INPUT_CONTROLLER_ID, keys);
+    PadInputState pad;
+    pad.buttons = Bit(ProsperoPadButtonDataOffset::Cross);
+    pad.axes[0] = 140;
+    pad.axes[1] = 250;
+    Input::SetDeviceState(Pad1, pad);
+
+    Input::ControllerState state;
+    bool connected = false;
+    int count = 0;
+    Input::GetController(1)->ReadState(&state, &connected, &count);
+    EXPECT_EQ(state.buttons,
+              Bit(ProsperoPadButtonDataOffset::Square) | Bit(ProsperoPadButtonDataOffset::Cross));
+    EXPECT_EQ(state.axes[0], 0) << "the stick pushed further";
+    EXPECT_EQ(state.axes[1], 250);
+
+    // Now player 1 has a controller: the picker doesn't offer them again.
+    Input::Connect(Pad2, OtherPad);
+    Press(Pad2, SDL_GAMEPAD_BUTTON_SOUTH);
+    const auto picker = Input::GetPicker();
+    ASSERT_TRUE(picker.open);
+    EXPECT_EQ(picker.users.size(), 3u);
+    EXPECT_NE(picker.users[0].name, "shadPS5");
+}
+
+// A controller that goes leaves its user logged in, their pad disconnected; when it comes back
+// it is theirs again without asking.
+TEST_F(PadTest, AControllerComesBackToItsUser) {
+    Input::Connect(Pad1, DualSense);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+    auto* player2 = UserManagement.GetUserByPlayerIndex(2);
+    ASSERT_NE(player2, nullptr);
+
+    Input::ControllerState state;
+    bool connected = false;
+    int count_before = 0;
+    Input::GetController(2)->ReadState(&state, &connected, &count_before);
+
+    Input::Disconnect(Pad1);
+    EXPECT_TRUE(player2->logged_in);
+    EXPECT_FALSE(Connected(2));
+
+    // SDL gives it a new id when it comes back.
+    Input::Connect(Pad2, DualSense);
+    EXPECT_EQ(Input::PlayerOfDevice(Pad2), 2);
+    EXPECT_FALSE(Input::GetPicker().open);
+    int count_after = 0;
+    Input::GetController(2)->ReadState(&state, &connected, &count_after);
+    EXPECT_TRUE(connected);
+    EXPECT_EQ(count_after, count_before + 1);
+}
+
+// Next time, the saved controller logs its user in by itself.
+TEST_F(PadTest, ASavedControllerLogsItsUserIn) {
+    auto* user3 = UserAt(2);
+    user3->device_guid = "0300bb";
+    user3->device_path = "p2";
+    EXPECT_FALSE(user3->logged_in);
+    Input::Connect(Pad2, OtherPad);
+    EXPECT_TRUE(user3->logged_in);
+    EXPECT_EQ(Input::PlayerOfDevice(Pad2), user3->player_index);
+    EXPECT_EQ(user3->player_index, 3) << "their own seat";
+
+    // Same model on another port isn't the same controller.
+    DeviceInfo elsewhere = OtherPad;
+    elsewhere.path = "p9";
+    Input::Connect(Pad1, elsewhere);
+    EXPECT_EQ(Input::PlayerOfDevice(Pad1), 0);
+}
+
+// A controller is one user's: picking a user for it takes it from whoever had it saved. Here
+// that is a fifth user, who can't log in while four are.
+TEST_F(PadTest, AControllerHasOneUser) {
+    User fifth = *UserAt(3);
+    fifth.user_id = Libraries::UserService::PROSPERO_USER_SERVICE_USER_ID_FIRST + 4;
+    fifth.user_name = "shadPS5-5";
+    fifth.player_index = 5;
+    fifth.logged_in = false;
+    fifth.device_guid = "0300aa";
+    fifth.device_serial = "s-1";
+    UserManagement.GetUsers().user.push_back(fifth);
+    for (int player = 2; player <= 4; player++) {
+        UserManagement.LoginUser(UserManagement.GetUsers().user.data() + player - 1, player);
+    }
+
+    Input::Connect(Pad1, DualSense);
+    EXPECT_EQ(Input::PlayerOfDevice(Pad1), 0) << "its user can't log in";
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+    const auto picker = Input::GetPicker();
+    ASSERT_EQ(picker.users.size(), 4u) << "the four logged in, none with a controller";
+    Press(Pad1, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+    EXPECT_EQ(Input::PlayerOfDevice(Pad1), 2);
+    EXPECT_EQ(UserAt(1)->device_serial, "s-1");
+    EXPECT_TRUE(UserAt(4)->device_guid.empty()) << "taken from the fifth user";
+    EXPECT_TRUE(UserAt(4)->device_serial.empty());
+    for (int player = 2; player <= 4; player++) {
+        UserManagement.LogoutUser(UserManagement.GetUserByPlayerIndex(player));
+    }
+}
+
+// Circle closes the picker; the controller stays without a user, and its next button asks
+// again. While one controller has the picker, another one's buttons wait.
+TEST_F(PadTest, ThePickerCanBeClosed) {
+    Input::Connect(Pad1, DualSense);
+    Input::Connect(Pad2, OtherPad);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+    EXPECT_TRUE(Press(Pad2, SDL_GAMEPAD_BUTTON_SOUTH));
+    EXPECT_EQ(Input::GetPicker().device, Pad1) << "the first one's";
+    EXPECT_EQ(Input::PlayerOfDevice(Pad2), 0);
+
+    Press(Pad1, SDL_GAMEPAD_BUTTON_EAST);
+    EXPECT_FALSE(Input::GetPicker().open);
+    EXPECT_EQ(Input::PlayerOfDevice(Pad1), 0);
+    Press(Pad2, SDL_GAMEPAD_BUTTON_NORTH);
+    EXPECT_EQ(Input::GetPicker().device, Pad2);
+
+    // A controller that goes takes its picker with it.
+    Input::Disconnect(Pad2);
+    EXPECT_FALSE(Input::GetPicker().open);
+}
+
+// With four players logged in, each with a controller, a fifth has no one to be.
+TEST_F(PadTest, NoOneLeftToPick) {
+    const DeviceInfo pads[] = {
+        {.name = "a", .guid = "g", .serial = "1", .path = ""},
+        {.name = "b", .guid = "g", .serial = "2", .path = ""},
+        {.name = "c", .guid = "g", .serial = "3", .path = ""},
+        {.name = "d", .guid = "g", .serial = "4", .path = ""},
+    };
+    for (int i = 0; i < 4; i++) {
+        Input::Connect(200 + i, pads[i]);
+        Press(200 + i, SDL_GAMEPAD_BUTTON_SOUTH);
+        Press(200 + i, SDL_GAMEPAD_BUTTON_SOUTH); // the first offered
+        ASSERT_EQ(Input::PlayerOfDevice(200 + i), i + 1) << "controller " << i;
+    }
+    Input::Connect(Pad1, DualSense);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+    ASSERT_TRUE(Input::GetPicker().open);
+    EXPECT_TRUE(Input::GetPicker().users.empty());
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+    EXPECT_FALSE(Input::GetPicker().open);
+    EXPECT_EQ(Input::PlayerOfDevice(Pad1), 0);
+    for (int i = 0; i < 4; i++) {
+        Input::Disconnect(200 + i);
+    }
 }

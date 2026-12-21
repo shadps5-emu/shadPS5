@@ -42,6 +42,7 @@
 #include "core/user_settings.h"
 #include "emulator.h"
 #include "input/controller.h"
+#include "input/user_picker.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 
@@ -543,6 +544,10 @@ bool Emulator::OpenWindow() {
         m_window.reset();
         return false;
     }
+    // Over the game: who a new controller belongs to. Added once, for every window.
+    static Input::UserPickerLayer user_picker;
+    static const bool picker_added = (ImGui::Layer::AddLayer(&user_picker), true);
+    (void)picker_added;
     return true;
 }
 
