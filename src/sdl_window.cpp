@@ -16,6 +16,7 @@
 //   2026-12-21  The keyboard and each gamepad have their own bindings and drive their own
 //               player. A gamepad comes with SDL's description, which gives it back to its saved
 //               user; a button on a gamepad without a user goes to the user picker, not the game.
+//               F5 and F4 add and remove a user, as shadPS4's hotkeys.
 
 #include <string>
 #include <SDL3/SDL_events.h>
@@ -159,6 +160,13 @@ void WindowSDL::HandleEvent(const SDL_Event& event) {
         if (event.key.key == SDLK_F10 && !event.key.repeat &&
             (event.key.mod & SDL_KMOD_CTRL) == 0) {
             Overlay::ToggleSimpleFps();
+        }
+        // shadPS4's hotkeys for another player without a controller, and for one fewer.
+        if (event.key.key == SDLK_F5 && !event.key.repeat) {
+            Input::AddUser();
+        }
+        if (event.key.key == SDLK_F4 && !event.key.repeat) {
+            Input::RemoveUser();
         }
         if (event.key.key == SDLK_F11 && !event.key.repeat) {
             const bool full_screen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;

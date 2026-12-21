@@ -13,6 +13,8 @@
 //               without a user opens. Picking a logged out user logs them in; the choice is
 //               saved in the user's device fields. A gamepad that goes leaves its user logged in.
 //               The keyboard is player 1's. A player's pad is their devices' states merged.
+//               shadPS4's add and remove user hotkeys log users in without a controller and
+//               out, the last first.
 
 #include <algorithm>
 #include <array>
@@ -428,6 +430,65 @@ void SetDeviceState(int id, const PadInputState& state) {
     }
     it->second.state = state;
     UpdatePlayer(it->second.player);
+}
+
+void AddUser() {
+    std::scoped_lock lock{g_controller_mutex};
+    int seat = 0;
+    for (int player = 1; player <= MaxPlayers && seat == 0; player++) {
+        if (IsSlotFree(player)) {
+            seat = player;
+        }
+    }
+    if (seat == 0 || !g_controllers[0]) {
+        return;
+    }
+    User* user = UserManagement.GetUserByPlayerIndex(seat);
+    if (user == nullptr || user->logged_in) {
+        user = nullptr;
+        for (auto& other : UserManagement.GetUsers().user) {
+            if (!other.logged_in) {
+                user = &other;
+                break;
+            }
+        }
+    }
+    if (user == nullptr) {
+        return;
+    }
+    UserManagement.LoginUser(user, seat);
+    const auto colour = UserColour(user);
+    g_controllers[seat - 1]->SetLightBar(colour.r, colour.g, colour.b);
+    if (g_picker.open) {
+        g_picker.users = PickerUsers();
+        g_picker.selected = 0;
+    }
+    LOG_INFO(Lib_Pad, "{} logged in as player {}", user->user_name, seat);
+}
+
+void RemoveUser() {
+    std::scoped_lock lock{g_controller_mutex};
+    const auto logged_in = UserManagement.GetLoggedInUsers();
+    for (int player = MaxPlayers; player >= 1; player--) {
+        User* user = logged_in[player - 1];
+        if (user == nullptr) {
+            continue;
+        }
+        UserManagement.LogoutUser(user);
+        for (auto& [id, device] : g_devices) {
+            if (device.player == player && id != HOST_INPUT_CONTROLLER_ID) {
+                device.player = 0;
+                g_controllers[player - 1]->Disconnect(id);
+            }
+        }
+        UpdatePlayer(player);
+        if (g_picker.open) {
+            g_picker.users = PickerUsers();
+            g_picker.selected = 0;
+        }
+        LOG_INFO(Lib_Pad, "{}, player {}, logged out", user->user_name, player);
+        return;
+    }
 }
 
 int PlayerOfDevice(int id) {

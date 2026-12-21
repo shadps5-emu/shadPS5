@@ -10,6 +10,7 @@
 //               to none until a button on it opens the user picker; the choice is saved in the
 //               user's device fields, which give the gamepad back to its user when it comes back.
 //               The keyboard is player 1's. Each device's own state, merged per player.
+//   2026-12-21  shadPS4's add and remove user hotkeys: AddUser and RemoveUser.
 
 #pragma once
 
@@ -137,6 +138,12 @@ void Disconnect(int id);
 bool PadButton(int id, int sdl_button, bool down);
 /// A device's whole state, from its own bindings. Each player's pad is their devices' merged.
 void SetDeviceState(int id, const PadInputState& state);
+/// shadPS4's add user hotkey: the user on the first free seat logs in, without a controller,
+/// or another logged out user when that seat's isn't there.
+void AddUser();
+/// shadPS4's remove user hotkey: the last logged in user, player 1 last, logs out. Their
+/// controllers belong to no one again; the keyboard stays player 1's.
+void RemoveUser();
 /// The player a device drives, 0 for none.
 int PlayerOfDevice(int id);
 /// The picker as it is now.

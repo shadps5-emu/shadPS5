@@ -13,6 +13,7 @@
 #include "core/libraries/libs.h"
 #include "core/libraries/pad/pad.h"
 #include "core/libraries/pad/pad_errors.h"
+#include "core/libraries/user_service/user_service_error.h"
 #include "core/user_settings.h"
 #include "input/controller.h"
 #include "input/default_bindings.h"
@@ -634,4 +635,131 @@ TEST_F(PadTest, NoOneLeftToPick) {
     for (int i = 0; i < 4; i++) {
         Input::Disconnect(200 + i);
     }
+}
+
+// ---- shadPS4's add and remove user hotkeys, F5 and F4 ----
+
+// F5 logs in the user of the first free seat, without a controller: the game hears of them and
+// their pad reads disconnected. With four logged in it does nothing.
+TEST_F(PadTest, AddUserLogsInTheNextSeat) {
+    using namespace Libraries::UserService;
+    ASSERT_EQ(sceUserServiceInitialize(nullptr), PROSPERO_OK);
+    ProsperoUserServiceEvent event{};
+    while (sceUserServiceGetEvent(&event) == PROSPERO_OK) {
+    }
+    Input::AddUser();
+    auto* player2 = UserManagement.GetUserByPlayerIndex(2);
+    ASSERT_NE(player2, nullptr);
+    EXPECT_TRUE(player2->logged_in);
+    EXPECT_EQ(player2->user_name, "shadPS5-2");
+    ASSERT_EQ(sceUserServiceGetEvent(&event), PROSPERO_OK);
+    EXPECT_EQ(event.event, ProsperoUserServiceEventType::Login);
+    EXPECT_EQ(event.userId, player2->user_id);
+    EXPECT_FALSE(Connected(2));
+
+    Input::AddUser();
+    Input::AddUser();
+    EXPECT_NE(UserManagement.GetLoggedInUsers()[3], nullptr);
+    Input::AddUser();
+    EXPECT_EQ(sceUserServiceGetEvent(&event), PROSPERO_OK);
+    EXPECT_EQ(sceUserServiceGetEvent(&event), PROSPERO_OK);
+    EXPECT_EQ(sceUserServiceGetEvent(&event), PROSPERO_USER_SERVICE_ERROR_NO_EVENT) << "no fifth";
+    for (int player = 4; player >= 2; player--) {
+        Input::RemoveUser();
+    }
+}
+
+// The seat's own user comes first, before users listed earlier.
+TEST_F(PadTest, AddUserPrefersTheSeatsUser) {
+    UserAt(2)->player_index = 4;
+    UserAt(3)->player_index = 3;
+    Input::AddUser();
+    Input::AddUser();
+    const auto* seat3 = UserManagement.GetLoggedInUsers()[2];
+    ASSERT_NE(seat3, nullptr);
+    EXPECT_EQ(seat3, UserAt(3)) << "shadPS5-4, whose seat it is, not shadPS5-3";
+    Input::RemoveUser();
+    Input::RemoveUser();
+}
+
+// When the seat's own user is busy elsewhere, another logged out user takes it.
+TEST_F(PadTest, AddUserTakesAnotherUserForAFreeSeat) {
+    // The user whose seat is 2 is on 3, so seat 2 goes to the next logged out user.
+    UserManagement.LoginUser(UserAt(1), 3);
+    Input::AddUser();
+    const auto* seat2 = UserManagement.GetLoggedInUsers()[1];
+    ASSERT_NE(seat2, nullptr);
+    EXPECT_NE(seat2, UserAt(1));
+    EXPECT_FALSE(seat2->user_name.empty());
+    // The seat's light bar is its new user's colour.
+    const auto colour = Input::g_user_colours[seat2->user_color - 1];
+    EXPECT_EQ(Input::GetController(2)->GetLightBar().r, colour.r);
+    EXPECT_EQ(Input::GetController(2)->GetLightBar().g, colour.g);
+    Input::RemoveUser();
+    Input::RemoveUser();
+}
+
+// F4 logs out the last logged in user. Their controller belongs to no one again: its next
+// button asks who it is, and offers them. Player 1 goes last, the keyboard staying theirs.
+TEST_F(PadTest, RemoveUserLogsOutTheLast) {
+    using namespace Libraries::UserService;
+    Input::Connect(Pad1, DualSense);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+    ASSERT_EQ(Input::PlayerOfDevice(Pad1), 2);
+    auto* player2 = UserManagement.GetUserByPlayerIndex(2);
+    ASSERT_EQ(sceUserServiceInitialize(nullptr), PROSPERO_OK);
+    ProsperoUserServiceEvent event{};
+    while (sceUserServiceGetEvent(&event) == PROSPERO_OK) {
+    }
+
+    Input::RemoveUser();
+    EXPECT_FALSE(player2->logged_in);
+    EXPECT_TRUE(Player1()->logged_in) << "one at a time";
+    EXPECT_EQ(UserManagement.GetLoggedInUsers()[1], nullptr);
+    ASSERT_EQ(sceUserServiceGetEvent(&event), PROSPERO_OK);
+    EXPECT_EQ(event.event, ProsperoUserServiceEventType::Logout);
+    EXPECT_EQ(event.userId, player2->user_id);
+    EXPECT_EQ(Input::PlayerOfDevice(Pad1), 0);
+    EXPECT_FALSE(Connected(2));
+    EXPECT_EQ(player2->device_serial, "s-1") << "still saved";
+    EXPECT_TRUE(Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH));
+    const auto picker = Input::GetPicker();
+    ASSERT_TRUE(picker.open);
+    EXPECT_TRUE(std::any_of(picker.users.begin(), picker.users.end(),
+                            [&](const auto& u) { return u.user_id == player2->user_id; }));
+    Press(Pad1, SDL_GAMEPAD_BUTTON_EAST);
+
+    // Then player 1, as shadPS4 does; their keyboard stays on seat 1.
+    auto* player1 = Player1();
+    Input::RemoveUser();
+    EXPECT_FALSE(player1->logged_in);
+    ASSERT_EQ(sceUserServiceGetEvent(&event), PROSPERO_OK);
+    EXPECT_EQ(event.event, ProsperoUserServiceEventType::Logout);
+    EXPECT_EQ(event.userId, player1->user_id);
+    EXPECT_EQ(Input::PlayerOfDevice(Input::HOST_INPUT_CONTROLLER_ID), 1);
+    // No one left: nothing more to do.
+    Input::RemoveUser();
+    EXPECT_EQ(sceUserServiceGetEvent(&event), PROSPERO_USER_SERVICE_ERROR_NO_EVENT);
+    UserManagement.LoginUser(player1, 1);
+}
+
+// The picker follows: a user logged in or out while it's open is offered or not.
+TEST_F(PadTest, ThePickerFollowsTheHotkeys) {
+    Input::Connect(Pad1, DualSense);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+    ASSERT_EQ(Input::GetPicker().users.size(), 4u);
+    Input::AddUser();
+    Input::AddUser();
+    Input::AddUser();
+    // All four logged in, none with a controller: all four still offered, now logged in.
+    const auto picker = Input::GetPicker();
+    ASSERT_EQ(picker.users.size(), 4u);
+    EXPECT_TRUE(std::all_of(picker.users.begin(), picker.users.end(),
+                            [](const auto& u) { return u.logged_in; }));
+    Input::RemoveUser();
+    Input::RemoveUser();
+    Input::RemoveUser();
+    EXPECT_FALSE(Input::GetPicker().users[1].logged_in);
 }
