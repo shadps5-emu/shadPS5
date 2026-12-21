@@ -138,3 +138,10 @@ TEST_F(UserServiceTest, ExportedByTheHleModule) {
     EXPECT_EQ(list(&ids), PROSPERO_OK);
     EXPECT_EQ(ids.user_id[3], First + 3);
 }
+
+TEST_F(UserServiceTest, SomeoneIsAlwaysOnPortOne) {
+    UserManagement.GetUserByPlayerIndex(1)->player_index = -1;
+    EXPECT_TRUE(UserManagement.RemoveInvalidUsers());
+    EXPECT_EQ(UserManagement.GetDefaultUser().user_id, First);
+    EXPECT_FALSE(UserManagement.RemoveInvalidUsers());
+}

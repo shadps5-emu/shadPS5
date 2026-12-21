@@ -112,10 +112,10 @@ bool UserManager::RenameUser(s32 user_id, const std::string& new_name) {
                 return true; // no change
 
             user.user_name = new_name;
+            Save();
             return true;
         }
     }
-    Save();
     return false;
 }
 
@@ -196,17 +196,17 @@ bool UserManager::RemoveInvalidUsers() {
                         u.user_name, u.user_id);
             return true;
         });
-    if (invalid == m_users.user.end()) {
-        return false;
-    }
+    bool changed = invalid != m_users.user.end();
     m_users.user.erase(invalid, m_users.user.end());
 
     if (m_users.user.empty()) {
         m_users.user = CreateDefaultUsers().user;
+        changed = true;
     } else if (GetUserByPlayerIndex(1) == nullptr) {
         m_users.user.front().player_index = 1;
+        changed = true;
     }
-    return true;
+    return changed;
 }
 
 User UserManager::GetDefaultUser() {

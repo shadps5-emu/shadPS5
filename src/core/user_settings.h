@@ -37,12 +37,17 @@ public:
 
     bool Save() const;
     bool Load();
+    // False when users.json is there but Load couldn't read it. Save then leaves it alone.
+    bool IsReadable() const {
+        return m_readable;
+    }
 
     static std::shared_ptr<UserSettingsImpl> GetInstance();
     static void SetInstance(std::shared_ptr<UserSettingsImpl> instance);
 
 private:
     UserManager m_userManager;
+    bool m_readable = true;
     static std::shared_ptr<UserSettingsImpl> s_instance;
     static std::mutex s_mutex;
 };
