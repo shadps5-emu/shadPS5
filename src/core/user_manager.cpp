@@ -14,6 +14,8 @@
 //               savedata_prospero, savedata_prospero_meta/user and trophy2/nobackup/data, and
 //               /system_data's priv/home/<ID> and savedata_prospero/<ID>/db/user. shadPS5's
 //               inputs are in the user directory's inputs/<ID in hex>, not in the PS5's folders.
+//   2026-12-21  The four default users have the colours 1 to 4, blue, red, green and pink, as
+//               shadPS4's, not all blue.
 //   2026-12-19  Four default users, shadPS5 to shadPS5-4, at player indices 1 to 4.
 
 #include <algorithm>
@@ -151,19 +153,19 @@ Users UserManager::CreateDefaultUsers() {
         {
             .user_id = Libraries::UserService::PROSPERO_USER_SERVICE_USER_ID_FIRST + 1,
             .user_name = "shadPS5-2",
-            .user_color = 1,
+            .user_color = 2,
             .player_index = 2,
         },
         {
             .user_id = Libraries::UserService::PROSPERO_USER_SERVICE_USER_ID_FIRST + 2,
             .user_name = "shadPS5-3",
-            .user_color = 1,
+            .user_color = 3,
             .player_index = 3,
         },
         {
             .user_id = Libraries::UserService::PROSPERO_USER_SERVICE_USER_ID_FIRST + 3,
             .user_name = "shadPS5-4",
-            .user_color = 1,
+            .user_color = 4,
             .player_index = 4,
         },
     };

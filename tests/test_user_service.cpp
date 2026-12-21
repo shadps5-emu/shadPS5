@@ -145,3 +145,111 @@ TEST_F(UserServiceTest, SomeoneIsAlwaysOnPortOne) {
     EXPECT_EQ(UserManagement.GetDefaultUser().user_id, First);
     EXPECT_FALSE(UserManagement.RemoveInvalidUsers());
 }
+
+namespace {
+
+// libSceUserService's export, as the game calls it.
+template <typename F>
+F Export(const char* nid) {
+    static const auto registry = [] {
+        auto r = std::make_unique<Libraries::HleModuleRegistry>();
+        Libraries::InitHLELibs(*r);
+        return r;
+    }();
+    for (const auto& lib : registry->FindModule("libSceUserService")->libraries) {
+        for (const auto& entry : lib.exports) {
+            if (lib.name == "libSceUserService" && std::strcmp(entry.nid, nid) == 0) {
+                return reinterpret_cast<F>(entry.address);
+            }
+        }
+    }
+    return nullptr;
+}
+
+using GetEventFn = s32 PS5_SYSV_ABI (*)(ProsperoUserServiceEvent*);
+using GetUserNameFn = s32 PS5_SYSV_ABI (*)(int, char*, std::size_t);
+using GetUserColorFn = s32 PS5_SYSV_ABI (*)(int, ProsperoUserServiceUserColor*);
+
+GetEventFn GetEvent() {
+    return Export<GetEventFn>("yH17Q6NWtVg");
+}
+GetUserNameFn GetUserName() {
+    return Export<GetUserNameFn>("1xxcMiGu2fo");
+}
+GetUserColorFn GetUserColor() {
+    return Export<GetUserColorFn>("lUoqwTQu4Go");
+}
+
+} // namespace
+
+// The game takes the logins and logouts one by one, oldest first, from when it started the
+// service: those before are its logged in users, one Login each.
+TEST_F(UserServiceTest, EventsComeOneByOne) {
+    ASSERT_NE(GetEvent(), nullptr);
+    ProsperoUserServiceEvent event{};
+    EXPECT_EQ(GetEvent()(&event), PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED);
+    UserManagement.LoginUser(UserManagement.GetUserByPlayerIndex(1), 1);
+    ASSERT_EQ(sceUserServiceInitialize(nullptr), PROSPERO_OK);
+    EXPECT_EQ(GetEvent()(nullptr), PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT);
+
+    ASSERT_EQ(GetEvent()(&event), PROSPERO_OK);
+    EXPECT_EQ(event.event, ProsperoUserServiceEventType::Login);
+    EXPECT_EQ(event.userId, First);
+    EXPECT_EQ(GetEvent()(&event), PROSPERO_USER_SERVICE_ERROR_NO_EVENT);
+
+    // A second player joins, then leaves.
+    auto* player2 = UserManagement.GetUserByPlayerIndex(2);
+    UserManagement.LoginUser(player2, 2);
+    UserManagement.LogoutUser(player2);
+    ASSERT_EQ(GetEvent()(&event), PROSPERO_OK);
+    EXPECT_EQ(event.event, ProsperoUserServiceEventType::Login);
+    EXPECT_EQ(event.userId, First + 1);
+    ASSERT_EQ(GetEvent()(&event), PROSPERO_OK);
+    EXPECT_EQ(event.event, ProsperoUserServiceEventType::Logout);
+    EXPECT_EQ(event.userId, First + 1);
+    EXPECT_EQ(GetEvent()(&event), PROSPERO_USER_SERVICE_ERROR_NO_EVENT);
+}
+
+TEST_F(UserServiceTest, UserNames) {
+    char name[17]{};
+    EXPECT_EQ(GetUserName()(First, name, sizeof(name)),
+              PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED);
+    ASSERT_EQ(sceUserServiceInitialize(nullptr), PROSPERO_OK);
+    ASSERT_EQ(GetUserName()(First, name, sizeof(name)), PROSPERO_OK);
+    EXPECT_STREQ(name, "shadPS5");
+    ASSERT_EQ(GetUserName()(First + 3, name, sizeof(name)), PROSPERO_OK);
+    EXPECT_STREQ(name, "shadPS5-4");
+
+    // The name and its terminator must fit.
+    char short_name[7]{};
+    EXPECT_EQ(GetUserName()(First, short_name, sizeof(short_name)),
+              PROSPERO_USER_SERVICE_ERROR_BUFFER_TOO_SHORT);
+    char exact[8]{};
+    EXPECT_EQ(GetUserName()(First, exact, sizeof(exact)), PROSPERO_OK);
+    EXPECT_STREQ(exact, "shadPS5");
+
+    EXPECT_EQ(GetUserName()(First, nullptr, sizeof(name)),
+              PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(GetUserName()(PROSPERO_USER_SERVICE_USER_ID_INVALID, name, sizeof(name)),
+              PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(GetUserName()(First + 100, name, sizeof(name)),
+              PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT);
+}
+
+// The four default players are blue, red, green and pink, as on a console.
+TEST_F(UserServiceTest, UserColors) {
+    using enum ProsperoUserServiceUserColor;
+    ProsperoUserServiceUserColor color{};
+    const ProsperoUserServiceUserColor expected[] = {Blue, Red, Green, Pink};
+    for (int i = 0; i < 4; i++) {
+        ASSERT_EQ(GetUserColor()(First + i, &color), PROSPERO_OK);
+        EXPECT_EQ(color, expected[i]) << "player " << i + 1;
+    }
+    // A colour out of range falls back to the player's.
+    UserManagement.GetUserByPlayerIndex(3)->user_color = 9;
+    ASSERT_EQ(GetUserColor()(First + 2, &color), PROSPERO_OK);
+    EXPECT_EQ(color, Green);
+
+    EXPECT_EQ(GetUserColor()(First, nullptr), PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(GetUserColor()(First + 100, &color), PROSPERO_USER_SERVICE_ERROR_NOT_LOGGED_IN);
+}
