@@ -303,6 +303,13 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/agc/agc_register_defaults.inc
          src/core/libraries/agc/shader_dump.cpp
          src/core/libraries/agc/shader_dump.h
+         src/core/libraries/audio/audioout.cpp
+         src/core/libraries/audio/audioout.h
+         src/core/libraries/audio/audioout_backend.h
+         src/core/libraries/audio/audioout_error.h
+         src/core/libraries/audio/openal_audio_out.cpp
+         src/core/libraries/audio/openal_manager.h
+         src/core/libraries/audio/sdl_audio_out.cpp
          src/core/libraries/videoout/video_out.cpp
          src/core/libraries/videoout/video_out.h
          src/core/libraries/videoout/videoout_error.h
@@ -321,6 +328,7 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/sync/mutex.cpp
          src/core/libraries/kernel/sync/mutex.h
          src/core/libraries/kernel/sync/semaphore.h
+         src/core/libraries/kernel/threads.h
          src/core/libraries/kernel/threads/condvar.cpp
          src/core/libraries/kernel/threads/mutex.cpp
          src/core/libraries/kernel/threads/pthread.cpp
@@ -721,7 +729,7 @@ target_link_libraries(shadPS5 PRIVATE libdeflate::libdeflate_static)
 target_link_libraries(shadPS5 PRIVATE Boost::headers)
 target_link_libraries(shadPS5 PRIVATE xbyak::xbyak)
 target_link_libraries(shadPS5 PRIVATE Zydis::Zydis magic_enum::magic_enum xxHash::xxhash sirit)
-target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 Vulkan::Headers Dear_ImGui)
+target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 OpenAL::OpenAL Vulkan::Headers Dear_ImGui)
 target_link_libraries(shadPS5 PRIVATE GPUOpen::VulkanMemoryAllocator)
 add_dependencies(shadPS5 ImGui_Resources)
 target_include_directories(shadPS5 PRIVATE ${IMGUI_RESOURCES_INCLUDE})

@@ -66,6 +66,7 @@ private:
     std::atomic<s32> height;
     SDL_Window* window{};
     bool sdl_started{};
+    bool audio_started{};
     std::atomic<bool> is_shown{true};
     bool is_open{true};
 };

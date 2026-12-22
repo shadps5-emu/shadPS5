@@ -8,6 +8,8 @@
 //   2026-12-18  Debug shader_collect, for the shader list.
 //   2026-12-18  shadPS4's GPU direct_memory_access_enabled and inline_fetch_shader, which its
 //               shader recompiler reads.
+//   2026-12-22  shadPS4's volume_slider, and an Audio group with the
+//               backend, its output devices, and OpenAL's HRTF and output mode.
 //   2026-12-18  shadPS4's GPU readbacks_mode, readback_linear_images_enabled, userfaultfd and
 //               submit_draw_interval, and Vulkan vkguest_markers, which its renderer reads.
 
@@ -24,6 +26,25 @@
 #include "common/types.h"
 
 #define EmulatorSettings (*EmulatorSettingsImpl::GetInstance())
+
+enum AudioBackend : int {
+    SDL,
+    OpenAL,
+};
+
+enum OpenALHrtfMode : int {
+    HrtfAuto, // OpenAL Soft decides: on for headphones
+    HrtfOn,
+    HrtfOff,
+};
+
+enum OpenALOutputMode : int {
+    OutputAuto, // OpenAL Soft decides, from the device
+    OutputStereo,
+    OutputQuad,
+    OutputSurround51,
+    OutputSurround71,
+};
 
 enum HideCursorState : int {
     Never,
@@ -104,15 +125,18 @@ struct GeneralSettings {
     Setting<bool> show_fps_counter{false};
     // The system language, as sceSystemServiceParamGetInt gives it: 1 is English (US).
     Setting<int> console_language{1};
+    // The game's sound volume, in percent.
+    Setting<int> volume_slider{100};
 
     void ResetGameSpecific() {
         install_dirs.reset_game_specific();
         show_fps_counter.reset_game_specific();
         console_language.reset_game_specific();
+        volume_slider.reset_game_specific();
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GeneralSettings, install_dirs, show_fps_counter,
-                                   console_language)
+                                   console_language, volume_slider)
 
 // -------------------------------
 // Log settings
@@ -193,6 +217,36 @@ struct InputSettings {
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(InputSettings, cursor_state, cursor_hide_timeout,
                                    is_circle_enter)
+
+// -------------------------------
+// Audio settings
+// -------------------------------
+struct AudioSettings {
+    // AudioBackend: 0 is SDL, 1 is OpenAL. Read when the game starts its audio.
+    Setting<u32> audio_backend{AudioBackend::SDL};
+    // An SDL playback device's name, "Default Device" or "None".
+    Setting<std::string> sdl_main_output_device{"Default Device"};
+    Setting<std::string> sdl_padSpk_output_device{"Default Device"};
+    // An OpenAL device's name, "Default Device" or "None".
+    Setting<std::string> openal_main_output_device{"Default Device"};
+    Setting<std::string> openal_padSpk_output_device{"Default Device"};
+    // OpenALHrtfMode and OpenALOutputMode.
+    Setting<u32> openal_hrtf{OpenALHrtfMode::HrtfAuto};
+    Setting<u32> openal_output_mode{OpenALOutputMode::OutputAuto};
+
+    void ResetGameSpecific() {
+        audio_backend.reset_game_specific();
+        sdl_main_output_device.reset_game_specific();
+        sdl_padSpk_output_device.reset_game_specific();
+        openal_main_output_device.reset_game_specific();
+        openal_padSpk_output_device.reset_game_specific();
+        openal_hrtf.reset_game_specific();
+        openal_output_mode.reset_game_specific();
+    }
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(AudioSettings, audio_backend, sdl_main_output_device,
+                                   sdl_padSpk_output_device, openal_main_output_device,
+                                   openal_padSpk_output_device, openal_hrtf, openal_output_mode)
 
 // -------------------------------
 // GPU settings
@@ -313,6 +367,7 @@ private:
     LogSettings m_log{};
     DebugSettings m_debug{};
     InputSettings m_input{};
+    AudioSettings m_audio{};
     GPUSettings m_gpu{};
     VulkanSettings m_vulkan{};
     ConfigMode m_configMode{ConfigMode::Default};
@@ -343,6 +398,7 @@ public:
     // General settings
     SETTING_FORWARD_BOOL(m_general, ShowFpsCounter, show_fps_counter)
     SETTING_FORWARD(m_general, ConsoleLanguage, console_language)
+    SETTING_FORWARD(m_general, VolumeSlider, volume_slider)
 
     // Log settings
     SETTING_FORWARD_BOOL(m_log, LogAppend, append)
@@ -367,6 +423,15 @@ public:
     SETTING_FORWARD(m_input, CursorState, cursor_state)
     SETTING_FORWARD(m_input, CursorHideTimeout, cursor_hide_timeout)
     SETTING_FORWARD_BOOL(m_input, CircleEnter, is_circle_enter)
+
+    // Audio settings
+    SETTING_FORWARD(m_audio, AudioBackend, audio_backend)
+    SETTING_FORWARD(m_audio, SDLMainOutputDevice, sdl_main_output_device)
+    SETTING_FORWARD(m_audio, SDLPadSpkOutputDevice, sdl_padSpk_output_device)
+    SETTING_FORWARD(m_audio, OpenALMainOutputDevice, openal_main_output_device)
+    SETTING_FORWARD(m_audio, OpenALPadSpkOutputDevice, openal_padSpk_output_device)
+    SETTING_FORWARD(m_audio, OpenALHrtf, openal_hrtf)
+    SETTING_FORWARD(m_audio, OpenALOutputMode, openal_output_mode)
 
     // GPU settings
     SETTING_FORWARD(m_gpu, WindowWidth, window_width)

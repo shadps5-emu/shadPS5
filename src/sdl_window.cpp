@@ -46,6 +46,11 @@ bool WindowSDL::Init(std::string_view window_title) {
         return false;
     }
     sdl_started = true;
+    // For libSceAudioOut. Without it the game plays silently.
+    audio_started = SDL_InitSubSystem(SDL_INIT_AUDIO);
+    if (!audio_started) {
+        LOG_ERROR(Frontend, "Failed to initialize SDL audio subsystem: {}", SDL_GetError());
+    }
 
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING,
@@ -101,6 +106,9 @@ bool WindowSDL::Init(std::string_view window_title) {
 WindowSDL::~WindowSDL() {
     if (window != nullptr) {
         SDL_DestroyWindow(window);
+    }
+    if (audio_started) {
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
     }
     if (sdl_started) {
         SDL_QuitSubSystem(SDL_INIT_VIDEO);

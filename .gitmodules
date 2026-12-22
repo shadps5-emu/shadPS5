@@ -63,3 +63,6 @@
 [submodule "externals/vma"]
 	path = externals/vma
 	url = https://github.com/shadexternals/VulkanMemoryAllocator.git
+[submodule "externals/openal-soft"]
+	path = externals/openal-soft
+	url = https://github.com/shadexternals/openal-soft.git

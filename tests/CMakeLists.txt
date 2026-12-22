@@ -3,6 +3,9 @@
 
 include(GoogleTest)
 
+# libSceAudioOut, in GAME_CODE_SOURCES, plays through SDL or OpenAL.
+link_libraries(SDL3::SDL3 OpenAL::OpenAL magic_enum::magic_enum)
+
 set(TEST_TARGETS
     shadps5_log_test
     shadps5_path_util_test
@@ -23,6 +26,7 @@ set(TEST_TARGETS
     shadps5_tls_test
     shadps5_agc_test
     shadps5_equeue_test
+    shadps5_audio_test
     shadps5_videoout_test
     shadps5_presenter_test
     shadps5_shader_test
@@ -188,6 +192,9 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/thread_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/time.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/audioout.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/openal_audio_out.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/sdl_audio_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/shader_dump.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/oberon.cpp
@@ -519,6 +526,19 @@ set(EQUEUE_TEST_SOURCES
 
 add_executable(shadps5_equeue_test ${EQUEUE_TEST_SOURCES})
 target_link_libraries(shadps5_equeue_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+
+set(AUDIO_TEST_SOURCES
+    # Under test: libSceAudioOut on SDL's dummy and disk drivers and OpenAL's wave writer, with what it needs
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_audio.cpp
+)
+
+add_executable(shadps5_audio_test ${AUDIO_TEST_SOURCES})
+target_link_libraries(shadps5_audio_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 
 set(VIDEOOUT_TEST_SOURCES
     # Under test: libSceVideoOut, with the event queues and what they need
