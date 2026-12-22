@@ -44,12 +44,19 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
 // ones with no PS5 module. None has an HLE yet.
 static constexpr HleSysModule ALLOWED_LLE_MODULES[] = {
     // TODO fill the list
-    {"libSceNgs2.native.sprx", nullptr},     {"libSceUlt.sprx", nullptr},
-    {"libSceAvPlayer.native.sprx", nullptr}, {"libSceRtc.sprx", nullptr},
-    {"libSceJpegDec.sprx", nullptr},         {"libSceJpegEnc.sprx", nullptr},
-    {"libScePngDec.sprx", nullptr},          {"libScePngEnc.sprx", nullptr},
-    {"libSceJson2.sprx", nullptr},           {"libSceCesCs.sprx", nullptr},
-    {"libSceSystemGesture.sprx", nullptr},   {"libSceXml.sprx", nullptr},
+    {"libSceNgs2.native.sprx", nullptr},
+    {"libSceUlt.sprx", nullptr},
+    {"libSceAvPlayer.native.sprx", nullptr},
+    {"libSceRtc.sprx", nullptr},
+    {"libSceJpegDec.sprx", nullptr},
+    {"libSceJpegEnc.sprx", nullptr},
+    {"libScePngDec.sprx", nullptr},
+    {"libScePngEnc.sprx", nullptr},
+    {"libSceJson2.sprx", nullptr},
+    {"libSceCesCs.sprx", nullptr},
+    {"libSceSystemGesture.sprx", nullptr},
+    {"libSceXml.sprx", nullptr},
+    {"libSceAmpr.sprx", nullptr},
 };
 
 static const HleSysModule* FindAllowedLleModule(std::string_view module_name) {
