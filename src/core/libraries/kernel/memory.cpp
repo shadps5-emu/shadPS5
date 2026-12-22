@@ -16,6 +16,13 @@
 //               memory type and execute (EACCES), and map flags but Fixed, NoOverwrite and
 //               NoCoalesce stop with UNIMPLEMENTED.
 //   2026-12-13  Registered as HLE exports, and the heap API goes to the new linker.
+//   2026-12-22  The system's zone, 0x7f0000000 to 0xff0000000, as the PS5's kernel (13.60) keeps
+//               it from a game: direct memory isn't mapped there but with DmemCompat (EINVAL when
+//               fixed, looked for after it otherwise), and the virtual query doesn't show what is
+//               there. System modules aren't kept from it. Direct memory's map flags and prot
+//               bits are the kernel's: execute is EINVAL, not EACCES.
+//   2026-12-22  Flexible and direct memory that a system module maps with no address goes to the
+//               system's heap, as libkernel and the kernel have it.
 
 #include <bit>
 #include <cstring>
@@ -31,6 +38,7 @@
 #include "common/singleton.h"
 #include "core/kernel/dynlib.h"
 #include "core/kernel/kernel.h"
+#include "core/libraries/host_call.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/prospero_error.h"
@@ -69,6 +77,22 @@ s32 AlignmentShift(u64 alignment) {
 constexpr auto HandledMapFlags =
     MemoryMapFlags::Fixed | MemoryMapFlags::NoOverwrite | MemoryMapFlags::NoCoalesce;
 
+// Whether the caller is the game, not a system module: the kernel goes by the return address.
+bool IsCalledByGame() {
+    const VAddr caller = Core::g_guest_caller_address;
+    return caller < Core::SYSTEM_ZONE.start || caller >= Core::SYSTEM_ZONE.end;
+}
+
+// The same as libkernel asks it, which looks for the system modules' own area.
+bool IsCalledBySystemModule() {
+    const VAddr caller = Core::g_guest_caller_address;
+    return caller >= Core::SYSTEM_DL_AREA.start && caller < Core::SYSTEM_DL_AREA.end;
+}
+
+VAddr SystemHeapStart() {
+    return Core::Memory::Instance()->GetVmMap().GetAslr().SystemHeapStart();
+}
+
 void CheckUnhandledMapFlags(MemoryMapFlags flags) {
     UNIMPLEMENTED_IF_MSG(True(flags & ~HandledMapFlags), "Unhandled map flags {:#x}",
                          static_cast<u32>(flags & ~HandledMapFlags));
@@ -83,8 +107,9 @@ void PS5_SYSV_ABI _sceKernelRtldSetApplicationHeapAPI(void* func[]) {
 
 s32 PS5_SYSV_ABI sceKernelVirtualQuery(const void* addr, s32 flags, ProsperoVirtualQueryInfo* info,
                                        u64 infoSize) {
-    const s32 ret = ToProsperoError(
-        Core::Memory::Instance()->VirtualQuery(std::bit_cast<VAddr>(addr), flags, info));
+    const bool hide_system = IsCalledByGame() && (flags & PROSPERO_KERNEL_VQ_SHOW_SYSTEM) == 0;
+    const s32 ret = ToProsperoError(Core::Memory::Instance()->VirtualQuery(
+        std::bit_cast<VAddr>(addr), flags, info, hide_system));
     LOG_INFO(Kernel_Vmm, "called addr = {}, flags = {:#x}, size = {:#x}, ret = {:#x}",
              fmt::ptr(addr), flags, infoSize, ret);
     return ret;
@@ -169,6 +194,9 @@ s32 PS5_SYSV_ABI sceKernelMapFlexibleMemory(void** addr_in_out, u64 len, s32 pro
     if (True(map_flags & MemoryMapFlags::Fixed) && addr == 0) {
         LOG_ERROR(Kernel_Vmm, "Fixed mapping at address 0");
         return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    if (addr == 0 && IsCalledBySystemModule()) {
+        addr = SystemHeapStart();
     }
     prot &= ~static_cast<s32>(MemoryProt::CpuExec);
 
@@ -443,6 +471,9 @@ s32 MapDirect(void** addr, u64 len, s32 prot, s32 flags, s64 phys_addr, u64 alig
             LOG_ERROR(Kernel_Vmm, "Fixed mapping at address 0");
             return PROSPERO_KERNEL_ERROR_EINVAL;
         }
+        if (in_addr == 0 && IsCalledBySystemModule()) {
+            in_addr = SystemHeapStart();
+        }
         map_flags &= ~MemoryMapFlags::DmemCompat;
     } else if ((alignment & ((alignment - 1) | 0x3FFF)) != 0 ||
                static_cast<u32>(flags) > 0xFFFFFF) {
@@ -465,16 +496,39 @@ s32 MapDirect(void** addr, u64 len, s32 prot, s32 flags, s64 phys_addr, u64 alig
         LOG_ERROR(Kernel_Vmm, "Physical address {:#x} is invalid!", phys_addr);
         return PROSPERO_KERNEL_ERROR_EINVAL;
     }
+    if (!libkernel_checks) {
+        // mmap_dmem's. DmemCompat goes through mmap, which has neither check.
+        if ((flags & 0x9FDF2F) != 0) {
+            LOG_ERROR(Kernel_Vmm, "Flags {:#x} are invalid!", flags);
+            return PROSPERO_KERNEL_ERROR_EINVAL;
+        }
+        // The system's zone isn't the game's. Ending right where it starts counts as in it.
+        const bool in_zone = in_addr != 0 && in_addr < Core::SYSTEM_ZONE.end &&
+                             in_addr + len >= Core::SYSTEM_ZONE.start;
+        if (in_zone && IsCalledByGame()) {
+            if (True(map_flags & MemoryMapFlags::Fixed)) {
+                LOG_ERROR(Kernel_Vmm, "Fixed mapping at {:#x} is in the system's addresses",
+                          in_addr);
+                return PROSPERO_KERNEL_ERROR_EINVAL;
+            }
+            in_addr = Core::SYSTEM_ZONE.end;
+        }
+        // Not when fixed, which is an error at 0.
+        if (in_addr == 0 && !IsCalledByGame() && False(map_flags & MemoryMapFlags::Fixed)) {
+            in_addr = SystemHeapStart();
+        }
+    }
     // The memory types of the PS5, and -1 for the allocation's own.
     if (type < -1 || type >= static_cast<s32>(Core::DmemManager::MTYPE_END)) {
         LOG_ERROR(Kernel_Vmm, "Invalid memory type {}", type);
         return PROSPERO_KERNEL_ERROR_EINVAL;
     }
-    const auto mem_prot = static_cast<MemoryProt>(prot);
-    if (True(mem_prot & MemoryProt::CpuExec)) {
-        LOG_ERROR(Kernel_Vmm, "Executable permissions are not allowed.");
-        return PROSPERO_KERNEL_ERROR_EACCES;
+    // Execute, and the bits that aren't a protection.
+    if ((prot & 0xFFFFFC0C) != 0) {
+        LOG_ERROR(Kernel_Vmm, "Protection {:#x} is invalid!", prot);
+        return PROSPERO_KERNEL_ERROR_EINVAL;
     }
+    const auto mem_prot = static_cast<MemoryProt>(prot);
 
     CheckUnhandledMapFlags(map_flags);
     // EACCES when any page of the physical range isn't allocated. Mapped pages may be mapped

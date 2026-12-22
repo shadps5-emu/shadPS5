@@ -8,6 +8,7 @@
 //   2026-12-18  ReadMapped, for the devtools.
 //   2026-12-18  SetRasterizer, as shadPS4's: the blockpool, VM map and direct memory tell the
 //               rasterizer of their mappings.
+//   2026-12-22  VirtualQuery can hide the system's mappings, as the PS5 does from a game.
 
 #pragma once
 
@@ -39,7 +40,7 @@ class Rasterizer;
 
 namespace Core {
 
-constexpr u64 DEFAULT_MAPPING_BASE = 0x200000000;
+constexpr u64 DEFAULT_MAPPING_BASE = HEAP_AREA.start;
 constexpr u64 GUEST_PAGE_BITS = 14;
 constexpr u64 GUEST_PAGE_SIZE = 1ULL << GUEST_PAGE_BITS;
 
@@ -149,8 +150,10 @@ public:
 
     KernelError ProtectType(VAddr start, u64 size, DmemMemoryType new_mtype, MemoryProt new_prot);
 
+    /// With `hide_system`, what is mapped wholly inside SYSTEM_ZONE isn't found, as for a game.
     KernelError VirtualQuery(VAddr addr, s32 flags,
-                             ::Libraries::Kernel::ProsperoVirtualQueryInfo* info);
+                             ::Libraries::Kernel::ProsperoVirtualQueryInfo* info,
+                             bool hide_system = false);
 
     void NameVirtualRange(VAddr virtual_addr, u64 size, std::string_view name);
 

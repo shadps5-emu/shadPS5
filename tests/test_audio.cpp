@@ -65,7 +65,9 @@ constexpr s32 Handle(ProsperoAudioOutPort type, s32 port_id) {
 // OpenAL Soft reads these once: its wave writer plays to a file, at the pace of a device.
 fs::path OpenALWaveFile() {
     static const fs::path file = [] {
-        const auto dir = fs::temp_directory_path() / "shadps5_audio_test_openal";
+        // Its own folder: ctest runs the tests side by side, each in its own process.
+        const auto dir = fs::temp_directory_path() / "shadps5_audio_test_openal" /
+                         ::testing::UnitTest::GetInstance()->current_test_info()->name();
         fs::create_directories(dir);
         const auto wave = dir / "played.wav";
         const auto conf = dir / "alsoft.conf";

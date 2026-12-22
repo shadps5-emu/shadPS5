@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <random>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -386,6 +387,15 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         if (!memory->SetupMemoryRegions(m_param.memory)) {
             LOG_CRITICAL(Kernel_Vmm, "Can't set up the game's memory");
             return false;
+        }
+        const bool aslr = EmulatorSettings.IsAslr();
+        u32 aslr_seed = EmulatorSettings.GetAslrSeed();
+        while (aslr && aslr_seed == 0) {
+            aslr_seed = std::random_device{}();
+        }
+        memory->GetVmMap().GetAslr().SetUp(aslr, aslr_seed);
+        if (aslr) {
+            LOG_INFO(Kernel_Vmm, "Addresses are randomized, with aslr_seed {}", aslr_seed);
         }
 
         // Faults in the game's code are reported, and the CPU patches can handle some.

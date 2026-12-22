@@ -8,6 +8,7 @@
 //               with the HLE's additional space below it as system memory, then the guard. A
 //               stack that can't be mapped is still an error, and what was mapped is given back.
 //               No system stacks yet.
+//   2026-12-22  The stacks start below the main thread's, wherever randomization put it.
 
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -86,8 +87,8 @@ int ThreadState::CreateStack(PthreadAttr* attr) {
 
     /* Allocate a stack from usrstack. */
     if (last_stack == 0) {
-        static constexpr VAddr UsrStack = 0x7eeffc000;
-        last_stack = UsrStack - ThrStackInitial - ThrGuardDefault;
+        const VAddr usrstack = Core::Memory::Instance()->GetVmMap().GetAslr().StackTop();
+        last_stack = usrstack - ThrStackInitial - ThrGuardDefault;
     }
 
     /* Allocate a new stack. */

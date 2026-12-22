@@ -5,11 +5,13 @@
 #include <gtest/gtest.h>
 
 #include <cstring>
+#include <initializer_list>
 #include <string>
 
 #include "core/devtools/widget/memory_map.h"
 #include "core/devtools/widget/memory_viewer.h"
 #include "core/kernel/kernel.h"
+#include "core/libraries/host_call.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/prospero_error.h"
@@ -561,11 +563,16 @@ TEST_F(KernelMemoryTest, DirectMemoryArguments) {
               PROSPERO_KERNEL_ERROR_EINVAL);
     ASSERT_EQ(sceKernelMapDirectMemory2(&typed, 16_KB, 20, RW, 0, phys, 0), PROSPERO_OK);
     EXPECT_EQ(Query(typed).memory_type, 20);
-    // Executable memory, flags past 24 bits.
+    // Executable memory, bits that aren't a protection, flags past 24 bits.
     void* other = nullptr;
-    EXPECT_EQ(sceKernelMapDirectMemory(&other, 16_KB, 7, 0, phys, 0), PROSPERO_KERNEL_ERROR_EACCES);
-    EXPECT_EQ(sceKernelMapDirectMemory2(&other, 16_KB, -1, 7, 0, phys, 0),
-              PROSPERO_KERNEL_ERROR_EACCES);
+    for (const s32 prot : {7, 0x8 | RW, 0x400 | RW}) {
+        EXPECT_EQ(sceKernelMapDirectMemory(&other, 16_KB, prot, 0, phys, 0),
+                  PROSPERO_KERNEL_ERROR_EINVAL)
+            << std::hex << prot;
+        EXPECT_EQ(sceKernelMapDirectMemory2(&other, 16_KB, -1, prot, 0, phys, 0),
+                  PROSPERO_KERNEL_ERROR_EINVAL)
+            << std::hex << prot;
+    }
     EXPECT_EQ(sceKernelMapDirectMemory(&other, 16_KB, RW, 0x1000000, phys, 0),
               PROSPERO_KERNEL_ERROR_EINVAL);
     // Fixed: the kernel's checks.
@@ -631,4 +638,202 @@ TEST_F(KernelMemoryTest, DirectMemoryQuery) {
     EXPECT_EQ(sceKernelDirectMemoryQuery(next + 16_KB, 1, &query, sizeof(query)),
               PROSPERO_KERNEL_ERROR_EACCES);
     EXPECT_EQ(query.start, 7u) << "unchanged on failure";
+}
+
+// ---- The PS5's areas ----
+
+namespace {
+
+constexpr VAddr ZONE_START = 0x7f0000000;
+constexpr VAddr ZONE_END = 0xff0000000;
+
+void* At(VAddr addr) {
+    return reinterpret_cast<void*>(addr);
+}
+
+// Calls as if from a system module.
+struct FromSystemModule {
+    explicit FromSystemModule(VAddr caller = 0x800001000) {
+        Core::g_guest_caller_address = caller;
+    }
+    ~FromSystemModule() {
+        Core::g_guest_caller_address = 0;
+    }
+};
+
+} // namespace
+
+// An address looked for from the heap can be up to 0x700000000, for flexible and direct memory.
+TEST_F(KernelMemoryTest, TheHeapsEnd) {
+    void* last = At(0x700000000 - 16_KB);
+    ASSERT_EQ(sceKernelMapFlexibleMemory(&last, 16_KB, RW, 0), PROSPERO_OK);
+    EXPECT_EQ(last, At(0x700000000 - 16_KB));
+    void* past = last;
+    EXPECT_EQ(sceKernelMapFlexibleMemory(&past, 16_KB, RW, 0), PROSPERO_KERNEL_ERROR_ENOMEM);
+
+    const s64 phys = Allocate(16_KB);
+    void* direct = At(0x700000000 - 32_KB);
+    ASSERT_EQ(sceKernelMapDirectMemory(&direct, 16_KB, RW, 0, phys, 0), PROSPERO_OK);
+    EXPECT_EQ(direct, At(0x700000000 - 32_KB));
+    past = direct;
+    EXPECT_EQ(sceKernelMapDirectMemory(&past, 16_KB, RW, 0, phys, 0), PROSPERO_KERNEL_ERROR_ENOMEM);
+}
+
+// A game can't map direct memory in the system's zone: fixed is an error, and a hint there is
+// looked for after it.
+TEST_F(KernelMemoryTest, DirectMemoryKeepsOutOfTheSystemsZone) {
+    const s64 phys = Allocate(32_KB);
+    for (const VAddr at : std::initializer_list<VAddr>{ZONE_START - 32_KB, ZONE_START, 0x880000000,
+                                                       ZONE_END - 16_KB}) {
+        void* fixed = At(at);
+        EXPECT_EQ(sceKernelMapDirectMemory(&fixed, 32_KB, RW, FIXED, phys, 0),
+                  PROSPERO_KERNEL_ERROR_EINVAL)
+            << std::hex << at;
+        EXPECT_EQ(sceKernelMapDirectMemory2(&fixed, 32_KB, 3, RW, FIXED, phys, 0),
+                  PROSPERO_KERNEL_ERROR_EINVAL)
+            << std::hex << at;
+        void* hint = At(at);
+        ASSERT_EQ(sceKernelMapDirectMemory(&hint, 32_KB, RW, 0, phys, 0), PROSPERO_OK);
+        EXPECT_GE(hint, At(ZONE_END)) << std::hex << at;
+    }
+
+    // Before and after it are the game's.
+    void* before = At(ZONE_START - 48_KB);
+    EXPECT_EQ(sceKernelMapDirectMemory(&before, 32_KB, RW, FIXED, phys, 0), PROSPERO_OK);
+    void* after = At(ZONE_END);
+    EXPECT_EQ(sceKernelMapDirectMemory(&after, 32_KB, RW, FIXED, phys, 0), PROSPERO_OK);
+
+    // DmemCompat's way has no such check, and neither has flexible memory.
+    void* compat = At(0x880000000);
+    ASSERT_EQ(sceKernelMapDirectMemory(&compat, 32_KB, RW, FIXED | DMEM_COMPAT, phys, 0),
+              PROSPERO_OK);
+    void* flexible = At(0x890000000);
+    EXPECT_EQ(sceKernelMapFlexibleMemory(&flexible, 16_KB, RW, FIXED), PROSPERO_OK);
+
+    // A system module can.
+    const FromSystemModule system;
+    void* fixed = At(0x8a0000000);
+    EXPECT_EQ(sceKernelMapDirectMemory(&fixed, 32_KB, RW, FIXED, phys, 0), PROSPERO_OK);
+    void* hint = At(0x8b0000000);
+    ASSERT_EQ(sceKernelMapDirectMemory(&hint, 32_KB, RW, 0, phys, 0), PROSPERO_OK);
+    EXPECT_EQ(hint, At(0x8b0000000));
+}
+
+// The kernel's flags for direct memory: not 0x100000, nor the ones libkernel keeps to itself.
+TEST_F(KernelMemoryTest, DirectMemoryFlags) {
+    const s64 phys = Allocate(16_KB);
+    void* addr = nullptr;
+    for (const s32 flags : {0x1, 0x100, 0x1000, 0x100000, 0x800000}) {
+        EXPECT_EQ(sceKernelMapDirectMemory(&addr, 16_KB, RW, flags, phys, 0),
+                  PROSPERO_KERNEL_ERROR_EINVAL)
+            << std::hex << flags;
+    }
+    EXPECT_EQ(sceKernelMapDirectMemory2(&addr, 16_KB, 3, RW, DMEM_COMPAT, phys, 0),
+              PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sceKernelMapDirectMemory(&addr, 16_KB, RW, 0x400000, phys, 0), PROSPERO_OK);
+
+    // mmap drops 0x100000.
+    void* mapped = posix_mmap(nullptr, 16_KB, RW, ANON | 0x100002, -1, 0);
+    EXPECT_NE(mapped, reinterpret_cast<void*>(-1));
+}
+
+// The query shows a game nothing of the system's zone; the next mapping is the one after it.
+TEST_F(KernelMemoryTest, TheQueryHidesTheSystemsZone) {
+    void* before = At(ZONE_START - 16_KB);
+    void* first = At(ZONE_START);
+    void* last = At(ZONE_END - 16_KB);
+    void* after = At(ZONE_END);
+    for (void* addr : {before, first, last, after}) {
+        ASSERT_EQ(sceKernelMapNamedFlexibleMemory(&addr, 16_KB, RW, FIXED, "area"), PROSPERO_OK);
+    }
+    // Apart, so that each is a mapping of its own.
+    ASSERT_EQ(sceKernelSetVirtualRangeName(before, 16_KB, "before"), PROSPERO_OK);
+    ASSERT_EQ(sceKernelSetVirtualRangeName(after, 16_KB, "after"), PROSPERO_OK);
+
+    ProsperoVirtualQueryInfo info{};
+    const auto query = [&](void* addr, s32 flags) {
+        return sceKernelVirtualQuery(addr, flags, &info, sizeof(info));
+    };
+    EXPECT_EQ(query(before, 0), PROSPERO_OK);
+    EXPECT_EQ(query(after, 0), PROSPERO_OK);
+    EXPECT_EQ(query(first, 0), PROSPERO_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(query(last, 0), PROSPERO_KERNEL_ERROR_EACCES);
+    ASSERT_EQ(query(first, PROSPERO_KERNEL_VQ_FIND_NEXT), PROSPERO_OK);
+    EXPECT_EQ(info.start, ZONE_END) << "a hidden mapping's next";
+    ASSERT_EQ(query(Ptr(first) + 16_KB, PROSPERO_KERNEL_VQ_FIND_NEXT), PROSPERO_OK);
+    EXPECT_EQ(info.start, ZONE_END) << "a gap's next";
+    ASSERT_EQ(sceKernelMunmap(after, 16_KB), PROSPERO_OK);
+    EXPECT_EQ(query(first, PROSPERO_KERNEL_VQ_FIND_NEXT), PROSPERO_KERNEL_ERROR_EACCES);
+
+    // One that reaches out of the zone, at either end, is shown.
+    void* over_start = before;
+    ASSERT_EQ(sceKernelMapFlexibleMemory(&over_start, 32_KB, RW, FIXED), PROSPERO_OK);
+    ASSERT_EQ(query(first, 0), PROSPERO_OK);
+    EXPECT_EQ(info.start, ZONE_START - 16_KB);
+    void* over_end = last;
+    ASSERT_EQ(sceKernelMapFlexibleMemory(&over_end, 32_KB, RW, FIXED), PROSPERO_OK);
+    ASSERT_EQ(query(last, 0), PROSPERO_OK);
+    EXPECT_EQ(info.end, ZONE_END + 16_KB);
+    ASSERT_EQ(sceKernelMapFlexibleMemory(&first, 16_KB, RW, FIXED), PROSPERO_OK);
+    ASSERT_EQ(sceKernelMunmap(before, 16_KB), PROSPERO_OK);
+
+    // With the flag for it, and to a system module, all of it.
+    EXPECT_EQ(query(first, PROSPERO_KERNEL_VQ_SHOW_SYSTEM), PROSPERO_OK);
+    EXPECT_EQ(query(first, 0), PROSPERO_KERNEL_ERROR_EACCES);
+    const FromSystemModule system;
+    EXPECT_EQ(query(first, 0), PROSPERO_OK);
+}
+
+// What a system module maps with no address goes to the system's heap, a game's to its own.
+TEST_F(KernelMemoryTest, SystemModulesHaveTheirOwnHeap) {
+    constexpr VAddr GAME_HEAP = 0x200000000;
+    constexpr VAddr SYSTEM_HEAP = 0x880000000;
+    const s64 phys = Allocate(16_KB);
+    const auto flexible = [] {
+        void* addr = nullptr;
+        EXPECT_EQ(sceKernelMapFlexibleMemory(&addr, 16_KB, RW, 0), PROSPERO_OK);
+        return reinterpret_cast<VAddr>(addr);
+    };
+    const auto direct = [&](s32 flags) {
+        void* addr = nullptr;
+        EXPECT_EQ(sceKernelMapDirectMemory(&addr, 16_KB, RW, flags, phys, 0), PROSPERO_OK);
+        return reinterpret_cast<VAddr>(addr);
+    };
+    const auto reserve = [] {
+        void* addr = nullptr;
+        EXPECT_EQ(sceKernelReserveVirtualRange(&addr, 16_KB, 0, 0), PROSPERO_OK);
+        return reinterpret_cast<VAddr>(addr);
+    };
+    EXPECT_EQ(flexible(), GAME_HEAP);
+    EXPECT_EQ(direct(0), GAME_HEAP + 16_KB);
+    EXPECT_EQ(direct(DMEM_COMPAT), GAME_HEAP + 32_KB);
+    {
+        const FromSystemModule system;
+        EXPECT_EQ(flexible(), SYSTEM_HEAP);
+        EXPECT_EQ(direct(0), SYSTEM_HEAP + 16_KB);
+        EXPECT_EQ(direct(DMEM_COMPAT), SYSTEM_HEAP + 32_KB);
+        EXPECT_EQ(reserve(), GAME_HEAP + 48_KB) << "libkernel and mmap have no such rule for it";
+        void* fixed = nullptr;
+        EXPECT_EQ(sceKernelMapDirectMemory(&fixed, 16_KB, RW, FIXED, phys, 0),
+                  PROSPERO_KERNEL_ERROR_EINVAL);
+        void* asked = At(GAME_HEAP + 1_MB);
+        ASSERT_EQ(sceKernelMapFlexibleMemory(&asked, 16_KB, RW, 0), PROSPERO_OK);
+        EXPECT_EQ(asked, At(GAME_HEAP + 1_MB)) << "an address is still a hint";
+    }
+    {
+        // Elsewhere in the system's zone: the kernel's rule alone.
+        const FromSystemModule system{0x850000000};
+        EXPECT_EQ(direct(0), SYSTEM_HEAP + 48_KB);
+        EXPECT_EQ(flexible(), GAME_HEAP + 64_KB);
+        EXPECT_EQ(direct(DMEM_COMPAT), GAME_HEAP + 80_KB);
+    }
+    // Randomized, the system's heap is where the process has it.
+    auto& aslr = memory->GetVmMap().GetAslr();
+    aslr.SetUp(true, 7);
+    {
+        const FromSystemModule system;
+        EXPECT_EQ(flexible(), aslr.SystemHeapStart());
+        EXPECT_EQ(direct(0), aslr.SystemHeapStart() + 16_KB);
+    }
+    aslr.SetUp(false, 0);
 }

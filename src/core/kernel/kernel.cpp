@@ -13,6 +13,9 @@
 //   2026-12-18  ReadMapped, for the devtools.
 //   2026-12-18  As shadPS4's: a pool unmap unmaps GPU mappings from the rasterizer, and
 //               InvalidateMemory invalidates its copies of the range.
+//   2026-12-22  VirtualQuery can hide the system's mappings, as the PS5 does from a game.
+//   2026-12-22  A mapping with no address, or a heap area's start for one, is looked for from the
+//               process's heap, which randomization moves.
 
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -226,10 +229,12 @@ KernelError MemoryManager::MapMemory(VAddr* out_addr, u64 size, MemoryProt prot,
             return KernelError::Inval;
         }
     } else {
-        addr = (addr + PAGE_MASK) & ~PAGE_MASK;
-        if (addr == 0) {
-            addr = DEFAULT_MAPPING_BASE;
+        if (addr == 0 || addr == HEAP_AREA.start) {
+            addr = vm_map.GetAslr().HeapStart();
+        } else if (addr == SYSTEM_HEAP_AREA.start) {
+            addr = vm_map.GetAslr().SystemHeapStart();
         }
+        addr = (addr + PAGE_MASK) & ~PAGE_MASK;
     }
 
     MemoryProt max_prot = MemoryProt::NoAccess;
@@ -425,14 +430,18 @@ KernelError MemoryManager::ProtectType(VAddr start, u64 size, DmemMemoryType new
 }
 
 KernelError MemoryManager::VirtualQuery(VAddr addr, s32 flags,
-                                        ::Libraries::Kernel::ProsperoVirtualQueryInfo* info) {
+                                        ::Libraries::Kernel::ProsperoVirtualQueryInfo* info,
+                                        bool hide_system) {
     std::shared_lock lk{vm_map.lock};
 
     auto [entry, found] = vm_map.LookupEntryReadOnly(addr);
-    if (!found) {
+    // Not there, or not to be shown: the next one that is, when asked for.
+    while (!found ||
+           (hide_system && entry->start >= SYSTEM_ZONE.start && entry->end <= SYSTEM_ZONE.end)) {
         if ((flags & 1) == 0 || ++entry == vm_map.GetTree().end()) {
             return KernelError::Acces;
         }
+        found = true;
         addr = entry->start;
     }
 

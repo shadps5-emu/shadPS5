@@ -6,6 +6,7 @@
 //   is passed in abd there is an extended memory area.
 //   2026-12-13  Moved to src/core/kernel/, as shadPS4 has it.
 //   2026-12-14  MapFile, from shadPS4.
+//   2026-12-22  The areas the PS5's kernel divides a process's addresses into, by its names.
 
 #pragma once
 
@@ -40,6 +41,31 @@ constexpr VAddr USER_MAX = 0xFBFFFFFFFFULL;
 // Extended memory (AMM), separate from the other ranges.
 constexpr VAddr EXTENDED_MIN = 0x80000000000ULL;
 constexpr VAddr EXTENDED_MAX = EXTENDED_MIN + 512_GB - 1;
+
+// The areas the PS5's kernel (13.60) divides a process's addresses into, by its names. It picks a
+// random address in the hint's area where it randomizes, which this emulator doesn't.
+struct GuestArea {
+    VAddr start;
+    VAddr end; // exclusive
+};
+constexpr GuestArea PROC_IMAGE_AREA{0x400000ULL, 0x80000000ULL};
+constexpr GuestArea DL_AREA{0x80000000ULL, 0x200000000ULL};
+constexpr GuestArea HEAP_AREA{0x200000000ULL, 0x700000000ULL};
+constexpr GuestArea STACK_AREA{0x7E0000000ULL, 0x7F0000000ULL};
+constexpr GuestArea GBASE_AREA{0x7FFFFC000ULL, 0x800000000ULL};
+constexpr GuestArea SYSTEM_DL_AREA{0x800000000ULL, 0x840000000ULL};
+constexpr GuestArea SYSTEM_HEAP_AREA{0x880000000ULL, 0x900000000ULL};
+constexpr GuestArea JIT_SHM_AREA{0x900000000ULL, 0xA00000000ULL};
+constexpr GuestArea JIT_SHM_AREA2{0xA00000000ULL, 0xB00000000ULL};
+constexpr GuestArea RAZOR_GPU_AREA{0xF00000000ULL, 0xFC0000000ULL};
+constexpr GuestArea GNMDRIVER_AREA{0xFE0000000ULL, 0xFF0000000ULL};
+constexpr GuestArea GNM_TESS_AREA{0xFF0000000ULL, 0xFF0040000ULL};
+
+// From the end of the stacks to the end of the GPU driver's area: the system's. A game can't map
+// direct memory here, and the virtual query doesn't show it what is mapped here.
+constexpr GuestArea SYSTEM_ZONE{STACK_AREA.end, GNMDRIVER_AREA.end};
+// Where the kernel lets extended memory (AMM) be, of which EXTENDED_MIN on is reserved.
+constexpr GuestArea AMM_ZONE{EXTENDED_MIN, 0xF0000000000ULL};
 
 // What a PS5 game gets 12.5 GiB, shared by flexible and direct memory. A 64 MiB
 // cache comes off the top, and so does page table memory beyond the 64 MiB included for each of

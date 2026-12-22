@@ -213,6 +213,7 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/kernel/dynlib_hle.cpp
          src/core/kernel/errno.h
          src/core/kernel/flexible_pool.h
+         src/core/kernel/aslr.h
          src/core/kernel/exec.cpp
          src/core/kernel/exec.h
          src/core/kernel/kernel.cpp
@@ -690,10 +691,13 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/src/imgui/renderer)
 # target that contains core/kernel/address_space.cpp.
 function(shadps5_guest_address_space target)
     if (WIN32)
+        # Windows' ASLR is off, as in shadPS4: with it, the main thread's stack and the first heaps
+        # go to a random address in the guest's user area, a different one each run.
         if (MSVC)
-            target_link_options(${target} PRIVATE /BASE:0x700000000000)
+            target_link_options(${target} PRIVATE /DYNAMICBASE:NO /BASE:0x700000000000)
         else()
-            target_link_options(${target} PRIVATE -Wl,--image-base=0x700000000000)
+            target_link_options(${target} PRIVATE
+                -Wl,--disable-dynamicbase -Wl,--image-base=0x700000000000)
         endif()
     elseif (APPLE AND (CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64" OR
             (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")))

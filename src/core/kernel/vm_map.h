@@ -6,6 +6,9 @@
 //               flag. No SDK version or rasterizer.
 //   2026-12-18  SetRasterizer, and UpgradeLock and UnmapFromGpu, as shadPS4's. Every mapping the
 //               GPU can address is a GPU mapping, whatever its protection, as shadps5test's.
+//   2026-12-22  No Align2MB: the PS5's kernel gives the bit another meaning, and takes it from no
+//               game. The heap's end is the PS5's, a constant.
+//   2026-12-22  The process's address randomization, which the kernel keeps with its map.
 
 #pragma once
 
@@ -16,6 +19,7 @@
 #include "common/enum.h"
 #include "common/sx_lock.h"
 #include "common/types.h"
+#include "core/kernel/aslr.h"
 #include "core/kernel/budget.h"
 #include "core/kernel/splay_tree.h"
 #include "core/kernel/vm_object.h"
@@ -63,7 +67,6 @@ enum class MemoryMapFlags : u32 {
     Anon = 0x1000,
     System = 0x2000,
     NoCore = 0x20000,
-    Align2MB = 0x100000,
     Sanitizer = 0x200000,
     NoCoalesce = 0x400000,
     WriteWbGarlic = 0x800000,
@@ -257,7 +260,7 @@ public:
                           MemoryMapFlags flags, std::shared_ptr<VmObject> object, u64 offset,
                           std::string_view name);
 
-    KernelError FindAddress(VAddr* addr, u64 size, MemoryMapFlags flags, VmObject* object);
+    KernelError FindAddress(VAddr* addr, u64 size, MemoryMapFlags flags);
 
     KernelError Delete(VAddr start, VAddr end);
 
@@ -276,6 +279,10 @@ public:
     void NameRange(VAddr start, VAddr end, std::string_view name);
 
     void Inherit(VAddr start, VAddr end, VmInherit inheritance);
+
+    Aslr& GetAslr() {
+        return m_aslr;
+    }
 
     VAddr FindSpaceAligned(VAddr start, u64 length, u64 alignment);
 
@@ -354,7 +361,7 @@ private:
     u64 m_size{};
     u64 m_obj_entry_count{};
     bool m_wire_future{};
-    VAddr m_heap_end{};
+    Aslr m_aslr;
     boost::icl::interval_set<VAddr> m_usable_regions;
     BudgetPtype m_process_budget{BudgetPtype::BigApp};
     bool m_wire_on_map{true};

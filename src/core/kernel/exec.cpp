@@ -5,6 +5,7 @@
 //   2026-12-13  From shadPS4's exec.cpp: execve for the game's eboot. The proc param's main thread
 //               stack size isn't read yet. The jump to the entry doesn't list rbp as clobbered,
 //               so builds with frame pointers compile it.
+//   2026-12-22  The main stack's top is the process's, which randomization moves.
 
 #include <array>
 #include <cstring>
@@ -65,7 +66,6 @@ KernelError KernExecve(Proc& process, const std::filesystem::path& path,
 
 namespace {
 
-constexpr VAddr DefaultUserStackTop = 0x7eeffc000;
 constexpr u64 DefaultMaxStackSize = 2_MB;
 constexpr u64 MaxArgumentStringBytes = 0x40000;
 constexpr u64 AuxVectorEntryCapacity = 16;
@@ -207,8 +207,8 @@ KernelError ExecCopyoutStrings(LibraryInfo& obj, std::span<const std::string> ar
 }
 
 KernelError ExecMapMainStack(MemoryManager& memory, ExecStack& stack) {
-    // TODO: add exec_new_vmspace map replacement, sysvec ASLR/shared page, and stack wiring.
-    stack.user_stack_top = DefaultUserStackTop;
+    // TODO: add exec_new_vmspace map replacement, sysvec shared page, and stack wiring.
+    stack.user_stack_top = memory.GetVmMap().GetAslr().StackTop();
     stack.stack_size = DefaultMaxStackSize;
     stack.stack_start = stack.user_stack_top - stack.stack_size;
     stack.stack_protection = static_cast<u32>(MemoryProt::CpuReadWrite);

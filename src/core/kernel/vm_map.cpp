@@ -11,7 +11,12 @@
 //   2026-12-18  As shadPS4's: mappings are registered with the rasterizer and GPU mappings mapped
 //               to it; GPU mappings are unmapped from it before the host unmaps them, under a
 //               shared lock. Protection changes keep them mapped, as shadps5test's.
+//   2026-12-22  Checked against the PS5's kernel (13.60). An address looked for from the heap is
+//               below 0x700000000, not the PS4's 0x6ff000000. The user limit isn't for System
+//               mappings, nor for fixed Sanitizer ones, and a System one can't be in AMM's area.
+//               No 2 MiB flag, and a device's mapping is aligned as any other's.
 
+#include <algorithm>
 #include "common/assert.h"
 #include "core/file_sys/fs.h"
 #include "core/kernel/address_space.h"
@@ -23,24 +28,16 @@
 
 namespace Core {
 
-enum class VmFindSpace : u32 {
-    None = 0,
-    Any = 1,
-    Super = 2,
-    TlbAligned = 3,
-    Optimal = 4,
-    OptimalSuper = 5,
-    // Values >= 14 encode alignment as 1 << find_space
-};
+// Whether an address search from here is the heap's, which has to end in the heap's area. The
+// kernel counts the area's end in.
+static bool IsHeapSearch(VAddr start) {
+    return start >= HEAP_AREA.start && start <= HEAP_AREA.end;
+}
 
-static VmFindSpace ComputeFindSpace(MemoryMapFlags flags, VmObject* object) {
-    const u32 align_log2 = GetMapAlignment(flags);
-    if (align_log2 >= 14) {
-        return static_cast<VmFindSpace>(align_log2);
-    }
-    const bool is_2mb = True(flags & MemoryMapFlags::Align2MB);
-    const bool is_device = object && object->type == VmObjectType::Device;
-    return static_cast<VmFindSpace>(is_2mb * 3 + (is_device ? 2 : 1));
+// Whether a System mapping reaches into extended memory's area, which AMM alone maps.
+static bool IsSystemInAmmZone(MemoryMapFlags flags, VAddr start, u64 size) {
+    return True(flags & MemoryMapFlags::System) && start < AMM_ZONE.end &&
+           start + size > AMM_ZONE.start;
 }
 
 static bool CanMerge(VmMap::Tree::iterator a, VmMap::Tree::iterator b) {
@@ -103,7 +100,6 @@ void VmMap::Init(const boost::icl::interval_set<VAddr>& usable_regions) {
     m_min_offset = min_offset;
     m_max_offset = max_offset;
     m_wire_future = true;
-    m_heap_end = 0x6ff000000ULL; // real kernel applies an ASLR offset to this.
     m_header.start = min_offset;
     m_header.end = max_offset;
     m_tree.Init(&m_header, min_offset, max_offset);
@@ -137,14 +133,14 @@ VmMap::Tree::iterator VmMap::Insert(Tree::iterator prev, VAddr start, VAddr end,
 }
 
 VAddr VmMap::FindSpaceAligned(VAddr start, u64 length, u64 alignment) {
-    const bool heap_limited = start - 0x200000000ULL < 0x500000001ULL;
+    const bool heap_limited = IsHeapSearch(start);
     for (;;) {
         const VAddr found = m_tree.FindSpace(start, length);
         if (!found) {
             return 0;
         }
         const VAddr addr = Common::AlignUpPow2(found, alignment);
-        if (heap_limited && addr >= m_heap_end) {
+        if (heap_limited && addr >= HEAP_AREA.end) {
             return 0;
         }
         const VAddr usable = FindUsable(addr, length);
@@ -289,7 +285,8 @@ KernelError VmMap::MapMemory(VAddr* out_addr, u64 size, MemoryProt prot, MemoryP
         std::scoped_lock lk{lock};
 
         if (True(flags & MemoryMapFlags::Stack)) {
-            if ((addr >> 47) == 0 && (addr >= 0xfc00000001ULL || addr - size >= 0xfc00000001ULL)) {
+            if ((addr >> 47) == 0 && False(flags & MemoryMapFlags::System) &&
+                (addr >= 0xfc00000001ULL || addr - size >= 0xfc00000001ULL)) {
                 return KernelError::NoMem;
             }
             const auto [existing, found] = LookupEntry(addr);
@@ -298,8 +295,12 @@ KernelError VmMap::MapMemory(VAddr* out_addr, u64 size, MemoryProt prot, MemoryP
             }
             eflags |= VmEntryFlags::GrowsDown;
         } else if (True(flags & MemoryMapFlags::Fixed)) {
-            if ((addr >> 47) == 0 && False(flags & MemoryMapFlags::Sanitizer) &&
+            if ((addr >> 47) == 0 &&
+                False(flags & (MemoryMapFlags::System | MemoryMapFlags::Sanitizer)) &&
                 ((addr >> 34) >= 63 || addr + size > 0xfc00000000ULL)) {
+                return KernelError::Inval;
+            }
+            if (IsSystemInAmmZone(flags, addr, size)) {
                 return KernelError::Inval;
             }
             if (FindUsable(addr, size) != addr) {
@@ -318,7 +319,7 @@ KernelError VmMap::MapMemory(VAddr* out_addr, u64 size, MemoryProt prot, MemoryP
                 }
             }
         } else {
-            const KernelError ret = FindAddress(&addr, size, flags, object.get());
+            const KernelError ret = FindAddress(&addr, size, flags);
             if (ret != KernelError::Ok) {
                 return ret;
             }
@@ -387,54 +388,30 @@ KernelError VmMap::MapMemory(VAddr* out_addr, u64 size, MemoryProt prot, MemoryP
     return KernelError::Ok;
 }
 
-KernelError VmMap::FindAddress(VAddr* addr, u64 size, MemoryMapFlags flags, VmObject* object) {
-    const bool is_2mb = True(flags & MemoryMapFlags::Align2MB);
-    const VmFindSpace find_space = ComputeFindSpace(flags, object);
-
+KernelError VmMap::FindAddress(VAddr* addr, u64 size, MemoryMapFlags flags) {
     VAddr initial_addr = *addr;
-    if (is_2mb && find_space == VmFindSpace::Any) {
-        initial_addr = Common::AlignUpPow2(initial_addr, 2_MB);
-    }
-
-    const u64 alignment = 1ULL << static_cast<u32>(find_space);
+    const u64 alignment = std::max<u64>(1ULL << GetMapAlignment(flags), 16_KB);
 
     while (true) {
-        VAddr loop_start = initial_addr;
-        if (find_space != VmFindSpace::None) {
-            while (true) {
-                *addr = m_tree.FindSpace(loop_start, size);
-                if (!*addr) {
-                    return KernelError::NoMem;
-                }
-                if (!is_2mb || find_space != VmFindSpace::Any) {
-                    break;
-                }
-                if (*addr < 0x80000000ULL || *addr + size >= 0x200000000ULL) {
-                    return KernelError::NoMem;
-                }
-                if (Common::Is2MBAligned(*addr)) {
-                    break;
-                }
-                loop_start = Common::AlignUpPow2(*addr, 2_MB);
-            }
-        }
-
-        if (loop_start - 0x200000000ULL < 0x500000001ULL) {
-            if (*addr >= m_heap_end) {
-                return KernelError::NoMem;
-            }
-        }
-
-        if (False(flags & MemoryMapFlags::Sanitizer) &&
-            ((loop_start >> 34) >= 63 || (loop_start + size) >= 0xfc00000001ULL)) {
+        const VAddr loop_start = initial_addr;
+        *addr = m_tree.FindSpace(loop_start, size);
+        if (!*addr) {
             return KernelError::NoMem;
         }
 
-        if (find_space == VmFindSpace::Super || find_space == VmFindSpace::OptimalSuper) {
-            *addr = Common::AlignUpPow2(*addr, 2_MB);
-        } else if (static_cast<u32>(find_space) > 13) {
-            *addr = Common::AlignUpPow2(*addr, alignment);
+        if (IsHeapSearch(loop_start) && *addr >= HEAP_AREA.end) {
+            return KernelError::NoMem;
         }
+
+        if (False(flags & MemoryMapFlags::System) &&
+            ((loop_start >> 34) >= 63 || (loop_start + size) >= 0xfc00000001ULL)) {
+            return KernelError::NoMem;
+        }
+        if (IsSystemInAmmZone(flags, loop_start, size)) {
+            return KernelError::NoMem;
+        }
+
+        *addr = Common::AlignUpPow2(*addr, alignment);
 
         if (const VAddr usable = FindUsable(*addr, size); usable != *addr) {
             if (!usable) {
@@ -447,7 +424,7 @@ KernelError VmMap::FindAddress(VAddr* addr, u64 size, MemoryMapFlags flags, VmOb
         initial_addr = *addr;
 
         auto [entry, found] = m_tree.LookupEntry(initial_addr);
-        if (alignment > 16_KB || find_space == VmFindSpace::Super) {
+        if (alignment > 16_KB) {
             if (found) {
                 continue;
             }
