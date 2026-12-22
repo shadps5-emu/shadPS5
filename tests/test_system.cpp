@@ -4,12 +4,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <gtest/gtest.h>
 
 #include "core/emulator_settings.h"
+#include "core/kernel/dynlib.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/system/commondialog.h"
 #include "core/libraries/system/systemservice.h"
@@ -54,9 +56,9 @@ TEST_F(SystemTest, NothingHasHappenedToTheGame) {
     std::memset(bytes, 0xFF, sizeof(bytes));
     auto* status = reinterpret_cast<SystemService::ProsperoSystemServiceStatus*>(bytes);
     EXPECT_EQ(SystemService::sceSystemServiceGetStatus(status), PROSPERO_OK);
-    // The number of events, then the system's UI over the game, the background and the VR play
-    // area's boundary.
-    for (size_t i = 0; i < 7; i++) {
+    // Nothing over the game, and no VR play area's boundary at 6. The reserved bytes too.
+    ASSERT_EQ(sizeof(bytes), 136u);
+    for (size_t i = 0; i < sizeof(bytes); i++) {
         EXPECT_EQ(bytes[i], 0) << i;
     }
     EXPECT_EQ(SystemService::sceSystemServiceGetStatus(nullptr),
@@ -65,30 +67,95 @@ TEST_F(SystemTest, NothingHasHappenedToTheGame) {
 
 TEST_F(SystemTest, TheLanguageIsTheSettings) {
     EXPECT_EQ(Param(1), 1);
-    EmulatorSettings.SetConsoleLanguage(25);
-    EXPECT_EQ(Param(1), 25);
+    EmulatorSettings.SetConsoleLanguage(4);
+    EXPECT_EQ(Param(1), 4);
+    EXPECT_EQ(Param(400), 4);
+}
+
+// A game gets another language in place of one its SDK is older than.
+TEST_F(SystemTest, TheLanguagesTheSdkKnows) {
+    auto& dynlib = Core::CurProc().p_dynlib;
+    const auto language = [&](s32 lang, u32 ps4_sdk, u32 sdk) {
+        EmulatorSettings.SetConsoleLanguage(lang);
+        dynlib.ps4_sdk_version = ps4_sdk;
+        dynlib.sdk_version = sdk;
+        // The console's own is as it is.
+        EXPECT_EQ(Param(400), lang);
+        return Param(1);
+    };
+    struct Case {
+        s32 lang;
+        u32 since;
+        s32 before;
+    };
+    for (const auto& [lang, since, before] :
+         {Case{21, 0x2000000, 18}, Case{22, 0x2500000, 2}, Case{23, 0x5000000, 18},
+          Case{24, 0x5000000, 18}, Case{25, 0x5000000, 18}, Case{26, 0x5000000, 18},
+          Case{27, 0x5000000, 1}, Case{28, 0x5000000, 1}, Case{29, 0x5000000, 1}}) {
+        EXPECT_EQ(language(lang, since, 0), lang) << lang;
+        EXPECT_EQ(language(lang, since - 1, 0x9000000), before) << lang;
+    }
+    EXPECT_EQ(language(20, 0, 0), 20);
+    // Ukrainian is by the PS5's SDK. The second is Dreaming Sarah's.
+    EXPECT_EQ(language(30, 0, 0x6000000), 30);
+    EXPECT_EQ(language(30, 0x8050001, 0x2000009), 18);
+    EXPECT_EQ(language(30, 0x12000000, 0x5FFFFFF), 18);
+    dynlib.ps4_sdk_version = 0;
+    dynlib.sdk_version = 0;
 }
 
 TEST_F(SystemTest, Parameters) {
-    EXPECT_EQ(Param(2), 1); // DD/MM/YYYY
-    EXPECT_EQ(Param(3), 1); // 24 hours
-    // The captions are off, but their text can be seen: white and opaque, at the normal size.
-    EXPECT_EQ(Param(103), 100);
-    EXPECT_EQ(Param(104), 0x020202);
-    EXPECT_EQ(Param(107), 100);
-    EXPECT_EQ(Param(109), 100);
-    for (const s32 id : {100, 101, 102, 105, 106, 108, 110, 111}) {
-        EXPECT_EQ(Param(id), 0) << id;
+    const std::map<s32, s32> expected{
+        {2, 1}, // DD/MM/YYYY
+        {3, 1}, // 24 hours
+        // The captions are off, with white text on black in a window that isn't drawn.
+        {100, 0},
+        {101, 1},
+        {102, 2},
+        {103, 100},
+        {104, 0x020202},
+        {105, 0},
+        {106, 0},
+        {107, 100},
+        {108, 0},
+        {109, 100},
+        {110, 0x020202},
+        {111, 0},
+        // Accessibility is off, and the screen reader's settings are its middle ones.
+        {200, 0},
+        {201, 0},
+        {202, 0},
+        {203, 0},
+        {204, 0},
+        {205, 0},
+        {206, 0},
+        {207, 0},
+        {208, 0},
+        {209, 1},
+        {210, 71},
+        {211, 1},
+        {212, 0},
+        {213, 0},
+        {300, 0},
+    };
+    for (const auto& [id, value] : expected) {
+        EXPECT_EQ(Param(id), value) << id;
     }
-    // Accessibility is off, and the screen reader's volume, 1 to 100, is full.
-    for (s32 id = 201; id <= 213; id++) {
-        EXPECT_EQ(Param(id), id == 210 ? 100 : 0) << id;
-    }
-    // One it doesn't have.
-    EXPECT_EQ(Param(9999), 0);
     EXPECT_EQ(
         SystemService::sceSystemServiceParamGetInt(ProsperoSystemServiceParamId::Lang, nullptr),
         PROSPERO_SYSTEM_SERVICE_ERROR_PARAMETER);
+}
+
+// Those it doesn't have, two of the PS4's among them, leave the value as it was.
+TEST_F(SystemTest, UnknownParameters) {
+    for (const s32 id : {-1, 0, 6, 7, 99, 112, 199, 214, 299, 301, 399, 401, 1000, 9999}) {
+        s32 value = UNSET;
+        EXPECT_EQ(
+            SystemService::sceSystemServiceParamGetInt(ProsperoSystemServiceParamId{id}, &value),
+            PROSPERO_SYSTEM_SERVICE_ERROR_PARAMETER)
+            << id;
+        EXPECT_EQ(value, UNSET) << id;
+    }
 }
 
 #ifndef _WIN32

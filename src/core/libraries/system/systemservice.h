@@ -37,7 +37,8 @@ enum class ProsperoSystemServiceParamId : s32 {
     ClosedCaptionWindowColor = 110,
     ClosedCaptionWindowOpacity = 111,
 
-    // Accessibility, whose IDs aren't the PS4's
+    // Accessibility, whose IDs aren't the PS4's. The library takes 200, whose meaning is unknown.
+    Accessibility200 = 200,
     AccessibilityTextSize = 201,
     AccessibilityBoldText = 202,
     AccessibilityHighContrastText = 203,
@@ -51,6 +52,11 @@ enum class ProsperoSystemServiceParamId : s32 {
     AccessibilityScreenReaderVoiceType = 211,
     AccessibilityReduceMotion = 212,
     AccessibilityClearSwitches = 213,
+
+    CustomButtonAssignments = 300,
+
+    // The language as the console has it, where Lang is one the game's SDK knows
+    SystemLang = 400,
 };
 
 enum class ProsperoSystemParamDateFormat : s32 {
@@ -62,6 +68,28 @@ enum class ProsperoSystemParamDateFormat : s32 {
 enum class ProsperoSystemParamTimeFormat : s32 {
     Fmt12Hour = 0,
     Fmt24Hour = 1,
+};
+
+enum class ProsperoSystemParamLang : s32 {
+    EnglishUs = 1,
+    French = 2,
+    EnglishGb = 18,
+    Arabic = 21,
+    FrenchCanada = 22,
+    Czech = 23,
+    Romanian = 26,
+    Thai = 27,
+    Indonesian = 29,
+    Ukrainian = 30,
+};
+
+enum class ProsperoSystemParamClosedCaptionFont : s32 {
+    MonospacedWithoutSerifs = 2,
+};
+
+enum class ProsperoSystemParamVoiceType : s32 {
+    Female = 0,
+    Male = 1,
 };
 
 // A closed caption colour: 0 to 2 for each of red, green and blue, a byte each.
