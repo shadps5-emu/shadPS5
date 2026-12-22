@@ -15,7 +15,15 @@
 //               just before it was deleted returns ESRCH, as its handle does, instead of waiting on
 //               a semaphore nobody can signal (in shadPS4, that late waiter also keeps the delete
 //               from returning).
+//   2026-12-22  The pthread semaphores: scePthreadSem* and sem_*, with shadPS4's exports, but
+//               laid out in the game's memory as in PS5's libkernel, where shadPS4 has a pointer to
+//               a host object: one that was never made is EINVAL and not followed, and one made
+//               again without being destroyed leaves nothing behind. Without named semaphores
+//               (sem_open) or cancellation yet.
+//   2026-12-22  sceKernelCreateSema writes the handle as 64 bits, as PS5's libkernel does, and the
+//               others take its lower 32.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <limits>
@@ -26,6 +34,8 @@
 #include <vector>
 
 #include "common/logging/log.h"
+#include "core/libraries/kernel/kernel.h"
+#include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/kernel/sync/semaphore.h"
 #include "core/libraries/kernel/threads/pthread.h"
@@ -222,14 +232,17 @@ std::mutex g_sems_mutex;
 std::vector<std::shared_ptr<ProsperoSem>> g_sems;
 
 std::shared_ptr<ProsperoSem> FindSem(ProsperoKernelSema sem) {
+    const u32 handle = static_cast<u32>(sem);
     std::scoped_lock lk{g_sems_mutex};
-    if (sem == 0 || sem > g_sems.size()) {
+    if (handle == 0 || handle > g_sems.size()) {
         return nullptr;
     }
-    return g_sems[sem - 1];
+    return g_sems[handle - 1];
 }
 
 } // namespace
+
+static void ResetPthreadSemWaiters();
 
 s32 PS5_SYSV_ABI sceKernelCreateSema(ProsperoKernelSema* sem, const char* pName, u32 attr,
                                      s32 initCount, s32 maxCount, const void* pOptParam) {
@@ -291,11 +304,12 @@ s32 PS5_SYSV_ABI sceKernelCancelSema(ProsperoKernelSema sem, s32 setCount, s32* 
 s32 PS5_SYSV_ABI sceKernelDeleteSema(ProsperoKernelSema sem) {
     std::shared_ptr<ProsperoSem> found;
     {
+        const u32 handle = static_cast<u32>(sem);
         std::scoped_lock lk{g_sems_mutex};
-        if (sem == 0 || sem > g_sems.size() || !g_sems[sem - 1]) {
+        if (handle == 0 || handle > g_sems.size() || !g_sems[handle - 1]) {
             return PROSPERO_KERNEL_ERROR_ESRCH;
         }
-        found = std::move(g_sems[sem - 1]);
+        found = std::move(g_sems[handle - 1]);
     }
     found->Delete();
     return PROSPERO_OK;
@@ -309,6 +323,242 @@ void ResetSemaphores() {
         }
     }
     g_sems.clear();
+    ResetPthreadSemWaiters();
+}
+
+// The pthread semaphores: scePthreadSem* return POSIX errors, which their exports turn into
+// PROSPERO ones, and sem_* return -1. Both set errno.
+
+static constexpr u16 SEM_MAGIC = 0x736D;
+static constexpr s16 SEM_UNNAMED = -1;
+// Made by sem_open, and closed instead of destroyed.
+static constexpr u32 SEM_NAMED = 2;
+
+namespace {
+
+// A thread waiting for a semaphore's count, as the kernel would hold it: by the semaphore's
+// address alone, so the game may free a semaphore as soon as its last wait returns.
+struct SemWaiter {
+    const PthreadSem* key;
+    BinarySemaphore wake{0};
+    bool is_woken{};
+};
+
+// Taken by a waiter around its last look at the count, and by a post after raising it, so that
+// no post falls between that look and the sleep.
+std::mutex g_sem_waiters_mutex;
+std::list<SemWaiter*> g_sem_waiters;
+
+bool IsSem(const PthreadSem* sem) {
+    return sem != nullptr && sem->magic == SEM_MAGIC;
+}
+
+s32 SemError(s32 error) {
+    *__Error() = error;
+    return error;
+}
+
+s32 PosixSemResult(s32 error) {
+    return error != 0 ? -1 : 0;
+}
+
+bool SemTake(PthreadSem* sem) {
+    s32 count = sem->count.load();
+    while (count > 0) {
+        if (sem->count.compare_exchange_weak(count, count - 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Waits for the count, until deadline when there is one.
+s32 SemWaitUntil(PthreadSem* sem, const std::chrono::steady_clock::time_point* deadline) {
+    while (!SemTake(sem)) {
+        SemWaiter waiter{.key = sem};
+        std::unique_lock lk{g_sem_waiters_mutex};
+        if (SemTake(sem)) {
+            return 0;
+        }
+        const auto it = g_sem_waiters.insert(g_sem_waiters.end(), &waiter);
+        lk.unlock();
+        if (deadline == nullptr) {
+            waiter.wake.acquire();
+        } else {
+            waiter.wake.try_acquire_until(*deadline);
+        }
+        lk.lock();
+        if (!waiter.is_woken) {
+            g_sem_waiters.erase(it);
+            lk.unlock();
+            // Timed out, unless a post came just now.
+            return SemTake(sem) ? 0 : SemError(POSIX_ETIMEDOUT);
+        }
+    }
+    return 0;
+}
+
+} // namespace
+
+// The next game's semaphores may be where the last one's were: a thread still waiting for one is
+// no longer woken by its address. It stays in the list, which it leaves itself.
+static void ResetPthreadSemWaiters() {
+    std::scoped_lock lk{g_sem_waiters_mutex};
+    for (auto* waiter : g_sem_waiters) {
+        waiter->key = nullptr;
+    }
+}
+
+s32 PS5_SYSV_ABI scePthreadSemInit(PthreadSem* sem, s32 flag, u32 value, const char* name) {
+    if (flag != 0) {
+        return POSIX_EINVAL;
+    }
+    if (value > static_cast<u32>(std::numeric_limits<s32>::max())) {
+        // libkernel makes its error from sem_init's -1 and not from errno: 0x8001FFFF.
+        SemError(POSIX_EINVAL);
+        return -1;
+    }
+    sem->magic = SEM_MAGIC;
+    sem->name_id = SEM_UNNAMED;
+    sem->has_waiters = 0;
+    sem->count = static_cast<s32>(value);
+    sem->flags = 0;
+    if (name != nullptr) {
+        // There are no named objects yet, only that it has a name.
+        sem->name_id = 0;
+    }
+    return 0;
+}
+
+s32 PS5_SYSV_ABI scePthreadSemDestroy(PthreadSem* sem) {
+    if (!IsSem(sem) || (sem->flags & SEM_NAMED) != 0) {
+        return SemError(POSIX_EINVAL);
+    }
+    sem->magic = 0;
+    return 0;
+}
+
+s32 PS5_SYSV_ABI scePthreadSemWait(PthreadSem* sem) {
+    if (!IsSem(sem)) {
+        return SemError(POSIX_EINVAL);
+    }
+    return SemWaitUntil(sem, nullptr);
+}
+
+s32 PS5_SYSV_ABI scePthreadSemTrywait(PthreadSem* sem) {
+    if (!IsSem(sem)) {
+        return SemError(POSIX_EINVAL);
+    }
+    return SemTake(sem) ? 0 : SemError(POSIX_EAGAIN);
+}
+
+s32 PS5_SYSV_ABI scePthreadSemTimedwait(PthreadSem* sem, u32 usec) {
+    if (!IsSem(sem)) {
+        return SemError(POSIX_EINVAL);
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(usec);
+    return SemWaitUntil(sem, &deadline);
+}
+
+s32 PS5_SYSV_ABI scePthreadSemPost(PthreadSem* sem) {
+    if (!IsSem(sem)) {
+        return SemError(POSIX_EINVAL);
+    }
+    s32 count = sem->count.load();
+    do {
+        if (count == std::numeric_limits<s32>::max()) {
+            return SemError(POSIX_EOVERFLOW);
+        }
+    } while (!sem->count.compare_exchange_weak(count, count + 1));
+
+    // From here a waiter may have taken the count and freed the semaphore: only its address is
+    // used. One post, one count, one thread: the one that has waited longest.
+    std::scoped_lock lk{g_sem_waiters_mutex};
+    const auto it = std::ranges::find(g_sem_waiters, sem, &SemWaiter::key);
+    if (it != g_sem_waiters.end()) {
+        SemWaiter* waiter = *it;
+        g_sem_waiters.erase(it);
+        waiter->is_woken = true;
+        waiter->wake.release();
+    }
+    return 0;
+}
+
+s32 PS5_SYSV_ABI scePthreadSemGetvalue(PthreadSem* sem, s32* sval) {
+    if (!IsSem(sem)) {
+        return SemError(POSIX_EINVAL);
+    }
+    *sval = sem->count;
+    return 0;
+}
+
+static s32 PS5_SYSV_ABI posix_sem_init(PthreadSem* sem, s32 pshared, u32 value) {
+    const s32 error = scePthreadSemInit(sem, 0, value, nullptr);
+    if (error == 0) {
+        sem->flags = pshared != 0 ? 1 : 0;
+    }
+    return PosixSemResult(error);
+}
+
+static s32 PS5_SYSV_ABI posix_sem_destroy(PthreadSem* sem) {
+    return PosixSemResult(scePthreadSemDestroy(sem));
+}
+
+static s32 PS5_SYSV_ABI posix_sem_wait(PthreadSem* sem) {
+    return PosixSemResult(scePthreadSemWait(sem));
+}
+
+static s32 PS5_SYSV_ABI posix_sem_trywait(PthreadSem* sem) {
+    return PosixSemResult(scePthreadSemTrywait(sem));
+}
+
+static s32 PS5_SYSV_ABI posix_sem_timedwait(PthreadSem* sem,
+                                            const ProsperoKernelTimespec* abstime) {
+    if (abstime == nullptr) {
+        return posix_sem_wait(sem);
+    }
+    if (!IsSem(sem)) {
+        return PosixSemResult(SemError(POSIX_EINVAL));
+    }
+    // The time is only checked when there is something to wait for.
+    if (SemTake(sem)) {
+        return 0;
+    }
+    if (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000) {
+        return PosixSemResult(SemError(POSIX_EINVAL));
+    }
+    // Kept to what the host's clock can hold: a game may pass the largest time for "forever".
+    constexpr s64 MaxSeconds = 0xFFFFFFFF;
+    const ProsperoKernelTimespec until{std::clamp<s64>(abstime->tv_sec, 0, MaxSeconds),
+                                       abstime->tv_nsec};
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                              until.TimePoint() - std::chrono::system_clock::now());
+    return PosixSemResult(SemWaitUntil(sem, &deadline));
+}
+
+static s32 PS5_SYSV_ABI posix_sem_reltimedwait_np(PthreadSem* sem, u32 usec) {
+    return PosixSemResult(scePthreadSemTimedwait(sem, usec));
+}
+
+static s32 PS5_SYSV_ABI posix_sem_post(PthreadSem* sem) {
+    return PosixSemResult(scePthreadSemPost(sem));
+}
+
+static s32 PS5_SYSV_ABI posix_sem_getvalue(PthreadSem* sem, s32* sval) {
+    return PosixSemResult(scePthreadSemGetvalue(sem, sval));
+}
+
+static s32 PS5_SYSV_ABI posix_sem_setname(PthreadSem* sem, const char* name) {
+    if (name == nullptr) {
+        return PosixSemResult(SemError(POSIX_EINVAL));
+    }
+    // Named once; what isn't a semaphore is EAGAIN here too.
+    if (!IsSem(sem) || sem->name_id != SEM_UNNAMED) {
+        return PosixSemResult(SemError(POSIX_EAGAIN));
+    }
+    sem->name_id = 0;
+    return 0;
 }
 
 void RegisterSemaphore(HleModuleDefinition& module) {
@@ -319,6 +569,40 @@ void RegisterSemaphore(HleModuleDefinition& module) {
     lib.Export<&sceKernelPollSema>("12wOHk8ywb0");
     lib.Export<&sceKernelCancelSema>("4DM06U2BNEY");
     lib.Export<&sceKernelDeleteSema>("R1Jvn8bSCW8");
+
+    // Posix-Kernel
+    lib.Export<&posix_sem_init>("pDuPEf3m4fI");
+    lib.Export<&posix_sem_destroy>("cDW233RAwWo");
+    lib.Export<&posix_sem_wait>("YCV5dGGBcCo");
+    lib.Export<&posix_sem_trywait>("WBWzsRifCEA");
+    lib.Export<&posix_sem_timedwait>("w5IHyvahg-o");
+    lib.Export<&posix_sem_reltimedwait_np>("4SbrhCozqQU");
+    lib.Export<&posix_sem_post>("IKP8typ0QUk");
+    lib.Export<&posix_sem_getvalue>("Bq+LRV-N6Hk");
+    lib.Export<&posix_sem_setname>("-wUggz2S5yk");
+
+    auto& lib_psmkit = module.AddLibrary("libkernel_psmkit", 1, "libkernel");
+    lib_psmkit.Export<&posix_sem_setname>("-wUggz2S5yk");
+
+    // Posix
+    auto& lib_posix = module.AddLibrary("libScePosix", 1, "libkernel");
+    lib_posix.Export<&posix_sem_init>("pDuPEf3m4fI");
+    lib_posix.Export<&posix_sem_destroy>("cDW233RAwWo");
+    lib_posix.Export<&posix_sem_wait>("YCV5dGGBcCo");
+    lib_posix.Export<&posix_sem_trywait>("WBWzsRifCEA");
+    lib_posix.Export<&posix_sem_timedwait>("w5IHyvahg-o");
+    lib_posix.Export<&posix_sem_reltimedwait_np>("4SbrhCozqQU");
+    lib_posix.Export<&posix_sem_post>("IKP8typ0QUk");
+    lib_posix.Export<&posix_sem_getvalue>("Bq+LRV-N6Hk");
+
+    // Prospero
+    lib.ExportProspero<&scePthreadSemInit>("GEnUkDZoUwY");
+    lib.ExportProspero<&scePthreadSemDestroy>("Vwc+L05e6oE");
+    lib.ExportProspero<&scePthreadSemWait>("C36iRE0F5sE");
+    lib.ExportProspero<&scePthreadSemTrywait>("H2a+IN9TP0E");
+    lib.ExportProspero<&scePthreadSemTimedwait>("fjN6NQHhK8k");
+    lib.ExportProspero<&scePthreadSemPost>("aishVAiFaYM");
+    lib.ExportProspero<&scePthreadSemGetvalue>("DjpBvGlaWbQ");
 }
 
 } // namespace Libraries::Kernel

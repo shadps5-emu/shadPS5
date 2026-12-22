@@ -22,6 +22,9 @@
 //               the read locks a thread holds. The HLE's stack space below a thread's stack.
 //               The primary thread, made by libkernel's start.
 //   2026-12-15  The kernel semaphores' functions, RegisterSemaphore and ResetSemaphores.
+//   2026-12-22  The pthread semaphores' layout.
+//   2026-12-22  The event flags' functions.
+//   2026-12-22  A kernel semaphore's handle is 64 bits in the game's memory.
 
 #pragma once
 
@@ -459,8 +462,19 @@ void RegisterCond(HleModuleDefinition& module);
 void RegisterSpec(HleModuleDefinition& module);
 void RegisterRwlock(HleModuleDefinition& module);
 
+// The pthread semaphores: scePthreadSem* and sem_*. In the game's memory, as PS5's libkernel
+// lays it out.
+struct PthreadSem {
+    u16 magic;
+    s16 name_id;
+    u32 has_waiters;
+    std::atomic<s32> count;
+    u32 flags;
+};
+static_assert(sizeof(PthreadSem) == 16);
+
 // The kernel semaphores, by handle.
-using ProsperoKernelSema = u32;
+using ProsperoKernelSema = u64;
 
 s32 PS5_SYSV_ABI sceKernelCreateSema(ProsperoKernelSema* sem, const char* pName, u32 attr,
                                      s32 initCount, s32 maxCount, const void* pOptParam);
@@ -473,5 +487,26 @@ s32 PS5_SYSV_ABI sceKernelDeleteSema(ProsperoKernelSema sem);
 // Deletes every semaphore, waking its waiters, for the next game.
 void ResetSemaphores();
 void RegisterSemaphore(HleModuleDefinition& module);
+
+// The event flags, by handle.
+using ProsperoKernelEventFlag = u64;
+
+s32 PS5_SYSV_ABI sceKernelCreateEventFlag(ProsperoKernelEventFlag* ef, const char* pName, u32 attr,
+                                          u64 initPattern, const void* pOptParam);
+s32 PS5_SYSV_ABI sceKernelDeleteEventFlag(ProsperoKernelEventFlag ef);
+s32 PS5_SYSV_ABI sceKernelOpenEventFlag(ProsperoKernelEventFlag* ef, const char* pName);
+s32 PS5_SYSV_ABI sceKernelCloseEventFlag(ProsperoKernelEventFlag ef);
+s32 PS5_SYSV_ABI sceKernelWaitEventFlag(ProsperoKernelEventFlag ef, u64 bitPattern, u32 waitMode,
+                                        u64* pResultPat, u32* pTimeout);
+s32 PS5_SYSV_ABI sceKernelPollEventFlag(ProsperoKernelEventFlag ef, u64 bitPattern, u32 waitMode,
+                                        u64* pResultPat);
+s32 PS5_SYSV_ABI sceKernelSetEventFlag(ProsperoKernelEventFlag ef, u64 bitPattern);
+s32 PS5_SYSV_ABI sceKernelClearEventFlag(ProsperoKernelEventFlag ef, u64 bitPattern);
+s32 PS5_SYSV_ABI sceKernelCancelEventFlag(ProsperoKernelEventFlag ef, u64 setPattern,
+                                          s32* pNumWaitThreads);
+
+// Deletes every event flag, waking its waiters, for the next game.
+void ResetEventFlags();
+void RegisterEventFlag(HleModuleDefinition& module);
 
 } // namespace Libraries::Kernel

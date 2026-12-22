@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <set>
 #include <string>
@@ -207,6 +209,7 @@ protected:
             return;
         }
         ResetSemaphores();
+        ResetEventFlags();
         ThrState::Instance()->Reset();
         CurProc().p_dynlib.AbortExec();
         if (image.stack.stack_size != 0) {
@@ -2605,4 +2608,590 @@ TEST_F(PthreadTest, CreateRefusesANameOutsideTheGame) {
               0);
     EXPECT_EQ(thread->name, "GAME_MainThread");
     Join(thread);
+}
+
+namespace {
+
+using SemInitFn = s32(PS5_SYSV_ABI*)(PthreadSem*, s32, u32, const char*);
+using SemFn = s32(PS5_SYSV_ABI*)(PthreadSem*);
+using SemTimedFn = s32(PS5_SYSV_ABI*)(PthreadSem*, u32);
+using SemValueFn = s32(PS5_SYSV_ABI*)(PthreadSem*, s32*);
+using PosixSemInitFn = s32(PS5_SYSV_ABI*)(PthreadSem*, s32, u32);
+using PosixSemTimedFn = s32(PS5_SYSV_ABI*)(PthreadSem*, const ProsperoKernelTimespec*);
+
+// scePthreadSem*: PROSPERO errors.
+s32 SemInit(PthreadSem* sem, s32 flag, u32 value) {
+    return Libkernel<SemInitFn>("GEnUkDZoUwY")(sem, flag, value, nullptr);
+}
+s32 SemDestroy(PthreadSem* sem) {
+    return Libkernel<SemFn>("Vwc+L05e6oE")(sem);
+}
+s32 SemWait(PthreadSem* sem) {
+    return Libkernel<SemFn>("C36iRE0F5sE")(sem);
+}
+s32 SemTrywait(PthreadSem* sem) {
+    return Libkernel<SemFn>("H2a+IN9TP0E")(sem);
+}
+s32 SemTimedwait(PthreadSem* sem, u32 usec) {
+    return Libkernel<SemTimedFn>("fjN6NQHhK8k")(sem, usec);
+}
+s32 SemPost(PthreadSem* sem) {
+    return Libkernel<SemFn>("aishVAiFaYM")(sem);
+}
+s32 SemGetvalue(PthreadSem* sem, s32* value) {
+    return Libkernel<SemValueFn>("DjpBvGlaWbQ")(sem, value);
+}
+
+} // namespace
+
+TEST_F(PthreadTest, PthreadSemCounts) {
+    PthreadSem sem{};
+    s32 value = -1;
+    // Not made yet, or not made: EINVAL.
+    EXPECT_EQ(SemWait(&sem), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(SemInit(&sem, 1, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+    // As libkernel has it, from sem_init's -1.
+    EXPECT_EQ(SemInit(&sem, 0, 0x80000000), static_cast<s32>(0x8001FFFF));
+    EXPECT_EQ(sem.magic, 0) << "untouched";
+    // Whatever was in its memory isn't followed.
+    std::memset(static_cast<void*>(&sem), 0xCC, sizeof(sem));
+    for (const auto call : {SemWait, SemTrywait, SemPost, SemDestroy}) {
+        EXPECT_EQ(call(&sem), PROSPERO_KERNEL_ERROR_EINVAL);
+    }
+
+    ASSERT_EQ(SemInit(&sem, 0, 2), PROSPERO_OK);
+    EXPECT_EQ(SemWait(&sem), PROSPERO_OK);
+    EXPECT_EQ(SemTrywait(&sem), PROSPERO_OK);
+    EXPECT_EQ(SemTrywait(&sem), PROSPERO_KERNEL_ERROR_EAGAIN);
+    EXPECT_EQ(SemTimedwait(&sem, 1000), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    EXPECT_EQ(SemGetvalue(&sem, &value), PROSPERO_OK);
+    EXPECT_EQ(value, 0);
+    EXPECT_EQ(SemPost(&sem), PROSPERO_OK);
+    EXPECT_EQ(SemGetvalue(&sem, &value), PROSPERO_OK);
+    EXPECT_EQ(value, 1);
+    EXPECT_EQ(SemTimedwait(&sem, 1000), PROSPERO_OK);
+    EXPECT_EQ(SemDestroy(&sem), PROSPERO_OK);
+    EXPECT_EQ(SemDestroy(&sem), PROSPERO_KERNEL_ERROR_EINVAL);
+
+    // Past the maximum.
+    ASSERT_EQ(SemInit(&sem, 0, 0x7FFFFFFF), PROSPERO_OK);
+    EXPECT_EQ(SemPost(&sem), PROSPERO_KERNEL_ERROR_EOVERFLOW);
+    EXPECT_EQ(SemDestroy(&sem), PROSPERO_OK);
+}
+
+TEST_F(PthreadTest, PthreadSemIsAPythonLock) {
+    // Python's locks are semaphores of 1, and threading.Condition asks whether its lock is held
+    // by trying to take it: One Night Stand stopped at "cannot notify on un-acquired lock".
+    PthreadSem lock{};
+    ASSERT_EQ(SemInit(&lock, 0, 1), PROSPERO_OK);
+    const auto is_owned = [&] {
+        if (SemTrywait(&lock) == PROSPERO_OK) {
+            EXPECT_EQ(SemPost(&lock), PROSPERO_OK);
+            return false;
+        }
+        return true;
+    };
+    EXPECT_FALSE(is_owned());
+    EXPECT_EQ(SemWait(&lock), PROSPERO_OK);
+    EXPECT_TRUE(is_owned());
+    EXPECT_EQ(SemPost(&lock), PROSPERO_OK);
+    EXPECT_FALSE(is_owned());
+    EXPECT_EQ(SemDestroy(&lock), PROSPERO_OK);
+}
+
+TEST_F(PthreadTest, PthreadSemBetweenThreads) {
+    struct State {
+        PthreadSem lock{};
+        PthreadSem start{};
+        int count = 0;
+    } state;
+    ASSERT_EQ(SemInit(&state.lock, 0, 1), PROSPERO_OK);
+    ASSERT_EQ(SemInit(&state.start, 0, 0), PROSPERO_OK);
+    constexpr int Threads = 4, Rounds = 2000;
+    std::vector<PthreadT> threads(Threads);
+    for (auto& thread : threads) {
+        ASSERT_EQ(posix_pthread_create_name_np(
+                      &thread, nullptr,
+                      [](void* arg) PS5_SYSV_ABI -> void* {
+                          auto& state = *static_cast<State*>(arg);
+                          EXPECT_EQ(SemWait(&state.start), PROSPERO_OK);
+                          for (int i = 0; i < Rounds; i++) {
+                              EXPECT_EQ(SemWait(&state.lock), PROSPERO_OK);
+                              state.count++;
+                              EXPECT_EQ(SemPost(&state.lock), PROSPERO_OK);
+                          }
+                          return nullptr;
+                      },
+                      &state, GuestName("Sem")),
+                  0);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(SemWait(&state.lock), PROSPERO_OK);
+    EXPECT_EQ(state.count, 0) << "they wait to start";
+    EXPECT_EQ(SemPost(&state.lock), PROSPERO_OK);
+    for (int i = 0; i < Threads; i++) {
+        EXPECT_EQ(SemPost(&state.start), PROSPERO_OK);
+    }
+    for (const auto thread : threads) {
+        Join(thread);
+    }
+    EXPECT_EQ(state.count, Threads * Rounds);
+    EXPECT_EQ(SemDestroy(&state.lock), PROSPERO_OK);
+    EXPECT_EQ(SemDestroy(&state.start), PROSPERO_OK);
+}
+
+TEST_F(PthreadTest, PosixSemSetsErrno) {
+    const auto posix = [](const char* nid) { return Libkernel<SemFn>(nid, "libScePosix"); };
+    const auto timedwait = Libkernel<PosixSemTimedFn>("w5IHyvahg-o", "libScePosix");
+    PthreadSem sem{};
+    ASSERT_EQ(Libkernel<PosixSemInitFn>("pDuPEf3m4fI", "libScePosix")(&sem, 0, 1), 0);
+    EXPECT_EQ(posix("YCV5dGGBcCo")(&sem), 0);
+    EXPECT_EQ(posix("WBWzsRifCEA")(&sem), -1);
+    EXPECT_EQ(*__Error(), POSIX_EAGAIN);
+    const ProsperoKernelTimespec past{1, 0}, bad{1, 1000000000};
+    EXPECT_EQ(timedwait(&sem, &past), -1);
+    EXPECT_EQ(*__Error(), POSIX_ETIMEDOUT);
+    EXPECT_EQ(timedwait(&sem, &bad), -1);
+    EXPECT_EQ(*__Error(), POSIX_EINVAL);
+    EXPECT_EQ(posix("IKP8typ0QUk")(&sem), 0);
+    EXPECT_EQ(timedwait(&sem, &bad), 0) << "not checked when it needn't wait";
+    s32 value = -1;
+    EXPECT_EQ(Libkernel<SemValueFn>("Bq+LRV-N6Hk", "libScePosix")(&sem, &value), 0);
+    EXPECT_EQ(value, 0);
+    EXPECT_EQ(Libkernel<SemTimedFn>("4SbrhCozqQU", "libScePosix")(&sem, 1000), -1);
+    EXPECT_EQ(*__Error(), POSIX_ETIMEDOUT);
+
+    // The largest time waits, and doesn't wrap into the past.
+    PthreadT poster = nullptr;
+    ASSERT_EQ(posix_pthread_create_name_np(
+                  &poster, nullptr,
+                  [](void* arg) PS5_SYSV_ABI -> void* {
+                      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                      EXPECT_EQ(SemPost(static_cast<PthreadSem*>(arg)), PROSPERO_OK);
+                      return nullptr;
+                  },
+                  &sem, GuestName("Poster")),
+              0);
+    const ProsperoKernelTimespec forever{std::numeric_limits<s64>::max(), 0};
+    EXPECT_EQ(timedwait(&sem, &forever), 0);
+    Join(poster);
+
+    // scePthreadSem* set errno too, and libkernel has sem_* as libScePosix does.
+    *__Error() = 0;
+    EXPECT_EQ(SemTrywait(&sem), PROSPERO_KERNEL_ERROR_EAGAIN);
+    EXPECT_EQ(*__Error(), POSIX_EAGAIN);
+    for (const char* nid : {"pDuPEf3m4fI", "cDW233RAwWo", "YCV5dGGBcCo", "WBWzsRifCEA",
+                            "w5IHyvahg-o", "4SbrhCozqQU", "IKP8typ0QUk", "Bq+LRV-N6Hk"}) {
+        EXPECT_NE(Libkernel<SemFn>(nid), nullptr);
+    }
+    EXPECT_EQ(posix("cDW233RAwWo")(&sem), 0);
+    EXPECT_EQ(posix("cDW233RAwWo")(&sem), -1);
+    EXPECT_EQ(*__Error(), POSIX_EINVAL);
+}
+
+TEST_F(PthreadTest, PthreadSemLayoutAndNames) {
+    PthreadSem sem{};
+    ASSERT_EQ(SemInit(&sem, 0, 3), PROSPERO_OK);
+    const std::array<u32, 4> expected{0xFFFF736D, 0, 3, 0};
+    EXPECT_EQ(std::memcmp(static_cast<const void*>(&sem), expected.data(), sizeof(sem)), 0);
+
+    // Named once.
+    using SetSemNameFn = s32(PS5_SYSV_ABI*)(PthreadSem*, const char*);
+    const auto set_name = Libkernel<SetSemNameFn>("-wUggz2S5yk");
+    EXPECT_EQ(set_name(&sem, "name"), 0);
+    EXPECT_EQ(set_name(&sem, "again"), -1);
+    EXPECT_EQ(*__Error(), POSIX_EAGAIN);
+    EXPECT_NE(Libkernel<SetSemNameFn>("-wUggz2S5yk", "libkernel_psmkit"), nullptr);
+}
+
+TEST_F(PthreadTest, PthreadSemFreedAfterItsWait) {
+    // A semaphore on the waiter's stack, gone as soon as the wait returns.
+    static std::atomic<PthreadSem*> posted;
+    posted = nullptr;
+    constexpr int Rounds = 2000;
+    PthreadT poster = nullptr;
+    ASSERT_EQ(posix_pthread_create_name_np(
+                  &poster, nullptr,
+                  [](void*) PS5_SYSV_ABI -> void* {
+                      for (int i = 0; i < Rounds; i++) {
+                          PthreadSem* sem = nullptr;
+                          while ((sem = posted.exchange(nullptr)) == nullptr) {
+                              std::this_thread::yield();
+                          }
+                          EXPECT_EQ(SemPost(sem), PROSPERO_OK);
+                      }
+                      return nullptr;
+                  },
+                  nullptr, GuestName("Poster")),
+              0);
+    for (int i = 0; i < Rounds; i++) {
+        PthreadSem sem{};
+        EXPECT_EQ(SemInit(&sem, 0, 0), PROSPERO_OK);
+        posted = &sem;
+        EXPECT_EQ(i % 2 != 0 ? SemWait(&sem) : SemTimedwait(&sem, 10'000'000), PROSPERO_OK);
+        std::memset(static_cast<void*>(&sem), 0xCC, sizeof(sem));
+    }
+    Join(poster);
+}
+
+TEST_F(PthreadTest, PthreadSemTimeoutsLoseNoPosts) {
+    // Waits that time out as posts arrive: each post is taken once, or still there at the end.
+    struct State {
+        PthreadSem sem{};
+        std::atomic<int> taken = 0;
+        std::atomic<bool> done = false;
+    } state;
+    ASSERT_EQ(SemInit(&state.sem, 0, 0), PROSPERO_OK);
+    std::vector<PthreadT> threads(3);
+    for (auto& thread : threads) {
+        ASSERT_EQ(posix_pthread_create_name_np(
+                      &thread, nullptr,
+                      [](void* arg) PS5_SYSV_ABI -> void* {
+                          auto& state = *static_cast<State*>(arg);
+                          while (!state.done) {
+                              if (SemTimedwait(&state.sem, 50) == PROSPERO_OK) {
+                                  state.taken++;
+                              }
+                          }
+                          return nullptr;
+                      },
+                      &state, GuestName("Timed")),
+                  0);
+    }
+    constexpr int Posts = 2000;
+    for (int i = 0; i < Posts; i++) {
+        EXPECT_EQ(SemPost(&state.sem), PROSPERO_OK);
+        std::this_thread::sleep_for(std::chrono::microseconds(i % 100));
+    }
+    state.done = true;
+    for (const auto thread : threads) {
+        Join(thread);
+    }
+    s32 left = -1;
+    EXPECT_EQ(SemGetvalue(&state.sem, &left), PROSPERO_OK);
+    EXPECT_EQ(state.taken + left, Posts);
+}
+
+namespace {
+
+constexpr u32 EvfFifo = 0x01, EvfPrio = 0x02, EvfSingle = 0x10, EvfMulti = 0x20;
+constexpr u32 EvfAnd = 0x01, EvfOr = 0x02, EvfClearAll = 0x10, EvfClearPat = 0x20;
+
+struct EvfWaiter {
+    ProsperoKernelEventFlag ef{};
+    u64 pattern = 1;
+    u32 mode = EvfOr;
+    int prio = -1;
+    u32* timeout = nullptr;
+    std::atomic<int>* order = nullptr;
+    std::atomic<bool> waiting{false};
+    std::atomic<s32> result{1};
+    u64 bits = 0;
+    int woke_as = -1;
+};
+
+PthreadT StartWaiter(EvfWaiter& waiter) {
+    PthreadT thread = nullptr;
+    EXPECT_EQ(posix_pthread_create_name_np(
+                  &thread, nullptr,
+                  [](void* arg) PS5_SYSV_ABI -> void* {
+                      auto& waiter = *static_cast<EvfWaiter*>(arg);
+                      if (waiter.prio >= 0) {
+                          g_curthread->attr.prio = waiter.prio;
+                      }
+                      waiter.waiting = true;
+                      waiter.waiting.notify_all();
+                      const s32 result = sceKernelWaitEventFlag(
+                          waiter.ef, waiter.pattern, waiter.mode, &waiter.bits, waiter.timeout);
+                      if (waiter.order != nullptr) {
+                          waiter.woke_as = (*waiter.order)++;
+                      }
+                      waiter.result = result;
+                      return nullptr;
+                  },
+                  &waiter, GuestName("Evf")),
+              0);
+    waiter.waiting.wait(false);
+    // Past the flag, into the wait.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    return thread;
+}
+
+ProsperoKernelEventFlag MakeEvf(u32 attr, u64 bits = 0) {
+    ProsperoKernelEventFlag ef = 0;
+    EXPECT_EQ(sceKernelCreateEventFlag(&ef, "evf", attr, bits, nullptr), PROSPERO_OK);
+    return ef;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, EventFlagCreateChecks) {
+    ProsperoKernelEventFlag ef = 0x1234;
+    const int opt = 0;
+    const auto create = [&](const char* name, u32 attr, const void* param = nullptr) {
+        return sceKernelCreateEventFlag(&ef, name, attr, 0, param);
+    };
+    EXPECT_EQ(create("e", 0, &opt), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(create(nullptr, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+    for (const u32 attr : {0x03u, 0x04u, 0x30u, 0x40u, 0x100u}) {
+        EXPECT_EQ(create("e", attr), PROSPERO_KERNEL_ERROR_EINVAL) << attr;
+    }
+    EXPECT_EQ(create("12345678901234567890123456789012", 0), PROSPERO_KERNEL_ERROR_ENAMETOOLONG);
+    EXPECT_EQ(ef, 0x1234u) << "untouched";
+
+    // The whole 64 bits are written, and the lower half is the handle.
+    ef = ~0ull;
+    EXPECT_EQ(create("1234567890123456789012345678901", 0), PROSPERO_OK);
+    EXPECT_EQ(ef, 1u);
+    EXPECT_EQ(sceKernelSetEventFlag(ef | 0xFFFFFFFF00000000, 1), PROSPERO_OK);
+
+    // A deleted one's handle is reused, and gone until then.
+    EXPECT_EQ(sceKernelDeleteEventFlag(ef), PROSPERO_OK);
+    u64 bits = 7;
+    for (const ProsperoKernelEventFlag bad : {ef, ProsperoKernelEventFlag{0}, ef + 5}) {
+        EXPECT_EQ(sceKernelDeleteEventFlag(bad), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(sceKernelSetEventFlag(bad, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(sceKernelClearEventFlag(bad, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(sceKernelCancelEventFlag(bad, 1, nullptr), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(sceKernelPollEventFlag(bad, 1, EvfOr, &bits), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(sceKernelWaitEventFlag(bad, 1, EvfOr, &bits, nullptr),
+                  PROSPERO_KERNEL_ERROR_ESRCH);
+    }
+    EXPECT_EQ(bits, 7u) << "untouched";
+    EXPECT_EQ(create("again", EvfPrio | EvfMulti), PROSPERO_OK);
+    EXPECT_EQ(ef, 1u);
+
+    // The game finds them.
+    for (const char* nid : {"BpFoboUJoZU", "8mql9OcQnd4", "JTvBflhYazQ", "9lvj5DjHZiA",
+                            "IOnSvHzqu6A", "7uhBFWRAS60", "PZku4ZrXJqg"}) {
+        EXPECT_NE(Libkernel<SemFn>(nid), nullptr);
+    }
+}
+
+TEST_F(PthreadTest, EventFlagPollsAndClears) {
+    const auto ef = MakeEvf(0, 0b0101);
+    u64 bits = 0;
+    for (const u32 mode : {0u, 0x03u, 0x04u, 0x31u, 0x41u, 0x101u}) {
+        EXPECT_EQ(sceKernelPollEventFlag(ef, 1, mode, &bits), PROSPERO_KERNEL_ERROR_EINVAL) << mode;
+        EXPECT_EQ(sceKernelWaitEventFlag(ef, 1, mode, &bits, nullptr), PROSPERO_KERNEL_ERROR_EINVAL)
+            << mode;
+    }
+    EXPECT_EQ(sceKernelPollEventFlag(ef, 0, EvfOr, &bits), PROSPERO_KERNEL_ERROR_EINVAL);
+
+    // AND wants every bit, OR any of them; a poll that fails gives the bits too.
+    EXPECT_EQ(sceKernelPollEventFlag(ef, 0b0111, EvfAnd, &bits), PROSPERO_KERNEL_ERROR_EBUSY);
+    EXPECT_EQ(bits, 0b0101u);
+    EXPECT_EQ(sceKernelPollEventFlag(ef, 0b0101, EvfAnd, nullptr), PROSPERO_OK);
+    EXPECT_EQ(sceKernelPollEventFlag(ef, 0b1010, EvfOr, nullptr), PROSPERO_KERNEL_ERROR_EBUSY);
+
+    // The result is from before the bits are cleared: the pattern's, or all of them.
+    bits = 0;
+    EXPECT_EQ(sceKernelPollEventFlag(ef, 0b0110, EvfOr | EvfClearPat, &bits), PROSPERO_OK);
+    EXPECT_EQ(bits, 0b0101u);
+    EXPECT_EQ(sceKernelPollEventFlag(ef, 0b0001, EvfOr | EvfClearAll, &bits), PROSPERO_OK);
+    EXPECT_EQ(bits, 0b0001u);
+    EXPECT_EQ(sceKernelPollEventFlag(ef, ~0ull, EvfOr, &bits), PROSPERO_KERNEL_ERROR_EBUSY);
+    EXPECT_EQ(bits, 0u);
+
+    // Clear keeps the bits it is given.
+    EXPECT_EQ(sceKernelSetEventFlag(ef, 0xFF00000000000001), PROSPERO_OK);
+    EXPECT_EQ(sceKernelClearEventFlag(ef, 0x0F00000000000001), PROSPERO_OK);
+    EXPECT_EQ(sceKernelPollEventFlag(ef, 1, EvfOr, &bits), PROSPERO_OK);
+    EXPECT_EQ(bits, 0x0F00000000000001u);
+
+    // A wait that needn't sleep leaves its time alone; one that runs out of it gives the bits.
+    u32 timeout = 1000;
+    EXPECT_EQ(sceKernelWaitEventFlag(ef, 1, EvfOr, &bits, &timeout), PROSPERO_OK);
+    EXPECT_EQ(timeout, 1000u);
+    bits = 0;
+    EXPECT_EQ(sceKernelWaitEventFlag(ef, 2, EvfOr, &bits, &timeout),
+              PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    EXPECT_EQ(timeout, 0u);
+    EXPECT_EQ(bits, 0x0F00000000000001u);
+    EXPECT_EQ(sceKernelWaitEventFlag(ef, 2, EvfOr, &bits, &timeout),
+              PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+}
+
+TEST_F(PthreadTest, EventFlagWakesWaiters) {
+    const auto ef = MakeEvf(EvfFifo | EvfSingle);
+    u32 timeout = 60'000'000;
+    EvfWaiter waiter{.ef = ef, .pattern = 0b11, .mode = EvfAnd | EvfClearPat, .timeout = &timeout};
+    const auto thread = StartWaiter(waiter);
+    // One thread at a time.
+    EXPECT_EQ(sceKernelWaitEventFlag(ef, 1, EvfOr, nullptr, nullptr), PROSPERO_KERNEL_ERROR_EPERM);
+    EXPECT_EQ(sceKernelSetEventFlag(ef, 0b101), PROSPERO_OK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(waiter.result.load(), 1) << "half of its bits";
+    EXPECT_EQ(sceKernelSetEventFlag(ef, 0b010), PROSPERO_OK);
+    // It isn't a waiter any more, whether or not it has run yet.
+    u64 bits = 0;
+    EXPECT_EQ(sceKernelPollEventFlag(ef, 0b11, EvfOr, &bits), PROSPERO_KERNEL_ERROR_EBUSY);
+    EXPECT_EQ(bits, 0b100u);
+    Join(thread);
+    EXPECT_EQ(waiter.result.load(), PROSPERO_OK);
+    EXPECT_EQ(waiter.bits, 0b111u);
+    EXPECT_GT(timeout, 0u);
+    EXPECT_LT(timeout, 60'000'000u);
+}
+
+TEST_F(PthreadTest, EventFlagWakeOrder) {
+    // A lower number is a higher priority. Each takes the bit, so a set wakes one.
+    const auto run = [](u32 attr, int first_wakes) {
+        const auto ef = MakeEvf(attr);
+        std::atomic<int> order = 0;
+        EvfWaiter low{.ef = ef, .mode = EvfOr | EvfClearPat, .prio = 750, .order = &order};
+        EvfWaiter high{.ef = ef, .mode = EvfOr | EvfClearPat, .prio = 300, .order = &order};
+        const auto tlow = StartWaiter(low);
+        const auto thigh = StartWaiter(high);
+        EXPECT_EQ(sceKernelSetEventFlag(ef, 1), PROSPERO_OK);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        EXPECT_EQ(order.load(), 1);
+        EXPECT_EQ(sceKernelSetEventFlag(ef, 1), PROSPERO_OK);
+        Join(tlow);
+        Join(thigh);
+        EXPECT_EQ(low.woke_as, first_wakes);
+        EXPECT_EQ(high.woke_as, 1 - first_wakes);
+    };
+    run(EvfPrio | EvfMulti, 1);
+    run(EvfFifo | EvfMulti, 0);
+
+    // Without clearing, one set wakes them all.
+    const auto ef = MakeEvf(EvfMulti);
+    EvfWaiter a{.ef = ef}, b{.ef = ef};
+    const auto ta = StartWaiter(a);
+    const auto tb = StartWaiter(b);
+    EXPECT_EQ(sceKernelSetEventFlag(ef, 1), PROSPERO_OK);
+    Join(ta);
+    Join(tb);
+    EXPECT_EQ(a.result.load(), PROSPERO_OK);
+    EXPECT_EQ(b.result.load(), PROSPERO_OK);
+}
+
+TEST_F(PthreadTest, EventFlagCancelAndDelete) {
+    const auto ef = MakeEvf(EvfMulti);
+    EvfWaiter a{.ef = ef}, b{.ef = ef};
+    auto ta = StartWaiter(a);
+    auto tb = StartWaiter(b);
+    s32 waiters = -1;
+    // Canceled even if the new bits are what they wait for.
+    EXPECT_EQ(sceKernelCancelEventFlag(ef, 0b11, &waiters), PROSPERO_OK);
+    EXPECT_EQ(waiters, 2);
+    Join(ta);
+    Join(tb);
+    for (const auto* waiter : {&a, &b}) {
+        EXPECT_EQ(waiter->result.load(), PROSPERO_KERNEL_ERROR_ECANCELED);
+        EXPECT_EQ(waiter->bits, 0b11u);
+    }
+    EXPECT_EQ(sceKernelCancelEventFlag(ef, 0, &waiters), PROSPERO_OK);
+    EXPECT_EQ(waiters, 0);
+
+    EvfWaiter c{.ef = ef};
+    const auto tc = StartWaiter(c);
+    EXPECT_EQ(sceKernelDeleteEventFlag(ef), PROSPERO_OK);
+    Join(tc);
+    EXPECT_EQ(c.result.load(), PROSPERO_KERNEL_ERROR_EACCES);
+
+    // Reset wakes the last game's waiters.
+    EvfWaiter d{.ef = MakeEvf(0)};
+    const auto td = StartWaiter(d);
+    ResetEventFlags();
+    Join(td);
+    EXPECT_EQ(d.result.load(), PROSPERO_KERNEL_ERROR_EACCES);
+}
+
+TEST_F(PthreadTest, EventFlagLosesNoSets) {
+    // Two threads pass a bit back and forth, each clearing the one it takes.
+    struct State {
+        ProsperoKernelEventFlag ef;
+        int rounds = 0;
+    } state{.ef = MakeEvf(EvfMulti)};
+    constexpr int Rounds = 5000;
+    PthreadT thread = nullptr;
+    ASSERT_EQ(posix_pthread_create_name_np(
+                  &thread, nullptr,
+                  [](void* arg) PS5_SYSV_ABI -> void* {
+                      auto& state = *static_cast<State*>(arg);
+                      for (int i = 0; i < Rounds; i++) {
+                          EXPECT_EQ(sceKernelWaitEventFlag(state.ef, 1, EvfAnd | EvfClearPat,
+                                                           nullptr, nullptr),
+                                    PROSPERO_OK);
+                          state.rounds++;
+                          EXPECT_EQ(sceKernelSetEventFlag(state.ef, 2), PROSPERO_OK);
+                      }
+                      return nullptr;
+                  },
+                  &state, GuestName("Pong")),
+              0);
+    for (int i = 0; i < Rounds; i++) {
+        EXPECT_EQ(sceKernelSetEventFlag(state.ef, 1), PROSPERO_OK);
+        u32 timeout = 10'000'000;
+        ASSERT_EQ(sceKernelWaitEventFlag(state.ef, 2, EvfAnd | EvfClearPat, nullptr, &timeout),
+                  PROSPERO_OK);
+        EXPECT_EQ(state.rounds, i + 1);
+    }
+    Join(thread);
+}
+
+TEST_F(PthreadTest, EventFlagOpenAndClose) {
+    ProsperoKernelEventFlag made = 0, opened = ~0ull, again = 0;
+    ASSERT_EQ(sceKernelCreateEventFlag(&made, "shared", EvfMulti, 0, nullptr), PROSPERO_OK);
+    EXPECT_EQ(sceKernelOpenEventFlag(nullptr, "shared"), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sceKernelOpenEventFlag(&opened, nullptr), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sceKernelOpenEventFlag(&opened, "12345678901234567890123456789012"),
+              PROSPERO_KERNEL_ERROR_ENAMETOOLONG);
+    EXPECT_EQ(sceKernelOpenEventFlag(&opened, "other"), PROSPERO_KERNEL_ERROR_ENOENT);
+    EXPECT_EQ(opened, ~0ull) << "untouched";
+
+    // Another handle for the same event flag.
+    using OpenFn = s32(PS5_SYSV_ABI*)(ProsperoKernelEventFlag*, const char*);
+    using CloseFn = s32(PS5_SYSV_ABI*)(ProsperoKernelEventFlag);
+    const auto open = Libkernel<OpenFn>("1vDaenmJtyA");
+    const auto close = Libkernel<CloseFn>("s9-RaxukuzQ");
+    ASSERT_EQ(open(&opened, "shared"), PROSPERO_OK);
+    EXPECT_NE(opened, made);
+    EXPECT_EQ(opened >> 32, 0u);
+    EXPECT_EQ(sceKernelSetEventFlag(opened, 1), PROSPERO_OK);
+    EXPECT_EQ(sceKernelPollEventFlag(made, 1, EvfAnd | EvfClearAll, nullptr), PROSPERO_OK);
+
+    // Closing one leaves the event flag, and a thread waiting by that handle.
+    EvfWaiter waiter{.ef = opened};
+    const auto thread = StartWaiter(waiter);
+    EXPECT_EQ(close(opened), PROSPERO_OK);
+    EXPECT_EQ(close(opened), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(sceKernelSetEventFlag(opened, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(waiter.result.load(), 1);
+    EXPECT_EQ(sceKernelSetEventFlag(made, 1), PROSPERO_OK);
+    Join(thread);
+    EXPECT_EQ(waiter.result.load(), PROSPERO_OK);
+
+    // The handle it was made with is deleted, not closed.
+    EXPECT_EQ(close(made), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(close(0), PROSPERO_KERNEL_ERROR_ESRCH);
+
+    // Deleted, it is gone by its name and by its other handles, which can still be closed.
+    ASSERT_EQ(open(&opened, "shared"), PROSPERO_OK);
+    EXPECT_EQ(sceKernelDeleteEventFlag(made), PROSPERO_OK);
+    EXPECT_EQ(sceKernelSetEventFlag(opened, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(open(&again, "shared"), PROSPERO_KERNEL_ERROR_ENOENT);
+    EXPECT_EQ(close(opened), PROSPERO_OK);
+
+    // A handle that was opened and is made again isn't an opened one.
+    ASSERT_EQ(sceKernelCreateEventFlag(&made, "new", 0, 0, nullptr), PROSPERO_OK);
+    ASSERT_EQ(sceKernelCreateEventFlag(&again, "newer", 0, 0, nullptr), PROSPERO_OK);
+    EXPECT_EQ(close(made), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(close(again), PROSPERO_KERNEL_ERROR_ESRCH);
+}
+
+TEST_F(PthreadTest, SemaHandleIs64Bits) {
+    // The game's variable is written whole, and only its lower half is the handle.
+    ProsperoKernelSema sema = ~0ull;
+    ASSERT_EQ(sceKernelCreateSema(&sema, "wide", 1, 1, 2, nullptr), PROSPERO_OK);
+    EXPECT_EQ(sema, 1u);
+    const ProsperoKernelSema upper = sema | 0xFFFFFFFF00000000;
+    EXPECT_EQ(sceKernelWaitSema(upper, 1, nullptr), PROSPERO_OK);
+    EXPECT_EQ(sceKernelPollSema(upper, 1), PROSPERO_KERNEL_ERROR_EBUSY);
+    EXPECT_EQ(sceKernelSignalSema(upper, 1), PROSPERO_OK);
+    EXPECT_EQ(sceKernelCancelSema(upper, 0, nullptr), PROSPERO_OK);
+    EXPECT_EQ(sceKernelDeleteSema(upper), PROSPERO_OK);
+    EXPECT_EQ(sceKernelDeleteSema(sema), PROSPERO_KERNEL_ERROR_ESRCH);
 }

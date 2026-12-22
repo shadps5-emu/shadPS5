@@ -331,6 +331,7 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/sync/semaphore.h
          src/core/libraries/kernel/threads.h
          src/core/libraries/kernel/threads/condvar.cpp
+         src/core/libraries/kernel/threads/event_flag.cpp
          src/core/libraries/kernel/threads/mutex.cpp
          src/core/libraries/kernel/threads/pthread.cpp
          src/core/libraries/kernel/threads/pthread.h

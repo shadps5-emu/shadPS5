@@ -180,6 +180,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/process.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/sync/mutex.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/condvar.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/event_flag.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/mutex.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/pthread.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/pthread_attr.cpp
