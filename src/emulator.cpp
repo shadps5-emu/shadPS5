@@ -31,6 +31,7 @@
 #include "core/kernel/kernel.h"
 #include "core/libraries/agc/agc.h"
 #include "core/libraries/audio/audioout.h"
+#include "core/libraries/kernel/apr.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libc_internal/libc_internal.h"
@@ -112,6 +113,8 @@ void Emulator::ReleaseGame() {
     Libraries::Kernel::ResetSemaphores();
     // And its event flags.
     Libraries::Kernel::ResetEventFlags();
+    // The files it read with APR.
+    Libraries::Kernel::ResetApr();
     // The tables its libc traced its heap in.
     Libraries::LibcInternal::Reset();
 }

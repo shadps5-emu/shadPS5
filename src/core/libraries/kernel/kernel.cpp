@@ -18,6 +18,7 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/kernel/dynlib.h"
+#include "core/libraries/kernel/apr.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/file_system.h"
 #include "core/libraries/kernel/kernel.h"
@@ -134,6 +135,7 @@ void RegisterLib(HleModuleDefinition& module) {
     Libraries::Kernel::RegisterTime(module);
     Libraries::Kernel::RegisterFileSystem(module);
     Libraries::Kernel::RegisterEventQueue(module);
+    Libraries::Kernel::RegisterApr(module);
 
     auto& lib = module.AddLibrary("libkernel", 1, "libkernel");
     lib.Export<&g_stack_chk_guard>("f7uOxY9mM1U");

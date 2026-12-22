@@ -314,6 +314,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/videoout/video_out.cpp
          src/core/libraries/videoout/video_out.h
          src/core/libraries/videoout/videoout_error.h
+         src/core/libraries/kernel/apr.cpp
+         src/core/libraries/kernel/apr.h
          src/core/libraries/kernel/equeue.cpp
          src/core/libraries/kernel/equeue.h
          src/core/libraries/kernel/file_system.cpp
