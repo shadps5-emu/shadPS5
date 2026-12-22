@@ -564,16 +564,17 @@ TEST_F(SysmoduleTest, PreloadsTheCoreModules) {
         return value;
     };
 
-    // libSceRtc is there and libSceAgc, libSceAgcDriver, libSceUserService and libSceVideoOut
-    // have an HLE module; the others aren't and have none: they count as loaded.
+    // libSceRtc is there and libSceAgc, libSceAgcDriver, libSceAudioOut, libSceUserService and
+    // libSceVideoOut have an HLE module; the others aren't and have none: they count as loaded.
     Write(sys / "libSceRtc.sprx", SystemModule("libSceRtc"));
     const u32 modules = NumModules();
     EXPECT_EQ(Find("libSceAgc.sprx"), nullptr);
     EXPECT_EQ(Find("libSceVideoOut.sprx"), nullptr);
     EXPECT_EQ(preload(), PROSPERO_OK);
-    EXPECT_EQ(NumModules(), modules + 5);
+    EXPECT_EQ(NumModules(), modules + 6);
     EXPECT_NE(Find("libSceRtc.sprx"), nullptr);
     EXPECT_NE(Find("libSceAgc.sprx"), nullptr);
+    EXPECT_NE(Find("libSceAudioOut.sprx"), nullptr);
     EXPECT_NE(Find("libSceVideoOut.sprx"), nullptr);
     EXPECT_NE(Find("libSceAgcDriver.sprx"), nullptr);
     EXPECT_NE(Find("libSceUserService.sprx"), nullptr);
@@ -657,10 +658,10 @@ TEST_F(SysmoduleTest, LibkernelLoadsTheHleSysmodule) {
 }
 
 TEST_F(SysmoduleTest, NeededSystemModules) {
-    // libSceSysmodule (twice) and libSceAudioOut have HLE modules or none; libSceUlt may load
+    // libSceSysmodule (twice) and libSceAudioIn have HLE modules or none; libSceUlt may load
     // from /system/common/lib, and is there.
     Write(sys / "libSceUlt.sprx", SystemModule("libSceUlt"));
-    ASSERT_EQ(Start({"libSceSysmodule.prx", "libSceUlt.prx", "libSceAudioOut.prx",
+    ASSERT_EQ(Start({"libSceSysmodule.prx", "libSceUlt.prx", "libSceAudioIn.prx",
                      "libSceSysmodule.prx", "libkernel.prx"}),
               KernelError::Ok);
 
@@ -695,7 +696,7 @@ TEST_F(SysmoduleTest, NeededSystemModules) {
     // Neither: its functions are stubs, as before.
     const auto log = Log();
     EXPECT_NE(log.find("Loaded the HLE libSceSysmodule.prx"), std::string::npos) << log;
-    EXPECT_NE(log.find("Left to HLE: libSceAudioOut.prx, libkernel.prx"), std::string::npos) << log;
+    EXPECT_NE(log.find("Left to HLE: libSceAudioIn.prx, libkernel.prx"), std::string::npos) << log;
 }
 
 TEST_F(SysmoduleTest, NeededModulesThatMayNotLoadFromTheFolder) {

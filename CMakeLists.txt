@@ -303,6 +303,11 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/agc/agc_register_defaults.inc
          src/core/libraries/agc/shader_dump.cpp
          src/core/libraries/agc/shader_dump.h
+         src/core/libraries/audio/audioout.cpp
+         src/core/libraries/audio/audioout.h
+         src/core/libraries/audio/audioout_backend.h
+         src/core/libraries/audio/audioout_error.h
+         src/core/libraries/audio/sdl_audio_out.cpp
          src/core/libraries/videoout/video_out.cpp
          src/core/libraries/videoout/video_out.h
          src/core/libraries/videoout/videoout_error.h
@@ -321,6 +326,7 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/sync/mutex.cpp
          src/core/libraries/kernel/sync/mutex.h
          src/core/libraries/kernel/sync/semaphore.h
+         src/core/libraries/kernel/threads.h
          src/core/libraries/kernel/threads/condvar.cpp
          src/core/libraries/kernel/threads/mutex.cpp
          src/core/libraries/kernel/threads/pthread.cpp

@@ -29,6 +29,7 @@
 #include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/agc/agc.h"
+#include "core/libraries/audio/audioout.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libs.h"
@@ -72,6 +73,8 @@ const LibraryInfo* Emulator::GetEboot() const {
 }
 
 void Emulator::ReleaseGame() {
+    // The audio ports, whose output threads are the game's, before its memory goes.
+    Libraries::AudioOut::Reset();
     if (m_loaded) {
         auto& process = CurProc();
         process.p_dynlib.AbortExec();
@@ -542,6 +545,8 @@ bool Emulator::OpenWindow() {
 }
 
 void Emulator::CloseWindow() {
+    // The audio ports first: closing the window ends SDL's audio, which their threads play to.
+    Libraries::AudioOut::Reset();
     m_presenter.reset();
     m_window.reset();
 }

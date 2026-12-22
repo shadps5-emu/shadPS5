@@ -44,6 +44,8 @@ std::string_view NameOf(Class log_class) {
         return "Kernel.Vmm";
     case Class::Lib_Agc:
         return "Lib.Agc";
+    case Class::Lib_AudioOut:
+        return "Lib.AudioOut";
     case Class::Lib_Kernel:
         return "Lib.Kernel";
     case Class::Lib_SysModule:
