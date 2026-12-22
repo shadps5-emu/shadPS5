@@ -6,8 +6,6 @@
 //               threads are shadPS4's Kernel::Thread from shadPS5's kernel/threads.h. Mastering is
 //               not copied: sceAudioOutMastering* are stubs and nothing masters the output. Reset
 //               closes the ports and undoes sceAudioOutInit, for the tests and the next game.
-//   2026-12-22  PROSPERO names, HLE exports. The output timer is
-//               here, on sceKernelUsleep.
 
 #include <algorithm>
 #include <atomic>

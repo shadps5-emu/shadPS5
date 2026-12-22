@@ -3,9 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-04  Copied from shadPS4 Emulator Project. Functions use PS5_SYSV_ABI.
-//   2026-12-22  PROSPERO names. The context is current for the calling thread only, and a port
-//               without a device takes a volume. The plain 8CH formats' side and back pairs are
-//               swapped for the host, not the Std formats'.
+//   2026-12-22  The plain 8CH formats' side and back pairs are swapped for the host, not the Std
+//               formats'.
 
 #include <algorithm>
 #include <atomic>

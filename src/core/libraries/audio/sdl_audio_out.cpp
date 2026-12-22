@@ -2,10 +2,9 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
-//   2026-12-04  Copied from shadPS4 Emulator Project. Functions use PS5_SYSV_ABI.
-//   2026-12-22  PROSPERO names. The conversions widen samples with SSE2, not SSE4.1.
-//               The plain 8CH formats' side and back pairs are swapped for the host, not the
-//               Std formats'.
+//   2026-12-04  Copied from shadPS4 Emulator Project.
+//   2026-12-22  The conversions widen samples with SSE2, not SSE4.1. The plain 8CH formats' side
+//               and back pairs are swapped for the host, not the Std formats'.
 
 #include <algorithm>
 #include <atomic>

@@ -2,8 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
-//   2026-12-04  Copied from shadPS4 Emulator Project. Functions use PS5_SYSV_ABI.
-//   2026-12-22  PROSPERO names, with the device service's errors for the ports' users.
+//   2026-12-04  Copied from shadPS4 Emulator Project.
 
 #pragma once
 

@@ -2,9 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
-//   2026-12-04  Copied from shadPS4 Emulator Project. Functions use PS5_SYSV_ABI.
-//   2026-12-22  PROSPERO names. Contexts are current by thread, and devices are kept by their
-//               name in the settings, so a new default device doesn't lose the open one.
+//   2026-12-04  Copied from shadPS4 Emulator Project.
 
 #pragma once
 #include <array>

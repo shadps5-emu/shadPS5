@@ -5,7 +5,6 @@
 //   2026-12-04  Copied from shadPS4 Emulator Project. Functions use PS5_SYSV_ABI. Without
 //               mastering: no audioout_mastering.h and no mastering chain in the ports. Reset, for
 //               the tests and the next game.
-//   2026-12-22  PROSPERO names. RegisterLib for the HLE module registry.
 
 #pragma once
 
@@ -36,8 +35,6 @@ constexpr s32 PROSPERO_AUDIO_OUT_MIXLEVEL_PADSPK_0DB = 32768;     // max volume
 
 constexpr s32 PROSPERO_AUDIO_OUT_PARAM_ATTR_RESTRICTED = 0x00010000;
 constexpr s32 PROSPERO_AUDIO_OUT_PARAM_ATTR_MIX_TO_MAIN = 0x00020000;
-// Taken from PS5 SDK 3.00 on: the first by vibration ports only, the second by the ports that
-// aren't a user's.
 constexpr s32 PROSPERO_AUDIO_OUT_PARAM_ATTR_VR_CONTROLLER = 0x00040000;
 constexpr s32 PROSPERO_AUDIO_OUT_PARAM_ATTR_CHANNEL_PASSTHROUGH = 0x00080000;
 constexpr u32 PROSPERO_AUDIO_OUT_PARAM_ATTR_MASK = 0x000F0000;
