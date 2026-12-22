@@ -9,9 +9,13 @@
 //               that isn't there is INVALID_EVENT, and the event id, data and count are read as
 //               it reads them. As shadPS4 does, the vblank and flip status have their time
 //               counters. Registered with the HLE module registry.
+//   2026-12-22  As shadPS4 does, a flip clears the label of the buffer shown before it, which
+//               sceAgcDcbWaitUntilSafeForRendering waits for, and registering buffers clears
+//               theirs.
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -243,6 +247,11 @@ s32 ValidateAttribute(const BufferAttribute2& attribute, s32 category) {
     return PROSPERO_OK;
 }
 
+// Marks a buffer as not shown, which the GPU may be waiting for. g_mutex is held.
+void ClearLabel(Port& port, s32 index) {
+    std::atomic_ref{port.labels[index]}.store(0);
+}
+
 // A flip is due once flip_rate + 1 vblanks have passed since the last one.
 bool IsFlipDue(const Port& port) {
     const u64 interval = static_cast<u64>(port.flip_rate) + 1;
@@ -267,6 +276,10 @@ void Vblank() {
             status.process_time = Kernel::sceKernelGetProcessTime();
             status.process_time_counter = Kernel::sceKernelGetProcessTimeCounter();
             status.flip_arg = flip.flip_arg;
+            // The buffer shown until now can be drawn to again.
+            if (status.current_buffer >= 0 && status.current_buffer != flip.index) {
+                ClearLabel(port, status.current_buffer);
+            }
             status.current_buffer = flip.index;
             status.flip_pending_num--;
             status.gc_queue_num -= flip.from_gpu ? 1 : 0;
@@ -571,6 +584,7 @@ s32 PS5_SYSV_ABI sceVideoOutRegisterBuffers2(s32 handle, s32 set_index, s32 buff
     for (s32 i = 0; i < buffer_num; i++) {
         port->buffers[buffer_index_start + i] = {set_index, reinterpret_cast<u64>(buffers[i].data),
                                                  reinterpret_cast<u64>(buffers[i].metadata)};
+        ClearLabel(*port, buffer_index_start + i);
         LOG_INFO(Lib_VideoOut, "buffers[{}] = {}, metadata = {}", buffer_index_start + i,
                  fmt::ptr(buffers[i].data), fmt::ptr(buffers[i].metadata));
     }
