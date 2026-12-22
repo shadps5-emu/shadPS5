@@ -3,8 +3,8 @@
 
 include(GoogleTest)
 
-# libSceAudioOut, in GAME_CODE_SOURCES, plays through SDL.
-link_libraries(SDL3::SDL3 magic_enum::magic_enum)
+# libSceAudioOut, in GAME_CODE_SOURCES, plays through SDL or OpenAL.
+link_libraries(SDL3::SDL3 OpenAL::OpenAL magic_enum::magic_enum)
 
 set(TEST_TARGETS
     shadps5_log_test
@@ -193,6 +193,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/time.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/audioout.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/openal_audio_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/sdl_audio_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/shader_dump.cpp
@@ -527,7 +528,7 @@ add_executable(shadps5_equeue_test ${EQUEUE_TEST_SOURCES})
 target_link_libraries(shadps5_equeue_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 
 set(AUDIO_TEST_SOURCES
-    # Under test: libSceAudioOut on SDL's dummy and disk drivers, with what it needs
+    # Under test: libSceAudioOut on SDL's dummy and disk drivers and OpenAL's wave writer, with what it needs
     ${GAME_CODE_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}

@@ -6,7 +6,7 @@
 //               threads are shadPS4's Kernel::Thread from shadPS5's kernel/threads.h. Mastering is
 //               not copied: sceAudioOutMastering* are stubs and nothing masters the output. Reset
 //               closes the ports and undoes sceAudioOutInit, for the tests and the next game.
-//   2026-12-22  PROSPERO names, HLE exports, and only the SDL backend. The output timer is
+//   2026-12-22  PROSPERO names, HLE exports. The output timer is
 //               here, on sceKernelUsleep.
 
 #include <algorithm>
@@ -375,7 +375,11 @@ s32 PS5_SYSV_ABI sceAudioOutInit() {
         return PROSPERO_AUDIO_OUT_ERROR_ALREADY_INIT;
     }
 
-    audio = std::make_unique<SDLAudioOut>();
+    if (EmulatorSettings.GetAudioBackend() == AudioBackend::OpenAL) {
+        audio = std::make_unique<OpenALAudioOut>();
+    } else {
+        audio = std::make_unique<SDLAudioOut>();
+    }
 
     LOG_INFO(Lib_AudioOut, "Audio system initialized");
     return PROSPERO_OK;

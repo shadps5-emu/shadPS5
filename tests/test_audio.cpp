@@ -8,9 +8,11 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <thread>
@@ -60,6 +62,25 @@ constexpr s32 Handle(ProsperoAudioOutPort type, s32 port_id) {
 
 // The audio out on SDL's dummy driver, with its output threads as the game's threads and the
 // default user, as the emulator runs a game: a game is loaded, for the threads' TLS.
+// OpenAL Soft reads these once: its wave writer plays to a file, at the pace of a device.
+fs::path OpenALWaveFile() {
+    static const fs::path file = [] {
+        const auto dir = fs::temp_directory_path() / "shadps5_audio_test_openal";
+        fs::create_directories(dir);
+        const auto wave = dir / "played.wav";
+        const auto conf = dir / "alsoft.conf";
+        std::ofstream(conf) << "[general]\ndrivers = wave\nsample-type = float32\n"
+                            << "[wave]\nfile = " << wave.string() << "\n";
+#ifdef _WIN32
+        _putenv_s("ALSOFT_CONF", conf.string().c_str());
+#else
+        setenv("ALSOFT_CONF", conf.string().c_str(), 1);
+#endif
+        return wave;
+    }();
+    return file;
+}
+
 class AudioOutTest : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -556,4 +577,123 @@ TEST_F(AudioOutTest, OutputsTogether) {
     EXPECT_GT(played, 0);
     EXPECT_EQ(sceAudioOutClose(a), PROSPERO_OK) << "nothing still holds it";
     EXPECT_EQ(sceAudioOutClose(b), PROSPERO_OK);
+}
+
+// The samples in OpenAL's wave file, past its header: the data chunk is the file's last.
+std::vector<float> ReadWave(const fs::path& file) {
+    std::ifstream in{file, std::ios::binary};
+    const std::string bytes{std::istreambuf_iterator<char>{in}, {}};
+    const auto data = bytes.find("data");
+    if (data == std::string::npos) {
+        return {};
+    }
+    std::vector<float> samples((bytes.size() - data - 8) / sizeof(float));
+    std::memcpy(samples.data(), bytes.data() + data + 8, samples.size() * sizeof(float));
+    return samples;
+}
+
+TEST_F(AudioOutTest, OpenALPlaysAtTheGamesVolume) {
+    const auto file = OpenALWaveFile();
+    EmulatorSettings.SetAudioBackend(AudioBackend::OpenAL);
+    EmulatorSettings.SetOpenALOutputMode(OpenALOutputMode::OutputStereo);
+    EmulatorSettings.SetOpenALHrtf(OpenALHrtfMode::HrtfOff);
+    ASSERT_EQ(sceAudioOutInit(), PROSPERO_OK);
+    const s32 handle = Open(ProsperoAudioOutPort::Main);
+    ASSERT_GT(handle, 0);
+    // Left and right differ, so a swap would show.
+    std::vector<float> samples(256 * 2);
+    for (size_t i = 0; i < samples.size(); i++) {
+        samples[i] = i % 2 == 0 ? 0.5f : 0.25f;
+    }
+    const auto play = [&] {
+        for (int i = 0; i < 60; i++) {
+            ASSERT_EQ(sceAudioOutOutput(handle, samples.data()), 256);
+        }
+    };
+    play();
+    s32 volume[8] = {PROSPERO_AUDIO_OUT_VOLUME_0DB / 2, PROSPERO_AUDIO_OUT_VOLUME_0DB / 2};
+    ASSERT_EQ(sceAudioOutSetVolume(handle, 3, volume), PROSPERO_OK);
+    play();
+    EXPECT_EQ(sceAudioOutClose(handle), PROSPERO_OK);
+    Reset();
+
+    const auto played = ReadWave(file);
+    size_t full = 0;
+    size_t half = 0;
+    for (size_t i = 0; i + 1 < played.size(); i += 2) {
+        const auto near = [&](float left, float right) {
+            return std::abs(played[i] - left) < 0.01f && std::abs(played[i + 1] - right) < 0.01f;
+        };
+        full += near(0.5f, 0.25f);
+        half += near(0.25f, 0.125f);
+    }
+    EXPECT_GT(full, 256u * 30);
+    EXPECT_GT(half, 256u * 30);
+}
+
+TEST_F(AudioOutTest, OpenALOpensEveryFormat) {
+    OpenALWaveFile();
+    EmulatorSettings.SetAudioBackend(AudioBackend::OpenAL);
+    std::vector<u8> samples(256 * 8 * sizeof(float));
+    for (const u32 mode : {OpenALOutputMode::OutputStereo, OpenALOutputMode::OutputSurround51,
+                           OpenALOutputMode::OutputSurround71}) {
+        EmulatorSettings.SetOpenALOutputMode(mode);
+        ASSERT_EQ(sceAudioOutInit(), PROSPERO_OK);
+        for (u32 format = 0; format <= 7; format++) {
+            SCOPED_TRACE(fmt::format("mode {} format {}", mode, format));
+            const s32 handle = Open(ProsperoAudioOutPort::Main, SYSTEM_USER, 256,
+                                    static_cast<ProsperoAudioOutParamFormat>(format));
+            ASSERT_GT(handle, 0);
+            for (int i = 0; i < 10; i++) {
+                EXPECT_EQ(sceAudioOutOutput(handle, samples.data()), 256);
+            }
+            ProsperoAudioOutPortState state{};
+            EXPECT_EQ(sceAudioOutGetPortState(handle, &state), PROSPERO_OK);
+            const bool surround = format == 2 || format >= 5;
+            const int device = mode == OpenALOutputMode::OutputStereo       ? 2
+                               : mode == OpenALOutputMode::OutputSurround51 ? 6
+                                                                            : 8;
+            EXPECT_EQ(state.channel, surround ? device : (format == 0 || format == 3) ? 1 : 2);
+            EXPECT_EQ(sceAudioOutClose(handle), PROSPERO_OK);
+        }
+        Reset();
+    }
+}
+
+TEST_F(AudioOutTest, OpenALPortsOnTwoDevicesAndNone) {
+    OpenALWaveFile();
+    EmulatorSettings.SetAudioBackend(AudioBackend::OpenAL);
+    // The wave writer's own name and the default one: two devices, each with its context.
+    EmulatorSettings.SetOpenALPadSpkOutputDevice("Wave File Writer");
+    ASSERT_EQ(sceAudioOutInit(), PROSPERO_OK);
+    const s32 main = Open(ProsperoAudioOutPort::Main);
+    const s32 pad =
+        Open(ProsperoAudioOutPort::PadSpk, USER, 256, ProsperoAudioOutParamFormat::S16Mono);
+    ASSERT_GT(main, 0);
+    ASSERT_GT(pad, 0);
+    std::vector<float> samples(256 * 2);
+    s32 volume[8] = {100, 200};
+    std::thread other{[&] {
+        for (int i = 0; i < 100; i++) {
+            EXPECT_EQ(sceAudioOutOutput(pad, samples.data()), 256);
+        }
+    }};
+    for (int i = 0; i < 100; i++) {
+        volume[0] = i * 100;
+        EXPECT_EQ(sceAudioOutOutput(main, samples.data()), 256);
+        EXPECT_EQ(sceAudioOutSetVolume(main, 3, volume), PROSPERO_OK);
+    }
+    other.join();
+    // The main device goes on when the other one closes.
+    EXPECT_EQ(sceAudioOutClose(pad), PROSPERO_OK);
+    EXPECT_EQ(sceAudioOutOutput(main, samples.data()), 256);
+    EXPECT_EQ(sceAudioOutClose(main), PROSPERO_OK);
+
+    // With no device the game still runs at its pace, silently.
+    EmulatorSettings.SetOpenALMainOutputDevice("None");
+    const s32 none = Open(ProsperoAudioOutPort::Main);
+    ASSERT_GT(none, 0);
+    EXPECT_EQ(sceAudioOutSetVolume(none, 3, volume), PROSPERO_OK);
+    EXPECT_EQ(sceAudioOutOutput(none, samples.data()), 256);
+    EXPECT_EQ(sceAudioOutClose(none), PROSPERO_OK);
 }
