@@ -4,8 +4,8 @@
 // History:
 //   2026-12-04  Copied from shadPS4 Emulator Project. Functions use PS5_SYSV_ABI.
 //   2026-12-22  PROSPERO names. The conversions widen samples with SSE2, not SSE4.1.
-//               Float_8CH_Std's channels are reordered once, by the stream's channel map, not
-//               also by its conversion.
+//               The plain 8CH formats' side and back pairs are swapped for the host, not the
+//               Std formats'.
 
 #include <algorithm>
 #include <atomic>
@@ -13,7 +13,6 @@
 #include <memory>
 #include <string>
 #include <thread>
-#include <vector>
 #include <SDL3/SDL_audio.h>
 #include <SDL3/SDL_hints.h>
 
@@ -53,14 +52,6 @@ enum ChannelPos : u8 {
     FR = 1,
     FC = 2,
     LF = 3,
-    SL = 4,
-    SR = 5,
-    BL = 6,
-    BR = 7,
-    STD_SL = 6,
-    STD_SR = 7,
-    STD_BL = 4,
-    STD_BR = 5
 };
 
 class SDLPortBackend : public PortBackend {
@@ -69,7 +60,7 @@ public:
         : frame_size(port.format_info.FrameSize()), guest_buffer_size(port.BufferSize()),
           buffer_frames(port.buffer_frames), sample_rate(port.sample_rate),
           num_channels(port.format_info.num_channels), is_float(port.format_info.is_float),
-          is_std(port.format_info.is_std), channel_layout(port.format_info.channel_layout) {
+          channel_layout(port.format_info.channel_layout) {
 
         if (!Initialize(port.type)) {
             LOG_ERROR(Lib_AudioOut, "Failed to initialize SDL audio backend");
@@ -413,16 +404,7 @@ private:
             return true;
         }
 
-        std::vector<int> channel_map(num_channels);
-
-        if (is_std && num_channels == 8) {
-            // Standard 8CH layout requires remapping
-            channel_map = {FL, FR, FC, LF, STD_SL, STD_SR, STD_BL, STD_BR};
-        } else {
-            std::copy_n(channel_layout.begin(), num_channels, channel_map.begin());
-        }
-
-        if (!SDL_SetAudioStreamInputChannelMap(stream, channel_map.data(), num_channels)) {
+        if (!SDL_SetAudioStreamInputChannelMap(stream, channel_layout.data(), num_channels)) {
             LOG_ERROR(Lib_AudioOut, "Failed to set channel map: {}", SDL_GetError());
             return false;
         }
@@ -523,7 +505,7 @@ private:
                 convert = &ConvertF32Stereo;
                 break;
             case 8:
-                // The stream's channel map reorders the Std layout, as for S16.
+                // The stream's channel map puts them in the host's order, as for S16.
                 convert = &ConvertF32_8CH;
                 break;
             default:
@@ -688,7 +670,6 @@ private:
     const u32 sample_rate;
     const u32 num_channels;
     const bool is_float;
-    const bool is_std;
     bool ps4_downmix{false};
     bool ps4_fold_51{false};
     bool shares_main_device{false};

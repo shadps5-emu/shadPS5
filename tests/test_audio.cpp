@@ -81,6 +81,19 @@ fs::path OpenALWaveFile() {
     return file;
 }
 
+// The samples in OpenAL's wave file, past its header: the data chunk is the file's last.
+std::vector<float> ReadWave(const fs::path& file) {
+    std::ifstream in{file, std::ios::binary};
+    const std::string bytes{std::istreambuf_iterator<char>{in}, {}};
+    const auto data = bytes.find("data");
+    if (data == std::string::npos) {
+        return {};
+    }
+    std::vector<float> samples((bytes.size() - data - 8) / sizeof(float));
+    std::memcpy(samples.data(), bytes.data() + data + 8, samples.size() * sizeof(float));
+    return samples;
+}
+
 class AudioOutTest : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -450,9 +463,16 @@ TEST_F(AudioOutTest, ExportedByTheHleModule) {
     EXPECT_NE(address("QOQtbeDqsT4"), 0u) << "sceAudioOutOutput";
 }
 
-// On a 7.1 device the Std formats swap the side and rear pairs, in S16 and in float alike.
-TEST_F(AudioOutTest, StdFormatsReorderTheSurroundsOnce) {
+// A 7.1 device has the back pair, then the side: the Std formats too, and the plain ones the other
+// way round, in S16 and in float alike.
+TEST_F(AudioOutTest, SurroundsReachTheirSpeakers) {
     using Format = ProsperoAudioOutParamFormat;
+    const auto order_of = [](const float* frame) {
+        std::array<int, 8> order{};
+        std::transform(frame, frame + 8, order.begin(),
+                       [](float level) { return static_cast<int>(std::lround(level * 16)) - 1; });
+        return order;
+    };
     const auto channels_of = [&](Format format, const void* samples) {
         const auto file = root / fmt::format("played{}.raw", static_cast<u32>(format));
         SDL_SetHint(SDL_HINT_AUDIO_DISK_OUTPUT_FILE, file.string().c_str());
@@ -474,9 +494,7 @@ TEST_F(AudioOutTest, StdFormatsReorderTheSurroundsOnce) {
         std::array<int, 8> order{};
         while (in.read(reinterpret_cast<char*>(frame.data()), sizeof(frame))) {
             if (frame[0] != 0.0f) {
-                std::ranges::transform(frame, order.begin(), [](float level) {
-                    return static_cast<int>(std::lround(level * 16)) - 1;
-                });
+                order = order_of(frame.data());
                 break;
             }
         }
@@ -489,12 +507,38 @@ TEST_F(AudioOutTest, StdFormatsReorderTheSurroundsOnce) {
         float_samples[i] = static_cast<float>(i % 8 + 1) / 16.0f;
         s16_samples[i] = static_cast<s16>(float_samples[i] * 32768.0f);
     }
-    const std::array<int, 8> plain{0, 1, 2, 3, 4, 5, 6, 7};
-    const std::array<int, 8> std_order{0, 1, 2, 3, 6, 7, 4, 5};
-    EXPECT_EQ(channels_of(Format::S16_8CH, s16_samples.data()), plain);
-    EXPECT_EQ(channels_of(Format::Float_8CH, float_samples.data()), plain);
-    EXPECT_EQ(channels_of(Format::S16_8CH_Std, s16_samples.data()), std_order);
-    EXPECT_EQ(channels_of(Format::Float_8CH_Std, float_samples.data()), std_order);
+    const std::array<int, 8> as_is{0, 1, 2, 3, 4, 5, 6, 7};
+    const std::array<int, 8> swapped{0, 1, 2, 3, 6, 7, 4, 5};
+    EXPECT_EQ(channels_of(Format::S16_8CH, s16_samples.data()), swapped);
+    EXPECT_EQ(channels_of(Format::Float_8CH, float_samples.data()), swapped);
+    EXPECT_EQ(channels_of(Format::S16_8CH_Std, s16_samples.data()), as_is);
+    EXPECT_EQ(channels_of(Format::Float_8CH_Std, float_samples.data()), as_is);
+
+    // OpenAL's wave writer.
+    const auto file = OpenALWaveFile();
+    EmulatorSettings.SetAudioBackend(AudioBackend::OpenAL);
+    EmulatorSettings.SetOpenALOutputMode(OpenALOutputMode::OutputSurround71);
+    EmulatorSettings.SetOpenALHrtf(OpenALHrtfMode::HrtfOff);
+    const auto openal_channels_of = [&](Format format, void* samples) {
+        EXPECT_EQ(sceAudioOutInit(), PROSPERO_OK);
+        const s32 handle = Open(ProsperoAudioOutPort::Main, SYSTEM_USER, 256, format);
+        for (int i = 0; i < 40; i++) {
+            EXPECT_EQ(sceAudioOutOutput(handle, samples), 256);
+        }
+        Reset();
+        // The last frame that isn't silence, past any fade in.
+        const auto played = ReadWave(file);
+        for (size_t frame = played.size() / 8; frame-- > 0;) {
+            if (std::lround(played[frame * 8 + 7] * 16) > 1) {
+                return order_of(&played[frame * 8]);
+            }
+        }
+        return std::array<int, 8>{};
+    };
+    EXPECT_EQ(openal_channels_of(Format::S16_8CH, s16_samples.data()), swapped);
+    EXPECT_EQ(openal_channels_of(Format::Float_8CH, float_samples.data()), swapped);
+    EXPECT_EQ(openal_channels_of(Format::S16_8CH_Std, s16_samples.data()), as_is);
+    EXPECT_EQ(openal_channels_of(Format::Float_8CH_Std, float_samples.data()), as_is);
 }
 
 TEST_F(AudioOutTest, AttributesByPortTypeAndSdk) {
@@ -577,19 +621,6 @@ TEST_F(AudioOutTest, OutputsTogether) {
     EXPECT_GT(played, 0);
     EXPECT_EQ(sceAudioOutClose(a), PROSPERO_OK) << "nothing still holds it";
     EXPECT_EQ(sceAudioOutClose(b), PROSPERO_OK);
-}
-
-// The samples in OpenAL's wave file, past its header: the data chunk is the file's last.
-std::vector<float> ReadWave(const fs::path& file) {
-    std::ifstream in{file, std::ios::binary};
-    const std::string bytes{std::istreambuf_iterator<char>{in}, {}};
-    const auto data = bytes.find("data");
-    if (data == std::string::npos) {
-        return {};
-    }
-    std::vector<float> samples((bytes.size() - data - 8) / sizeof(float));
-    std::memcpy(samples.data(), bytes.data() + data + 8, samples.size() * sizeof(float));
-    return samples;
 }
 
 TEST_F(AudioOutTest, OpenALPlaysAtTheGamesVolume) {
