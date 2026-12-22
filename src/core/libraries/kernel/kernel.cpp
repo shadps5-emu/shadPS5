@@ -126,7 +126,10 @@ void RegisterLib(HleModuleDefinition& module) {
     Libraries::Kernel::RegisterMutex(module);
     Libraries::Kernel::RegisterCond(module);
     Libraries::Kernel::RegisterRwlock(module);
+    Libraries::Kernel::RegisterBarrier(module);
+    Libraries::Kernel::RegisterSpinlock(module);
     Libraries::Kernel::RegisterSemaphore(module);
+    Libraries::Kernel::RegisterEventFlag(module);
     Libraries::Kernel::RegisterSpec(module);
     Libraries::Kernel::RegisterTime(module);
     Libraries::Kernel::RegisterFileSystem(module);

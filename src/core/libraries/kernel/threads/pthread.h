@@ -22,6 +22,11 @@
 //               the read locks a thread holds. The HLE's stack space below a thread's stack.
 //               The primary thread, made by libkernel's start.
 //   2026-12-15  The kernel semaphores' functions, RegisterSemaphore and ResetSemaphores.
+//   2026-12-22  The pthread semaphores' layout.
+//   2026-12-22  The event flags' functions.
+//   2026-12-22  A kernel semaphore's handle is 64 bits in the game's memory.
+//   2026-12-22  A thread's CPU affinity.
+//   2026-12-22  Barriers and spinlocks registered, and the kernel semaphores opened by name.
 
 #pragma once
 
@@ -317,6 +322,9 @@ struct SchedParam {
     int sched_priority;
 };
 
+// The CPUs a PS5 game's threads may run on, 13 of them.
+constexpr u64 PROSPERO_KERNEL_CPUMASK_DEFAULT = 0x1FFF;
+
 struct Pthread {
     static constexpr u32 ThrMagic = 0xd09ba115U;
     static constexpr s32 MaxDeferWaiters = 50;
@@ -330,6 +338,8 @@ struct Pthread {
     std::unique_ptr<Core::NativeThread> native_thr;
     std::atomic_bool native_ready{};
     PthreadAttr attr;
+    // The CPUs it may run on. What the game is told: the host's threads run on any CPU.
+    std::atomic<u64> affinity{PROSPERO_KERNEL_CPUMASK_DEFAULT};
     std::atomic_bool cancel_point;
     std::atomic_bool cancelling;
     // Read locks of rwlocks the thread holds.
@@ -458,9 +468,22 @@ void RegisterMutex(HleModuleDefinition& module);
 void RegisterCond(HleModuleDefinition& module);
 void RegisterSpec(HleModuleDefinition& module);
 void RegisterRwlock(HleModuleDefinition& module);
+void RegisterBarrier(HleModuleDefinition& module);
+void RegisterSpinlock(HleModuleDefinition& module);
+
+// The pthread semaphores: scePthreadSem* and sem_*. In the game's memory, as PS5's libkernel
+// lays it out.
+struct PthreadSem {
+    u16 magic;
+    s16 name_id;
+    u32 has_waiters;
+    std::atomic<s32> count;
+    u32 flags;
+};
+static_assert(sizeof(PthreadSem) == 16);
 
 // The kernel semaphores, by handle.
-using ProsperoKernelSema = u32;
+using ProsperoKernelSema = u64;
 
 s32 PS5_SYSV_ABI sceKernelCreateSema(ProsperoKernelSema* sem, const char* pName, u32 attr,
                                      s32 initCount, s32 maxCount, const void* pOptParam);
@@ -469,9 +492,32 @@ s32 PS5_SYSV_ABI sceKernelSignalSema(ProsperoKernelSema sem, s32 signalCount);
 s32 PS5_SYSV_ABI sceKernelPollSema(ProsperoKernelSema sem, s32 needCount);
 s32 PS5_SYSV_ABI sceKernelCancelSema(ProsperoKernelSema sem, s32 setCount, s32* pNumWaitThreads);
 s32 PS5_SYSV_ABI sceKernelDeleteSema(ProsperoKernelSema sem);
+s32 PS5_SYSV_ABI sceKernelOpenSema(ProsperoKernelSema* sem, const char* pName);
+s32 PS5_SYSV_ABI sceKernelCloseSema(ProsperoKernelSema sem);
 
 // Deletes every semaphore, waking its waiters, for the next game.
 void ResetSemaphores();
 void RegisterSemaphore(HleModuleDefinition& module);
+
+// The event flags, by handle.
+using ProsperoKernelEventFlag = u64;
+
+s32 PS5_SYSV_ABI sceKernelCreateEventFlag(ProsperoKernelEventFlag* ef, const char* pName, u32 attr,
+                                          u64 initPattern, const void* pOptParam);
+s32 PS5_SYSV_ABI sceKernelDeleteEventFlag(ProsperoKernelEventFlag ef);
+s32 PS5_SYSV_ABI sceKernelOpenEventFlag(ProsperoKernelEventFlag* ef, const char* pName);
+s32 PS5_SYSV_ABI sceKernelCloseEventFlag(ProsperoKernelEventFlag ef);
+s32 PS5_SYSV_ABI sceKernelWaitEventFlag(ProsperoKernelEventFlag ef, u64 bitPattern, u32 waitMode,
+                                        u64* pResultPat, u32* pTimeout);
+s32 PS5_SYSV_ABI sceKernelPollEventFlag(ProsperoKernelEventFlag ef, u64 bitPattern, u32 waitMode,
+                                        u64* pResultPat);
+s32 PS5_SYSV_ABI sceKernelSetEventFlag(ProsperoKernelEventFlag ef, u64 bitPattern);
+s32 PS5_SYSV_ABI sceKernelClearEventFlag(ProsperoKernelEventFlag ef, u64 bitPattern);
+s32 PS5_SYSV_ABI sceKernelCancelEventFlag(ProsperoKernelEventFlag ef, u64 setPattern,
+                                          s32* pNumWaitThreads);
+
+// Deletes every event flag, waking its waiters, for the next game.
+void ResetEventFlags();
+void RegisterEventFlag(HleModuleDefinition& module);
 
 } // namespace Libraries::Kernel

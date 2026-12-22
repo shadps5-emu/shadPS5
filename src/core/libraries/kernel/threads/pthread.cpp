@@ -21,6 +21,13 @@
 //               InitializePrimaryThread.
 //   2026-12-15  A guest thread creating a thread with a name outside the game's memory gets EFAULT,
 //               and no thread, as from shadPS4: the PS5's thr_new fails to copy the name in.
+//   2026-12-22  A thread's priority, scheduling and CPU affinity, from shadPS4's, with what PS5's
+//               libkernel does differently: scheduling can't be set to SchedPolicy::Other,
+//               scePthreadGetprio fails with ESRCH alone, and a new thread has its attributes'
+//               affinity, or its creator's. A priority out of range is EINVAL, as the kernel is
+//               taken to have it. As in shadPS4, the host's threads don't get them: the priority
+//               orders who a semaphore or an event flag wakes.
+//   2026-12-22  A join that gives up at a time.
 
 #include <algorithm>
 #include <bit>
@@ -139,7 +146,14 @@ void PS5_SYSV_ABI posix_pthread_exit(void* status) {
     ExitThread();
 }
 
-static int JoinThread(PthreadT pthread, void** thread_return) {
+// The clock's own limit is before the largest time a game can give, for "forever".
+static std::chrono::system_clock::time_point HostTime(const ProsperoKernelTimespec& time) {
+    constexpr s64 MaxSeconds = 0xFFFFFFFF;
+    return ProsperoKernelTimespec{std::min(time.tv_sec, MaxSeconds), time.tv_nsec}.TimePoint();
+}
+
+static int JoinThread(PthreadT pthread, void** thread_return,
+                      const ProsperoKernelTimespec* abstime) {
     // Null on a host thread: the emulator waiting for the game.
     Pthread* curthread = g_curthread;
 
@@ -178,13 +192,27 @@ static int JoinThread(PthreadT pthread, void** thread_return) {
 
     // TODO: a cancellation point, with the cancellation.
     std::unique_lock wait_lock{pthread->join_wait_mutex};
-    pthread->join_wait_cv.wait(
-        wait_lock, [&] { return pthread->tid.load(std::memory_order_acquire) == TidTerminated; });
+    const auto has_ended = [&] {
+        return pthread->tid.load(std::memory_order_acquire) == TidTerminated;
+    };
+    bool ended = true;
+    if (abstime == nullptr) {
+        pthread->join_wait_cv.wait(wait_lock, has_ended);
+    } else {
+        ended = pthread->join_wait_cv.wait_until(wait_lock, HostTime(*abstime), has_ended);
+    }
     wait_lock.unlock();
 
     if (curthread != nullptr) {
         std::scoped_lock lock{*curthread->lock};
         curthread->join_target = nullptr;
+    }
+
+    if (!ended) {
+        // It can be joined again, by any thread.
+        std::scoped_lock lock{*pthread->lock};
+        pthread->joiner = nullptr;
+        return POSIX_ETIMEDOUT;
     }
 
     void* tmp = pthread->ret;
@@ -200,7 +228,16 @@ static int JoinThread(PthreadT pthread, void** thread_return) {
 }
 
 int PS5_SYSV_ABI posix_pthread_join(PthreadT pthread, void** thread_return) {
-    return JoinThread(pthread, thread_return);
+    return JoinThread(pthread, thread_return, nullptr);
+}
+
+int PS5_SYSV_ABI posix_pthread_timedjoin_np(PthreadT pthread, void** thread_return,
+                                            const ProsperoKernelTimespec* abstime) {
+    if (abstime == nullptr || abstime->tv_sec < 0 || abstime->tv_nsec < 0 ||
+        abstime->tv_nsec >= 1000000000) {
+        return POSIX_EINVAL;
+    }
+    return JoinThread(pthread, thread_return, abstime);
 }
 
 int PS5_SYSV_ABI posix_pthread_detach(PthreadT pthread) {
@@ -278,9 +315,13 @@ int PS5_SYSV_ABI posix_pthread_create_name_np(PthreadT* thread, const PthreadAtt
     } else {
         new_thread->attr = *(*attr);
         // The CPU set is the caller's, which it may destroy: the thread doesn't keep it.
-        // TODO: apply it to the thread, with the affinity.
         new_thread->attr.cpusetsize = 0;
         new_thread->attr.cpuset = nullptr;
+    }
+    if (attr != nullptr && *attr != nullptr && (*attr)->cpuset != nullptr) {
+        new_thread->affinity = (*attr)->cpuset->bits;
+    } else if (curthread != nullptr) {
+        new_thread->affinity = curthread->affinity.load();
     }
     if (curthread != nullptr && new_thread->attr.sched_inherit == PthreadInheritSched) {
         if (True(curthread->attr.flags & PthreadAttrFlags::ScopeSystem)) {
@@ -530,6 +571,163 @@ void PS5_SYSV_ABI posix_pthread_set_name_np(PthreadT thread, const char* name) {
     posix_pthread_rename_np(thread, name);
 }
 
+// Locks a thread that hasn't ended.
+static int LockThread(PthreadT thread) {
+    if (thread != nullptr && thread == g_curthread) {
+        thread->lock->lock();
+        return 0;
+    }
+    return ThrState::Instance()->FindThread(thread, /*include dead*/ false);
+}
+
+static bool IsRealtimePrio(int prio) {
+    return prio >= PROSPERO_KERNEL_PRIO_FIFO_LOWEST && prio <= PROSPERO_KERNEL_PRIO_FIFO_HIGHEST;
+}
+
+int PS5_SYSV_ABI posix_sched_get_priority_max(SchedPolicy policy) {
+    if (policy != SchedPolicy::Fifo && policy != SchedPolicy::RoundRobin) {
+        *__Error() = POSIX_EINVAL;
+        return -1;
+    }
+    return PROSPERO_KERNEL_PRIO_FIFO_HIGHEST;
+}
+
+int PS5_SYSV_ABI posix_sched_get_priority_min(SchedPolicy policy) {
+    if (policy != SchedPolicy::Fifo && policy != SchedPolicy::RoundRobin) {
+        *__Error() = POSIX_EINVAL;
+        return -1;
+    }
+    return PROSPERO_KERNEL_PRIO_FIFO_LOWEST;
+}
+
+int PS5_SYSV_ABI posix_pthread_getschedparam(PthreadT thread, SchedPolicy* policy,
+                                             SchedParam* param) {
+    if (policy == nullptr || param == nullptr) {
+        return POSIX_EINVAL;
+    }
+    if (const int ret = LockThread(thread); ret != 0) {
+        return ret;
+    }
+    *policy = thread->attr.sched_policy;
+    param->sched_priority = thread->attr.prio;
+    thread->lock->unlock();
+    return 0;
+}
+
+int PS5_SYSV_ABI posix_pthread_setschedparam(PthreadT thread, SchedPolicy policy,
+                                             const SchedParam* param) {
+    if ((policy != SchedPolicy::Fifo && policy != SchedPolicy::RoundRobin) || param == nullptr) {
+        return POSIX_EINVAL;
+    }
+    if (const int ret = LockThread(thread); ret != 0) {
+        return ret;
+    }
+    const bool is_valid = IsRealtimePrio(param->sched_priority);
+    if (is_valid) {
+        thread->attr.sched_policy = policy;
+        thread->attr.prio = param->sched_priority;
+    }
+    thread->lock->unlock();
+    return is_valid ? 0 : POSIX_EINVAL;
+}
+
+int PS5_SYSV_ABI posix_pthread_setprio(PthreadT thread, int prio) {
+    if (const int ret = LockThread(thread); ret != 0) {
+        return ret;
+    }
+    // Kept without being looked at when the thread isn't a realtime one.
+    const bool is_valid = thread->attr.sched_policy == SchedPolicy::Other || IsRealtimePrio(prio);
+    if (is_valid) {
+        thread->attr.prio = prio;
+    }
+    thread->lock->unlock();
+    return is_valid ? 0 : POSIX_EINVAL;
+}
+
+int PS5_SYSV_ABI posix_pthread_getprio(PthreadT thread) {
+    SchedPolicy policy{};
+    SchedParam param{};
+    if (const int ret = posix_pthread_getschedparam(thread, &policy, &param); ret != 0) {
+        *__Error() = ret;
+        return -1;
+    }
+    return param.sched_priority;
+}
+
+int PS5_SYSV_ABI scePthreadGetprio(PthreadT thread, int* prio) {
+    SchedPolicy policy{};
+    SchedParam param{};
+    // Whatever went wrong.
+    if (posix_pthread_getschedparam(thread, &policy, &param) != 0) {
+        return POSIX_ESRCH;
+    }
+    *prio = param.sched_priority;
+    return 0;
+}
+
+// The CPUs are in the first 64 bits, and there are no more of them.
+int PS5_SYSV_ABI posix_pthread_getaffinity_np(PthreadT thread, size_t cpusetsize, Cpuset* cpuset) {
+    if (cpuset == nullptr) {
+        return POSIX_EINVAL;
+    }
+    if (cpusetsize < sizeof(cpuset->bits)) {
+        return POSIX_ERANGE;
+    }
+    if (const int ret = LockThread(thread); ret != 0) {
+        return ret;
+    }
+    const u64 bits = thread->affinity;
+    thread->lock->unlock();
+    std::memset(static_cast<void*>(cpuset), 0, cpusetsize);
+    cpuset->bits = bits;
+    return 0;
+}
+
+int PS5_SYSV_ABI posix_pthread_setaffinity_np(PthreadT thread, size_t cpusetsize,
+                                              const Cpuset* cpuset) {
+    if (cpuset == nullptr) {
+        return POSIX_EINVAL;
+    }
+    if (cpusetsize < sizeof(cpuset->bits)) {
+        return POSIX_ERANGE;
+    }
+    if (const int ret = LockThread(thread); ret != 0) {
+        return ret;
+    }
+    // CPUs a game doesn't have are kept, as in shadPS4; none at all can't be.
+    const bool is_valid = cpuset->bits != 0;
+    if (is_valid) {
+        thread->affinity = cpuset->bits;
+    }
+    thread->lock->unlock();
+    return is_valid ? 0 : POSIX_EINVAL;
+}
+
+int PS5_SYSV_ABI scePthreadGetaffinity(PthreadT thread, u64* mask) {
+    Cpuset cpuset{};
+    const int ret = posix_pthread_getaffinity_np(thread, sizeof(cpuset), &cpuset);
+    if (ret == 0) {
+        *mask = cpuset.bits;
+    }
+    return ret;
+}
+
+int PS5_SYSV_ABI scePthreadSetaffinity(PthreadT thread, u64 mask) {
+    const Cpuset cpuset{.bits = mask, ._reserved = 0};
+    return posix_pthread_setaffinity_np(thread, sizeof(cpuset), &cpuset);
+}
+
+// A priority and an affinity in one.
+int PS5_SYSV_ABI scePthreadSetBesteffort(PthreadT thread, int prio, u64 mask) {
+    if (mask == 0) {
+        return POSIX_EINVAL;
+    }
+    if (const int ret = posix_pthread_setprio(thread, prio); ret != 0) {
+        return ret;
+    }
+    return scePthreadSetaffinity(thread, mask);
+}
+
 void RegisterThread(HleModuleDefinition& module) {
     auto& lib_posix = module.AddLibrary("libScePosix", 1, "libkernel");
     auto& lib = module.AddLibrary("libkernel", 1, "libkernel");
@@ -546,6 +744,12 @@ void RegisterThread(HleModuleDefinition& module) {
     lib_posix.Export<&posix_pthread_rename_np>("9vyP6Z7bqzc");
     lib_posix.Export<&sched_yield>("6XG4B33N09g");
     lib_posix.Export<&posix_getpid>("HoLVWNanBBc");
+    lib_posix.Export<&posix_sched_get_priority_max>("CBNtXOoef-E");
+    lib_posix.Export<&posix_sched_get_priority_min>("m0iS6jNsXds");
+    lib_posix.Export<&posix_pthread_getschedparam>("FIs3-UQT9sg");
+    lib_posix.Export<&posix_pthread_setschedparam>("Xs9hdiD7sAA");
+    lib_posix.Export<&posix_pthread_getprio>("aO+WS2xWuo4");
+    lib_posix.Export<&posix_pthread_setprio>("a2P9wYGeZvc");
 
     // Posix-Kernel
     lib.Export<&posix_pthread_once>("Z4QosVuAsA0");
@@ -556,10 +760,19 @@ void RegisterThread(HleModuleDefinition& module) {
     lib.Export<&posix_pthread_detach>("+U1R4WtXvoc");
     lib.Export<&posix_pthread_equal>("7Xl257M4VNI");
     lib.Export<&posix_pthread_join>("h9CcP3J0oVM");
+    lib.Export<&posix_pthread_timedjoin_np>("PkS44IGrDkM");
     lib.Export<&posix_pthread_exit>("FJrT5LuUBAU");
     lib.Export<&posix_pthread_getthreadid_np>("3eqs37G74-s");
     lib.Export<&posix_pthread_cleanup_push_imp>("1xvtUVx1-Sg");
     lib.Export<&posix_pthread_cleanup_pop_imp>("iWsFlYMf3Kw");
+    lib.Export<&posix_sched_get_priority_max>("CBNtXOoef-E");
+    lib.Export<&posix_sched_get_priority_min>("m0iS6jNsXds");
+    lib.Export<&posix_pthread_getschedparam>("FIs3-UQT9sg");
+    lib.Export<&posix_pthread_setschedparam>("Xs9hdiD7sAA");
+    lib.Export<&posix_pthread_getprio>("aO+WS2xWuo4");
+    lib.Export<&posix_pthread_setprio>("a2P9wYGeZvc");
+    lib.Export<&posix_pthread_getaffinity_np>("Jb2uGFMr688");
+    lib.Export<&posix_pthread_setaffinity_np>("5KWrg7-ZqvE");
 
     // Prospero
     lib.ExportProspero<&posix_pthread_once>("14bOACANTBo");
@@ -567,7 +780,15 @@ void RegisterThread(HleModuleDefinition& module) {
     lib.ExportProspero<&posix_pthread_create_name_np>("6UgtwV+0zb4");
     lib.ExportProspero<&posix_pthread_detach>("4qGrR6eoP9Y");
     lib.ExportProspero<&posix_pthread_join>("onNY9Byn-W8");
+    lib.ExportProspero<&posix_pthread_timedjoin_np>("HLUSF4Oi7Pc");
     lib.ExportProspero<&posix_pthread_getname_np>("How7B8Oet6k");
+    lib.ExportProspero<&posix_pthread_getschedparam>("P41kTWUS3EI");
+    lib.ExportProspero<&posix_pthread_setschedparam>("oIRFTjoILbg");
+    lib.ExportProspero<&scePthreadGetprio>("1tKyG7RlMJo");
+    lib.ExportProspero<&posix_pthread_setprio>("W0Hpm2X0uPE");
+    lib.ExportProspero<&scePthreadGetaffinity>("rcrVFJsQWRY");
+    lib.ExportProspero<&scePthreadSetaffinity>("bt3CTBKmGyI");
+    lib.ExportProspero<&scePthreadSetBesteffort>("i3tB6CuvHb4");
     lib.Export<&posix_pthread_getname_np>("9HzfhdtESio");
     lib.Export<&posix_pthread_exit>("3kg7rT0NQIs");
     lib.Export<&posix_pthread_self>("aI+OeCz8xrQ");

@@ -109,6 +109,8 @@ void Emulator::ReleaseGame() {
     Libraries::SysModule::Reset();
     // The kernel semaphores the last game made.
     Libraries::Kernel::ResetSemaphores();
+    // And its event flags.
+    Libraries::Kernel::ResetEventFlags();
 }
 
 namespace {
