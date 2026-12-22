@@ -48,6 +48,8 @@ std::string_view NameOf(Class log_class) {
         return "Lib.Kernel";
     case Class::Lib_Pad:
         return "Lib.Pad";
+    case Class::Lib_SaveData:
+        return "Lib.SaveData";
     case Class::Lib_SysModule:
         return "Lib.SysModule";
     case Class::Lib_UserService:

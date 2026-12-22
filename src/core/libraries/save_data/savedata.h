@@ -1,0 +1,199 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+// History:
+//   2026-12-22  libSceSaveData's PS5 functions: the directory name search, Mount3 and Umount2, the
+//               parameters and icon, and the transactions. A save is a folder of the user's
+//               savedata_prospero/<title ID>, mounted at /savedata<slot>. No save data memory,
+//               backups or events.
+
+#pragma once
+
+#include <cstddef>
+#include <filesystem>
+#include <string_view>
+#include "common/types.h"
+
+namespace Libraries {
+struct HleModuleDefinition;
+}
+
+namespace Libraries::SaveData {
+
+constexpr u64 SAVE_DATA_BLOCK_SIZE = 32_KB;
+constexpr u64 SAVE_DATA_BLOCKS_MIN = 48;
+constexpr u64 SAVE_DATA_BLOCKS_MAX = 32768;
+constexpr u32 SAVE_DATA_DIRNAME_MAX_COUNT = 1024;
+constexpr size_t SAVE_DATA_MOUNT_MAX_COUNT = 16;
+constexpr size_t SAVE_DATA_TRANSACTION_RESOURCE_MAX_COUNT = 16;
+constexpr size_t SAVE_DATA_ICON_MAX_SIZE = 776 * 436 * 4;
+
+// Mount3's modes. A save is writable unless it's read-only: RDWR isn't used.
+constexpr u32 SAVE_DATA_MOUNT_MODE_RDONLY = 1u << 0;
+constexpr u32 SAVE_DATA_MOUNT_MODE_RDWR = 1u << 1;
+constexpr u32 SAVE_DATA_MOUNT_MODE_CREATE = 1u << 2;
+constexpr u32 SAVE_DATA_MOUNT_MODE_COPY_ICON = 1u << 4;
+constexpr u32 SAVE_DATA_MOUNT_MODE_CREATE2 = 1u << 5;
+constexpr u32 SAVE_DATA_MOUNT_MODE_IGNORE_CREATE_LIMIT = 1u << 6;
+
+// Mount3's status: whether it made the save.
+constexpr u32 SAVE_DATA_MOUNT_STATUS_CREATED = 1;
+
+// Umount2's modes. Without COMMIT, a save with an update that isn't committed stays mounted.
+constexpr u32 SAVE_DATA_UMOUNT_MODE_COMMIT = 1u << 0;
+constexpr u32 SAVE_DATA_UMOUNT_MODE_BACKUP_ASYNC = 1u << 16;
+
+// Prepare's modes. An update that isn't committed leaves the save broken, unless DESTRUCT_OFF.
+constexpr u32 SAVE_DATA_PREPARE_MODE_DESTRUCT_OFF = 1u << 0;
+constexpr u32 SAVE_DATA_PREPARE_MODE_ENABLE_CANCEL = 1u << 1;
+constexpr u32 SAVE_DATA_PREPARE_MODE_IGNORE_CANCEL_ON_HOST = 1u << 2;
+
+constexpr u32 SAVE_DATA_COMMIT_MODE_BACKUP_ASYNC = 1;
+
+// SetParam's types.
+constexpr u32 SAVE_DATA_PARAM_TYPE_ALL = 0;
+constexpr u32 SAVE_DATA_PARAM_TYPE_TITLE = 1;
+constexpr u32 SAVE_DATA_PARAM_TYPE_SUB_TITLE = 2;
+constexpr u32 SAVE_DATA_PARAM_TYPE_DETAIL = 3;
+constexpr u32 SAVE_DATA_PARAM_TYPE_USER_PARAM = 4;
+
+struct ProsperoSaveDataDirName {
+    char data[32];
+};
+
+struct ProsperoSaveDataTitleId {
+    char data[10];
+    char padding[6];
+};
+
+enum class ProsperoSaveDataSortKey : u32 {
+    DirName = 0,
+    UserParam = 1,
+    Blocks = 2,
+    Mtime = 3,
+    FreeBlocks = 5,
+};
+
+enum class ProsperoSaveDataSortOrder : u32 {
+    Ascent = 0,
+    Descent = 1,
+};
+
+struct ProsperoSaveDataParam {
+    char title[128];
+    char sub_title[128];
+    char detail[1024];
+    u32 user_param;
+    s32 pad;
+    s64 mtime;
+    u8 reserved[32];
+};
+static_assert(sizeof(ProsperoSaveDataParam) == 0x530);
+
+struct ProsperoSaveDataDirNameSearchCond {
+    s32 user_id;
+    s32 pad;
+    const ProsperoSaveDataTitleId* title_id;
+    const ProsperoSaveDataDirName* dir_name;
+    ProsperoSaveDataSortKey key;
+    ProsperoSaveDataSortOrder order;
+    u8 reserved[32];
+};
+static_assert(sizeof(ProsperoSaveDataDirNameSearchCond) == 0x40);
+
+struct ProsperoSaveDataSearchInfo {
+    u64 blocks;
+    u64 free_blocks;
+    u8 reserved[32];
+};
+static_assert(sizeof(ProsperoSaveDataSearchInfo) == 0x30);
+
+struct ProsperoSaveDataDirNameSearchResult {
+    u32 hit_num;
+    s32 pad;
+    ProsperoSaveDataDirName* dir_names;
+    u32 dir_names_num;
+    u32 set_num;
+    ProsperoSaveDataParam* params;
+    ProsperoSaveDataSearchInfo* infos;
+    u8 reserved[12];
+    s32 pad2;
+};
+static_assert(sizeof(ProsperoSaveDataDirNameSearchResult) == 0x38);
+
+struct ProsperoSaveDataMountPoint {
+    char data[16];
+};
+
+struct ProsperoSaveDataMount3 {
+    s32 user_id;
+    s32 pad;
+    const ProsperoSaveDataDirName* dir_name;
+    u64 blocks;
+    u64 system_blocks;
+    u32 mount_mode;
+    s32 pad2;
+    s32 resource;
+    u8 reserved[32];
+};
+static_assert(sizeof(ProsperoSaveDataMount3) == 0x50);
+
+struct ProsperoSaveDataMountResult {
+    ProsperoSaveDataMountPoint mount_point;
+    u64 required_blocks;
+    u32 unused;
+    u32 mount_status;
+    u8 reserved[28];
+    s32 pad;
+};
+static_assert(sizeof(ProsperoSaveDataMountResult) == 0x40);
+
+struct ProsperoSaveDataIcon {
+    void* buf;
+    std::size_t buf_size;
+    std::size_t data_size;
+    u8 reserved[32];
+};
+static_assert(sizeof(ProsperoSaveDataIcon) == 0x38);
+
+struct ProsperoSaveDataPrepareParam {
+    s32 resource;
+    u32 prepare_mode;
+    u8 reserved[32];
+};
+static_assert(sizeof(ProsperoSaveDataPrepareParam) == 0x28);
+
+struct ProsperoSaveDataCommitParam {
+    s32 resource;
+    u32 commit_mode;
+    u8 reserved[32];
+};
+static_assert(sizeof(ProsperoSaveDataCommitParam) == 0x28);
+
+s32 PS5_SYSV_ABI sceSaveDataInitialize3(const void* init);
+s32 PS5_SYSV_ABI sceSaveDataTerminate();
+s32 PS5_SYSV_ABI sceSaveDataCreateTransactionResource(u32 size);
+s32 PS5_SYSV_ABI sceSaveDataDeleteTransactionResource(s32 resource);
+s32 PS5_SYSV_ABI sceSaveDataDirNameSearch(const ProsperoSaveDataDirNameSearchCond* cond,
+                                          ProsperoSaveDataDirNameSearchResult* result);
+s32 PS5_SYSV_ABI sceSaveDataMount3(const ProsperoSaveDataMount3* mount,
+                                   ProsperoSaveDataMountResult* mount_result);
+s32 PS5_SYSV_ABI sceSaveDataUmount2(u32 mode, const ProsperoSaveDataMountPoint* mount_point);
+s32 PS5_SYSV_ABI sceSaveDataPrepare(const ProsperoSaveDataMountPoint* mount_point,
+                                    const ProsperoSaveDataPrepareParam* param);
+s32 PS5_SYSV_ABI sceSaveDataCommit(const ProsperoSaveDataCommitParam* param);
+s32 PS5_SYSV_ABI sceSaveDataCancel(s32 resource);
+s32 PS5_SYSV_ABI sceSaveDataSetParam(const ProsperoSaveDataMountPoint* mount_point, u32 param_type,
+                                     const void* param_buf, std::size_t param_buf_size);
+s32 PS5_SYSV_ABI sceSaveDataSaveIcon(const ProsperoSaveDataMountPoint* mount_point,
+                                     const ProsperoSaveDataIcon* icon);
+
+// Where the user's saves of a title are on the host.
+std::filesystem::path SaveUserDir(std::string_view title_id, s32 user_id);
+
+// Unmounts every save, for a game that ends. One whose update wasn't committed goes back to how it
+// was before it when it's next looked for.
+void Reset();
+
+void RegisterLib(HleModuleDefinition& module);
+
+} // namespace Libraries::SaveData

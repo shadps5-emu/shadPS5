@@ -13,6 +13,7 @@
 //   2026-12-19  libSceUserService is HLE.
 //   2026-12-20  libScePad is HLE.
 //   2026-12-22  libSceAudioOut is HLE.
+//   2026-12-22  libSceSaveData.native is HLE.
 
 #include <algorithm>
 #include <array>
@@ -23,6 +24,7 @@
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/pad/pad.h"
+#include "core/libraries/save_data/savedata.h"
 #include "core/libraries/sysmodule/sysmodule.h"
 #include "core/libraries/user_service/user_service.h"
 #include "core/libraries/videoout/video_out.h"
@@ -35,6 +37,7 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libSceAgcDriver.sprx", Libraries::Agc::RegisterDriverLib},
     {"libSceAudioOut.sprx", Libraries::AudioOut::RegisterLib},
     {"libScePad.sprx", Libraries::Pad::RegisterLib},
+    {"libSceSaveData.native.sprx", Libraries::SaveData::RegisterLib},
     {"libSceSysmodule.sprx", Libraries::SysModule::RegisterLib},
     {"libSceUserService.sprx", Libraries::UserService::RegisterLib},
     {"libSceVideoOut.sprx", Libraries::VideoOut::RegisterLib}};
