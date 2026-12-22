@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
-//   2026-12-13  From shadPS4's budget.h. The system limits keep the PS4's values, under
-//               PROSPERO_ names; no dev kit limit.
+//   2026-12-13  From shadPS4's budget.h. PROSPERO_ names; no dev kit limit.
+//   2026-12-22  The system limits are the PS5's instead of the PS4's.
 
 #pragma once
 
@@ -14,9 +14,9 @@
 
 namespace Core {
 
-// The PS4's system budget, until the PS5's is known.
-constexpr u64 PROSPERO_SYSTEM_MALLOC_LIMIT = 0xee800000ULL;
-constexpr u64 PROSPERO_SYSTEM_MLOCK_LIMIT = 0x30000000ULL;
+// The system budget, which the kernel sets at boot.
+constexpr u64 PROSPERO_SYSTEM_MALLOC_LIMIT = 0x400000000ULL;
+constexpr u64 PROSPERO_SYSTEM_MLOCK_LIMIT = 0x200000000ULL;
 
 enum class BudgetPtype : u8 {
     Invalid = 0,

@@ -109,9 +109,8 @@ TEST_F(MemoryTest, Regions) {
     EXPECT_EQ(budget.GetMlockLimit(BudgetPtype::BigApp), DEFAULT_FLEXIBLE);
     EXPECT_EQ(budget.malloc_limit[static_cast<u8>(BudgetPtype::BigApp)], DEFAULT_FLEXIBLE);
     EXPECT_EQ(budget.dmem_limit[static_cast<u8>(BudgetPtype::BigApp)], DEFAULT_DIRECT);
-    EXPECT_EQ(budget.GetMlockLimit(BudgetPtype::System), PROSPERO_SYSTEM_MLOCK_LIMIT);
-    EXPECT_EQ(budget.malloc_limit[static_cast<u8>(BudgetPtype::System)],
-              PROSPERO_SYSTEM_MALLOC_LIMIT);
+    EXPECT_EQ(budget.GetMlockLimit(BudgetPtype::System), 8_GB);
+    EXPECT_EQ(budget.malloc_limit[static_cast<u8>(BudgetPtype::System)], 16_GB);
 
     // param.json's sizes: 1 GiB flexible memory, a 128 MiB CPU page table.
     Param::MemoryParams params{};
