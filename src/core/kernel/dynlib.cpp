@@ -529,7 +529,7 @@ KernelError DynlibsInfo::ProcInitializeStep3(const Libraries::HleModuleRegistry&
     if (!libkernel) {
         return error;
     }
-    // libSceLibcInternal loads when the firmware has it; there is no HLE one yet.
+    // libSceLibcInternal loads when the firmware has it, else as its HLE module.
     libc_internal = load_module("libSceLibcInternal.sprx", error, true);
     if (!libc_internal && error != KernelError::NoEnt) {
         return error;

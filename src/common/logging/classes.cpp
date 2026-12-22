@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
+//   2026-12-22  shadPS4's Lib_LibcInternal, for libSceLibcInternal.
 
 #include "common/logging/classes.h"
 
@@ -46,6 +47,8 @@ std::string_view NameOf(Class log_class) {
         return "Lib.AudioOut";
     case Class::Lib_Kernel:
         return "Lib.Kernel";
+    case Class::Lib_LibcInternal:
+        return "Lib.LibcInternal";
     case Class::Lib_Pad:
         return "Lib.Pad";
     case Class::Lib_SysModule:

@@ -188,11 +188,12 @@ TEST_F(DynlibTest, ExecLoadsThePs5Eboot) {
     EXPECT_EQ(Libraries::Kernel::sceKernelGetCompiledSdkVersion(&version), 0);
     EXPECT_EQ(version, 0x08050001);
 
-    // libkernel is HLE; there's no libSceLibcInternal without the firmware's libraries.
+    // libkernel is HLE, and so is libSceLibcInternal without the firmware's libraries.
     ASSERT_NE(dl().libkernel, nullptr);
     EXPECT_TRUE(dl().libkernel->is_hle);
     EXPECT_NE(dl().libkernel->hle_process_entry, nullptr);
-    EXPECT_EQ(dl().libc_internal, nullptr);
+    ASSERT_NE(dl().libc_internal, nullptr);
+    EXPECT_TRUE(dl().libc_internal->is_hle);
 }
 
 TEST_F(DynlibTest, TheInitialStack) {

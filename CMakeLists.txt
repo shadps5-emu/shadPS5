@@ -351,6 +351,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/threads/thread_state.h
          src/core/libraries/kernel/time.cpp
          src/core/libraries/kernel/time.h
+         src/core/libraries/libc_internal/libc_internal.cpp
+         src/core/libraries/libc_internal/libc_internal.h
          src/core/libraries/libs.cpp
          src/core/libraries/sysmodule/sysmodule.cpp
          src/core/libraries/sysmodule/sysmodule.h
