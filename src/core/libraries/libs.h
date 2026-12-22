@@ -7,6 +7,7 @@
 //               LIB_FUNCTION and the symbols resolver. No AddImports yet: it needs Boost.PFR,
 //               which the bundled Boost doesn't have.
 //   2026-12-15  AddImports, from shadPS4, with Boost.PFR.
+//   2026-12-22  A module's name can have a dot, as the PS5's .native ones do.
 
 #pragma once
 
@@ -183,7 +184,7 @@ class HleModuleRegistry {
 public:
     HleModuleDefinition& RegisterModule(std::string_view name, HleInitDef callback) {
         std::scoped_lock lock{m_mutex};
-        ASSERT(!name.contains("."));
+        ASSERT(StripExtension(name) == name);
         if (auto it = std::ranges::find(m_modules, name, &HleModuleDefinition::name);
             it != m_modules.end()) {
             return *it;
@@ -194,9 +195,7 @@ public:
     }
 
     const HleModuleDefinition* FindModule(std::string_view name) const {
-        if (const auto dot = name.rfind('.'); dot != std::string_view::npos) {
-            name.remove_suffix(name.size() - dot);
-        }
+        name = StripExtension(name);
         std::scoped_lock lock{m_mutex};
         const auto find_exact = [&](std::string_view target) -> const HleModuleDefinition* {
             const auto it = std::ranges::find(m_modules, target, &HleModuleDefinition::name);
@@ -218,6 +217,17 @@ public:
     }
 
 private:
+    // A PS5 module's name can have a dot of its own: libSceSaveData.native.
+    static std::string_view StripExtension(std::string_view name) {
+        for (const std::string_view extension : {".sprx", ".prx"}) {
+            if (name.ends_with(extension)) {
+                name.remove_suffix(extension.size());
+                break;
+            }
+        }
+        return name;
+    }
+
     mutable std::mutex m_mutex;
     std::deque<HleModuleDefinition> m_modules;
 };

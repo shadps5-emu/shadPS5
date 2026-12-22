@@ -19,6 +19,7 @@ set(TEST_TARGETS
     shadps5_kernel_memory_test
     shadps5_dynlib_test
     shadps5_sysmodule_test
+    shadps5_save_data_test
     shadps5_system_test
     shadps5_user_service_test
     shadps5_pad_test
@@ -206,6 +207,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/shader_map.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule_internal.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/save_data/savedata.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/system/commondialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/system/systemservice.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/user_service/user_service.cpp
@@ -445,6 +447,19 @@ set(SYSMODULE_TEST_SOURCES
 
 add_executable(shadps5_sysmodule_test ${SYSMODULE_TEST_SOURCES})
 target_link_libraries(shadps5_sysmodule_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+
+# libSceSaveData, and the user's saves on the host
+set(SAVE_DATA_TEST_SOURCES
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_save_data.cpp
+)
+
+add_executable(shadps5_save_data_test ${SAVE_DATA_TEST_SOURCES})
+target_link_libraries(shadps5_save_data_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 
 # libSceSystemService and libSceCommonDialog
 set(SYSTEM_TEST_SOURCES

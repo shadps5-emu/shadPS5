@@ -1,0 +1,683 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+#include <gtest/gtest.h>
+
+#include "common/path_util.h"
+#include "common/singleton.h"
+#include "core/file_sys/fs.h"
+#include "core/libraries/kernel/file_system.h"
+#include "core/libraries/libs.h"
+#include "core/libraries/save_data/savedata.h"
+#include "core/libraries/save_data/savedata_error.h"
+#include "core/user_settings.h"
+
+using namespace Libraries::SaveData;
+namespace fs = std::filesystem;
+
+namespace {
+
+// How Dreaming Sarah opens a file it saves, and one it loads.
+constexpr s32 OPEN_WRITE = 0x602;
+constexpr s32 OPEN_READ = 0;
+
+std::string ReadHost(const fs::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+
+ProsperoSaveDataMountPoint Point(std::string_view name) {
+    ProsperoSaveDataMountPoint point{};
+    std::copy_n(name.data(), std::min(name.size(), sizeof(point.data)), point.data);
+    return point;
+}
+
+ProsperoSaveDataDirName DirName(std::string_view name) {
+    ProsperoSaveDataDirName dir_name{};
+    std::copy_n(name.data(), std::min(name.size(), sizeof(dir_name.data)), dir_name.data);
+    return dir_name;
+}
+
+s32 Prepare(s32 resource, u32 mode = 0, std::string_view name = "/savedata0") {
+    const auto point = Point(name);
+    const ProsperoSaveDataPrepareParam param{resource, mode, {}};
+    return sceSaveDataPrepare(&point, &param);
+}
+
+s32 Commit(s32 resource, u32 mode = 0) {
+    const ProsperoSaveDataCommitParam param{resource, mode, {}};
+    return sceSaveDataCommit(&param);
+}
+
+s32 Umount(u32 mode = 0, std::string_view name = "/savedata0") {
+    const auto point = Point(name);
+    return sceSaveDataUmount2(mode, &point);
+}
+
+// As the game writes a file.
+bool Write(const char* path, std::string_view text) {
+    const s32 fd = Libraries::Kernel::sceKernelOpen(path, OPEN_WRITE, 0777);
+    if (fd < 0) {
+        return false;
+    }
+    const bool written = Libraries::Kernel::posix_write(fd, text.data(), text.size()) ==
+                         static_cast<s64>(text.size());
+    return Libraries::Kernel::sceKernelClose(fd) == PROSPERO_OK && written;
+}
+
+class SaveDataTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        root = fs::temp_directory_path() / "shadps5_save_data_test" /
+               ::testing::UnitTest::GetInstance()->current_test_info()->name();
+        fs::remove_all(root);
+        saved_home = Common::FS::GetUserPath(Common::FS::PathType::HomeDir);
+        fs::create_directories(root / "home");
+        Common::FS::SetUserPath(Common::FS::PathType::HomeDir, root / "home");
+        fs::create_directories(root / "game" / "sce_sys");
+        std::ofstream(root / "game" / "sce_sys" / "save_data.png") << "the game's icon";
+        mnt().Mount(root / "game", "/app0", true);
+        // The first descriptors are the standard ones, which the game can't close.
+        handles().Reset();
+        handles().CreateStdHandles();
+        UserSettingsImpl::SetInstance(std::make_shared<UserSettingsImpl>());
+        UserManagement.GetUsers() = UserManagement.CreateDefaultUsers();
+        UserManagement.LoginUser(UserManagement.GetUserByPlayerIndex(1), 1);
+        user = UserManagement.GetUserByPlayerIndex(1)->user_id;
+        saves = SaveUserDir("UNKNOWN", user);
+        Reset();
+        ASSERT_EQ(sceSaveDataInitialize3(nullptr), PROSPERO_OK);
+    }
+
+    void TearDown() override {
+        Reset();
+        handles().Reset();
+        mnt().Unmount("/app0");
+        UserManagement.LogoutUser(UserManagement.GetUserByPlayerIndex(1));
+        UserSettingsImpl::SetInstance(nullptr);
+        Common::FS::SetUserPath(Common::FS::PathType::HomeDir, saved_home);
+        fs::remove_all(root);
+    }
+
+    static Core::FileSys::MntPoints& mnt() {
+        return *Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    }
+
+    static Core::FileSys::HandleTable& handles() {
+        return *Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    }
+
+    s32 Mount(std::string_view name, u32 mode, u64 blocks = 100) {
+        const auto dir_name = DirName(name);
+        ProsperoSaveDataMount3 mount{};
+        mount.user_id = user;
+        mount.dir_name = &dir_name;
+        mount.blocks = blocks;
+        mount.mount_mode = mode;
+        std::memset(&mounted, 0xFF, sizeof(mounted));
+        return sceSaveDataMount3(&mount, &mounted);
+    }
+
+    // The names a search finds, or its error.
+    std::vector<std::string> Search(std::string_view pattern = "") {
+        const auto dir_name = DirName(pattern);
+        cond.user_id = user;
+        cond.dir_name = pattern.empty() ? nullptr : &dir_name;
+        found = {};
+        found.dir_names = names.data();
+        found.dir_names_num = names_num;
+        found.params = params.data();
+        found.infos = infos.data();
+        names = {};
+        params = {};
+        infos = {};
+        const s32 error = sceSaveDataDirNameSearch(&cond, &found);
+        cond.dir_name = nullptr;
+        if (error != PROSPERO_OK) {
+            return {"error"};
+        }
+        std::vector<std::string> list;
+        for (u32 i = 0; i < found.set_num; i++) {
+            list.emplace_back(names[i].data);
+        }
+        return list;
+    }
+
+    using Names = std::vector<std::string>;
+
+    fs::path root;
+    fs::path saved_home;
+    fs::path saves;
+    s32 user{};
+    ProsperoSaveDataMountResult mounted{};
+    ProsperoSaveDataDirNameSearchCond cond{};
+    ProsperoSaveDataDirNameSearchResult found{};
+    u32 names_num = 8;
+    std::array<ProsperoSaveDataDirName, 8> names{};
+    std::array<ProsperoSaveDataParam, 8> params{};
+    std::array<ProsperoSaveDataSearchInfo, 8> infos{};
+};
+
+} // namespace
+
+// The calls Dreaming Sarah makes, in its order: its save is made when it starts, then saved to and
+// loaded.
+TEST_F(SaveDataTest, AsDreamingSarahSaves) {
+    const s32 resource = sceSaveDataCreateTransactionResource(786432);
+    ASSERT_GT(resource, 0);
+    EXPECT_EQ(Search(), Names{});
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE2), PROSPERO_OK);
+    EXPECT_STREQ(mounted.mount_point.data, "/savedata0");
+    EXPECT_EQ(mounted.mount_status, SAVE_DATA_MOUNT_STATUS_CREATED);
+    EXPECT_EQ(mounted.required_blocks, 0u);
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    const auto point = Point("/savedata0");
+    auto param = std::make_unique<ProsperoSaveDataParam>();
+    std::strcpy(param->title, "Dreaming Sarah");
+    param->user_param = 7;
+    ASSERT_EQ(sceSaveDataSetParam(&point, SAVE_DATA_PARAM_TYPE_ALL, param.get(), sizeof(*param)),
+              PROSPERO_OK);
+    std::string png = "png";
+    const ProsperoSaveDataIcon icon{png.data(), png.size(), png.size(), {}};
+    ASSERT_EQ(sceSaveDataSaveIcon(&point, &icon), PROSPERO_OK);
+    ASSERT_EQ(Commit(resource), PROSPERO_OK);
+    ASSERT_EQ(Umount(), PROSPERO_OK);
+
+    // Saving: both files prepared, and one commit.
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE2), PROSPERO_OK);
+    EXPECT_EQ(mounted.mount_status, 0u);
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    ASSERT_TRUE(Write("/savedata0/localStorage.json", "{\"volume\": 1}"));
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    ASSERT_TRUE(Write("/savedata0/-saveindex", "localStorage.json"));
+    ASSERT_EQ(Commit(resource), PROSPERO_OK);
+    ASSERT_EQ(Umount(), PROSPERO_OK);
+    EXPECT_LT(Libraries::Kernel::sceKernelOpen("/savedata0/-saveindex", OPEN_READ, 0), 0);
+
+    // The next time the game runs.
+    Reset();
+    ASSERT_EQ(sceSaveDataInitialize3(nullptr), PROSPERO_OK);
+    EXPECT_EQ(Search(), Names{"save"});
+    EXPECT_STREQ(params[0].title, "Dreaming Sarah");
+    EXPECT_EQ(params[0].user_param, 7u);
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_RDONLY), PROSPERO_OK);
+    const s32 fd = Libraries::Kernel::sceKernelOpen("/savedata0/localStorage.json", OPEN_READ, 0);
+    ASSERT_GE(fd, 0);
+    char text[32]{};
+    EXPECT_EQ(Libraries::Kernel::sceKernelRead(fd, text, sizeof(text)), 13);
+    EXPECT_STREQ(text, "{\"volume\": 1}");
+    EXPECT_EQ(Libraries::Kernel::sceKernelClose(fd), PROSPERO_OK);
+    ASSERT_EQ(Umount(), PROSPERO_OK);
+    EXPECT_EQ(ReadHost(saves / "save" / "sce_sys" / "icon0.png"), "png");
+    // Nothing is left beside it.
+    EXPECT_EQ(std::distance(fs::directory_iterator(saves), fs::directory_iterator()), 1);
+}
+
+TEST_F(SaveDataTest, NothingBeforeInitialize) {
+    EXPECT_EQ(sceSaveDataInitialize3(&mounted), PROSPERO_SAVE_DATA_ERROR_PARAMETER);
+    ASSERT_EQ(sceSaveDataTerminate(), PROSPERO_OK);
+    constexpr s32 NOT = PROSPERO_SAVE_DATA_ERROR_NOT_INITIALIZED;
+    const auto point = Point("/savedata0");
+    EXPECT_EQ(sceSaveDataTerminate(), NOT);
+    EXPECT_EQ(sceSaveDataCreateTransactionResource(0), NOT);
+    EXPECT_EQ(sceSaveDataDeleteTransactionResource(1), NOT);
+    EXPECT_EQ(sceSaveDataDirNameSearch(&cond, &found), NOT);
+    EXPECT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), NOT);
+    EXPECT_EQ(Umount(), NOT);
+    EXPECT_EQ(Prepare(1), NOT);
+    EXPECT_EQ(Commit(1), NOT);
+    EXPECT_EQ(sceSaveDataCancel(1), NOT);
+    EXPECT_EQ(sceSaveDataSetParam(&point, 1, "x", 2), NOT);
+    EXPECT_EQ(sceSaveDataSaveIcon(&point, nullptr), NOT);
+    EXPECT_FALSE(fs::exists(saves));
+}
+
+TEST_F(SaveDataTest, TransactionResources) {
+    std::vector<s32> resources;
+    for (size_t i = 0; i < SAVE_DATA_TRANSACTION_RESOURCE_MAX_COUNT; i++) {
+        resources.push_back(sceSaveDataCreateTransactionResource(786432));
+        EXPECT_GT(resources.back(), 0);
+        EXPECT_EQ(std::ranges::count(resources, resources.back()), 1);
+    }
+    EXPECT_EQ(sceSaveDataCreateTransactionResource(786432), PROSPERO_SAVE_DATA_ERROR_RESOURCE_FULL);
+    EXPECT_EQ(sceSaveDataDeleteTransactionResource(resources[3]), PROSPERO_OK);
+    EXPECT_EQ(sceSaveDataDeleteTransactionResource(resources[3]),
+              PROSPERO_SAVE_DATA_ERROR_RESOURCE_INVALID);
+    EXPECT_EQ(sceSaveDataCreateTransactionResource(786432), resources[3]);
+    // One an update uses.
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
+    ASSERT_EQ(Prepare(resources[0]), PROSPERO_OK);
+    EXPECT_EQ(sceSaveDataDeleteTransactionResource(resources[0]),
+              PROSPERO_SAVE_DATA_ERROR_RESOURCE_BUSY);
+    ASSERT_EQ(Commit(resources[0]), PROSPERO_OK);
+    EXPECT_EQ(sceSaveDataDeleteTransactionResource(resources[0]), PROSPERO_OK);
+    EXPECT_EQ(Prepare(resources[0]), PROSPERO_SAVE_DATA_ERROR_RESOURCE_INVALID);
+    EXPECT_EQ(Commit(resources[0]), PROSPERO_SAVE_DATA_ERROR_RESOURCE_INVALID);
+    EXPECT_EQ(sceSaveDataCancel(resources[0]), PROSPERO_SAVE_DATA_ERROR_RESOURCE_INVALID);
+}
+
+TEST_F(SaveDataTest, MountModes) {
+    EXPECT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_RDONLY), PROSPERO_SAVE_DATA_ERROR_NOT_FOUND);
+    // They're cleared before anything can go wrong.
+    EXPECT_EQ(mounted.required_blocks, 0u);
+    EXPECT_EQ(mounted.mount_status, 0u);
+    constexpr s32 BAD = PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    EXPECT_EQ(Mount("save", 0), BAD);
+    EXPECT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE | SAVE_DATA_MOUNT_MODE_CREATE2), BAD);
+    EXPECT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE | 8), BAD);
+    EXPECT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_RDONLY | SAVE_DATA_MOUNT_MODE_COPY_ICON), BAD);
+    EXPECT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE, SAVE_DATA_BLOCKS_MIN - 1), BAD);
+    EXPECT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE2, SAVE_DATA_BLOCKS_MAX + 1), BAD);
+    EXPECT_EQ(sceSaveDataMount3(nullptr, &mounted), BAD);
+    EXPECT_FALSE(fs::exists(saves));
+
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE | SAVE_DATA_MOUNT_MODE_COPY_ICON),
+              PROSPERO_OK);
+    EXPECT_EQ(ReadHost(saves / "save" / "sce_sys" / "icon0.png"), "the game's icon");
+    EXPECT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_RDONLY), PROSPERO_SAVE_DATA_ERROR_BUSY);
+    EXPECT_EQ(sceSaveDataTerminate(), PROSPERO_SAVE_DATA_ERROR_BUSY);
+    // Another beside it.
+    ASSERT_EQ(Mount("save2", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
+    EXPECT_STREQ(mounted.mount_point.data, "/savedata1");
+    EXPECT_FALSE(fs::exists(saves / "save2" / "sce_sys" / "icon0.png"));
+    ASSERT_EQ(Umount(), PROSPERO_OK);
+    EXPECT_EQ(Umount(), PROSPERO_SAVE_DATA_ERROR_NOT_MOUNTED);
+    EXPECT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_SAVE_DATA_ERROR_EXISTS);
+    // The mode the console refuses, which isn't worth a game's save.
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_RDWR), PROSPERO_OK);
+    EXPECT_STREQ(mounted.mount_point.data, "/savedata0");
+    EXPECT_TRUE(Write("/savedata0/file", "x"));
+}
+
+TEST_F(SaveDataTest, MountNames) {
+    for (const std::string_view name :
+         {"", ".", "..", "a/b", "a\\b", "a_b", "a b", "a%", "sce_sdmemory", "sce_other",
+          "12345678901234567890123456789012"}) {
+        EXPECT_EQ(Mount(name, SAVE_DATA_MOUNT_MODE_CREATE2), PROSPERO_SAVE_DATA_ERROR_PARAMETER)
+            << name;
+    }
+    // The save data memory's can be read, though there are none here.
+    EXPECT_EQ(Mount("sce_sdmemory1", SAVE_DATA_MOUNT_MODE_RDONLY),
+              PROSPERO_SAVE_DATA_ERROR_NOT_FOUND);
+    EXPECT_FALSE(fs::exists(saves));
+    for (const std::string_view name :
+         {"SAVEDATA00", "a-b.c@d", "1234567890123456789012345678901"}) {
+        ASSERT_EQ(Mount(name, SAVE_DATA_MOUNT_MODE_CREATE2), PROSPERO_OK) << name;
+        EXPECT_EQ(Umount(), PROSPERO_OK);
+        EXPECT_TRUE(fs::is_directory(saves / name));
+    }
+    user = 0x10000001;
+    EXPECT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE2),
+              PROSPERO_SAVE_DATA_ERROR_INVALID_LOGIN_USER);
+    EXPECT_EQ(sceSaveDataDirNameSearch(&cond, &found), PROSPERO_SAVE_DATA_ERROR_INVALID_LOGIN_USER);
+}
+
+TEST_F(SaveDataTest, SixteenMounts) {
+    for (size_t i = 0; i < SAVE_DATA_MOUNT_MAX_COUNT; i++) {
+        ASSERT_EQ(Mount("save" + std::to_string(i), SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
+        EXPECT_EQ(mounted.mount_point.data, "/savedata" + std::to_string(i));
+    }
+    EXPECT_EQ(Mount("more", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_SAVE_DATA_ERROR_MOUNT_FULL);
+    EXPECT_FALSE(fs::exists(saves / "more"));
+    ASSERT_EQ(Umount(0, "/savedata15"), PROSPERO_OK);
+    ASSERT_EQ(Umount(0, "/savedata1"), PROSPERO_OK);
+    // The next save at a mount point has its own files.
+    ASSERT_TRUE(Write("/savedata0/file", "0"));
+    ASSERT_EQ(Mount("save15", SAVE_DATA_MOUNT_MODE_CREATE2), PROSPERO_OK);
+    EXPECT_STREQ(mounted.mount_point.data, "/savedata1");
+    ASSERT_TRUE(Write("/savedata1/file", "15"));
+    ASSERT_EQ(Umount(0, "/savedata1"), PROSPERO_OK);
+    ASSERT_EQ(Mount("save1", SAVE_DATA_MOUNT_MODE_CREATE2), PROSPERO_OK);
+    ASSERT_TRUE(Write("/savedata1/file", "1"));
+    EXPECT_EQ(ReadHost(saves / "save1" / "file"), "1");
+    EXPECT_EQ(ReadHost(saves / "save15" / "file"), "15");
+    // They're all unmounted when the game ends.
+    Reset();
+    EXPECT_FALSE(Write("/savedata0/file", "x"));
+}
+
+TEST_F(SaveDataTest, ReadOnly) {
+    const s32 resource = sceSaveDataCreateTransactionResource(0);
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
+    ASSERT_TRUE(Write("/savedata0/file", "saved"));
+    ASSERT_EQ(Umount(), PROSPERO_OK);
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_RDONLY), PROSPERO_OK);
+    EXPECT_FALSE(Write("/savedata0/file", "x"));
+    EXPECT_FALSE(Write("/savedata0/new", "x"));
+    constexpr s32 BAD = PROSPERO_SAVE_DATA_ERROR_BAD_MOUNTED;
+    EXPECT_EQ(Prepare(resource), BAD);
+    const auto point = Point("/savedata0");
+    EXPECT_EQ(sceSaveDataSetParam(&point, SAVE_DATA_PARAM_TYPE_TITLE, "x", 2), BAD);
+    char png[4] = "png";
+    const ProsperoSaveDataIcon icon{png, 3, 3, {}};
+    EXPECT_EQ(sceSaveDataSaveIcon(&point, &icon), BAD);
+    EXPECT_EQ(ReadHost(saves / "save" / "file"), "saved");
+    EXPECT_FALSE(fs::exists(saves / "save" / "sce_sys" / "icon0.png"));
+}
+
+// An update that's never committed: the emulator closed, or the game did.
+TEST_F(SaveDataTest, GoesBackWithoutACommit) {
+    const s32 resource = sceSaveDataCreateTransactionResource(0);
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    ASSERT_TRUE(Write("/savedata0/kept", "old"));
+    ASSERT_TRUE(Write("/savedata0/gone", "old"));
+    ASSERT_EQ(Commit(resource), PROSPERO_OK);
+
+    const auto update = [&] {
+        ASSERT_TRUE(Write("/savedata0/kept", "new and longer"));
+        ASSERT_TRUE(Write("/savedata0/added", "new"));
+        ASSERT_EQ(Libraries::Kernel::posix_unlink("/savedata0/gone"), 0);
+    };
+    const auto expect_old = [&] {
+        EXPECT_EQ(ReadHost(saves / "save" / "kept"), "old");
+        EXPECT_EQ(ReadHost(saves / "save" / "gone"), "old");
+        EXPECT_FALSE(fs::exists(saves / "save" / "added"));
+        EXPECT_EQ(std::distance(fs::directory_iterator(saves), fs::directory_iterator()), 1);
+    };
+    const auto again = [&] {
+        Reset();
+        ASSERT_EQ(sceSaveDataInitialize3(nullptr), PROSPERO_OK);
+        ASSERT_EQ(sceSaveDataCreateTransactionResource(0), resource);
+    };
+
+    // Found by a mount.
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    update();
+    again();
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE2), PROSPERO_OK);
+    EXPECT_EQ(mounted.mount_status, 0u);
+    expect_old();
+
+    // And by a search, though it closed while the save was going back.
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    update();
+    again();
+    fs::remove_all(saves / "save");
+    EXPECT_EQ(Search(), Names{"save"});
+    expect_old();
+
+    // One that closed while the copy was made: the save wasn't touched yet.
+    fs::create_directories(saves / "sce_tmp_save");
+    EXPECT_EQ(Search(), Names{"save"});
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE2), PROSPERO_OK);
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    ASSERT_EQ(Commit(resource), PROSPERO_OK);
+    expect_old();
+
+    // What's committed stays.
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    update();
+    ASSERT_EQ(Commit(resource), PROSPERO_OK);
+    again();
+    EXPECT_EQ(Search(), Names{"save"});
+    EXPECT_EQ(ReadHost(saves / "save" / "kept"), "new and longer");
+    EXPECT_FALSE(fs::exists(saves / "save" / "gone"));
+
+    // So does an update the game means to stay either way.
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE2), PROSPERO_OK);
+    ASSERT_EQ(Prepare(resource, SAVE_DATA_PREPARE_MODE_DESTRUCT_OFF), PROSPERO_OK);
+    ASSERT_TRUE(Write("/savedata0/kept", "either way"));
+    again();
+    EXPECT_EQ(Search(), Names{"save"});
+    EXPECT_EQ(ReadHost(saves / "save" / "kept"), "either way");
+}
+
+// An update that isn't finished is left alone by what looks at the other saves.
+TEST_F(SaveDataTest, SearchesDuringAnUpdate) {
+    const s32 resource = sceSaveDataCreateTransactionResource(0);
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    ASSERT_TRUE(Write("/savedata0/file", "new"));
+    EXPECT_EQ(Search(), Names{"save"});
+    ASSERT_EQ(Mount("other", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
+    EXPECT_EQ(ReadHost(saves / "save" / "file"), "new");
+    ASSERT_EQ(Commit(resource), PROSPERO_OK);
+    EXPECT_EQ(ReadHost(saves / "save" / "file"), "new");
+}
+
+// The paths found for one save's files, whatever their case, aren't the next one's.
+TEST_F(SaveDataTest, NextSaveAtAMountPoint) {
+    for (const char* name : {"one", "two"}) {
+        ASSERT_EQ(Mount(name, SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
+        ASSERT_EQ(Umount(), PROSPERO_OK);
+        std::ofstream(saves / name / "FILE") << name;
+    }
+    for (const char* name : {"one", "two"}) {
+        ASSERT_EQ(Mount(name, SAVE_DATA_MOUNT_MODE_RDONLY), PROSPERO_OK);
+        const s32 fd = Libraries::Kernel::sceKernelOpen("/savedata0/file", OPEN_READ, 0);
+        ASSERT_GE(fd, 0);
+        char text[8]{};
+        EXPECT_EQ(Libraries::Kernel::sceKernelRead(fd, text, sizeof(text)), 3);
+        EXPECT_STREQ(text, name);
+        EXPECT_EQ(Libraries::Kernel::sceKernelClose(fd), PROSPERO_OK);
+        ASSERT_EQ(Umount(), PROSPERO_OK);
+    }
+}
+
+TEST_F(SaveDataTest, Cancel) {
+    const s32 resource = sceSaveDataCreateTransactionResource(0);
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
+    ASSERT_TRUE(Write("/savedata0/file", "old"));
+    ASSERT_EQ(Prepare(resource,
+                      SAVE_DATA_PREPARE_MODE_DESTRUCT_OFF | SAVE_DATA_PREPARE_MODE_ENABLE_CANCEL),
+              PROSPERO_OK);
+    ASSERT_TRUE(Write("/savedata0/file", "new"));
+    ASSERT_TRUE(Write("/savedata0/added", "new"));
+    ASSERT_EQ(sceSaveDataCancel(resource), PROSPERO_OK);
+    EXPECT_EQ(ReadHost(saves / "save" / "file"), "old");
+    EXPECT_LT(Libraries::Kernel::sceKernelOpen("/savedata0/added", OPEN_READ, 0), 0);
+    // It's still mounted, with nothing to commit.
+    EXPECT_TRUE(Write("/savedata0/file", "newer"));
+    EXPECT_EQ(Commit(resource), PROSPERO_OK);
+    EXPECT_EQ(Umount(), PROSPERO_OK);
+    EXPECT_EQ(ReadHost(saves / "save" / "file"), "newer");
+}
+
+TEST_F(SaveDataTest, UnmountingAnUpdate) {
+    const s32 resource = sceSaveDataCreateTransactionResource(0);
+    const s32 other = sceSaveDataCreateTransactionResource(0);
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
+    EXPECT_EQ(Prepare(resource, 0, "/savedata1"), PROSPERO_SAVE_DATA_ERROR_NOT_MOUNTED);
+    EXPECT_EQ(Prepare(resource, 8), PROSPERO_SAVE_DATA_ERROR_PARAMETER);
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    EXPECT_EQ(Prepare(other), PROSPERO_SAVE_DATA_ERROR_BUSY);
+    ASSERT_TRUE(Write("/savedata0/file", "new"));
+    EXPECT_EQ(Umount(), PROSPERO_SAVE_DATA_ERROR_BUSY);
+    EXPECT_EQ(Umount(SAVE_DATA_UMOUNT_MODE_BACKUP_ASYNC), PROSPERO_SAVE_DATA_ERROR_BUSY);
+    EXPECT_EQ(Umount(3), PROSPERO_SAVE_DATA_ERROR_PARAMETER);
+    EXPECT_EQ(Umount(4), PROSPERO_SAVE_DATA_ERROR_PARAMETER);
+    // Another's commit isn't its own.
+    EXPECT_EQ(Commit(other), PROSPERO_OK);
+    EXPECT_EQ(Umount(), PROSPERO_SAVE_DATA_ERROR_BUSY);
+    EXPECT_EQ(Commit(resource, 2), PROSPERO_SAVE_DATA_ERROR_PARAMETER);
+    EXPECT_EQ(Umount(SAVE_DATA_UMOUNT_MODE_COMMIT), PROSPERO_OK);
+    EXPECT_EQ(Search(), Names{"save"});
+    EXPECT_EQ(ReadHost(saves / "save" / "file"), "new");
+}
+
+TEST_F(SaveDataTest, Params) {
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
+    const auto point = Point("/savedata0");
+    const auto set = [&](u32 type, std::string_view text) {
+        return sceSaveDataSetParam(&point, type, text.data(), text.size());
+    };
+    using namespace std::string_view_literals;
+    EXPECT_EQ(set(SAVE_DATA_PARAM_TYPE_TITLE, "A longer title\0"sv), PROSPERO_OK);
+    EXPECT_EQ(set(SAVE_DATA_PARAM_TYPE_TITLE, "Title\0garbage"sv), PROSPERO_OK);
+    EXPECT_EQ(set(SAVE_DATA_PARAM_TYPE_SUB_TITLE, "Sub\0"sv), PROSPERO_OK);
+    EXPECT_EQ(set(SAVE_DATA_PARAM_TYPE_DETAIL, std::string(1023, 'd') + '\0'), PROSPERO_OK);
+    const u32 user_param = 42;
+    EXPECT_EQ(sceSaveDataSetParam(&point, SAVE_DATA_PARAM_TYPE_USER_PARAM, &user_param, 4),
+              PROSPERO_OK);
+    constexpr s32 BAD = PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    EXPECT_EQ(set(SAVE_DATA_PARAM_TYPE_TITLE, std::string(128, 't')), BAD);
+    EXPECT_EQ(set(SAVE_DATA_PARAM_TYPE_DETAIL, std::string(2000, 'd')), BAD);
+    EXPECT_EQ(set(SAVE_DATA_PARAM_TYPE_TITLE, ""), BAD);
+    EXPECT_EQ(set(5, "x\0"sv), BAD);
+    EXPECT_EQ(sceSaveDataSetParam(&point, SAVE_DATA_PARAM_TYPE_USER_PARAM, &user_param, 3), BAD);
+    EXPECT_EQ(sceSaveDataSetParam(&point, SAVE_DATA_PARAM_TYPE_TITLE, nullptr, 3), BAD);
+    ProsperoSaveDataParam param{};
+    EXPECT_EQ(sceSaveDataSetParam(&point, SAVE_DATA_PARAM_TYPE_ALL, &param, sizeof(param) - 1),
+              BAD);
+    std::memset(param.sub_title, 's', sizeof(param.sub_title));
+    EXPECT_EQ(sceSaveDataSetParam(&point, SAVE_DATA_PARAM_TYPE_ALL, &param, sizeof(param)), BAD);
+    const auto none = Point("/savedata1");
+    EXPECT_EQ(sceSaveDataSetParam(&none, SAVE_DATA_PARAM_TYPE_TITLE, "x", 2),
+              PROSPERO_SAVE_DATA_ERROR_NOT_MOUNTED);
+
+    ASSERT_EQ(Search(), Names{"save"});
+    EXPECT_STREQ(params[0].title, "Title");
+    EXPECT_STREQ(params[0].sub_title, "Sub");
+    EXPECT_EQ(std::string(params[0].detail), std::string(1023, 'd'));
+    EXPECT_EQ(params[0].user_param, 42u);
+    EXPECT_GT(params[0].mtime, 0);
+}
+
+TEST_F(SaveDataTest, Icon) {
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
+    const auto point = Point("/savedata0");
+    std::string data(SAVE_DATA_ICON_MAX_SIZE + 1, 'i');
+    ProsperoSaveDataIcon icon{data.data(), data.size(), 5, {}};
+    EXPECT_EQ(sceSaveDataSaveIcon(&point, &icon), PROSPERO_OK);
+    EXPECT_EQ(ReadHost(saves / "save" / "sce_sys" / "icon0.png"), "iiiii");
+    icon.data_size = SAVE_DATA_ICON_MAX_SIZE;
+    EXPECT_EQ(sceSaveDataSaveIcon(&point, &icon), PROSPERO_OK);
+    constexpr s32 BAD = PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    icon.data_size++;
+    EXPECT_EQ(sceSaveDataSaveIcon(&point, &icon), BAD);
+    icon.data_size = 0;
+    EXPECT_EQ(sceSaveDataSaveIcon(&point, &icon), BAD);
+    icon = {data.data(), 4, 5, {}};
+    EXPECT_EQ(sceSaveDataSaveIcon(&point, &icon), BAD);
+    const auto none = Point("/savedata1");
+    icon.buf_size = 5;
+    EXPECT_EQ(sceSaveDataSaveIcon(&none, &icon), PROSPERO_SAVE_DATA_ERROR_NOT_MOUNTED);
+}
+
+TEST_F(SaveDataTest, Search) {
+    const auto make = [&](std::string_view name, u64 blocks, u32 user_param, size_t file_blocks) {
+        ASSERT_EQ(Mount(name, SAVE_DATA_MOUNT_MODE_CREATE, blocks), PROSPERO_OK);
+        const auto point = Point("/savedata0");
+        ASSERT_EQ(sceSaveDataSetParam(&point, SAVE_DATA_PARAM_TYPE_USER_PARAM, &user_param, 4),
+                  PROSPERO_OK);
+        ASSERT_TRUE(Write("/savedata0/file", std::string(file_blocks * SAVE_DATA_BLOCK_SIZE, 'x')));
+        ASSERT_EQ(Umount(), PROSPERO_OK);
+    };
+    // Two blocks are sce_sys's files.
+    make("SAVE00", 200, 3, 180);
+    make("save01", 100, 1, 1);
+    make("other", 150, 2, 0);
+    const auto age = [&](const char* name, int hours) {
+        for (const auto& entry : fs::recursive_directory_iterator(saves / name)) {
+            if (entry.is_regular_file()) {
+                fs::last_write_time(entry.path(),
+                                    fs::file_time_type::clock::now() - std::chrono::hours(hours));
+            }
+        }
+    };
+    age("SAVE00", 2);
+    age("save01", 3);
+    // Neither of these is one.
+    fs::create_directories(saves / "notasave");
+    std::ofstream(saves / "file") << "x";
+
+    EXPECT_EQ(Search(), (Names{"SAVE00", "other", "save01"}));
+    EXPECT_EQ(found.hit_num, 3u);
+    EXPECT_EQ(infos[0].blocks, 200u);
+    EXPECT_EQ(infos[0].free_blocks, 18u);
+    EXPECT_EQ(infos[2].free_blocks, 97u);
+    cond.order = ProsperoSaveDataSortOrder::Descent;
+    EXPECT_EQ(Search(), (Names{"save01", "other", "SAVE00"}));
+    cond.order = ProsperoSaveDataSortOrder::Ascent;
+    const auto by = [&](ProsperoSaveDataSortKey key) {
+        cond.key = key;
+        return Search();
+    };
+    EXPECT_EQ(by(ProsperoSaveDataSortKey::UserParam), (Names{"save01", "other", "SAVE00"}));
+    EXPECT_EQ(by(ProsperoSaveDataSortKey::Blocks), (Names{"save01", "other", "SAVE00"}));
+    EXPECT_EQ(by(ProsperoSaveDataSortKey::Mtime), (Names{"save01", "SAVE00", "other"}));
+    EXPECT_EQ(by(ProsperoSaveDataSortKey::FreeBlocks), (Names{"SAVE00", "save01", "other"}));
+    // As many as there's room for, of all there are.
+    cond.key = ProsperoSaveDataSortKey::DirName;
+    names_num = 2;
+    EXPECT_EQ(Search(), (Names{"SAVE00", "other"}));
+    EXPECT_EQ(found.hit_num, 3u);
+    EXPECT_STREQ(names[2].data, "");
+    names_num = 8;
+
+    EXPECT_EQ(Search("save%"), (Names{"SAVE00", "save01"}));
+    EXPECT_EQ(Search("SAVE0_"), (Names{"SAVE00", "save01"}));
+    EXPECT_EQ(Search("%01"), Names{"save01"});
+    EXPECT_EQ(Search("save00%"), Names{"SAVE00"});
+    EXPECT_EQ(Search("%e%"), (Names{"SAVE00", "other", "save01"}));
+    EXPECT_EQ(Search("save0"), Names{});
+    EXPECT_EQ(Search("_"), Names{});
+
+    // Another title's.
+    ProsperoSaveDataTitleId title{};
+    std::memcpy(title.data, "PPSA02929", 9);
+    cond.title_id = &title;
+    EXPECT_EQ(Search(), Names{});
+    fs::create_directories(SaveUserDir("PPSA02929", user) / "theirs" / "sce_sys");
+    EXPECT_EQ(Search(), Names{"theirs"});
+    title.data[0] = '.';
+    EXPECT_EQ(Search(), Names{"error"});
+    cond.title_id = nullptr;
+
+    constexpr s32 BAD = PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    names_num = 0;
+    EXPECT_EQ(Search(), Names{"error"});
+    names_num = 1025;
+    EXPECT_EQ(Search(), Names{"error"});
+    names_num = 8;
+    cond.key = static_cast<ProsperoSaveDataSortKey>(6);
+    EXPECT_EQ(Search(), Names{"error"});
+    cond.key = ProsperoSaveDataSortKey::DirName;
+    cond.order = static_cast<ProsperoSaveDataSortOrder>(2);
+    EXPECT_EQ(Search(), Names{"error"});
+    cond.order = ProsperoSaveDataSortOrder::Ascent;
+    found.dir_names = nullptr;
+    EXPECT_EQ(sceSaveDataDirNameSearch(&cond, &found), BAD);
+    EXPECT_EQ(sceSaveDataDirNameSearch(nullptr, &found), BAD);
+    EXPECT_EQ(sceSaveDataDirNameSearch(&cond, nullptr), BAD);
+}
+
+// By the NIDs Dreaming Sarah asks for them by, from the module it names.
+TEST_F(SaveDataTest, Exports) {
+    Libraries::HleModuleRegistry registry;
+    Libraries::InitHLELibs(registry);
+    const auto* module = registry.FindModule("libSceSaveData.native.prx");
+    ASSERT_NE(module, nullptr);
+    EXPECT_EQ(registry.FindModule("libSceSaveData.native"), module);
+    EXPECT_EQ(registry.FindModule("libSceSaveData.sprx"), nullptr);
+    ASSERT_EQ(module->libraries.size(), 1u);
+    const auto& lib = module->libraries.front();
+    EXPECT_EQ(lib.name, "libSceSaveData_native");
+    EXPECT_EQ(lib.module, "libSceSaveData_native");
+    const auto find = [&](std::string_view nid) -> u64 {
+        const auto it = std::ranges::find_if(
+            lib.exports, [&](const auto& entry) { return std::string_view{entry.nid} == nid; });
+        return it != lib.exports.end() ? it->address : 0;
+    };
+    EXPECT_EQ(find("TywrFKCoLGY"), HleFunctionAddress<&sceSaveDataInitialize3>());
+    EXPECT_EQ(find("gjRZNnw0JPE"), HleFunctionAddress<&sceSaveDataCreateTransactionResource>());
+    EXPECT_EQ(find("dyIhnXq-0SM"), HleFunctionAddress<&sceSaveDataDirNameSearch>());
+    EXPECT_EQ(find("ZP4e7rlzOUk"), HleFunctionAddress<&sceSaveDataMount3>());
+    EXPECT_EQ(find("uW4vfTwMQVo"), HleFunctionAddress<&sceSaveDataUmount2>());
+    EXPECT_EQ(find("sDCBrmc61XU"), HleFunctionAddress<&sceSaveDataPrepare>());
+    EXPECT_EQ(find("85zul--eGXs"), HleFunctionAddress<&sceSaveDataSetParam>());
+    EXPECT_EQ(find("c88Yy54Mx0w"), HleFunctionAddress<&sceSaveDataSaveIcon>());
+    EXPECT_EQ(find("ie7qhZ4X0Cc"), HleFunctionAddress<&sceSaveDataCommit>());
+}

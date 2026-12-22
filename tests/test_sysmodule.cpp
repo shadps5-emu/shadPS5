@@ -565,14 +565,14 @@ TEST_F(SysmoduleTest, PreloadsTheCoreModules) {
     };
 
     // libSceRtc is there and libSceAgc, libSceAgcDriver, libSceAudioOut, libSceCommonDialog,
-    // libScePad, libSceSystemService, libSceUserService and libSceVideoOut have an HLE module; the
-    // others aren't and have none: they count as loaded.
+    // libScePad, libSceSaveData.native, libSceSystemService, libSceUserService and libSceVideoOut
+    // have an HLE module; the others aren't and have none: they count as loaded.
     Write(sys / "libSceRtc.sprx", SystemModule("libSceRtc"));
     const u32 modules = NumModules();
     EXPECT_EQ(Find("libSceAgc.sprx"), nullptr);
     EXPECT_EQ(Find("libSceVideoOut.sprx"), nullptr);
     EXPECT_EQ(preload(), PROSPERO_OK);
-    EXPECT_EQ(NumModules(), modules + 9);
+    EXPECT_EQ(NumModules(), modules + 10);
     EXPECT_NE(Find("libSceRtc.sprx"), nullptr);
     EXPECT_NE(Find("libSceAgc.sprx"), nullptr);
     EXPECT_NE(Find("libSceAudioOut.sprx"), nullptr);
@@ -580,6 +580,7 @@ TEST_F(SysmoduleTest, PreloadsTheCoreModules) {
     EXPECT_NE(Find("libSceAgcDriver.sprx"), nullptr);
     EXPECT_NE(Find("libSceUserService.sprx"), nullptr);
     EXPECT_NE(Find("libScePad.sprx"), nullptr);
+    EXPECT_NE(Find("libSceSaveData.native.sprx"), nullptr);
     EXPECT_NE(Find("libSceCommonDialog.sprx"), nullptr);
     EXPECT_NE(Find("libSceSystemService.sprx"), nullptr);
     EXPECT_EQ(started, 1u);

@@ -35,6 +35,7 @@ enum class Class {
     Lib_CommonDlg,     ///< The LibSceCommonDialog implementation.
     Lib_Kernel,        ///< The LibKernel implementation.
     Lib_Pad,           ///< The LibScePad implementation.
+    Lib_SaveData,      ///< The LibSceSaveData implementation.
     Lib_SysModule,     ///< The libSceSysmodule implementation.
     Lib_SystemService, ///< The LibSceSystemService implementation.
     Lib_UserService,   ///< The LibSceUserService implementation.
