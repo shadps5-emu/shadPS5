@@ -10,6 +10,7 @@
 //   2026-12-06  The default attributes have a guard page, as in shadPS4.
 //   2026-12-13  Registered as HLE exports, for the new linker; pthread_attr_init once in
 //               libScePosix.
+//   2026-12-22  pthread_attr_get_np gives the thread's CPU affinity, as PS5's libkernel does.
 
 #include <algorithm>
 #include <array>
@@ -276,9 +277,14 @@ int PS5_SYSV_ABI posix_pthread_attr_get_np(PthreadT pthread, PthreadAttrT* dstat
     if (True(pthread->flags & ThreadFlags::Detached)) {
         attr.flags |= PthreadAttrFlags::Detached;
     }
+    const u64 affinity = pthread->affinity;
     pthread->lock->unlock();
-    // The game's attributes keep their own CPU set, if they have one: destroy frees it.
-    // TODO: the thread's CPU set, with the affinity.
+    // The thread's CPUs, in the attributes' own CPU set, which destroy frees.
+    if (dst->cpuset == nullptr) {
+        dst->cpuset = static_cast<Cpuset*>(calloc(1, sizeof(Cpuset)));
+        dst->cpusetsize = sizeof(Cpuset);
+    }
+    *dst->cpuset = Cpuset{.bits = affinity, ._reserved = 0};
     attr.cpuset = dst->cpuset;
     attr.cpusetsize = dst->cpusetsize;
     memcpy(dst, &attr, sizeof(PthreadAttr));

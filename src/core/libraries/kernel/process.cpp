@@ -18,9 +18,11 @@
 //               is ESTART for a game built with PS5 SDK 9.00 or newer, as the PS5's libkernel has
 //               it. The dynlib load and object-member wrappers are declared for libSceSysmodule.
 //   2026-12-17  exit logs the stub calls before it ends the emulator.
+//   2026-12-22  sceKernelGetCurrentCpu gives a CPU of the thread's affinity.
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <mutex>
 #include <shared_mutex>
@@ -95,7 +97,10 @@ s32 PS5_SYSV_ABI sceKernelGetProsperoCompiledSdkVersion(s32* ver) {
 
 s32 PS5_SYSV_ABI sceKernelGetCurrentCpu() {
     LOG_DEBUG(Lib_Kernel, "called");
-    return 0;
+    // One the thread may run on: a game may use a thread it keeps on a CPU by that CPU's number.
+    const u64 cpus =
+        g_curthread != nullptr ? g_curthread->affinity & PROSPERO_KERNEL_CPUMASK_DEFAULT : 0;
+    return cpus != 0 ? std::countr_zero(cpus) : 0;
 }
 
 static s32 SyscallResult(Core::KernelError error) {

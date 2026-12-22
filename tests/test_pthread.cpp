@@ -935,7 +935,7 @@ void* PS5_SYSV_ABI ReadsItsAttr(void* arg) {
     out->local = reinterpret_cast<VAddr>(&local);
     PthreadAttrT attr = nullptr;
     AttrInit(&attr);
-    // The game's own CPU set stays.
+    // Its own CPU set, which the thread's CPUs replace.
     SetAffinity(&attr, 0x3);
     EXPECT_EQ(AttrGet(Self()(), &attr), PROSPERO_OK);
     GetDetachState(&attr, &out->detach);
@@ -992,7 +992,7 @@ TEST_F(PthreadTest, AttrsMakeTheThread) {
     EXPECT_EQ(children[0].detach, 0);
     EXPECT_EQ(children[0].stacksize, 256_KB) << "shadPS4's room for HLE code is below it";
     EXPECT_TRUE(in(children[0])) << "the reported stack is the one it runs on";
-    EXPECT_EQ(children[0].mask, 0x3u) << "the game's attributes keep their own CPU set";
+    EXPECT_EQ(children[0].mask, 0x5u) << "the affinity it was made with";
 
     EXPECT_EQ(children[1].detach, 1);
     EXPECT_TRUE(in(children[1]));
@@ -3194,4 +3194,202 @@ TEST_F(PthreadTest, SemaHandleIs64Bits) {
     EXPECT_EQ(sceKernelCancelSema(upper, 0, nullptr), PROSPERO_OK);
     EXPECT_EQ(sceKernelDeleteSema(upper), PROSPERO_OK);
     EXPECT_EQ(sceKernelDeleteSema(sema), PROSPERO_KERNEL_ERROR_ESRCH);
+}
+
+namespace {
+
+using PrioSetFn = s32(PS5_SYSV_ABI*)(PthreadT, int);
+using PrioGetFn = s32(PS5_SYSV_ABI*)(PthreadT, int*);
+using SchedSetFn = s32(PS5_SYSV_ABI*)(PthreadT, SchedPolicy, const SchedParam*);
+using SchedGetFn = s32(PS5_SYSV_ABI*)(PthreadT, SchedPolicy*, SchedParam*);
+using MaskSetFn = s32(PS5_SYSV_ABI*)(PthreadT, u64);
+using MaskGetFn = s32(PS5_SYSV_ABI*)(PthreadT, u64*);
+using CurrentCpuFn = s32(PS5_SYSV_ABI*)();
+
+s32 SetPrio(PthreadT thread, int prio) {
+    return Libkernel<PrioSetFn>("W0Hpm2X0uPE")(thread, prio);
+}
+int PrioOf(PthreadT thread) {
+    int prio = -1;
+    EXPECT_EQ(Libkernel<PrioGetFn>("1tKyG7RlMJo")(thread, &prio), PROSPERO_OK);
+    return prio;
+}
+s32 SetMask(PthreadT thread, u64 mask) {
+    return Libkernel<MaskSetFn>("bt3CTBKmGyI")(thread, mask);
+}
+u64 MaskOf(PthreadT thread) {
+    u64 mask = 0;
+    EXPECT_EQ(Libkernel<MaskGetFn>("rcrVFJsQWRY")(thread, &mask), PROSPERO_OK);
+    return mask;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, PriorityAndScheduling) {
+    RunMain([](void*) PS5_SYSV_ABI -> void* {
+        const PthreadT self = Self()();
+        EXPECT_EQ(PrioOf(self), 700);
+        EXPECT_EQ(SetPrio(self, 256), PROSPERO_OK);
+        EXPECT_EQ(SetPrio(self, 767), PROSPERO_OK);
+        EXPECT_EQ(PrioOf(self), 767);
+        for (const int bad : {255, 768, 0, -1}) {
+            EXPECT_EQ(SetPrio(self, bad), PROSPERO_KERNEL_ERROR_EINVAL) << bad;
+        }
+        EXPECT_EQ(PrioOf(self), 767) << "kept";
+
+        // Not a thread: get says so of a null one too.
+        const auto bogus = reinterpret_cast<PthreadT>(0x1000);
+        int prio = 5;
+        const auto get = Libkernel<PrioGetFn>("1tKyG7RlMJo");
+        EXPECT_EQ(get(nullptr, &prio), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(get(bogus, &prio), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(prio, 5) << "untouched";
+        EXPECT_EQ(SetPrio(nullptr, 700), PROSPERO_KERNEL_ERROR_EINVAL);
+        EXPECT_EQ(SetPrio(bogus, 700), PROSPERO_KERNEL_ERROR_ESRCH);
+        using PosixGetFn = s32(PS5_SYSV_ABI*)(PthreadT);
+        const auto posix_get = Libkernel<PosixGetFn>("aO+WS2xWuo4", "libScePosix");
+        EXPECT_EQ(posix_get(self), 767);
+        EXPECT_EQ(posix_get(bogus), -1);
+        EXPECT_EQ(*__Error(), POSIX_ESRCH);
+
+        // Fifo and round-robin only.
+        const auto set_sched = Libkernel<SchedSetFn>("oIRFTjoILbg");
+        const auto get_sched = Libkernel<SchedGetFn>("P41kTWUS3EI");
+        SchedParam param{300};
+        EXPECT_EQ(set_sched(self, SchedPolicy::RoundRobin, &param), PROSPERO_OK);
+        for (const auto policy : {SchedPolicy::Other, SchedPolicy{0}, SchedPolicy{4}}) {
+            EXPECT_EQ(set_sched(self, policy, &param), PROSPERO_KERNEL_ERROR_EINVAL);
+        }
+        param.sched_priority = 900;
+        EXPECT_EQ(set_sched(self, SchedPolicy::Fifo, &param), PROSPERO_KERNEL_ERROR_EINVAL);
+        SchedPolicy policy{};
+        EXPECT_EQ(get_sched(self, &policy, &param), PROSPERO_OK);
+        EXPECT_EQ(policy, SchedPolicy::RoundRobin);
+        EXPECT_EQ(param.sched_priority, 300);
+        EXPECT_EQ(get_sched(self, nullptr, &param), PROSPERO_KERNEL_ERROR_EINVAL);
+
+        using LimitFn = s32(PS5_SYSV_ABI*)(SchedPolicy);
+        const auto max = Libkernel<LimitFn>("CBNtXOoef-E", "libScePosix");
+        const auto min = Libkernel<LimitFn>("m0iS6jNsXds");
+        EXPECT_EQ(max(SchedPolicy::Fifo), 767);
+        EXPECT_EQ(min(SchedPolicy::RoundRobin), 256);
+        EXPECT_EQ(max(SchedPolicy::Other), -1);
+
+        // A child inherits it.
+        PthreadT child = nullptr;
+        EXPECT_EQ(posix_pthread_create_name_np(&child, nullptr, Guest(RETURN_ARG), nullptr,
+                                               GuestName("Child")),
+                  0);
+        EXPECT_EQ(child->attr.prio, 300);
+        Join(child);
+        return nullptr;
+    });
+}
+
+TEST_F(PthreadTest, AffinityOfThreads) {
+    RunMain([](void*) PS5_SYSV_ABI -> void* {
+        const PthreadT self = Self()();
+        const auto current_cpu = Libkernel<CurrentCpuFn>("g0VTBxfJyu0");
+        EXPECT_EQ(MaskOf(self), 0x1FFFu) << "13 CPUs";
+        EXPECT_EQ(current_cpu(), 0);
+        EXPECT_EQ(SetMask(self, 1u << 5), PROSPERO_OK);
+        EXPECT_EQ(MaskOf(self), 1u << 5);
+        EXPECT_EQ(current_cpu(), 5) << "the one it is kept on";
+        EXPECT_EQ(SetMask(self, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+        EXPECT_EQ(SetMask(nullptr, 1), PROSPERO_KERNEL_ERROR_EINVAL);
+        EXPECT_EQ(SetMask(reinterpret_cast<PthreadT>(0x1000), 1), PROSPERO_KERNEL_ERROR_ESRCH);
+        EXPECT_EQ(MaskOf(self), 1u << 5) << "kept";
+
+        // The whole set is written, and nothing past it.
+        using CpusetGetFn = s32(PS5_SYSV_ABI*)(PthreadT, size_t, Cpuset*);
+        const auto get = Libkernel<CpusetGetFn>("Jb2uGFMr688");
+        std::array<u64, 3> set{~0ull, ~0ull, ~0ull};
+        auto* cpuset = reinterpret_cast<Cpuset*>(set.data());
+        EXPECT_EQ(get(self, 4, cpuset), POSIX_ERANGE);
+        EXPECT_EQ(get(self, 16, cpuset), 0);
+        EXPECT_EQ(set, (std::array<u64, 3>{1u << 5, 0, ~0ull}));
+
+        // A child has its creator's, or its attributes'.
+        const auto child_mask = [](PthreadAttrT* attr) {
+            PthreadT child = nullptr;
+            void* mask = nullptr;
+            EXPECT_EQ(posix_pthread_create_name_np(
+                          &child, attr,
+                          [](void*) PS5_SYSV_ABI -> void* {
+                              return reinterpret_cast<void*>(MaskOf(Self()()));
+                          },
+                          nullptr, GuestName("Child")),
+                      0);
+            EXPECT_EQ(posix_pthread_join(child, &mask), 0);
+            return reinterpret_cast<u64>(mask);
+        };
+        EXPECT_EQ(child_mask(nullptr), 1u << 5);
+        PthreadAttrT attr = nullptr;
+        AttrInit(&attr);
+        EXPECT_EQ(child_mask(&attr), 1u << 5);
+        SetAffinity(&attr, 0x6);
+        EXPECT_EQ(child_mask(&attr), 0x6u);
+        EXPECT_EQ(AttrGet(self, &attr), PROSPERO_OK);
+        u64 mask = 0;
+        GetAffinity(&attr, &mask);
+        EXPECT_EQ(mask, 1u << 5);
+        EXPECT_EQ(AttrDestroy(&attr), PROSPERO_OK);
+
+        // Both at once.
+        using BestEffortFn = s32(PS5_SYSV_ABI*)(PthreadT, int, u64);
+        const auto best_effort = Libkernel<BestEffortFn>("i3tB6CuvHb4");
+        EXPECT_EQ(best_effort(self, 760, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+        EXPECT_EQ(PrioOf(self), 700);
+        EXPECT_EQ(best_effort(self, 760, 0x3), PROSPERO_OK);
+        EXPECT_EQ(PrioOf(self), 760);
+        EXPECT_EQ(MaskOf(self), 0x3u);
+        return nullptr;
+    });
+}
+
+TEST_F(PthreadTest, PriorityOrdersWakes) {
+    // Threads that set their own priority, as a game does, then wait.
+    struct Waiter {
+        ProsperoKernelEventFlag ef;
+        int prio;
+        std::atomic<int>* order;
+        std::atomic<bool> ready{false};
+        int woke_as = -1;
+    };
+    const auto ef = MakeEvf(EvfPrio | EvfMulti);
+    std::atomic<int> order = 0;
+    Waiter low{.ef = ef, .prio = 750, .order = &order},
+        high{.ef = ef, .prio = 300, .order = &order};
+    std::vector<PthreadT> threads;
+    for (auto* waiter : {&low, &high}) {
+        ASSERT_EQ(posix_pthread_create_name_np(
+                      &threads.emplace_back(), nullptr,
+                      [](void* arg) PS5_SYSV_ABI -> void* {
+                          auto& waiter = *static_cast<Waiter*>(arg);
+                          EXPECT_EQ(SetPrio(Self()(), waiter.prio), PROSPERO_OK);
+                          waiter.ready = true;
+                          waiter.ready.notify_all();
+                          EXPECT_EQ(sceKernelWaitEventFlag(waiter.ef, 1, EvfOr | EvfClearPat,
+                                                           nullptr, nullptr),
+                                    PROSPERO_OK);
+                          waiter.woke_as = (*waiter.order)++;
+                          return nullptr;
+                      },
+                      waiter, GuestName("Prio")),
+                  0);
+        waiter->ready.wait(false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    // From another thread too.
+    EXPECT_EQ(PrioOf(threads[0]), 750);
+    EXPECT_EQ(SetPrio(threads[0], 760), PROSPERO_OK);
+    EXPECT_EQ(PrioOf(threads[0]), 760);
+    EXPECT_EQ(sceKernelSetEventFlag(ef, 1), PROSPERO_OK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(sceKernelSetEventFlag(ef, 1), PROSPERO_OK);
+    for (const auto thread : threads) {
+        Join(thread);
+    }
+    EXPECT_EQ(high.woke_as, 0);
+    EXPECT_EQ(low.woke_as, 1);
 }

@@ -25,6 +25,7 @@
 //   2026-12-22  The pthread semaphores' layout.
 //   2026-12-22  The event flags' functions.
 //   2026-12-22  A kernel semaphore's handle is 64 bits in the game's memory.
+//   2026-12-22  A thread's CPU affinity.
 
 #pragma once
 
@@ -320,6 +321,9 @@ struct SchedParam {
     int sched_priority;
 };
 
+// The CPUs a PS5 game's threads may run on, 13 of them.
+constexpr u64 PROSPERO_KERNEL_CPUMASK_DEFAULT = 0x1FFF;
+
 struct Pthread {
     static constexpr u32 ThrMagic = 0xd09ba115U;
     static constexpr s32 MaxDeferWaiters = 50;
@@ -333,6 +337,8 @@ struct Pthread {
     std::unique_ptr<Core::NativeThread> native_thr;
     std::atomic_bool native_ready{};
     PthreadAttr attr;
+    // The CPUs it may run on. What the game is told: the host's threads run on any CPU.
+    std::atomic<u64> affinity{PROSPERO_KERNEL_CPUMASK_DEFAULT};
     std::atomic_bool cancel_point;
     std::atomic_bool cancelling;
     // Read locks of rwlocks the thread holds.
