@@ -554,10 +554,10 @@ TEST_F(AudioOutTest, AttributesByPortTypeAndSdk) {
         EXPECT_EQ(sceAudioOutClose(handle), PROSPERO_OK);
         return true;
     };
-    constexpr u32 RESTRICTED = PROSPERO_AUDIO_OUT_PARAM_ATTR_RESTRICTED;
-    constexpr u32 MIX = PROSPERO_AUDIO_OUT_PARAM_ATTR_MIX_TO_MAIN;
-    constexpr u32 VR = PROSPERO_AUDIO_OUT_PARAM_ATTR_VR_CONTROLLER;
-    constexpr u32 PASSTHROUGH = PROSPERO_AUDIO_OUT_PARAM_ATTR_CHANNEL_PASSTHROUGH;
+    constexpr u32 ATTR_RESTRICTED = PROSPERO_AUDIO_OUT_PARAM_ATTR_RESTRICTED;
+    constexpr u32 ATTR_MIX = PROSPERO_AUDIO_OUT_PARAM_ATTR_MIX_TO_MAIN;
+    constexpr u32 ATTR_VR = PROSPERO_AUDIO_OUT_PARAM_ATTR_VR_CONTROLLER;
+    constexpr u32 ATTR_PASSTHROUGH = PROSPERO_AUDIO_OUT_PARAM_ATTR_CHANNEL_PASSTHROUGH;
     using Port = ProsperoAudioOutPort;
     auto& sdk = Core::CurProc().p_dynlib.sdk_version;
     for (const u32 version : {0x02000009u, 0x03000000u}) {
@@ -566,10 +566,11 @@ TEST_F(AudioOutTest, AttributesByPortTypeAndSdk) {
         for (const Port type :
              {Port::Main, Port::Bgm, Port::Voice, Port::Personal, Port::PadSpk, Port::Vibration}) {
             SCOPED_TRACE(fmt::format("type {} sdk {:#x}", static_cast<s32>(type), version));
-            EXPECT_TRUE(opens(type, RESTRICTED));
-            EXPECT_EQ(opens(type, MIX), type == Port::Personal);
-            EXPECT_EQ(opens(type, VR), sdk3 && type == Port::Vibration);
-            EXPECT_EQ(opens(type, PASSTHROUGH), sdk3 && (type == Port::Main || type == Port::Bgm));
+            EXPECT_TRUE(opens(type, ATTR_RESTRICTED));
+            EXPECT_EQ(opens(type, ATTR_MIX), type == Port::Personal);
+            EXPECT_EQ(opens(type, ATTR_VR), sdk3 && type == Port::Vibration);
+            EXPECT_EQ(opens(type, ATTR_PASSTHROUGH),
+                      sdk3 && (type == Port::Main || type == Port::Bgm));
             EXPECT_FALSE(opens(type, 0x00100000)) << "reserved";
         }
     }
@@ -652,11 +653,11 @@ TEST_F(AudioOutTest, OpenALPlaysAtTheGamesVolume) {
     size_t full = 0;
     size_t half = 0;
     for (size_t i = 0; i + 1 < played.size(); i += 2) {
-        const auto near = [&](float left, float right) {
+        const auto is_close = [&](float left, float right) {
             return std::abs(played[i] - left) < 0.01f && std::abs(played[i + 1] - right) < 0.01f;
         };
-        full += near(0.5f, 0.25f);
-        half += near(0.25f, 0.125f);
+        full += is_close(0.5f, 0.25f);
+        half += is_close(0.25f, 0.125f);
     }
     EXPECT_GT(full, 256u * 30);
     EXPECT_GT(half, 256u * 30);
