@@ -990,6 +990,38 @@ void* PS5_SYSV_ABI GpuFlips(void*) {
     EXPECT_EQ(submit(&blank), PROSPERO_OK);
     EXPECT_EQ(WaitForFlip(eq), 9) << "whole again";
 
+    // Frames that take turns on two buffers, each waiting on the GPU until its buffer isn't shown:
+    // the next flip clears a buffer's label.
+    using WaitSafeFn = u32*(PS5_SYSV_ABI*)(Libraries::Agc::CommandBuffer*, u32, s32);
+    const auto wait_safe = Hle<WaitSafeFn>("libSceAgc", "MWiElSNE8j8");
+    std::array<std::vector<u32>, 6> frames;
+    for (s32 i = 0; i < static_cast<s32>(frames.size()); i++) {
+        auto& frame = frames[i];
+        frame.assign(160, 0xDEADBEEF);
+        Libraries::Agc::CommandBuffer frame_cb{};
+        frame_cb.bottom = frame.data();
+        frame_cb.top = frame.data() + frame.size();
+        frame_cb.cursor_up = frame_cb.bottom;
+        frame_cb.cursor_down = frame_cb.top;
+        EXPECT_NE(wait_safe(&frame_cb, handle, i % 2), nullptr);
+        EXPECT_NE(set_flip(&frame_cb, handle, i % 2, FlipModeVsync, 100 + i), nullptr);
+        const Libraries::Agc::Packet packet{
+            frame.data(), static_cast<u32>(frame_cb.cursor_up - frame_cb.bottom), 0, {}};
+        EXPECT_EQ(submit(&packet), PROSPERO_OK);
+        ProsperoKernelEvent flipped{};
+        int flips = -1;
+        const s32 result = WaitOne(eq, &flipped, &flips, 1'000'000);
+        EXPECT_EQ(result, PROSPERO_OK) << "frame " << i;
+        if (result != PROSPERO_OK) {
+            // Lets the GPU go on.
+            std::atomic_ref{labels[i % 2]}.store(0);
+            break;
+        }
+    }
+    Libraries::Agc::WaitGpuIdle();
+    EXPECT_EQ(labels[0], 0u);
+    EXPECT_EQ(labels[1], 1u) << "the last one is still shown";
+
     // The packet names the port: the sub bus's here.
     const s32 sub = Open()(255, BusTypeSub, 0, nullptr);
     EXPECT_EQ(sub, 3);
