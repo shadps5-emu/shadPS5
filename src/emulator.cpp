@@ -35,6 +35,7 @@
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/pad/pad.h"
+#include "core/libraries/save_data/savedata.h"
 #include "core/libraries/sysmodule/sysmodule.h"
 #include "core/libraries/user_service/user_service.h"
 #include "core/libraries/videoout/video_out.h"
@@ -105,6 +106,8 @@ void Emulator::ReleaseGame() {
     Core::AeroLib::ResetStubCalls();
     // The files the last game left open, the standard ones too.
     Common::Singleton<FileSys::HandleTable>::Instance()->Reset();
+    // The saves it left mounted, with their files closed.
+    Libraries::SaveData::Reset();
     // The system modules the last game loaded.
     Libraries::SysModule::Reset();
     // The kernel semaphores the last game made.

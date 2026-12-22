@@ -34,6 +34,7 @@ enum class Class {
     Lib_AudioOut,      ///< The LibSceAudioOut implementation.
     Lib_Kernel,        ///< The LibKernel implementation.
     Lib_Pad,           ///< The LibScePad implementation.
+    Lib_SaveData,      ///< The LibSceSaveData implementation.
     Lib_SysModule,     ///< The libSceSysmodule implementation.
     Lib_UserService,   ///< The LibSceUserService implementation.
     Lib_VideoOut,      ///< The libSceVideoOut implementation.
