@@ -358,6 +358,9 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/user_service/user_service.cpp
          src/core/libraries/user_service/user_service.h
          src/core/libraries/user_service/user_service_error.h
+         src/core/libraries/pad/pad.cpp
+         src/core/libraries/pad/pad.h
+         src/core/libraries/pad/pad_errors.h
          src/core/libraries/libs.h
          src/core/loader/elf.cpp
          src/core/loader/elf.h
@@ -602,6 +605,20 @@ set(IMGUI src/imgui/imgui_config.h
           src/imgui/renderer/imgui_impl_vulkan.h
 )
 
+set(INPUT src/input/controller.cpp
+          src/input/controller.h
+          src/input/input_config.cpp
+          src/input/input_config.h
+          src/input/input_engine.cpp
+          src/input/input_engine.h
+          src/input/input_ids.cpp
+          src/input/input_ids.h
+          src/input/port_config.cpp
+          src/input/port_config.h
+          src/input/user_picker.cpp
+          src/input/user_picker.h
+)
+
 set(EMULATOR src/command_line.cpp
              src/command_line.h
              src/emulator.cpp
@@ -720,6 +737,7 @@ add_executable(shadPS5
     ${SHADER_RECOMPILER}
     ${VIDEO_CORE}
     ${IMGUI}
+    ${INPUT}
     ${EMULATOR}
 )
 

@@ -4,6 +4,8 @@
 // History:
 //   2026-12-17  From shadPS4's userservice.
 //   2026-12-20  Added Initialize, GetInitialUser and GetLoginUserIdList
+//   2026-12-21  shadps5test's GetEvent, GetUserName and GetUserColor, so that a game learns of
+//               players logging in and out and can show their names and colours.
 
 #include <algorithm>
 #include <cstring>
@@ -142,11 +144,85 @@ s32 PS5_SYSV_ABI sceUserServiceGetLoginUserIdList(ProsperoUserServiceLoginUserId
     return PROSPERO_OK;
 }
 
+s32 PS5_SYSV_ABI sceUserServiceGetEvent(ProsperoUserServiceEvent* event) {
+    LOG_TRACE(Lib_UserService, "called");
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED;
+    }
+    if (event == nullptr) {
+        return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
+    }
+    while (!g_events.empty()) {
+        const ProsperoUserServiceEvent e = g_events.front();
+        g_events.pop_front();
+        if (e.event != ProsperoUserServiceEventType::Login &&
+            e.event != ProsperoUserServiceEventType::Logout) {
+            continue;
+        }
+        *event = e;
+        LOG_INFO(Lib_UserService, "Event processed by the game: {} {}", (u8)e.event, e.userId);
+        return PROSPERO_OK;
+    }
+    return PROSPERO_USER_SERVICE_ERROR_NO_EVENT;
+}
+
+s32 PS5_SYSV_ABI sceUserServiceGetUserName(int user_id, char* user_name, std::size_t size) {
+    LOG_DEBUG(Lib_UserService, "called user_id = {}, size = {} ", user_id, size);
+    if (!IsInitialized()) {
+        return PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED;
+    }
+    if (user_id == PROSPERO_USER_SERVICE_USER_ID_INVALID) {
+        LOG_ERROR(Lib_UserService, "invalid user_id");
+        return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
+    }
+    if (user_name == nullptr) {
+        LOG_ERROR(Lib_UserService, "user_name is null");
+        return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
+    }
+
+    auto const* u = UserManagement.GetUserByID(user_id);
+    if (u == nullptr) {
+        LOG_ERROR(Lib_UserService, "No user found for user_id = {}", user_id);
+        return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
+    }
+    const std::string& name = u->user_name;
+
+    if (size < name.length() + 1) {
+        LOG_ERROR(Lib_UserService, "buffer is too short");
+        return PROSPERO_USER_SERVICE_ERROR_BUFFER_TOO_SHORT;
+    }
+    snprintf(user_name, size, "%s", name.c_str());
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceUserServiceGetUserColor(int user_id, ProsperoUserServiceUserColor* color) {
+    LOG_DEBUG(Lib_UserService, "called user_id = {}", user_id);
+    if (color == nullptr) {
+        LOG_ERROR(Lib_UserService, "color is null");
+        return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
+    }
+    const auto* user = UserManagement.GetUserByID(user_id);
+    if (user == nullptr) {
+        LOG_ERROR(Lib_UserService, "No user found for user_id = {}", user_id);
+        return PROSPERO_USER_SERVICE_ERROR_NOT_LOGGED_IN;
+    }
+    s32 color_idx = static_cast<s32>(user->user_color) - 1;
+    if (color_idx < 0 || color_idx > 3) {
+        color_idx = std::clamp(user->player_index - 1, 0, 3);
+    }
+    *color = static_cast<ProsperoUserServiceUserColor>(color_idx);
+    return PROSPERO_OK;
+}
+
 void RegisterLib(HleModuleDefinition& module) {
     auto& lib = module.AddLibrary("libSceUserService", 1, "libSceUserService");
     lib.Export<&sceUserServiceGetInitialUser>("CdWp0oHWGr0");
     lib.Export<&sceUserServiceGetLoginUserIdList>("fPhymKNvK-A");
     lib.Export<&sceUserServiceInitialize>("j3YMu1MVNNo");
+    lib.Export<&sceUserServiceGetEvent>("yH17Q6NWtVg");
+    lib.Export<&sceUserServiceGetUserName>("1xxcMiGu2fo");
+    lib.Export<&sceUserServiceGetUserColor>("lUoqwTQu4Go");
 }
 
 } // namespace Libraries::UserService

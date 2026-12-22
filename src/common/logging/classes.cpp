@@ -28,6 +28,8 @@ std::string_view NameOf(Class log_class) {
         return "Debug";
     case Class::Frontend:
         return "Frontend";
+    case Class::Input:
+        return "Input";
     case Class::ImGui:
         return "ImGui";
     case Class::Kernel:
@@ -44,6 +46,8 @@ std::string_view NameOf(Class log_class) {
         return "Lib.AudioOut";
     case Class::Lib_Kernel:
         return "Lib.Kernel";
+    case Class::Lib_Pad:
+        return "Lib.Pad";
     case Class::Lib_SysModule:
         return "Lib.SysModule";
     case Class::Lib_UserService:

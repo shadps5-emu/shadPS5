@@ -11,6 +11,7 @@
 //                 savedata_prospero, savedata_prospero_meta/user and trophy2/nobackup/data, and
 //                 /system_data's priv/home/<ID> and savedata_prospero/<ID>/db/user. shadPS5's
 //                 inputs are in the user directory's inputs/<ID in hex>, not in the PS5's folders.
+//   2026-12-21  shadLauncher5's device fields, so that saving users.json keeps them.
 #pragma once
 #include <array>
 #include <filesystem>
@@ -53,6 +54,10 @@ struct User {
     u32 user_color = 1;
     int player_index = 0; // 1-4
     bool logged_in = false;
+    // The controller or keyboard shadLauncher5 assigns to the user. Kept, not used here yet.
+    std::string device_guid = "";
+    std::string device_serial = "";
+    std::string device_path = "";
     // The settings the user service gives
     u32 age_level = 0xFFFFFFFF; // no age restriction
     UserAccessibility accessibility{};
@@ -64,7 +69,8 @@ struct Users {
     std::string commit_hash{};
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(User, user_id, user_color, user_name, player_index,
-                                                age_level, accessibility, game_presets)
+                                                age_level, accessibility, game_presets, device_guid,
+                                                device_serial, device_path)
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Users, user, commit_hash)
 

@@ -25,6 +25,7 @@ enum class Class {
     Debug,             ///< Debugging tools
     Frontend,          ///< Emulator UI
     ImGui,             ///< ImGui
+    Input,             ///< Input emulation
     Kernel,            ///< The HLE implementation of the PS5 kernel.
     Kernel_Event,      ///< The event management implementation of the kernel.
     Kernel_Fs,         ///< The filesystem implementation of the kernel.
@@ -32,6 +33,7 @@ enum class Class {
     Lib_Agc,           ///< The LibSceAgc implementation.
     Lib_AudioOut,      ///< The LibSceAudioOut implementation.
     Lib_Kernel,        ///< The LibKernel implementation.
+    Lib_Pad,           ///< The LibScePad implementation.
     Lib_SysModule,     ///< The libSceSysmodule implementation.
     Lib_UserService,   ///< The LibSceUserService implementation.
     Lib_VideoOut,      ///< The libSceVideoOut implementation.
