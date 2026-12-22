@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -528,14 +529,18 @@ TEST_F(AudioOutTest, SurroundsReachTheirSpeakers) {
             EXPECT_EQ(sceAudioOutOutput(handle, samples), 256);
         }
         Reset();
-        // The last frame that isn't silence, past any fade in.
+        // The order most frames have, silence aside: OpenAL fades the end out, and a source that
+        // ran dry on a busy machine restarts over the fade, louder.
         const auto played = ReadWave(file);
-        for (size_t frame = played.size() / 8; frame-- > 0;) {
-            if (std::lround(played[frame * 8 + 7] * 16) > 1) {
-                return order_of(&played[frame * 8]);
+        std::map<std::array<int, 8>, size_t> orders;
+        for (size_t frame = 0; frame < played.size() / 8; frame++) {
+            if (played[frame * 8 + 7] != 0.0f) {
+                orders[order_of(&played[frame * 8])]++;
             }
         }
-        return std::array<int, 8>{};
+        const auto most =
+            std::ranges::max_element(orders, {}, [](const auto& entry) { return entry.second; });
+        return most == orders.end() ? std::array<int, 8>{} : most->first;
     };
     EXPECT_EQ(openal_channels_of(Format::S16_8CH, s16_samples.data()), swapped);
     EXPECT_EQ(openal_channels_of(Format::Float_8CH, float_samples.data()), swapped);

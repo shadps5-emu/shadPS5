@@ -14,6 +14,8 @@
 //               savedata_prospero, savedata_prospero_meta/user and trophy2/nobackup/data, and
 //               /system_data's priv/home/<ID> and savedata_prospero/<ID>/db/user. shadPS5's
 //               inputs are in the user directory's inputs/<ID in hex>, not in the PS5's folders.
+//   2026-12-21  The four default users have the colours 1 to 4, blue, red, green and pink, as
+//               shadPS4's, not all blue.
 //   2026-12-19  Four default users, shadPS5 to shadPS5-4, at player indices 1 to 4.
 
 #include <algorithm>
@@ -112,10 +114,10 @@ bool UserManager::RenameUser(s32 user_id, const std::string& new_name) {
                 return true; // no change
 
             user.user_name = new_name;
+            Save();
             return true;
         }
     }
-    Save();
     return false;
 }
 
@@ -151,19 +153,19 @@ Users UserManager::CreateDefaultUsers() {
         {
             .user_id = Libraries::UserService::PROSPERO_USER_SERVICE_USER_ID_FIRST + 1,
             .user_name = "shadPS5-2",
-            .user_color = 1,
+            .user_color = 2,
             .player_index = 2,
         },
         {
             .user_id = Libraries::UserService::PROSPERO_USER_SERVICE_USER_ID_FIRST + 2,
             .user_name = "shadPS5-3",
-            .user_color = 1,
+            .user_color = 3,
             .player_index = 3,
         },
         {
             .user_id = Libraries::UserService::PROSPERO_USER_SERVICE_USER_ID_FIRST + 3,
             .user_name = "shadPS5-4",
-            .user_color = 1,
+            .user_color = 4,
             .player_index = 4,
         },
     };
@@ -196,17 +198,17 @@ bool UserManager::RemoveInvalidUsers() {
                         u.user_name, u.user_id);
             return true;
         });
-    if (invalid == m_users.user.end()) {
-        return false;
-    }
+    bool changed = invalid != m_users.user.end();
     m_users.user.erase(invalid, m_users.user.end());
 
     if (m_users.user.empty()) {
         m_users.user = CreateDefaultUsers().user;
+        changed = true;
     } else if (GetUserByPlayerIndex(1) == nullptr) {
         m_users.user.front().player_index = 1;
+        changed = true;
     }
-    return true;
+    return changed;
 }
 
 User UserManager::GetDefaultUser() {

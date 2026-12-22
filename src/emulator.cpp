@@ -34,6 +34,7 @@
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/pad/pad.h"
 #include "core/libraries/sysmodule/sysmodule.h"
 #include "core/libraries/user_service/user_service.h"
 #include "core/libraries/videoout/video_out.h"
@@ -42,6 +43,8 @@
 #include "core/thread.h"
 #include "core/user_settings.h"
 #include "emulator.h"
+#include "input/controller.h"
+#include "input/user_picker.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 
@@ -95,6 +98,7 @@ void Emulator::ReleaseGame() {
     Libraries::Agc::ResetGpu();
     Libraries::VideoOut::Reset();
     Libraries::UserService::Reset();
+    Libraries::Pad::Reset();
     // The event queues the last game made; their waiters wake.
     Libraries::Kernel::ResetEqueues();
     // Calls counted before the game, too.
@@ -403,6 +407,9 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         // Only player 1 is logged in, as shadPS4 does with no controller: the others log in
         // with their controllers.
         UserManagement.LoginUser(UserManagement.GetUserByPlayerIndex(1), 1);
+        // Their pad: the keyboard, and the window's gamepads, through this game's bindings.
+        Input::Initialize();
+        Input::LoadBindings(id);
         auto& process = CurProc();
         Libraries::InitHLELibs(process.hle_modules);
         // execve: the eboot, libkernel and the stack. The game's other modules are loaded by
@@ -551,12 +558,18 @@ bool Emulator::OpenWindow() {
         m_window.reset();
         return false;
     }
+    // Over the game: who a new controller belongs to. Added once, for every window.
+    static Input::UserPickerLayer user_picker;
+    static const bool picker_added = (ImGui::Layer::AddLayer(&user_picker), true);
+    (void)picker_added;
     return true;
 }
 
 void Emulator::CloseWindow() {
     // The audio ports first: closing the window ends SDL's audio, which their threads play to.
     Libraries::AudioOut::Reset();
+    // The gamepads' light bars go out, and SDL lets go of them before its gamepads stop.
+    Input::Shutdown();
     m_presenter.reset();
     m_window.reset();
 }

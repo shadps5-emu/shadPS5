@@ -11,6 +11,7 @@
 //   2026-12-16  libSceVideoOut is HLE.
 //   2026-12-16  libSceAgcDriver is HLE.
 //   2026-12-19  libSceUserService is HLE.
+//   2026-12-20  libScePad is HLE.
 //   2026-12-22  libSceAudioOut is HLE.
 
 #include <algorithm>
@@ -21,6 +22,7 @@
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/pad/pad.h"
 #include "core/libraries/sysmodule/sysmodule.h"
 #include "core/libraries/user_service/user_service.h"
 #include "core/libraries/videoout/video_out.h"
@@ -32,6 +34,7 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libSceAgc.sprx", Libraries::Agc::RegisterLib},
     {"libSceAgcDriver.sprx", Libraries::Agc::RegisterDriverLib},
     {"libSceAudioOut.sprx", Libraries::AudioOut::RegisterLib},
+    {"libScePad.sprx", Libraries::Pad::RegisterLib},
     {"libSceSysmodule.sprx", Libraries::SysModule::RegisterLib},
     {"libSceUserService.sprx", Libraries::UserService::RegisterLib},
     {"libSceVideoOut.sprx", Libraries::VideoOut::RegisterLib}};

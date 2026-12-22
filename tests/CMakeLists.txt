@@ -20,6 +20,7 @@ set(TEST_TARGETS
     shadps5_dynlib_test
     shadps5_sysmodule_test
     shadps5_user_service_test
+    shadps5_pad_test
     shadps5_pthread_test
     shadps5_time_test
     shadps5_signals_test
@@ -204,6 +205,11 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/user_service/user_service.cpp
     ${CMAKE_SOURCE_DIR}/src/core/user_manager.cpp
     ${CMAKE_SOURCE_DIR}/src/core/user_settings.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/pad/pad.cpp
+    ${CMAKE_SOURCE_DIR}/src/input/controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/input/input_config.cpp
+    ${CMAKE_SOURCE_DIR}/src/input/input_engine.cpp
+    ${CMAKE_SOURCE_DIR}/src/input/input_ids.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/videoout/video_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/loader/elf.cpp
     ${MEMORY_MANAGER_SOURCES}
@@ -295,6 +301,8 @@ set(SHADER_DECODER_SOURCES
 set(PRESENT_SOURCES
     ${RASTERIZER_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/sdl_window.cpp
+    ${CMAKE_SOURCE_DIR}/src/input/port_config.cpp
+    ${CMAKE_SOURCE_DIR}/src/input/user_picker.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/layer_extra.cpp
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/frame_graph.cpp
@@ -444,6 +452,19 @@ set(USER_SERVICE_TEST_SOURCES
 
 add_executable(shadps5_user_service_test ${USER_SERVICE_TEST_SOURCES})
 target_link_libraries(shadps5_user_service_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+
+# libScePad, and the window's bindings that drive it
+set(PAD_TEST_SOURCES
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_pad.cpp
+)
+
+add_executable(shadps5_pad_test ${PAD_TEST_SOURCES})
+target_link_libraries(shadps5_pad_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 
 
 set(PTHREAD_TEST_SOURCES
@@ -598,6 +619,8 @@ foreach(target IN LISTS TEST_TARGETS)
     target_include_directories(${target} PRIVATE
         ${CMAKE_SOURCE_DIR}/src
     )
+    # The pad's controller lights and closes SDL's gamepads.
+    target_link_libraries(${target} PRIVATE SDL3::SDL3)
     target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json tsl::robin_map
                           ZArchive::zarchive libdeflate::libdeflate_static xbyak::xbyak
                           Zydis::Zydis Boost::headers xxHash::xxhash magic_enum::magic_enum

@@ -26,6 +26,7 @@
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/videoout/video_out.h"
 #include "imgui_text.h"
+#include "input/controller.h"
 #include "sdl_window.h"
 #include "shader_recompiler/frontend/instruction_text.h"
 #include "video_core/amdgpu/oberon.h"
@@ -193,9 +194,12 @@ TEST(WindowTest, Events) {
     Send(*window, Event(SDL_EVENT_WINDOW_EXPOSED));
     EXPECT_TRUE(window->IsShown());
 
-    // F11 toggles full screen.
+    // F11 toggles full screen: hotkeys.json's, through the input the emulator starts.
+    Input::Initialize();
     SDL_Event f11 = Event(SDL_EVENT_KEY_DOWN);
     f11.key.key = SDLK_F11;
+    SDL_Event f11_up = Event(SDL_EVENT_KEY_UP);
+    f11_up.key.key = SDLK_F11;
     Send(*window, f11);
     SDL_SyncWindow(window->GetSDLWindow());
     EXPECT_NE(SDL_GetWindowFlags(window->GetSDLWindow()) & SDL_WINDOW_FULLSCREEN, 0u);
@@ -205,9 +209,12 @@ TEST(WindowTest, Events) {
     EXPECT_NE(SDL_GetWindowFlags(window->GetSDLWindow()) & SDL_WINDOW_FULLSCREEN, 0u)
         << "a held key";
     f11.key.repeat = false;
+    Send(*window, f11_up);
     Send(*window, f11);
     SDL_SyncWindow(window->GetSDLWindow());
     EXPECT_EQ(SDL_GetWindowFlags(window->GetSDLWindow()) & SDL_WINDOW_FULLSCREEN, 0u);
+    Send(*window, f11_up);
+    Input::Shutdown();
 
     // Closing.
     Send(*window, Event(SDL_EVENT_WINDOW_CLOSE_REQUESTED));

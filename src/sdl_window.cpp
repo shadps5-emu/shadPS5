@@ -10,9 +10,20 @@
 //               with no graphics flag, which on macOS is an OpenGL window.
 //   2026-12-18  Events go to ImGui first, and the window's size too, as in shadPS4. F10 toggles
 //               the FPS counter, which shadPS4's input config binds.
+//   2026-12-20  The shadPS4 pad input, with its default bindings fixed: keys and
+//               SDL gamepads drive the pad, gamepads connect as they're added, and losing the
+//               focus lets go of every key. SDL's gamepads are started with the window.
+//   2026-12-21  The keyboard and each gamepad have their own bindings and drive their own
+//               player. A gamepad comes with SDL's description, which gives it back to its saved
+//               user; a button on a gamepad without a user goes to the user picker, not the game.
+//               F5 and F4 add and remove a user, as shadPS4's hotkeys.
+//   2026-12-21  Keys, mouse buttons, the wheel and gamepads go to the router's bindings engine as
+//               they come; the hotkeys are hotkeys.json's, not fixed keys. F3 shows the port
+//               overlay.
 
 #include <string>
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_properties.h>
@@ -22,6 +33,8 @@
 #include "core/devtools/layer.h"
 #include "core/emulator_settings.h"
 #include "imgui/renderer/imgui_core.h"
+#include "input/controller.h"
+#include "input/port_config.h"
 #include "sdl_window.h"
 
 namespace Frontend {
@@ -46,6 +59,11 @@ bool WindowSDL::Init(std::string_view window_title) {
         return false;
     }
     sdl_started = true;
+    // Without it the keyboard is the only pad.
+    gamepads_started = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (!gamepads_started) {
+        LOG_ERROR(Frontend, "Failed to initialize SDL gamepad subsystem: {}", SDL_GetError());
+    }
     // For libSceAudioOut. Without it the game plays silently.
     audio_started = SDL_InitSubSystem(SDL_INIT_AUDIO);
     if (!audio_started) {
@@ -107,6 +125,9 @@ WindowSDL::~WindowSDL() {
     if (window != nullptr) {
         SDL_DestroyWindow(window);
     }
+    if (gamepads_started) {
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    }
     if (audio_started) {
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
     }
@@ -133,6 +154,7 @@ void WindowSDL::RequestClose() {
 }
 
 void WindowSDL::HandleEvent(const SDL_Event& event) {
+    HandleInputEvent(event);
     switch (event.type) {
     case SDL_EVENT_WINDOW_RESIZED:
     case SDL_EVENT_WINDOW_MAXIMIZED:
@@ -146,22 +168,93 @@ void WindowSDL::HandleEvent(const SDL_Event& event) {
         is_shown = event.type == SDL_EVENT_WINDOW_EXPOSED;
         OnResize();
         break;
-    case SDL_EVENT_KEY_DOWN:
-        if (event.key.key == SDLK_F10 && !event.key.repeat &&
-            (event.key.mod & SDL_KMOD_CTRL) == 0) {
-            Overlay::ToggleSimpleFps();
-        }
-        if (event.key.key == SDLK_F11 && !event.key.repeat) {
-            const bool full_screen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
-            SDL_SetWindowFullscreen(window, !full_screen);
-        }
-        break;
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
         is_open = false;
         break;
     default:
         break;
+    }
+}
+
+// Keys, the mouse's buttons and wheel, and each gamepad's controls go to the router, which runs
+// them through the bindings on the player each device belongs to.
+void WindowSDL::HandleInputEvent(const SDL_Event& event) {
+    switch (event.type) {
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP:
+        if (!event.key.repeat) {
+            Input::KeyEvent(static_cast<int>(event.key.key), event.type == SDL_EVENT_KEY_DOWN);
+        }
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        Input::MouseButtonEvent(event.button.button, event.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+        break;
+    case SDL_EVENT_MOUSE_WHEEL:
+        Input::MouseWheelEvent(static_cast<int>(event.wheel.x), static_cast<int>(event.wheel.y));
+        break;
+    case SDL_EVENT_GAMEPAD_ADDED: {
+        const int id = static_cast<int>(event.gdevice.which);
+        if (SDL_OpenGamepad(event.gdevice.which) == nullptr) {
+            LOG_ERROR(Frontend, "Can't open gamepad {}: {}", id, SDL_GetError());
+            break;
+        }
+        LOG_INFO(Frontend, "Gamepad {} connected: {}", id,
+                 SDL_GetGamepadNameForID(event.gdevice.which));
+        Input::Connect(id, Input::DescribeGamepad(id));
+        break;
+    }
+    case SDL_EVENT_GAMEPAD_REMOVED: {
+        const int id = static_cast<int>(event.gdevice.which);
+        LOG_INFO(Frontend, "Gamepad {} disconnected", id);
+        Input::Disconnect(id);
+        if (auto* pad = SDL_GetGamepadFromID(event.gdevice.which); pad != nullptr) {
+            SDL_CloseGamepad(pad);
+        }
+        break;
+    }
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        // A gamepad without a user is the picker's; the router knows.
+        Input::PadButton(static_cast<int>(event.gbutton.which), event.gbutton.button,
+                         event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+        break;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        Input::PadAxis(static_cast<int>(event.gaxis.which), event.gaxis.axis, event.gaxis.value);
+        break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        // A key or button whose release the window won't see would stay down.
+        Input::ReleaseAll();
+        break;
+    default:
+        return;
+    }
+    RunHotkeys();
+}
+
+// The hotkeys hotkeys.json binds, as their keys come down.
+void WindowSDL::RunHotkeys() {
+    for (const auto& hotkey : Input::TakeHotkeys()) {
+        if (hotkey == "hotkey_fullscreen") {
+            const bool full_screen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+            SDL_SetWindowFullscreen(window, !full_screen);
+        } else if (hotkey == "hotkey_show_fps") {
+            // Ctrl with it is the devtools' own.
+            if ((SDL_GetModState() & SDL_KMOD_CTRL) == 0) {
+                Overlay::ToggleSimpleFps();
+            }
+        } else if (hotkey == "hotkey_add_virtual_user") {
+            Input::AddUser();
+        } else if (hotkey == "hotkey_remove_virtual_user") {
+            Input::RemoveUser();
+        } else if (hotkey == "hotkey_port_config") {
+            Input::PortConfig::Toggle();
+        } else if (hotkey == "hotkey_quit") {
+            is_open = false;
+        } else {
+            LOG_WARNING(Frontend, "Nothing to do for the hotkey {}", hotkey);
+        }
     }
 }
 

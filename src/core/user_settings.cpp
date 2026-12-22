@@ -11,7 +11,6 @@
 #include <map>
 #include <common/path_util.h>
 #include <common/scm_rev.h>
-#include "common/assert.h"
 #include "common/logging/log.h"
 #include "user_settings.h"
 
@@ -39,6 +38,9 @@ void UserSettingsImpl::SetInstance(std::shared_ptr<UserSettingsImpl> instance) {
 }
 
 bool UserSettingsImpl::Save() const {
+    if (!m_readable) {
+        return false;
+    }
     const auto path = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "users.json";
     try {
         json j;
@@ -74,6 +76,7 @@ bool UserSettingsImpl::Save() const {
 
 bool UserSettingsImpl::Load() {
     const auto path = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "users.json";
+    m_readable = true;
     try {
         if (!std::filesystem::exists(path)) {
             if (m_userManager.GetUsers().user.empty())
@@ -85,23 +88,18 @@ bool UserSettingsImpl::Load() {
         std::ifstream in(path);
         if (!in) {
             LOG_ERROR(Config, "Failed to open user settings: {}", path.string());
+            m_readable = false;
+            if (m_userManager.GetUsers().user.empty()) {
+                m_userManager.GetUsers() = m_userManager.CreateDefaultUsers();
+            }
             return false;
         }
 
         json j;
         in >> j;
 
-        auto default_users = m_userManager.CreateDefaultUsers();
-        json default_json;
-        default_json["Users"] = default_users;
-
-        if (j.contains("Users")) {
-            json current = default_json["Users"];
-            current.update(j["Users"]);
-            m_userManager.GetUsers() = current.get<Users>();
-        } else {
-            m_userManager.GetUsers() = default_users;
-        }
+        // RemoveInvalidUsers makes the default users when the file has none
+        m_userManager.GetUsers() = j.value("Users", json::object()).get<Users>();
 
         if (m_userManager.RemoveInvalidUsers() ||
             m_userManager.GetUsers().commit_hash != Common::g_scm_rev)
@@ -109,7 +107,8 @@ bool UserSettingsImpl::Load() {
 
         return true;
     } catch (const std::exception& e) {
-        UNREACHABLE_MSG("Error loading user settings: {}", e.what());
+        LOG_ERROR(Config, "Error loading user settings: {}", e.what());
+        m_readable = false;
         if (m_userManager.GetUsers().user.empty())
             m_userManager.GetUsers() = m_userManager.CreateDefaultUsers();
         return false;
