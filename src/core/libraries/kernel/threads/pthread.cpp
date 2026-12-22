@@ -27,6 +27,7 @@
 //               affinity, or its creator's. A priority out of range is EINVAL, as the kernel is
 //               taken to have it. As in shadPS4, the host's threads don't get them: the priority
 //               orders who a semaphore or an event flag wakes.
+//   2026-12-22  A join that gives up at a time.
 
 #include <algorithm>
 #include <bit>
@@ -145,7 +146,14 @@ void PS5_SYSV_ABI posix_pthread_exit(void* status) {
     ExitThread();
 }
 
-static int JoinThread(PthreadT pthread, void** thread_return) {
+// The clock's own limit is before the largest time a game can give, for "forever".
+static std::chrono::system_clock::time_point HostTime(const ProsperoKernelTimespec& time) {
+    constexpr s64 MaxSeconds = 0xFFFFFFFF;
+    return ProsperoKernelTimespec{std::min(time.tv_sec, MaxSeconds), time.tv_nsec}.TimePoint();
+}
+
+static int JoinThread(PthreadT pthread, void** thread_return,
+                      const ProsperoKernelTimespec* abstime) {
     // Null on a host thread: the emulator waiting for the game.
     Pthread* curthread = g_curthread;
 
@@ -184,13 +192,27 @@ static int JoinThread(PthreadT pthread, void** thread_return) {
 
     // TODO: a cancellation point, with the cancellation.
     std::unique_lock wait_lock{pthread->join_wait_mutex};
-    pthread->join_wait_cv.wait(
-        wait_lock, [&] { return pthread->tid.load(std::memory_order_acquire) == TidTerminated; });
+    const auto has_ended = [&] {
+        return pthread->tid.load(std::memory_order_acquire) == TidTerminated;
+    };
+    bool ended = true;
+    if (abstime == nullptr) {
+        pthread->join_wait_cv.wait(wait_lock, has_ended);
+    } else {
+        ended = pthread->join_wait_cv.wait_until(wait_lock, HostTime(*abstime), has_ended);
+    }
     wait_lock.unlock();
 
     if (curthread != nullptr) {
         std::scoped_lock lock{*curthread->lock};
         curthread->join_target = nullptr;
+    }
+
+    if (!ended) {
+        // It can be joined again, by any thread.
+        std::scoped_lock lock{*pthread->lock};
+        pthread->joiner = nullptr;
+        return POSIX_ETIMEDOUT;
     }
 
     void* tmp = pthread->ret;
@@ -206,7 +228,16 @@ static int JoinThread(PthreadT pthread, void** thread_return) {
 }
 
 int PS5_SYSV_ABI posix_pthread_join(PthreadT pthread, void** thread_return) {
-    return JoinThread(pthread, thread_return);
+    return JoinThread(pthread, thread_return, nullptr);
+}
+
+int PS5_SYSV_ABI posix_pthread_timedjoin_np(PthreadT pthread, void** thread_return,
+                                            const ProsperoKernelTimespec* abstime) {
+    if (abstime == nullptr || abstime->tv_sec < 0 || abstime->tv_nsec < 0 ||
+        abstime->tv_nsec >= 1000000000) {
+        return POSIX_EINVAL;
+    }
+    return JoinThread(pthread, thread_return, abstime);
 }
 
 int PS5_SYSV_ABI posix_pthread_detach(PthreadT pthread) {
@@ -729,6 +760,7 @@ void RegisterThread(HleModuleDefinition& module) {
     lib.Export<&posix_pthread_detach>("+U1R4WtXvoc");
     lib.Export<&posix_pthread_equal>("7Xl257M4VNI");
     lib.Export<&posix_pthread_join>("h9CcP3J0oVM");
+    lib.Export<&posix_pthread_timedjoin_np>("PkS44IGrDkM");
     lib.Export<&posix_pthread_exit>("FJrT5LuUBAU");
     lib.Export<&posix_pthread_getthreadid_np>("3eqs37G74-s");
     lib.Export<&posix_pthread_cleanup_push_imp>("1xvtUVx1-Sg");
@@ -748,6 +780,7 @@ void RegisterThread(HleModuleDefinition& module) {
     lib.ExportProspero<&posix_pthread_create_name_np>("6UgtwV+0zb4");
     lib.ExportProspero<&posix_pthread_detach>("4qGrR6eoP9Y");
     lib.ExportProspero<&posix_pthread_join>("onNY9Byn-W8");
+    lib.ExportProspero<&posix_pthread_timedjoin_np>("HLUSF4Oi7Pc");
     lib.ExportProspero<&posix_pthread_getname_np>("How7B8Oet6k");
     lib.ExportProspero<&posix_pthread_getschedparam>("P41kTWUS3EI");
     lib.ExportProspero<&posix_pthread_setschedparam>("oIRFTjoILbg");

@@ -18,19 +18,23 @@
 //   2026-12-22  The pthread semaphores: scePthreadSem* and sem_*, with shadPS4's exports, but
 //               laid out in the game's memory as in PS5's libkernel, where shadPS4 has a pointer to
 //               a host object: one that was never made is EINVAL and not followed, and one made
-//               again without being destroyed leaves nothing behind. Without named semaphores
-//               (sem_open) or cancellation yet.
+//               again without being destroyed leaves nothing behind. Without cancellation yet.
 //   2026-12-22  sceKernelCreateSema writes the handle as 64 bits, as PS5's libkernel does, and the
 //               others take its lower 32.
+//   2026-12-22  sceKernelOpenSema and sceKernelCloseSema, as the event flags have them, and
+//               sem_open, sem_close and sem_unlink as PS5's libkernel has them, with the files it
+//               keeps in /tmp kept here.
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <limits>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/logging/log.h"
@@ -49,6 +53,12 @@ public:
         : name{name}, token_count{init_count}, max_count{max_count}, init_count{init_count},
           is_fifo{is_fifo} {}
     ~ProsperoSem() = default;
+
+    // Not once it is deleted, when only opened handles are left.
+    bool IsNamed(std::string_view other) {
+        std::scoped_lock lk{mutex};
+        return !is_deleted && name == other;
+    }
 
     s32 Wait(bool can_block, s32 need_count, u32* timeout) {
         std::unique_lock lk{mutex};
@@ -228,8 +238,28 @@ namespace {
 
 // The semaphores by handle: slot handle - 1. Callers take a reference, so a semaphore lives
 // until its last waiter leaves.
+struct SemHandle {
+    std::shared_ptr<ProsperoSem> sem;
+    // From sceKernelOpenSema.
+    bool is_opened{};
+};
 std::mutex g_sems_mutex;
-std::vector<std::shared_ptr<ProsperoSem>> g_sems;
+std::vector<SemHandle> g_sems;
+
+// With g_sems_mutex.
+s32 AddSemHandle(SemHandle&& added, ProsperoKernelSema* sem) {
+    auto slot = std::ranges::find(g_sems, nullptr, &SemHandle::sem);
+    if (slot == g_sems.end()) {
+        if (g_sems.size() >= MAX_PROSPERO_SEMAPHORES) {
+            LOG_ERROR(Lib_Kernel, "No room for another semaphore");
+            return PROSPERO_KERNEL_ERROR_EAGAIN;
+        }
+        slot = g_sems.emplace(g_sems.end());
+    }
+    *slot = std::move(added);
+    *sem = static_cast<ProsperoKernelSema>(slot - g_sems.begin()) + 1;
+    return PROSPERO_OK;
+}
 
 std::shared_ptr<ProsperoSem> FindSem(ProsperoKernelSema sem) {
     const u32 handle = static_cast<u32>(sem);
@@ -237,12 +267,13 @@ std::shared_ptr<ProsperoSem> FindSem(ProsperoKernelSema sem) {
     if (handle == 0 || handle > g_sems.size()) {
         return nullptr;
     }
-    return g_sems[handle - 1];
+    return g_sems[handle - 1].sem;
 }
 
 } // namespace
 
 static void ResetPthreadSemWaiters();
+static void ResetNamedSems();
 
 s32 PS5_SYSV_ABI sceKernelCreateSema(ProsperoKernelSema* sem, const char* pName, u32 attr,
                                      s32 initCount, s32 maxCount, const void* pOptParam) {
@@ -253,19 +284,32 @@ s32 PS5_SYSV_ABI sceKernelCreateSema(ProsperoKernelSema* sem, const char* pName,
     }
     auto created = std::make_shared<ProsperoSem>(initCount, maxCount, pName, attr == 1);
     std::scoped_lock lk{g_sems_mutex};
-    for (size_t i = 0; i < g_sems.size(); i++) {
-        if (!g_sems[i]) {
-            g_sems[i] = std::move(created);
-            *sem = static_cast<ProsperoKernelSema>(i + 1);
-            return PROSPERO_OK;
-        }
+    return AddSemHandle({.sem = std::move(created)}, sem);
+}
+
+// Another handle for the game's semaphore with this name. As with the event flags, what the kernel
+// looks for and answers isn't known.
+s32 PS5_SYSV_ABI sceKernelOpenSema(ProsperoKernelSema* sem, const char* pName) {
+    if (sem == nullptr || pName == nullptr) {
+        return PROSPERO_KERNEL_ERROR_EINVAL;
     }
-    if (g_sems.size() >= MAX_PROSPERO_SEMAPHORES) {
-        LOG_ERROR(Lib_Kernel, "No room for semaphore {}", pName);
-        return PROSPERO_KERNEL_ERROR_EAGAIN;
+    std::scoped_lock lk{g_sems_mutex};
+    const auto found = std::ranges::find_if(
+        g_sems, [&](const SemHandle& handle) { return handle.sem && handle.sem->IsNamed(pName); });
+    if (found == g_sems.end()) {
+        LOG_ERROR(Lib_Kernel, "No semaphore is named {}", pName);
+        return PROSPERO_KERNEL_ERROR_ENOENT;
     }
-    g_sems.push_back(std::move(created));
-    *sem = static_cast<ProsperoKernelSema>(g_sems.size());
+    return AddSemHandle({.sem = found->sem, .is_opened = true}, sem);
+}
+
+s32 PS5_SYSV_ABI sceKernelCloseSema(ProsperoKernelSema sem) {
+    const u32 handle = static_cast<u32>(sem);
+    std::scoped_lock lk{g_sems_mutex};
+    if (handle == 0 || handle > g_sems.size() || !g_sems[handle - 1].is_opened) {
+        return PROSPERO_KERNEL_ERROR_ESRCH;
+    }
+    g_sems[handle - 1] = {};
     return PROSPERO_OK;
 }
 
@@ -306,10 +350,11 @@ s32 PS5_SYSV_ABI sceKernelDeleteSema(ProsperoKernelSema sem) {
     {
         const u32 handle = static_cast<u32>(sem);
         std::scoped_lock lk{g_sems_mutex};
-        if (handle == 0 || handle > g_sems.size() || !g_sems[handle - 1]) {
+        if (handle == 0 || handle > g_sems.size() || !g_sems[handle - 1].sem) {
             return PROSPERO_KERNEL_ERROR_ESRCH;
         }
-        found = std::move(g_sems[handle - 1]);
+        found = std::move(g_sems[handle - 1].sem);
+        g_sems[handle - 1] = {};
     }
     found->Delete();
     return PROSPERO_OK;
@@ -317,12 +362,13 @@ s32 PS5_SYSV_ABI sceKernelDeleteSema(ProsperoKernelSema sem) {
 
 void ResetSemaphores() {
     std::scoped_lock lk{g_sems_mutex};
-    for (auto& sem : g_sems) {
-        if (sem) {
-            sem->Delete();
+    for (auto& handle : g_sems) {
+        if (handle.sem) {
+            handle.sem->Delete();
         }
     }
     g_sems.clear();
+    ResetNamedSems();
     ResetPthreadSemWaiters();
 }
 
@@ -331,6 +377,7 @@ void ResetSemaphores() {
 
 static constexpr u16 SEM_MAGIC = 0x736D;
 static constexpr s16 SEM_UNNAMED = -1;
+static constexpr u32 SEM_PSHARED = 1;
 // Made by sem_open, and closed instead of destroyed.
 static constexpr u32 SEM_NAMED = 2;
 
@@ -495,7 +542,7 @@ s32 PS5_SYSV_ABI scePthreadSemGetvalue(PthreadSem* sem, s32* sval) {
 static s32 PS5_SYSV_ABI posix_sem_init(PthreadSem* sem, s32 pshared, u32 value) {
     const s32 error = scePthreadSemInit(sem, 0, value, nullptr);
     if (error == 0) {
-        sem->flags = pshared != 0 ? 1 : 0;
+        sem->flags = pshared != 0 ? SEM_PSHARED : 0;
     }
     return PosixSemResult(error);
 }
@@ -561,6 +608,106 @@ static s32 PS5_SYSV_ABI posix_sem_setname(PthreadSem* sem, const char* name) {
     return 0;
 }
 
+namespace {
+
+constexpr s32 SEM_O_CREAT = 0x200;
+constexpr s32 SEM_O_EXCL = 0x800;
+// libkernel's room for a path, and what it puts before a name in it.
+constexpr size_t SEM_MAX_PATH = 1024;
+constexpr std::string_view SEM_PATH_PREFIX = "/tmp/SEMD";
+
+struct NamedSem {
+    std::string name;
+    std::shared_ptr<PthreadSem> sem;
+    s32 num_opens;
+};
+
+std::mutex g_named_sems_mutex;
+// The open ones, by the name they were opened with, even if it has been unlinked.
+std::list<NamedSem> g_named_sems;
+// The files: a semaphore keeps its count while nobody has it open, until it is unlinked.
+std::map<std::string, std::shared_ptr<PthreadSem>, std::less<>> g_sem_files;
+
+bool IsSemPathTooLong(std::string_view name) {
+    return SEM_PATH_PREFIX.size() + name.size() >= SEM_MAX_PATH;
+}
+
+} // namespace
+
+static void ResetNamedSems() {
+    std::scoped_lock lk{g_named_sems_mutex};
+    g_named_sems.clear();
+    g_sem_files.clear();
+}
+
+static PthreadSem* PS5_SYSV_ABI posix_sem_open(const char* name, s32 oflag,
+                                               [[maybe_unused]] u32 mode, u32 value) {
+    const auto fail = [](s32 error) -> PthreadSem* {
+        SemError(error);
+        return nullptr;
+    };
+    if (name == nullptr || name[0] != '/' || (oflag & ~(SEM_O_CREAT | SEM_O_EXCL)) != 0) {
+        return fail(POSIX_EINVAL);
+    }
+    const std::string_view key{name + 1};
+    std::scoped_lock lk{g_named_sems_mutex};
+    // One that is open is given again, O_EXCL or not.
+    const auto open = std::ranges::find(g_named_sems, key, &NamedSem::name);
+    if (open != g_named_sems.end()) {
+        open->num_opens++;
+        return open->sem.get();
+    }
+    if (IsSemPathTooLong(key)) {
+        return fail(POSIX_ENAMETOOLONG);
+    }
+    auto file = g_sem_files.find(key);
+    if (file == g_sem_files.end()) {
+        if ((oflag & SEM_O_CREAT) == 0) {
+            return fail(POSIX_ENOENT);
+        }
+        auto sem = std::make_shared<PthreadSem>();
+        sem->magic = SEM_MAGIC;
+        sem->name_id = SEM_UNNAMED;
+        sem->count = static_cast<s32>(value);
+        sem->flags = SEM_PSHARED | SEM_NAMED;
+        file = g_sem_files.emplace(key, std::move(sem)).first;
+    } else if ((oflag & (SEM_O_CREAT | SEM_O_EXCL)) == (SEM_O_CREAT | SEM_O_EXCL)) {
+        return fail(POSIX_EEXIST);
+    }
+    g_named_sems.push_front({.name = std::string{key}, .sem = file->second, .num_opens = 1});
+    return file->second.get();
+}
+
+static s32 PS5_SYSV_ABI posix_sem_close(PthreadSem* sem) {
+    std::scoped_lock lk{g_named_sems_mutex};
+    const auto open = std::ranges::find_if(
+        g_named_sems, [&](const NamedSem& named) { return named.sem.get() == sem; });
+    if (open == g_named_sems.end()) {
+        return PosixSemResult(SemError(POSIX_EINVAL));
+    }
+    if (--open->num_opens == 0) {
+        g_named_sems.erase(open);
+    }
+    return 0;
+}
+
+static s32 PS5_SYSV_ABI posix_sem_unlink(const char* name) {
+    if (name == nullptr || name[0] != '/') {
+        return PosixSemResult(SemError(POSIX_ENOENT));
+    }
+    const std::string_view key{name + 1};
+    if (IsSemPathTooLong(key)) {
+        return PosixSemResult(SemError(POSIX_ENAMETOOLONG));
+    }
+    std::scoped_lock lk{g_named_sems_mutex};
+    const auto file = g_sem_files.find(key);
+    if (file == g_sem_files.end()) {
+        return PosixSemResult(SemError(POSIX_ENOENT));
+    }
+    g_sem_files.erase(file);
+    return 0;
+}
+
 void RegisterSemaphore(HleModuleDefinition& module) {
     auto& lib = module.AddLibrary("libkernel", 1, "libkernel");
     lib.Export<&sceKernelCreateSema>("188x57JYp0g");
@@ -569,6 +716,8 @@ void RegisterSemaphore(HleModuleDefinition& module) {
     lib.Export<&sceKernelPollSema>("12wOHk8ywb0");
     lib.Export<&sceKernelCancelSema>("4DM06U2BNEY");
     lib.Export<&sceKernelDeleteSema>("R1Jvn8bSCW8");
+    lib.Export<&sceKernelOpenSema>("MwhHNKdBXq8");
+    lib.Export<&sceKernelCloseSema>("HBkUky2PZPA");
 
     // Posix-Kernel
     lib.Export<&posix_sem_init>("pDuPEf3m4fI");
@@ -580,9 +729,13 @@ void RegisterSemaphore(HleModuleDefinition& module) {
     lib.Export<&posix_sem_post>("IKP8typ0QUk");
     lib.Export<&posix_sem_getvalue>("Bq+LRV-N6Hk");
     lib.Export<&posix_sem_setname>("-wUggz2S5yk");
+    lib.Export<&posix_sem_open>("+P6FRnQJc1E");
+    lib.Export<&posix_sem_close>("5gXnxR+pdUo");
+    lib.Export<&posix_sem_unlink>("OiunYlyJUvc");
 
     auto& lib_psmkit = module.AddLibrary("libkernel_psmkit", 1, "libkernel");
     lib_psmkit.Export<&posix_sem_setname>("-wUggz2S5yk");
+    lib_psmkit.Export<&sceKernelOpenSema>("MwhHNKdBXq8");
 
     // Posix
     auto& lib_posix = module.AddLibrary("libScePosix", 1, "libkernel");
@@ -594,6 +747,7 @@ void RegisterSemaphore(HleModuleDefinition& module) {
     lib_posix.Export<&posix_sem_reltimedwait_np>("4SbrhCozqQU");
     lib_posix.Export<&posix_sem_post>("IKP8typ0QUk");
     lib_posix.Export<&posix_sem_getvalue>("Bq+LRV-N6Hk");
+    lib_posix.Export<&posix_sem_unlink>("OiunYlyJUvc");
 
     // Prospero
     lib.ExportProspero<&scePthreadSemInit>("GEnUkDZoUwY");

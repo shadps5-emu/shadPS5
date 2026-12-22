@@ -330,6 +330,7 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/sync/mutex.h
          src/core/libraries/kernel/sync/semaphore.h
          src/core/libraries/kernel/threads.h
+         src/core/libraries/kernel/threads/barrier.cpp
          src/core/libraries/kernel/threads/condvar.cpp
          src/core/libraries/kernel/threads/event_flag.cpp
          src/core/libraries/kernel/threads/mutex.cpp
@@ -341,6 +342,7 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/threads/semaphore.cpp
          src/core/libraries/kernel/threads/sleepq.cpp
          src/core/libraries/kernel/threads/sleepq.h
+         src/core/libraries/kernel/threads/spinlock.cpp
          src/core/libraries/kernel/threads/stack.cpp
          src/core/libraries/kernel/threads/stack_asm.cpp
          src/core/libraries/kernel/threads/tcb.cpp

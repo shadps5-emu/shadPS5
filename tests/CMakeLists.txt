@@ -179,6 +179,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/memory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/process.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/sync/mutex.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/barrier.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/condvar.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/event_flag.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/mutex.cpp
@@ -188,6 +189,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/rwlock.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/semaphore.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/sleepq.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/spinlock.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/stack.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/stack_asm.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp

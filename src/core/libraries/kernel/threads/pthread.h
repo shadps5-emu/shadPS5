@@ -26,6 +26,7 @@
 //   2026-12-22  The event flags' functions.
 //   2026-12-22  A kernel semaphore's handle is 64 bits in the game's memory.
 //   2026-12-22  A thread's CPU affinity.
+//   2026-12-22  Barriers and spinlocks registered, and the kernel semaphores opened by name.
 
 #pragma once
 
@@ -467,6 +468,8 @@ void RegisterMutex(HleModuleDefinition& module);
 void RegisterCond(HleModuleDefinition& module);
 void RegisterSpec(HleModuleDefinition& module);
 void RegisterRwlock(HleModuleDefinition& module);
+void RegisterBarrier(HleModuleDefinition& module);
+void RegisterSpinlock(HleModuleDefinition& module);
 
 // The pthread semaphores: scePthreadSem* and sem_*. In the game's memory, as PS5's libkernel
 // lays it out.
@@ -489,6 +492,8 @@ s32 PS5_SYSV_ABI sceKernelSignalSema(ProsperoKernelSema sem, s32 signalCount);
 s32 PS5_SYSV_ABI sceKernelPollSema(ProsperoKernelSema sem, s32 needCount);
 s32 PS5_SYSV_ABI sceKernelCancelSema(ProsperoKernelSema sem, s32 setCount, s32* pNumWaitThreads);
 s32 PS5_SYSV_ABI sceKernelDeleteSema(ProsperoKernelSema sem);
+s32 PS5_SYSV_ABI sceKernelOpenSema(ProsperoKernelSema* sem, const char* pName);
+s32 PS5_SYSV_ABI sceKernelCloseSema(ProsperoKernelSema sem);
 
 // Deletes every semaphore, waking its waiters, for the next game.
 void ResetSemaphores();

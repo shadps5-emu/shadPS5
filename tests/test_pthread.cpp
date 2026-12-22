@@ -3393,3 +3393,295 @@ TEST_F(PthreadTest, PriorityOrdersWakes) {
     EXPECT_EQ(high.woke_as, 0);
     EXPECT_EQ(low.woke_as, 1);
 }
+
+namespace {
+
+// A barrier or a spinlock: a pointer in the game's memory.
+using HandleT = void*;
+using HandleFn = s32(PS5_SYSV_ABI*)(HandleT*);
+using HandleIntFn = s32(PS5_SYSV_ABI*)(HandleT*, s32);
+using HandleOutFn = s32(PS5_SYSV_ABI*)(HandleT*, s32*);
+using HandleNameFn = s32(PS5_SYSV_ABI*)(HandleT*, const char*);
+using BarrierInitFn = s32(PS5_SYSV_ABI*)(HandleT*, const HandleT*, u32, const char*);
+
+s32 BarrierInit(HandleT* barrier, u32 count, const char* name = nullptr) {
+    return Libkernel<BarrierInitFn>("5dgOEPsEGqw")(barrier, nullptr, count, name);
+}
+s32 BarrierWait(HandleT* barrier) {
+    return Libkernel<HandleFn>("t9vVyTglqHQ")(barrier);
+}
+s32 BarrierDestroy(HandleT* barrier) {
+    return Libkernel<HandleFn>("HudB2Jv2MPY")(barrier);
+}
+
+PthreadT Start(PthreadEntryFunc entry, void* arg, const char* name) {
+    PthreadT thread = nullptr;
+    EXPECT_EQ(posix_pthread_create_name_np(&thread, nullptr, entry, arg, GuestName(name)), 0);
+    return thread;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, BarrierChecks) {
+    HandleT barrier = nullptr;
+    EXPECT_EQ(BarrierInit(&barrier, 0), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(BarrierInit(nullptr, 1), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(BarrierWait(&barrier), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(BarrierDestroy(&barrier), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Libkernel<HandleFn>("CawZgCYqXWk", "libScePosix")(&barrier), POSIX_EINVAL);
+
+    // Alone, it is the last to arrive every time, which isn't an error.
+    ASSERT_EQ(BarrierInit(&barrier, 1), PROSPERO_OK);
+    EXPECT_EQ(BarrierWait(&barrier), -1);
+    EXPECT_EQ(BarrierWait(&barrier), -1);
+    const auto set_name = Libkernel<HandleNameFn>("WwRRAkhjARM");
+    EXPECT_EQ(set_name(&barrier, "name"), 0);
+    EXPECT_EQ(set_name(&barrier, "again"), POSIX_EAGAIN);
+    EXPECT_EQ(BarrierDestroy(&barrier), PROSPERO_OK);
+    EXPECT_EQ(barrier, nullptr);
+    ASSERT_EQ(BarrierInit(&barrier, 1, "named"), PROSPERO_OK);
+    EXPECT_EQ(set_name(&barrier, "again"), POSIX_EAGAIN);
+    EXPECT_EQ(BarrierDestroy(&barrier), PROSPERO_OK);
+
+    HandleT attr = nullptr;
+    s32 pshared = -1;
+    EXPECT_EQ(Libkernel<HandleFn>("SDkV9xhINKI")(&attr), PROSPERO_OK);
+    EXPECT_EQ(Libkernel<HandleIntFn>("NpfpcLf5PYM")(&attr, 1), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(Libkernel<HandleIntFn>("NpfpcLf5PYM")(&attr, 0), PROSPERO_OK);
+    EXPECT_EQ(Libkernel<HandleOutFn>("SkutDtgqJ9g")(&attr, &pshared), PROSPERO_OK);
+    EXPECT_EQ(pshared, 0);
+    EXPECT_EQ(Libkernel<HandleFn>("oT-j4DqJHY8")(&attr), PROSPERO_OK);
+    EXPECT_EQ(Libkernel<HandleFn>("oT-j4DqJHY8")(&attr), PROSPERO_KERNEL_ERROR_EINVAL);
+}
+
+TEST_F(PthreadTest, BarrierHoldsThreadsTogether) {
+    static constexpr int Threads = 4, Rounds = 500;
+    struct State {
+        HandleT barrier = nullptr;
+        std::atomic<int> arrived = 0;
+        std::atomic<int> serial = 0;
+        std::atomic<int> early = 0;
+    } state;
+    ASSERT_EQ(BarrierInit(&state.barrier, Threads), PROSPERO_OK);
+    const auto body = [](void* arg) PS5_SYSV_ABI -> void* {
+        auto& state = *static_cast<State*>(arg);
+        for (int i = 1; i <= Rounds; i++) {
+            state.arrived++;
+            const s32 ret = BarrierWait(&state.barrier);
+            if (state.arrived < i * Threads) {
+                state.early++;
+            }
+            if (ret == -1) {
+                state.serial++;
+            } else {
+                EXPECT_EQ(ret, 0);
+            }
+            // Back together before the next round adds to the count.
+            BarrierWait(&state.barrier);
+        }
+        return nullptr;
+    };
+    std::vector<PthreadT> threads;
+    for (int i = 0; i < Threads - 1; i++) {
+        threads.push_back(Start(body, &state, "Barrier"));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(state.serial, 0) << "one is missing";
+    EXPECT_EQ(BarrierDestroy(&state.barrier), PROSPERO_KERNEL_ERROR_EBUSY);
+    threads.push_back(Start(body, &state, "Barrier"));
+    for (const auto thread : threads) {
+        Join(thread);
+    }
+    EXPECT_EQ(state.early, 0);
+    EXPECT_EQ(state.serial, Rounds) << "one each round";
+    EXPECT_EQ(BarrierDestroy(&state.barrier), PROSPERO_OK);
+}
+
+TEST_F(PthreadTest, BarrierDestroyedByTheLast) {
+    // The last to arrive may destroy it while the others are still leaving.
+    const auto body = [](void* arg) PS5_SYSV_ABI -> void* {
+        auto* barrier = static_cast<HandleT*>(arg);
+        if (BarrierWait(barrier) == -1) {
+            EXPECT_EQ(BarrierDestroy(barrier), PROSPERO_OK);
+        }
+        return nullptr;
+    };
+    const char* name = GuestName("Last");
+    for (int i = 0; i < 100; i++) {
+        HandleT barrier = nullptr;
+        ASSERT_EQ(BarrierInit(&barrier, 3), PROSPERO_OK);
+        std::vector<PthreadT> threads(3);
+        for (auto& thread : threads) {
+            ASSERT_EQ(posix_pthread_create_name_np(&thread, nullptr, body, &barrier, name), 0);
+        }
+        for (const auto thread : threads) {
+            Join(thread);
+        }
+        EXPECT_EQ(barrier, nullptr);
+    }
+}
+
+TEST_F(PthreadTest, Spinlocks) {
+    static HandleFn lock, trylock, unlock;
+    lock = Libkernel<HandleFn>("pw+70ClLYlY");
+    trylock = Libkernel<HandleFn>("rCTGkBIHfPY");
+    unlock = Libkernel<HandleFn>("LEfMMCT+SlM");
+    const auto init = Libkernel<HandleIntFn>("ZMn3clnAGBA");
+    const auto destroy = Libkernel<HandleFn>("IJIggoPZExk");
+    struct State {
+        HandleT spin = nullptr;
+        int count = 0;
+    } state;
+    EXPECT_EQ(init(&state.spin, 1), POSIX_EINVAL);
+    for (const auto call : {lock, trylock, unlock, destroy}) {
+        EXPECT_EQ(call(&state.spin), POSIX_EINVAL);
+    }
+    ASSERT_EQ(init(&state.spin, 0), 0);
+    RunMain(
+        [](void* arg) PS5_SYSV_ABI -> void* {
+            auto& state = *static_cast<State*>(arg);
+            EXPECT_EQ(unlock(&state.spin), POSIX_EPERM) << "nobody has it";
+            EXPECT_EQ(lock(&state.spin), 0);
+            EXPECT_EQ(trylock(&state.spin), POSIX_EBUSY) << "its owner too";
+            Join(Start(
+                [](void* arg) PS5_SYSV_ABI -> void* {
+                    auto& state = *static_cast<State*>(arg);
+                    EXPECT_EQ(trylock(&state.spin), POSIX_EBUSY);
+                    EXPECT_EQ(unlock(&state.spin), POSIX_EPERM) << "not its own";
+                    return nullptr;
+                },
+                arg, "Other"));
+            EXPECT_EQ(unlock(&state.spin), 0);
+            EXPECT_EQ(trylock(&state.spin), 0);
+            EXPECT_EQ(unlock(&state.spin), 0);
+            return nullptr;
+        },
+        &state);
+    constexpr int Threads = 4;
+    static constexpr int Rounds = 20000;
+    std::vector<PthreadT> threads;
+    for (int i = 0; i < Threads; i++) {
+        threads.push_back(Start(
+            [](void* arg) PS5_SYSV_ABI -> void* {
+                auto& state = *static_cast<State*>(arg);
+                for (int i = 0; i < Rounds; i++) {
+                    lock(&state.spin);
+                    state.count++;
+                    unlock(&state.spin);
+                }
+                return nullptr;
+            },
+            &state, "Spin"));
+    }
+    for (const auto thread : threads) {
+        Join(thread);
+    }
+    EXPECT_EQ(state.count, Threads * Rounds);
+    EXPECT_EQ(destroy(&state.spin), 0);
+    EXPECT_EQ(state.spin, nullptr);
+}
+
+TEST_F(PthreadTest, TimedJoin) {
+    using TimedJoinFn = s32(PS5_SYSV_ABI*)(PthreadT, void**, const ProsperoKernelTimespec*);
+    const auto timed_join = Libkernel<TimedJoinFn>("HLUSF4Oi7Pc");
+    PthreadSem stop{};
+    ASSERT_EQ(SemInit(&stop, 0, 0), PROSPERO_OK);
+    const auto thread = Start(
+        [](void* arg) PS5_SYSV_ABI -> void* {
+            SemWait(static_cast<PthreadSem*>(arg));
+            return reinterpret_cast<void*>(0x77);
+        },
+        &stop, "Timed");
+    void* ret = nullptr;
+    const ProsperoKernelTimespec past{1, 0}, bad{1, 1000000000}, negative{-1, 0},
+        forever{std::numeric_limits<s64>::max(), 0};
+    for (const auto* time :
+         std::initializer_list<const ProsperoKernelTimespec*>{nullptr, &bad, &negative}) {
+        EXPECT_EQ(timed_join(thread, &ret, time), PROSPERO_KERNEL_ERROR_EINVAL);
+    }
+    EXPECT_EQ(timed_join(thread, &ret, &past), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    EXPECT_EQ(timed_join(thread, &ret, &past), PROSPERO_KERNEL_ERROR_ETIMEDOUT)
+        << "it has no joiner left";
+    EXPECT_EQ(ret, nullptr) << "untouched";
+    EXPECT_EQ(SemPost(&stop), PROSPERO_OK);
+    EXPECT_EQ(timed_join(thread, &ret, &forever), PROSPERO_OK);
+    EXPECT_EQ(ret, reinterpret_cast<void*>(0x77));
+}
+
+TEST_F(PthreadTest, SemaOpenAndClose) {
+    using OpenFn = s32(PS5_SYSV_ABI*)(ProsperoKernelSema*, const char*);
+    using CloseFn = s32(PS5_SYSV_ABI*)(ProsperoKernelSema);
+    const auto open = Libkernel<OpenFn>("MwhHNKdBXq8");
+    const auto close = Libkernel<CloseFn>("HBkUky2PZPA");
+    ProsperoKernelSema made = 0, opened = ~0ull;
+    ASSERT_EQ(sceKernelCreateSema(&made, "shared", 1, 0, 5, nullptr), PROSPERO_OK);
+    EXPECT_EQ(open(&opened, "other"), PROSPERO_KERNEL_ERROR_ENOENT);
+    EXPECT_EQ(open(nullptr, "shared"), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(opened, ~0ull) << "untouched";
+    ASSERT_EQ(open(&opened, "shared"), PROSPERO_OK);
+    EXPECT_NE(opened, made);
+    EXPECT_EQ(sceKernelSignalSema(opened, 1), PROSPERO_OK);
+    EXPECT_EQ(sceKernelPollSema(made, 1), PROSPERO_OK);
+    EXPECT_EQ(close(made), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(close(opened), PROSPERO_OK);
+    EXPECT_EQ(close(opened), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(sceKernelSignalSema(opened, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+    ASSERT_EQ(open(&opened, "shared"), PROSPERO_OK);
+    EXPECT_EQ(sceKernelDeleteSema(made), PROSPERO_OK);
+    EXPECT_EQ(sceKernelSignalSema(opened, 1), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(open(&made, "shared"), PROSPERO_KERNEL_ERROR_ENOENT);
+    EXPECT_EQ(close(opened), PROSPERO_OK);
+}
+
+TEST_F(PthreadTest, NamedSems) {
+    using SemOpenFn = PthreadSem*(PS5_SYSV_ABI*)(const char*, s32, u32, u32);
+    using SemNameFn = s32(PS5_SYSV_ABI*)(const char*);
+    const auto open = Libkernel<SemOpenFn>("+P6FRnQJc1E");
+    const auto close = Libkernel<SemFn>("5gXnxR+pdUo");
+    const auto unlink = Libkernel<SemNameFn>("OiunYlyJUvc", "libScePosix");
+    constexpr s32 Creat = 0x200, Excl = 0x800;
+    const auto fails = [&](const char* name, s32 flags, s32 error) {
+        *__Error() = 0;
+        EXPECT_EQ(open(name, flags, 0777, 1), nullptr);
+        EXPECT_EQ(*__Error(), error);
+    };
+    fails("name", Creat, POSIX_EINVAL);
+    fails("/name", Creat | 1, POSIX_EINVAL);
+    fails("/name", 0, POSIX_ENOENT);
+    const std::string longest(1014, 'n');
+    fails(("/" + longest + "nn").c_str(), Creat, POSIX_ENAMETOOLONG);
+
+    PthreadSem* sem = open("/name", Creat | Excl, 0777, 2);
+    ASSERT_NE(sem, nullptr);
+    EXPECT_EQ(sem->flags, 3u);
+    // Open already: the same one, whatever the flags and the value.
+    EXPECT_EQ(open("/name", Creat | Excl, 0777, 7), sem);
+    EXPECT_EQ(SemWait(sem), PROSPERO_OK);
+    EXPECT_EQ(SemDestroy(sem), PROSPERO_KERNEL_ERROR_EINVAL) << "it is closed instead";
+    EXPECT_EQ(close(sem), 0);
+    EXPECT_EQ(close(sem), 0);
+    EXPECT_EQ(close(sem), -1);
+    EXPECT_EQ(*__Error(), POSIX_EINVAL);
+
+    // Its count is kept while it is closed.
+    fails("/name", Creat | Excl, POSIX_EEXIST);
+    sem = open("/name", 0, 0, 0);
+    ASSERT_NE(sem, nullptr);
+    s32 value = -1;
+    EXPECT_EQ(SemGetvalue(sem, &value), PROSPERO_OK);
+    EXPECT_EQ(value, 1);
+
+    // Unlinked, it stays for those that have it open.
+    EXPECT_EQ(unlink("/name"), 0);
+    EXPECT_EQ(unlink("/name"), -1);
+    EXPECT_EQ(*__Error(), POSIX_ENOENT);
+    EXPECT_EQ(unlink("name"), -1);
+    EXPECT_EQ(*__Error(), POSIX_ENOENT);
+    EXPECT_EQ(SemWait(sem), PROSPERO_OK);
+    EXPECT_EQ(close(sem), 0);
+    fails("/name", 0, POSIX_ENOENT);
+
+    PthreadSem unnamed{};
+    ASSERT_EQ(SemInit(&unnamed, 0, 0), PROSPERO_OK);
+    EXPECT_EQ(close(&unnamed), -1);
+}
