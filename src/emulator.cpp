@@ -36,6 +36,8 @@
 #include "core/libraries/libs.h"
 #include "core/libraries/pad/pad.h"
 #include "core/libraries/sysmodule/sysmodule.h"
+#include "core/libraries/system/commondialog.h"
+#include "core/libraries/system/systemservice.h"
 #include "core/libraries/user_service/user_service.h"
 #include "core/libraries/videoout/video_out.h"
 #include "core/loader/elf.h"
@@ -97,6 +99,8 @@ void Emulator::ReleaseGame() {
     // before the queues their events are in.
     Libraries::Agc::ResetGpu();
     Libraries::VideoOut::Reset();
+    Libraries::CommonDialog::Reset();
+    Libraries::SystemService::Reset();
     Libraries::UserService::Reset();
     Libraries::Pad::Reset();
     // The event queues the last game made; their waiters wake.

@@ -32,9 +32,11 @@ enum class Class {
     Kernel_Vmm,        ///< The virtual memory implementation of the kernel.
     Lib_Agc,           ///< The LibSceAgc implementation.
     Lib_AudioOut,      ///< The LibSceAudioOut implementation.
+    Lib_CommonDlg,     ///< The LibSceCommonDialog implementation.
     Lib_Kernel,        ///< The LibKernel implementation.
     Lib_Pad,           ///< The LibScePad implementation.
     Lib_SysModule,     ///< The libSceSysmodule implementation.
+    Lib_SystemService, ///< The LibSceSystemService implementation.
     Lib_UserService,   ///< The LibSceUserService implementation.
     Lib_VideoOut,      ///< The libSceVideoOut implementation.
     Loader,            ///< ROM loader
