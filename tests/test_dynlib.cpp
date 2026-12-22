@@ -67,6 +67,7 @@ protected:
             return;
         }
         Release();
+        memory->GetVmMap().GetAslr().SetUp(false, 0);
         Common::Singleton<FileSys::MntPoints>::Instance()->UnmountAll();
         Common::Log::Shutdown();
         Common::FS::SetUserPath(Common::FS::PathType::LogDir, saved_log);
@@ -133,6 +134,17 @@ protected:
     ExecveImage image{};
 };
 
+// Where the eboot goes when addresses aren't randomized. Windows can have its own memory there:
+// then it is the first free address after.
+void ExpectUsualImageBase(VAddr image_base) {
+#ifdef _WIN32
+    EXPECT_GE(image_base, 0x400000u);
+    EXPECT_LT(image_base, 0x80000000u);
+#else
+    EXPECT_EQ(image_base, 0x400000u);
+#endif
+}
+
 // The eboot imports from libkernel (module and library 1) and from libGame (2).
 Ps5Module Eboot() {
     Ps5Module eboot;
@@ -164,8 +176,8 @@ TEST_F(DynlibTest, ExecLoadsThePs5Eboot) {
     const LibraryInfo* eboot = dl().libprogram;
     ASSERT_NE(eboot, nullptr);
     EXPECT_EQ(eboot->name, "eboot.bin");
-    EXPECT_EQ(eboot->image_base, 0x400000u);
-    EXPECT_EQ(eboot->relocbase, 0x400000u);
+    ExpectUsualImageBase(eboot->image_base);
+    EXPECT_EQ(eboot->relocbase, eboot->image_base);
     EXPECT_EQ(Read(eboot->relocbase) & 0xFFFFFFFF, 0x332211C3u);
     EXPECT_EQ(image.entry_addr, eboot->relocbase + TestElf::ENTRY);
     EXPECT_EQ(eboot->proc_param_virtual_addr, eboot->relocbase + Ps5Module::RODATA);
@@ -201,6 +213,52 @@ TEST_F(DynlibTest, TheInitialStack) {
         }
     }
     EXPECT_EQ(entry, image.entry_addr);
+}
+
+// Randomized, the eboot, its modules and the stack are elsewhere in their areas, linked as ever:
+// at the same addresses for the same seed, at others for another.
+TEST_F(DynlibTest, RandomizedAddresses) {
+    auto module = Eboot();
+    module.needed = {"libGame.prx", "libOther.prx"};
+    module.symbols = {{"funcA", 2, 2}};
+    module.relas = {{Ps5Module::DATA, TestElf::R_64, 1}};
+    Write("sce_module/libGame.prx", GameLibrary().Build());
+    Write("sce_module/libOther.prx", GameLibrary("libOther").Build());
+    struct Addresses {
+        VAddr eboot, game, stack;
+        bool operator==(const Addresses&) const = default;
+    };
+    const auto run = [&](u32 seed) {
+        memory->GetVmMap().GetAslr().SetUp(true, seed);
+        EXPECT_EQ(Exec(module.Build()), KernelError::Ok);
+        EXPECT_EQ(Link(), KernelError::Ok);
+        const auto* game = Find("libGame.prx");
+        Addresses out{};
+        if (dl().libprogram != nullptr && game != nullptr) {
+            out = {dl().libprogram->image_base, game->image_base, image.stack.user_stack_top};
+            EXPECT_GE(out.eboot, PROC_IMAGE_AREA.start);
+            EXPECT_LE(out.eboot + dl().libprogram->mapsize, PROC_IMAGE_AREA.end);
+            EXPECT_GE(out.game, DL_AREA.start);
+            EXPECT_LE(out.game + game->mapsize, DL_AREA.end);
+            EXPECT_EQ(Read(dl().libprogram->relocbase + Ps5Module::DATA), game->relocbase + 0x20)
+                << "funcA, where it is this time";
+            EXPECT_EQ(image.entry_addr, dl().libprogram->relocbase + TestElf::ENTRY);
+            EXPECT_EQ(out.stack, memory->GetVmMap().GetAslr().StackTop());
+            EXPECT_EQ(image.stack.stack_start + image.stack.stack_size, out.stack);
+        } else {
+            ADD_FAILURE() << "not loaded";
+        }
+        Release();
+        return out;
+    };
+    const Addresses first = run(1);
+    const Addresses second = run(2);
+    EXPECT_NE(first.eboot, 0x400000u);
+    EXPECT_NE(first.game, DL_AREA.start);
+    EXPECT_NE(first.eboot, second.eboot);
+    EXPECT_NE(first.game, second.game);
+    EXPECT_NE(first.stack, second.stack);
+    EXPECT_EQ(run(1), first);
 }
 
 TEST_F(DynlibTest, SelfEboot) {
@@ -577,7 +635,7 @@ TEST_F(DynlibTest, RunAgain) {
         Write("sce_module/libGame.prx", GameLibrary().Build());
         ASSERT_EQ(Exec(module.Build()), KernelError::Ok) << run;
         ASSERT_EQ(Link(), KernelError::Ok) << run;
-        EXPECT_EQ(dl().libprogram->image_base, 0x400000u) << run;
+        ExpectUsualImageBase(dl().libprogram->image_base);
         void* heap[10]{};
         dl().SetHeapApi(heap);
         Release();

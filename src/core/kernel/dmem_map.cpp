@@ -10,6 +10,7 @@
 //               Compiler warnings fixed.
 //   2026-12-18  As shadPS4's: a direct memory mapping is registered with the rasterizer, and mapped
 //               to it when the GPU can address it, whatever its protection, as shadps5test's.
+//   2026-12-22  A mapping with no address is looked for from the process's heap.
 
 #include <algorithm>
 #include "common/alignment.h"
@@ -238,7 +239,7 @@ KernelError DmemManager::MapDirectMemory(VmMap& map, VAddr* out_addr, u64 length
                 align = 1ULL << alignment_shift;
             }
 
-            vaddr = map.FindSpaceAligned(vaddr ? vaddr : DEFAULT_MAPPING_BASE, length, align);
+            vaddr = map.FindSpaceAligned(vaddr ? vaddr : map.GetAslr().HeapStart(), length, align);
             if (!vaddr) {
                 return KernelError::NoMem;
             }

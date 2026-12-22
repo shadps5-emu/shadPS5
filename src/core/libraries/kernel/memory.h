@@ -31,6 +31,8 @@ constexpr s32 PROSPERO_KERNEL_MEMORY_TYPE_END = 21;
 
 // Flags of OrbisKernelVirtualQuery and OrbisKernelDirectMemoryQuery.
 constexpr s32 PROSPERO_KERNEL_VQ_FIND_NEXT = 1;
+// Unnamed in the SDK: the query shows the system's mappings too.
+constexpr s32 PROSPERO_KERNEL_VQ_SHOW_SYSTEM = 0x10000;
 constexpr s32 PROSPERO_KERNEL_DMQ_FIND_NEXT = 1;
 
 constexpr u64 PROSPERO_KERNEL_FIXED_PRT_APERTURE_START_ADDR = 0x0f00000000ULL;

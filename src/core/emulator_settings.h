@@ -12,6 +12,7 @@
 //               backend, its output devices, and OpenAL's HRTF and output mode.
 //   2026-12-18  shadPS4's GPU readbacks_mode, readback_linear_images_enabled, userfaultfd and
 //               submit_draw_interval, and Vulkan vkguest_markers, which its renderer reads.
+//   2026-12-22  Debug aslr and aslr_seed, for the guest's address randomization.
 
 #pragma once
 
@@ -190,14 +191,21 @@ struct DebugSettings {
     Setting<bool> log_exceptions{false};
     // Keeps the shaders the game creates for the devtools' shader list.
     Setting<bool> shader_collect{false}; // specific
+    // Randomizes the guest's addresses, as the PS5 does. Off, they are the same in every run.
+    Setting<bool> aslr{false}; // specific
+    // Not 0: the seed to use, such as an earlier run's from its log, for that run's addresses.
+    Setting<u32> aslr_seed{0}; // specific
 
     void ResetGameSpecific() {
         config_version.reset_game_specific();
         log_exceptions.reset_game_specific();
         shader_collect.reset_game_specific();
+        aslr.reset_game_specific();
+        aslr_seed.reset_game_specific();
     }
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(DebugSettings, config_version, log_exceptions, shader_collect)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(DebugSettings, config_version, log_exceptions, shader_collect,
+                                   aslr, aslr_seed)
 
 // -------------------------------
 // Input settings
@@ -418,6 +426,8 @@ public:
     SETTING_FORWARD(m_debug, ConfigVersion, config_version)
     SETTING_FORWARD_BOOL(m_debug, LogExceptions, log_exceptions)
     SETTING_FORWARD_BOOL(m_debug, ShaderCollect, shader_collect)
+    SETTING_FORWARD_BOOL(m_debug, Aslr, aslr)
+    SETTING_FORWARD(m_debug, AslrSeed, aslr_seed)
 
     // Input settings
     SETTING_FORWARD(m_input, CursorState, cursor_state)

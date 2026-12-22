@@ -10,6 +10,9 @@
 //   2026-12-14  A module's data runs from its first writable segment that isn't relro to the end of
 //               the last: homebrew can keep its GOT in a writable segment of its own, with no relro
 //               header.
+//   2026-12-22  The images' areas by the kernel's names, and a random address in them when
+//               addresses are randomized. The kernel lets an image it can't fit there go past its
+//               area; here it goes to the area's first free address.
 
 #include <algorithm>
 #include <cstring>
@@ -396,6 +399,25 @@ static KernelError SelfLoadSectionRelro(Loader::Elf& elf, VmMap& map, MemoryMana
     return KernelError::Ok;
 }
 
+// A free random address in the area for an image, with its trampolines, which go right after it.
+// The area's start when ten tries find none, as the kernel tries.
+static VAddr PickImageBase(VmMap& vm_map, GuestArea area, u64 mapsize) {
+#ifdef ARCH_X86_64
+    const u64 size = mapsize + SelfPatches::TrampolineSize;
+#else
+    const u64 size = mapsize;
+#endif
+    std::scoped_lock lk{vm_map.lock};
+    for (int i = 0; i < 10; i++) {
+        const VAddr picked = vm_map.GetAslr().PickAddress(area, size);
+        const VAddr base = vm_map.FindSpaceAligned(picked, size, GUEST_PAGE_SIZE);
+        if (base != 0 && base + size <= area.end) {
+            return base;
+        }
+    }
+    return area.start;
+}
+
 template <typename Image>
 static KernelError LoadSelfImage(Image& obj, SelfImageKind kind, bool wire = false,
                                  ExecStack* stack = nullptr) {
@@ -494,9 +516,15 @@ static KernelError LoadSelfImage(Image& obj, SelfImageKind kind, bool wire = fal
         }
     }
     const bool fixed = /*!shared && type != ET_SCE_DYNEXEC*/ false;
-    VAddr image_base = fixed ? imgp.min_addr : 0x400000ULL;
+    VAddr image_base = fixed ? imgp.min_addr : PROC_IMAGE_AREA.start;
     if (shared) {
-        image_base = budget == BudgetPtype::System ? 0x800000000ULL : 0x80000000ULL;
+        image_base = budget == BudgetPtype::System ? SYSTEM_DL_AREA.start : DL_AREA.start;
+    }
+    if (vm_map.GetAslr().IsEnabled() && (shared || type == ET_SCE_DYNEXEC)) {
+        const GuestArea area = !shared                         ? PROC_IMAGE_AREA
+                               : budget == BudgetPtype::System ? SYSTEM_DL_AREA
+                                                               : DL_AREA;
+        image_base = PickImageBase(vm_map, area, obj.mapsize);
     }
     image_base = std::max<VAddr>(image_base, imgp.min_addr);
     auto flags = MemoryMapFlags::Void;

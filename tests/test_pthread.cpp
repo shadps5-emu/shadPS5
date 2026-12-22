@@ -655,7 +655,26 @@ void* PS5_SYSV_ABI MainOverflows(void*) {
     return nullptr;
 }
 
+void* PS5_SYSV_ABI ReturnsItsStack(void*) {
+    return g_curthread->attr.stackaddr_attr;
+}
+
 } // namespace
+
+// The threads' stacks move with the main thread's, which randomization moves.
+TEST_F(PthreadTest, StacksFollowTheMainStack) {
+    auto& aslr = memory->GetVmMap().GetAslr();
+    const auto usual = reinterpret_cast<VAddr>(RunMain(ReturnsItsStack));
+    ThrState::Instance()->Reset();
+    // Far enough up for the thread not to meet the main stack, which is where it was.
+    u64 moved = 0;
+    for (u32 seed = 1; moved < 10_MB; seed++) {
+        aslr.SetUp(true, seed);
+        moved = aslr.StackTop() - Core::DEFAULT_USER_STACK_TOP;
+    }
+    EXPECT_EQ(reinterpret_cast<VAddr>(RunMain(ReturnsItsStack)), usual + moved);
+    aslr.SetUp(false, 0);
+}
 
 TEST_F(PthreadTest, GuardPageFaultIsReported) {
     EXPECT_DEATH(

@@ -5,6 +5,7 @@
 
 #include <cstring>
 #include <memory>
+#include <set>
 #include <string>
 
 #include "core/kernel/kernel.h"
@@ -108,9 +109,8 @@ TEST_F(MemoryTest, Regions) {
     EXPECT_EQ(budget.GetMlockLimit(BudgetPtype::BigApp), DEFAULT_FLEXIBLE);
     EXPECT_EQ(budget.malloc_limit[static_cast<u8>(BudgetPtype::BigApp)], DEFAULT_FLEXIBLE);
     EXPECT_EQ(budget.dmem_limit[static_cast<u8>(BudgetPtype::BigApp)], DEFAULT_DIRECT);
-    EXPECT_EQ(budget.GetMlockLimit(BudgetPtype::System), PROSPERO_SYSTEM_MLOCK_LIMIT);
-    EXPECT_EQ(budget.malloc_limit[static_cast<u8>(BudgetPtype::System)],
-              PROSPERO_SYSTEM_MALLOC_LIMIT);
+    EXPECT_EQ(budget.GetMlockLimit(BudgetPtype::System), 8_GB);
+    EXPECT_EQ(budget.malloc_limit[static_cast<u8>(BudgetPtype::System)], 16_GB);
 
     // param.json's sizes: 1 GiB flexible memory, a 128 MiB CPU page table.
     Param::MemoryParams params{};
@@ -245,6 +245,20 @@ TEST_F(MemoryTest, MappingArguments) {
     EXPECT_EQ(memory->MapDirectMemory(&addr, 32_KB, DmemMemoryType::Invalid,
                                       MemoryProt::CpuReadWrite, MemoryMapFlags::Fixed, phys, 0),
               KernelError::Inval);
+    // A System mapping isn't held to that limit, but there is nothing past it here, and it can't
+    // have extended memory's addresses.
+    constexpr auto system = MemoryMapFlags::Anon | MemoryMapFlags::System;
+    addr = 0xfc00000000ULL;
+    EXPECT_EQ(memory->MapMemory(&addr, 16_KB, MemoryProt::CpuReadWrite,
+                                system | MemoryMapFlags::Fixed, -1, 0, ""),
+              KernelError::NoMem)
+        << "not EINVAL";
+    EXPECT_EQ(memory->MapMemory(&addr, 16_KB, MemoryProt::CpuReadWrite, system, -1, 0, ""),
+              KernelError::NoMem);
+    addr = EXTENDED_MIN;
+    EXPECT_EQ(memory->MapMemory(&addr, 16_KB, MemoryProt::CpuReadWrite,
+                                system | MemoryMapFlags::Fixed, -1, 0, ""),
+              KernelError::Inval);
     EXPECT_EQ(memory->GetFlexiblePool().GetUsedSize(), 0u) << "its flexible memory came back";
 
     // A stack below the limit.
@@ -253,6 +267,95 @@ TEST_F(MemoryTest, MappingArguments) {
                                 0, "stack"),
               KernelError::Ok);
     EXPECT_TRUE(Query(stack).is_stack);
+}
+
+// A device's mapping goes right at its hint, not at the next 2 MiB, unless its flags align it.
+TEST_F(MemoryTest, DeviceMappingsAreNotAligned) {
+    auto device = std::make_shared<VmObject>();
+    device->type = VmObjectType::Device;
+    device->size = 16_KB;
+    const PAddr phys = Allocate(16_KB);
+    const VAddr hint = DEFAULT_MAPPING_BASE + 48_KB;
+    const auto map = [&](MemoryMapFlags flags) {
+        VAddr addr = hint;
+        EXPECT_EQ(memory->GetVmMap().MapMemory(&addr, 16_KB, MemoryProt::CpuReadWrite,
+                                               MemoryProt::All, flags | MemoryMapFlags::Shared,
+                                               device, phys, "device"),
+                  KernelError::Ok);
+        return addr;
+    };
+    EXPECT_EQ(map(MemoryMapFlags::NoFlags), hint);
+    EXPECT_EQ(map(MemoryMapFlags::NoFlags), hint + 16_KB) << "the next free page";
+    EXPECT_EQ(map(MapAlignment(21)), DEFAULT_MAPPING_BASE + 2_MB);
+    EXPECT_EQ(map(MapAlignment(21)), DEFAULT_MAPPING_BASE + 4_MB) << "that one is taken";
+}
+
+// Off, every address is the default one. On, each is a page in its area, the same ones for the
+// same seed.
+TEST_F(MemoryTest, AslrPicksAddresses) {
+    Aslr aslr;
+    EXPECT_FALSE(aslr.IsEnabled());
+    for (const u32 seed : {0u, 5u}) {
+        EXPECT_EQ(aslr.HeapStart(), 0x200000000u);
+        EXPECT_EQ(aslr.SystemHeapStart(), 0x880000000u);
+        EXPECT_EQ(aslr.StackTop(), 0x7eeffc000u);
+        EXPECT_EQ(aslr.PickAddress(DL_AREA, 1_MB), 0x80000000u);
+        aslr.SetUp(false, seed);
+    }
+
+    std::set<VAddr> heaps, system_heaps, stacks, images;
+    for (u32 seed = 1; seed <= 200; seed++) {
+        aslr.SetUp(true, seed);
+        ASSERT_TRUE(aslr.IsEnabled());
+        const VAddr heap = aslr.HeapStart();
+        const VAddr system_heap = aslr.SystemHeapStart();
+        const VAddr stack = aslr.StackTop();
+        const VAddr image = aslr.PickAddress(PROC_IMAGE_AREA, 1_GB);
+        EXPECT_GE(heap, 0x200000000u);
+        EXPECT_LT(heap, 0x200000000u + 16_MB);
+        EXPECT_GE(system_heap, 0x880000000u);
+        EXPECT_LT(system_heap, 0x880000000u + 16_MB);
+        EXPECT_GE(stack, 0x7eeffc000u);
+        EXPECT_LT(stack, STACK_AREA.end) << "still in the stacks' area";
+        EXPECT_GE(image, PROC_IMAGE_AREA.start);
+        EXPECT_LE(image + 1_GB, PROC_IMAGE_AREA.end);
+        EXPECT_EQ((heap | system_heap | stack | image) % 16_KB, 0u);
+        heaps.insert(heap);
+        system_heaps.insert(system_heap);
+        stacks.insert(stack);
+        images.insert(image);
+
+        Aslr again;
+        again.SetUp(true, seed);
+        EXPECT_EQ(again.HeapStart(), heap);
+        EXPECT_EQ(again.SystemHeapStart(), system_heap);
+        EXPECT_EQ(again.StackTop(), stack);
+        EXPECT_EQ(again.PickAddress(PROC_IMAGE_AREA, 1_GB), image);
+    }
+    for (const auto* seen : {&heaps, &system_heaps, &stacks, &images}) {
+        EXPECT_GT(seen->size(), 100u) << "spread out";
+    }
+    // Nothing to pick from: too big, or just fitting.
+    EXPECT_EQ(aslr.PickAddress(SYSTEM_DL_AREA, 2_GB), SYSTEM_DL_AREA.start);
+    EXPECT_EQ(aslr.PickAddress(SYSTEM_DL_AREA, 1_GB - 16_KB), SYSTEM_DL_AREA.start);
+}
+
+// Mappings with no address, or with their heap area's start, go to the process's heaps. Another
+// address is the one asked for.
+TEST_F(MemoryTest, AslrMovesTheHeaps) {
+    auto& aslr = memory->GetVmMap().GetAslr();
+    aslr.SetUp(true, 7);
+    ASSERT_NE(aslr.HeapStart(), HEAP_AREA.start);
+    ASSERT_NE(aslr.SystemHeapStart(), SYSTEM_HEAP_AREA.start);
+    EXPECT_EQ(MapFlexible(16_KB), aslr.HeapStart());
+    EXPECT_EQ(MapFlexible(16_KB, HEAP_AREA.start), aslr.HeapStart() + 16_KB);
+    EXPECT_EQ(MapDirect(16_KB), aslr.HeapStart() + 32_KB);
+    EXPECT_EQ(MapFlexible(16_KB, SYSTEM_HEAP_AREA.start), aslr.SystemHeapStart());
+    EXPECT_EQ(MapFlexible(16_KB, HEAP_AREA.start + 32_MB), HEAP_AREA.start + 32_MB);
+    EXPECT_EQ(MapFlexible(16_KB, HEAP_AREA.start, MemoryMapFlags::Fixed), HEAP_AREA.start)
+        << "a fixed address stays";
+    aslr.SetUp(false, 0);
+    EXPECT_EQ(MapFlexible(16_KB), HEAP_AREA.start + 16_KB);
 }
 
 TEST_F(MemoryTest, FixedAndReservedMappings) {

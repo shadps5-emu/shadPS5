@@ -119,6 +119,25 @@ TEST_F(SettingsTest, GpuAndVulkanDefaults) {
     EXPECT_FALSE(settings.IsVkValidationEnabled());
 }
 
+TEST_F(SettingsTest, Aslr) {
+    EXPECT_FALSE(settings.IsAslr()) << "off by default: the same addresses in every run";
+    EXPECT_EQ(settings.GetAslrSeed(), 0u) << "a new one each run";
+    WriteConfig(CurrentConfig({{"Debug", {{"aslr", true}, {"aslr_seed", 0xFFFFFFFFu}}}}));
+    ASSERT_TRUE(settings.Load());
+    EXPECT_TRUE(settings.IsAslr());
+    EXPECT_EQ(settings.GetAslrSeed(), 0xFFFFFFFFu);
+    ASSERT_TRUE(settings.Save());
+    EXPECT_EQ(ReadConfig().at("Debug").at("aslr"), true);
+    EXPECT_EQ(ReadConfig().at("Debug").at("aslr_seed"), 0xFFFFFFFFu);
+    settings.SetDefaultValues();
+    EXPECT_FALSE(settings.IsAslr());
+    settings.SetAslr(true, true);
+    settings.SetAslrSeed(3, true);
+    settings.ClearGameSpecificOverrides();
+    EXPECT_FALSE(settings.IsAslr());
+    EXPECT_EQ(settings.GetAslrSeed(), 0u);
+}
+
 TEST_F(SettingsTest, OverlayDefaults) {
     EXPECT_FALSE(settings.IsShowFpsCounter());
     EXPECT_EQ(settings.GetConsoleLanguage(), 1) << "English (US)";
