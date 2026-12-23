@@ -36,6 +36,7 @@ enum class Class {
     Lib_CommonDlg,     ///< The LibSceCommonDialog implementation.
     Lib_Kernel,        ///< The LibKernel implementation.
     Lib_LibcInternal,  ///< The LibSceLibcInternal implementation.
+    Lib_MsgDlg,        ///< The LibSceMsgDialog implementation.
     Lib_NpGameIntent,  ///< The LibSceNpGameIntent implementation.
     Lib_NpTrophy2,     ///< The LibSceNpTrophy2 implementation.
     Lib_NpUds,         ///< The LibSceNpUniversalDataSystem implementation.

@@ -24,6 +24,7 @@ set(TEST_TARGETS
     shadps5_system_test
     shadps5_user_service_test
     shadps5_libc_internal_test
+    shadps5_message_dialog_test
     shadps5_pad_test
     shadps5_pthread_test
     shadps5_time_test
@@ -221,6 +222,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/np/trophy_rules.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/save_data/savedata.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/common_dialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/message_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/save_data_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/system_service/system_service.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/user_service/user_service.cpp
@@ -341,6 +343,7 @@ set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_platform.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/message_dialog_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_presenter.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_shader_util.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_swapchain.cpp
@@ -543,6 +546,22 @@ set(APR_TEST_SOURCES
 
 add_executable(shadps5_apr_test ${APR_TEST_SOURCES})
 target_link_libraries(shadps5_apr_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+
+# libSceMsgDialog and its window
+set(MESSAGE_DIALOG_TEST_SOURCES
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/message_dialog_ui.cpp
+    stubs/gamepad_capture.cpp
+
+    # Tests
+    test_message_dialog.cpp
+)
+
+add_executable(shadps5_message_dialog_test ${MESSAGE_DIALOG_TEST_SOURCES})
+target_link_libraries(shadps5_message_dialog_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers
+    Vulkan::Headers Dear_ImGui)
 
 # libScePad, and the window's bindings that drive it
 set(PAD_TEST_SOURCES

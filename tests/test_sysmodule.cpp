@@ -166,6 +166,10 @@ protected:
         eboot.import_modules = {{"libkernel", 1}};
         eboot.import_libraries = {{"libkernel", 1}};
         eboot.needed = std::move(needed);
+        return Start(eboot);
+    }
+
+    KernelError Start(const Ps5Module& eboot) {
         Write(root / "game" / "eboot.bin", eboot.Build());
         const std::vector<std::string> args{"/app0/eboot.bin"};
         if (const auto error = KernExecve(CurProc(), "/app0/eboot.bin", args, {}, image);
@@ -248,27 +252,27 @@ TEST_F(SysmoduleTest, CountsLoadsAndUnloads) {
     EXPECT_EQ(unload(0), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(unload(0x9999), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
 
-    // libSceMsgDialog.native (0xa4), which the game loads: no file and no HLE, so it counts as
+    // libSceErrorDialog (0xac): no file and no HLE, so it counts as
     // loaded.
     s32 handle = -1;
-    EXPECT_EQ(is_loaded(0xa4), PROSPERO_SYSMODULE_ERROR_UNLOADED);
-    EXPECT_EQ(handle_of(0xa4, &handle), PROSPERO_SYSMODULE_ERROR_UNLOADED);
-    EXPECT_EQ(load(0xa4), PROSPERO_OK);
-    EXPECT_EQ(is_loaded(0xa4), PROSPERO_OK);
-    EXPECT_EQ(handle_of(0xa4, &handle), PROSPERO_OK);
+    EXPECT_EQ(is_loaded(0xac), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    EXPECT_EQ(handle_of(0xac, &handle), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    EXPECT_EQ(load(0xac), PROSPERO_OK);
+    EXPECT_EQ(is_loaded(0xac), PROSPERO_OK);
+    EXPECT_EQ(handle_of(0xac, &handle), PROSPERO_OK);
     EXPECT_EQ(handle, 100) << "the first that counts as loaded";
-    EXPECT_EQ(handle_of(0xa4, nullptr), PROSPERO_OK);
+    EXPECT_EQ(handle_of(0xac, nullptr), PROSPERO_OK);
     EXPECT_EQ(handle_of(0, &handle), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(handle_of(0x80000000, &handle), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(NumModules(), modules) << "nothing loaded";
 
     // Loaded twice, so unloaded twice.
-    EXPECT_EQ(load(0xa4), PROSPERO_OK);
-    EXPECT_EQ(unload(0xa4), PROSPERO_OK);
-    EXPECT_EQ(is_loaded(0xa4), PROSPERO_OK);
-    EXPECT_EQ(unload(0xa4), PROSPERO_OK);
-    EXPECT_EQ(is_loaded(0xa4), PROSPERO_SYSMODULE_ERROR_UNLOADED);
-    EXPECT_EQ(unload(0xa4), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    EXPECT_EQ(load(0xac), PROSPERO_OK);
+    EXPECT_EQ(unload(0xac), PROSPERO_OK);
+    EXPECT_EQ(is_loaded(0xac), PROSPERO_OK);
+    EXPECT_EQ(unload(0xac), PROSPERO_OK);
+    EXPECT_EQ(is_loaded(0xac), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    EXPECT_EQ(unload(0xac), PROSPERO_SYSMODULE_ERROR_UNLOADED);
 
     // libSceNgs2.native (0xb) loads libSceAjmi (internal 0x8000007e) first.
     EXPECT_EQ(is_loaded_internal(0x8000007e), PROSPERO_SYSMODULE_ERROR_UNLOADED);
@@ -303,29 +307,29 @@ TEST_F(SysmoduleTest, CountsLoadsAndUnloads) {
 
     // With arguments: the last must be 0, and the result is the module's.
     s32 result = -1;
-    EXPECT_EQ(load_with_arg(0xa4, 0, nullptr, 1, &result), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
+    EXPECT_EQ(load_with_arg(0xac, 0, nullptr, 1, &result), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(result, -1);
-    EXPECT_EQ(load_with_arg(0xa4, 0, nullptr, 0, &result), PROSPERO_OK);
+    EXPECT_EQ(load_with_arg(0xac, 0, nullptr, 0, &result), PROSPERO_OK);
     EXPECT_EQ(result, PROSPERO_OK);
     result = -1;
-    EXPECT_EQ(unload_with_arg(0xa4, 0, nullptr, 1, &result),
+    EXPECT_EQ(unload_with_arg(0xac, 0, nullptr, 1, &result),
               PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(unload_with_arg(0x80000000, 0, nullptr, 0, &result),
               PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(result, -1);
     // Nothing is unloaded for a module that only counts as loaded: no result.
-    EXPECT_EQ(unload_with_arg(0xa4, 0, nullptr, 0, &result), PROSPERO_OK);
+    EXPECT_EQ(unload_with_arg(0xac, 0, nullptr, 0, &result), PROSPERO_OK);
     EXPECT_EQ(result, -1);
     EXPECT_EQ(load_with_arg(0, 0, nullptr, 0, &result), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
 
     EXPECT_EQ(camera(), 0);
 
     // A game's end: nothing counts as loaded, and handles start over.
-    EXPECT_EQ(load(0xa4), PROSPERO_OK);
+    EXPECT_EQ(load(0xac), PROSPERO_OK);
     SysModule::Reset();
-    EXPECT_EQ(is_loaded(0xa4), PROSPERO_SYSMODULE_ERROR_UNLOADED);
-    EXPECT_EQ(load(0xa4), PROSPERO_OK);
-    EXPECT_EQ(handle_of(0xa4, &handle), PROSPERO_OK);
+    EXPECT_EQ(is_loaded(0xac), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    EXPECT_EQ(load(0xac), PROSPERO_OK);
+    EXPECT_EQ(handle_of(0xac, &handle), PROSPERO_OK);
     EXPECT_EQ(handle, 100);
 }
 
@@ -351,8 +355,8 @@ TEST_F(SysmoduleTest, LoadsSystemModulesFromTheFolder) {
     EXPECT_EQ(started, 1u) << "only counted";
 
     // A module that isn't allowed isn't loaded from the folder, even when it's there.
-    Write(sys / "libSceMsgDialog.native.sprx", SystemModule("libSceMsgDialog"));
-    EXPECT_EQ(load(0xa4), PROSPERO_OK);
+    Write(sys / "libSceErrorDialog.sprx", SystemModule("libSceErrorDialog"));
+    EXPECT_EQ(load(0xac), PROSPERO_OK);
     EXPECT_EQ(NumModules(), modules + 1);
 
     // An allowed one that isn't there counts as loaded, with nothing in its place.
@@ -408,11 +412,11 @@ TEST_F(SysmoduleTest, LoadsSystemModulesFromTheFolder) {
     EXPECT_EQ(load(0x17), PROSPERO_KERNEL_ERROR_EINVAL);
 
     // The library refuses a load past its count's limit.
-    Row(0xa4).is_loaded = 0x7fffffff;
-    EXPECT_EQ(load(0xa4), PROSPERO_SYSMODULE_ERROR_FATAL);
-    Row(0xa4).is_loaded = 0x7ffffffe;
-    EXPECT_EQ(load(0xa4), PROSPERO_OK);
-    EXPECT_EQ(Row(0xa4).is_loaded, 0x7fffffff);
+    Row(0xac).is_loaded = 0x7fffffff;
+    EXPECT_EQ(load(0xac), PROSPERO_SYSMODULE_ERROR_FATAL);
+    Row(0xac).is_loaded = 0x7ffffffe;
+    EXPECT_EQ(load(0xac), PROSPERO_OK);
+    EXPECT_EQ(Row(0xac).is_loaded, 0x7fffffff);
 }
 
 TEST_F(SysmoduleTest, UnloadsWhatItLoaded) {
@@ -706,12 +710,48 @@ TEST_F(SysmoduleTest, NeededSystemModules) {
 }
 
 TEST_F(SysmoduleTest, NeededModulesThatMayNotLoadFromTheFolder) {
-    // libSceMsgDialog.native isn't allowed from /system/common/lib, so it's left to stubs even
+    // libSceErrorDialog isn't allowed from /system/common/lib, so it's left to stubs even
     // when it's there.
-    Write(sys / "libSceMsgDialog.native.sprx", SystemModule("libSceMsgDialog"));
-    ASSERT_EQ(Start({"libSceMsgDialog.native.prx"}), KernelError::Ok);
-    EXPECT_EQ(Find("libSceMsgDialog.native.prx"), nullptr);
-    EXPECT_NE(Log().find("Left to HLE: libSceMsgDialog.native.prx"), std::string::npos);
+    Write(sys / "libSceErrorDialog.sprx", SystemModule("libSceErrorDialog"));
+    ASSERT_EQ(Start({"libSceErrorDialog.prx"}), KernelError::Ok);
+    EXPECT_EQ(Find("libSceErrorDialog.sprx"), nullptr);
+    EXPECT_NE(Log().find("Left to HLE: libSceErrorDialog.prx"), std::string::npos);
+}
+
+TEST_F(SysmoduleTest, NeededNativeModulesAreHle) {
+    // One the PS5 names <name>.native, which the game asks for by that name. Its library has the
+    // name too, but not its module, as in the PS5's.
+    Ps5Module eboot;
+    eboot.needed = {"libSceMsgDialog.native.prx", "libSceCommonDialog.prx"};
+    eboot.import_modules = {{"libSceMsgDialog", 1}, {"libSceCommonDialog", 2}};
+    eboot.import_libraries = {{"libSceMsgDialog.native", 1}, {"libSceCommonDialog", 2}};
+    eboot.symbols = {{"b06Hh0DPEaE", 1, 1}, {"uoUpLGNkygk", 2, 2}};
+    eboot.jmprels = {{Ps5Module::PLTGOT, TestElf::R_JUMP_SLOT, 1},
+                     {Ps5Module::PLTGOT + 8, TestElf::R_JUMP_SLOT, 2}};
+    ASSERT_EQ(Start(eboot), KernelError::Ok);
+    const auto* dialog = Find("libSceMsgDialog.native.sprx");
+    ASSERT_NE(dialog, nullptr);
+    EXPECT_TRUE(dialog->is_hle);
+    const auto hle = [](std::string_view module, std::string_view nid) -> const void* {
+        for (const auto& lib : CurProc().hle_modules.FindModule(module)->libraries) {
+            for (const auto& entry : lib.exports) {
+                if (entry.nid == nid) {
+                    return reinterpret_cast<const void*>(entry.address);
+                }
+            }
+        }
+        return nullptr;
+    };
+
+    // The game's calls go to it, not to a stub.
+    const auto slot = [](u64 index) {
+        const VAddr address = dl().libprogram->relocbase + Ps5Module::PLTGOT + index * sizeof(u64);
+        return *reinterpret_cast<const void* const*>(address);
+    };
+    ASSERT_NE(hle("libSceMsgDialog.native.sprx", "b06Hh0DPEaE"), nullptr);
+    EXPECT_EQ(slot(0), hle("libSceMsgDialog.native.sprx", "b06Hh0DPEaE"));
+    ASSERT_NE(hle("libSceCommonDialog.sprx", "uoUpLGNkygk"), nullptr);
+    EXPECT_EQ(slot(1), hle("libSceCommonDialog.sprx", "uoUpLGNkygk"));
 }
 
 TEST_F(SysmoduleTest, ImportsAreTheLoadedLibkernels) {
@@ -774,7 +814,7 @@ TEST_F(SysmoduleTest, TellsItsModulesAddresses) {
 
     Write(sys / "libSceJson2.sprx", SystemModule("libSceJson2"));
     EXPECT_EQ(load(0xe7), PROSPERO_OK);
-    EXPECT_EQ(load(0xa4), PROSPERO_OK) << "counts as loaded";
+    EXPECT_EQ(load(0xac), PROSPERO_OK) << "counts as loaded";
     s32 handle = -1;
     ASSERT_EQ(handle_of(0xe7, &handle), PROSPERO_OK);
     const auto* json = dl().FindObjByHandle(handle);

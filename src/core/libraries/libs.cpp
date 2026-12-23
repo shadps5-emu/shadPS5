@@ -18,6 +18,7 @@
 //   2026-12-23  libSceNpTrophy2 and libSceNpUniversalDataSystem are HLE.
 //   2026-12-23  libSceCommonDialog, libSceNpGameIntent and libSceSystemService are HLE.
 //   2026-12-23  libSceSaveDataDialog.native is HLE.
+//   2026-12-23  libSceMsgDialog.native is HLE.
 
 #include <algorithm>
 #include <array>
@@ -26,6 +27,7 @@
 #include "common/logging/log.h"
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/dialogs/common_dialog.h"
+#include "core/libraries/dialogs/message_dialog.h"
 #include "core/libraries/dialogs/save_data_dialog.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libc_internal/libc_internal.h"
@@ -49,6 +51,7 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libSceAudioOut.sprx", Libraries::AudioOut::RegisterLib},
     {"libSceCommonDialog.sprx", Libraries::CommonDialog::RegisterLib},
     {"libSceLibcInternal.sprx", Libraries::LibcInternal::RegisterLib},
+    {"libSceMsgDialog.native.sprx", Libraries::MsgDialog::RegisterLib},
     {"libSceNpGameIntent.sprx", Libraries::Np::NpGameIntent::RegisterLib},
     {"libSceNpTrophy2.sprx", Libraries::Np::NpTrophy2::RegisterLib},
     {"libSceNpUniversalDataSystem.sprx", Libraries::Np::NpUniversalDataSystem::RegisterLib},

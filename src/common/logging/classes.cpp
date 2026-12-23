@@ -51,6 +51,8 @@ std::string_view NameOf(Class log_class) {
         return "Lib.Kernel";
     case Class::Lib_LibcInternal:
         return "Lib.LibcInternal";
+    case Class::Lib_MsgDlg:
+        return "Lib.MsgDialog";
     case Class::Lib_NpGameIntent:
         return "Lib.NpGameIntent";
     case Class::Lib_NpTrophy2:
