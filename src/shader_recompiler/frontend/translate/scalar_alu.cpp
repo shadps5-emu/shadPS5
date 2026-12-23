@@ -7,6 +7,7 @@
 //   2026-12-23  The PS5's S_WQM_B32, S_AND_SAVEEXEC_B32, S_ORN2_SAVEEXEC_B32 and
 //               S_ANDN1_SAVEEXEC_B32, for its waves of 32 lanes, and S_PACK_LL_B32_B16,
 //               S_PACK_LH_B32_B16 and S_PACK_HH_B32_B16.
+//   2026-12-23  S_BITCMP0_B64 and S_BITCMP1_B64 stopped the emulator.
 
 #include <magic_enum/magic_enum.hpp>
 #include "common/assert.h"
@@ -763,9 +764,8 @@ void Translator::S_BITCMP(bool compare_mode, u32 bits, const GcnInst& inst) {
         const IR::U32 bittest = [&]() -> IR::U32 {
             if (bits == 64) {
                 const IR::U64 src0 = GetSrc64(inst.src[0]);
-                const IR::U64 bit{
-                    ir.BitwiseAnd(ir.ShiftRightLogical(src0, bitpos), ir.Imm64(u64(1)))};
-                return ir.UConvert(32, bit);
+                const IR::Value shifted{ir.UnpackUint2x32(ir.ShiftRightLogical(src0, bitpos))};
+                return ir.BitwiseAnd(IR::U32{ir.CompositeExtract(shifted, 0U)}, ir.Imm32(1));
             }
             if (bits != 32) {
                 UNREACHABLE();

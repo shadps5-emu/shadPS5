@@ -280,6 +280,18 @@ void Put(std::span<u32> user_data, u32 offset, const T& value) {
     std::memcpy(user_data.data() + offset, &value, sizeof(T));
 }
 
+// A pixel shader exporting whether bit s2 of s[0:1] is set, and whether it's clear, twice.
+alignas(256) constexpr std::array<u32, 9> PsBitcmp64 = {
+    0xBF0F0200,             // s_bitcmp1_b64 s[0:1], s2
+    0x85048081,             // s_cselect_b32 s4, 1, 0
+    0xBF0E0200,             // s_bitcmp0_b64 s[0:1], s2
+    0x85058081,             // s_cselect_b32 s5, 1, 0
+    0x7E000204,             // v_mov_b32_e32 v0, s4
+    0x7E020205,             // v_mov_b32_e32 v1, s5
+    0xF800180F, 0x01000100, // exp mrt0 v0, v1, v0, v1 done vm
+    0xBF810000,             // s_endpgm
+};
+
 // The programs below are for waves of 32 lanes, whose lane masks are one SGPR.
 
 // A pixel shader comparing s0 to 5 into s4 and VCC_LO, in front of s5 and VCC_HI, which hold s1 and

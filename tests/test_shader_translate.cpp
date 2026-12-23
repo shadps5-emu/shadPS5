@@ -788,6 +788,22 @@ TEST_F(ShaderCompileTest, RunsScalarInstructions) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// S_BITCMP1_B64 and S_BITCMP0_B64, with bits 4 and 63. Only the low 6 bits of a position count.
+TEST_F(ShaderCompileTest, RunsBitCompares) {
+    for (const u32 bit : {0u, 4u, 5u, 31u, 32u, 36u, 62u, 63u, 64u, 68u}) {
+        SCOPED_TRACE(bit);
+        const u32 is_set = (bit & 63) == 4 || (bit & 63) == 63;
+        const std::array<u32, 3> user_data = {1u << 4, 1u << 31, bit};
+        SetRenderShaders(PsBitcmp64, user_data);
+        ASSERT_TRUE(Compile());
+        const auto pixel = Render();
+        ASSERT_TRUE(pixel.has_value());
+        EXPECT_EQ((*pixel)[0], is_set);
+        EXPECT_EQ((*pixel)[1], 1 - is_set);
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // The hints and debugger branches compile, and run as if they weren't there. The program
 // doesn't start with the PS4's s_mov_b32 vcc_hi, which is logged at Debug: the PS5's don't.
 TEST_F(ShaderCompileTest, RunsPastHintsAndDebuggerBranches) {
