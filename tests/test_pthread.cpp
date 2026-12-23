@@ -61,9 +61,11 @@ namespace {
 		0x64, 0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00, 0xC3,
 		// 0x0A: mov rax, rdi; ret
 		0x48, 0x89, 0xF8, 0xC3,
+		// 0x0E: mov rax, fs:[0x38]; ret
+		0x64, 0x48, 0x8B, 0x04, 0x25, 0x38, 0x00, 0x00, 0x00, 0xC3,
 	};
 // clang-format on
-constexpr u64 READ_TCB = 0x00, RETURN_ARG = 0x0A;
+constexpr u64 READ_TCB = 0x00, RETURN_ARG = 0x0A, READ_EXTENSION = 0x0E;
 constexpr u64 TLS_SIZE = 0x30;
 
 // What a test's guest threads share.
@@ -280,6 +282,26 @@ TEST_F(PthreadTest, MainThreadRunsGuestCode) {
     // A thread that isn't the primary one has its TLS from the heap, not flexible memory: only
     // its stack is, until the thread is collected.
     EXPECT_EQ(memory->GetAvailableFlexibleSize(), flexible - ThrStackDefault);
+}
+
+namespace {
+
+void* PS5_SYSV_ABI ReadsItsExtension(void*) {
+    auto* extension =
+        reinterpret_cast<TcbExtension*(PS5_SYSV_ABI*)()>(g_shared->code + READ_EXTENSION)();
+    EXPECT_NE(extension, nullptr);
+    EXPECT_EQ(extension, GetTcbBase()->tcb_extension);
+    EXPECT_EQ(extension->current_fiber, nullptr);
+    extension->current_fiber = extension;
+    return extension;
+}
+
+} // namespace
+
+// libSceFiber finds the running fiber through fs:[0x38].
+TEST_F(PthreadTest, TcbExtension) {
+    EXPECT_NE(RunMain(ReadsItsExtension), nullptr);
+    EXPECT_NE(RunMain(ReadsItsExtension), nullptr) << "zeroed for the next thread";
 }
 
 TEST_F(PthreadTest, ReturnValueAndArgument) {

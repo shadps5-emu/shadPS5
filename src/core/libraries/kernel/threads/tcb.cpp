@@ -9,6 +9,7 @@
 //               of the TCB, and DTVs follow modules loaded and unloaded later. The primary
 //               thread's TLS is still unmapped, not freed as heap memory.
 //   2026-12-13  The primary thread's TCB is its Pthread's, as in shadPS4.
+//   2026-12-23  The TCB's extension, which libSceFiber uses, follows the TCB.
 
 #include <algorithm>
 #include <atomic>
@@ -41,7 +42,7 @@ void IncrementTlsGeneration() {
 }
 
 static void* AllocateTls(Core::DynlibsInfo& dl, bool is_primary) {
-    static constexpr size_t TcbSize = 0x40;
+    static constexpr size_t TcbSize = sizeof(Core::Tcb) + sizeof(Core::TcbExtension);
     static constexpr size_t TlsAllocAlign = 0x20;
     const size_t total_tls_size = Common::AlignUp(dl.tls_static_size, TlsAllocAlign) + TcbSize;
 
@@ -103,7 +104,9 @@ Core::Tcb* TcbCtor(Pthread* thread, int initial) {
     const auto static_tls_size = dl.tls_static_size;
     auto* tcb = reinterpret_cast<Core::Tcb*>(static_cast<u8*>(addr_out) + static_tls_size);
     memset(addr_out, 0, static_tls_size);
+    auto* extension = reinterpret_cast<Core::TcbExtension*>(tcb + 1);
     memset(tcb, 0, sizeof(Core::Tcb));
+    memset(extension, 0, sizeof(Core::TcbExtension));
     tcb->tcb_self = tcb;
     tcb->tcb_canary = 0xDEADBEEF54321ABC;
     AllocateDtv(dl, *tcb);
@@ -111,6 +114,7 @@ Core::Tcb* TcbCtor(Pthread* thread, int initial) {
     if (tcb) {
         tcb->tcb_thread = thread;
         tcb->tcb_fiber = nullptr;
+        tcb->tcb_extension = extension;
     }
     return tcb;
 }

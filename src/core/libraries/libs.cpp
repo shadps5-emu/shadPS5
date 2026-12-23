@@ -77,6 +77,7 @@ static constexpr HleSysModule ALLOWED_LLE_MODULES[] = {
     {"libSceCesCs.sprx", nullptr},
     {"libSceSystemGesture.sprx", nullptr},
     {"libSceXml.sprx", nullptr},
+    {"libSceFiber.sprx", nullptr},
     {"libSceAmpr.sprx", nullptr},
 };
 
