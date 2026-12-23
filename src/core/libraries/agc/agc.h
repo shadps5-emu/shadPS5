@@ -181,6 +181,7 @@ constexpr u32 IT_NOP = 0x10;
 constexpr u32 IT_SET_BASE = 0x11;
 constexpr u32 IT_INDEX_BUFFER_SIZE = 0x13;
 constexpr u32 IT_INDEX_BASE = 0x26;
+constexpr u32 IT_DRAW_INDEX_2 = 0x27;
 constexpr u32 IT_DRAW_INDEX_AUTO = 0x2D;
 constexpr u32 IT_NUM_INSTANCES = 0x2F;
 constexpr u32 IT_DRAW_INDEX_OFFSET_2 = 0x35;
@@ -271,6 +272,9 @@ u32* PS5_SYSV_ABI sceAgcDcbContextStateOp_0100(CommandBuffer* buf, u32 op);
 u64 PS5_SYSV_ABI sceAgcDcbContextStateOpGetSize(u32 op);
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexSize(CommandBuffer* buf, u8 index_size, u8 cache_policy);
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexBuffer(CommandBuffer* buf, u64 index_addr);
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndex(CommandBuffer* buf, u32 index_count, u64 index_addr,
+                                     u64 modifier);
+u64 PS5_SYSV_ABI sceAgcDcbDrawIndexGetSize();
 u32* PS5_SYSV_ABI sceAgcDcbDrawIndexOffset(CommandBuffer* buf, u32 index_offset, u32 index_count,
                                            u64 modifier);
 u64 PS5_SYSV_ABI sceAgcDcbDrawIndexOffsetGetSize();

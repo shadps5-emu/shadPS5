@@ -36,6 +36,8 @@
 //               AgcDmaDataPatchSetDstAddressOrOffset,
 //               AgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate, AgcWaitRegMemPatchAddress and
 //               AgcQueueEndOfPipeActionPatchAddress. A packet of another kind is an error.
+//   2026-12-22  AgcDcbDrawIndex and its size: a draw with its own index buffer, as shadPS4's
+//               DRAW_INDEX_2.
 
 #include <algorithm>
 #include <array>
@@ -851,6 +853,28 @@ u32 DrawIndexInitiator(u64 modifier) {
 
 } // namespace
 
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndex(CommandBuffer* buf, u32 index_count, u64 index_addr,
+                                     u64 modifier) {
+    LOG_TRACE(Lib_Agc, "index_count = {}, index_addr = {:#x}, modifier = {:#x}", index_count,
+              index_addr, modifier);
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    ASSERT_MSG((index_addr & 1) == 0, "Index buffer at an odd address: {:#x}", index_addr);
+    u32* cmd = AllocateDW(buf, 6);
+    ASSERT_MSG(cmd != nullptr, "The command buffer is full");
+    cmd[0] = Pm4Header(6, Pm4::IT_DRAW_INDEX_2, 0);
+    // The maximum size, which is at least 1.
+    cmd[1] = index_count == 0 ? 1u : index_count;
+    cmd[2] = static_cast<u32>(index_addr);
+    cmd[3] = static_cast<u32>(index_addr >> 32);
+    cmd[4] = index_count;
+    cmd[5] = DrawIndexInitiator(modifier);
+    return cmd;
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbDrawIndexGetSize() {
+    return u64{6} * 4;
+}
+
 u32* PS5_SYSV_ABI sceAgcDcbDrawIndexOffset(CommandBuffer* buf, u32 index_offset, u32 index_count,
                                            u64 modifier) {
     LOG_TRACE(Lib_Agc, "index_offset = {}, index_count = {}, modifier = {:#x}", index_offset,
@@ -1531,6 +1555,8 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDcbContextStateOpGetSize>("H6vHS5cidSA");
     lib.Export<&sceAgcDcbSetIndexSize>("GIIW2J37e70");
     lib.Export<&sceAgcDcbSetIndexBuffer>("l4fM9K-Lyks");
+    lib.Export<&sceAgcDcbDrawIndex>("q88lQ+GP5Yk");
+    lib.Export<&sceAgcDcbDrawIndexGetSize>("6ee9Hd3EWXQ");
     lib.Export<&sceAgcDcbDrawIndexOffset>("B+aG9DUnTKA");
     lib.Export<&sceAgcDcbDrawIndexOffsetGetSize>("qMlfB1ZhMDc");
     lib.Export<&sceAgcDcbSetNumInstances>("tSBxhAPyytQ");

@@ -105,7 +105,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 52u);
+    EXPECT_EQ(lib.exports.size(), 54u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -787,6 +787,27 @@ TEST(AgcTest, DrawPackets) {
     TestCommandBuffer full{1};
     EXPECT_EQ(Agc<NumInstancesFn>("tSBxhAPyytQ")(&full.buf, 1), nullptr);
     EXPECT_EQ(full.Used(), 0u);
+}
+
+TEST(AgcTest, DrawIndexPacket) {
+    using DrawIndexFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, u64, u64);
+    const auto draw = Agc<DrawIndexFn>("q88lQ+GP5Yk");
+    TestCommandBuffer cb{16};
+    u32* cmd = draw(&cb.buf, 300, 0x123456789ABCull, 0x40000100);
+    ASSERT_EQ(cmd, cb.memory.data());
+    EXPECT_EQ(cmd[0], Header(6, 0x27));
+    EXPECT_EQ(cmd[1], 300u);
+    EXPECT_EQ(cmd[2], 0x56789ABCu);
+    EXPECT_EQ(cmd[3], 0x1234u);
+    EXPECT_EQ(cmd[4], 300u);
+    EXPECT_EQ(cmd[5], 0x20u);
+    cmd = draw(&cb.buf, 0, 0x1000, 0x40000000);
+    ASSERT_EQ(cmd, cb.memory.data() + 6);
+    EXPECT_EQ(cmd[1], 1u) << "the maximum size is at least 1";
+    EXPECT_EQ(cmd[4], 0u);
+    EXPECT_EQ(cmd[5], 0u);
+    EXPECT_EQ(cb.Used(), 12u);
+    EXPECT_EQ(Agc<SizeFn>("6ee9Hd3EWXQ")(), 24u);
 }
 
 TEST(AgcTest, EventWritesAndAcquireMem) {

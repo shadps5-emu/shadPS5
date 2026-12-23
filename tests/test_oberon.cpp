@@ -270,9 +270,16 @@ TEST(OberonTest, DrawsAndTheirState) {
     EXPECT_EQ(gpu.regs.draw_initiator, 0x2u);
     EXPECT_EQ(gpu.regs.max_index_size, 36u) << "an auto draw has none";
 
-    // Two draws in this frame.
+    // One with its own index buffer.
+    RunOn(gpu, Dcb{}.Put({Pm4Header(6, 0x27, 0), 42, 0x89ABCDEE, 0x13, 40, 0x20}));
+    EXPECT_EQ(gpu.regs.index_base_address.Address(), 0x13'89ABCDEEull);
+    EXPECT_EQ(gpu.regs.max_index_size, 42u);
+    EXPECT_EQ(gpu.regs.num_indices, 40u);
+    EXPECT_EQ(gpu.regs.draw_initiator, 0x20u);
+
+    // Three draws in this frame.
     DebugState.IncFlipFrameNum();
-    EXPECT_FLOAT_EQ(DebugState.GetDrawCallsAvg(), before + (2.0f - before) * 0.05f);
+    EXPECT_FLOAT_EQ(DebugState.GetDrawCallsAvg(), before + (3.0f - before) * 0.05f);
 }
 
 TEST(OberonTest, RunsOnItsThreadInOrder) {

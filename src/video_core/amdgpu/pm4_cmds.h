@@ -145,6 +145,15 @@ struct PM4CmdSetData {
     }
 };
 
+struct PM4CmdDrawIndex2 {
+    PM4Type3Header header;
+    u32 max_size;       ///< Maximum number of indices
+    u32 index_base_lo;  ///< Low bits of the index buffer's address
+    u32 index_base_hi;  ///< High bits of the index buffer's address
+    u32 index_count;    ///< Number of indices in the Index Buffer
+    u32 draw_initiator; ///< Draw Initiator Register
+};
+
 struct PM4CmdDrawIndexOffset2 {
     PM4Type3Header header;
     u32 max_size;       ///< Maximum number of indices

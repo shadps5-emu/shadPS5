@@ -25,6 +25,7 @@
 //               wait gives the GPU's thread back until its test passes. With no rasterizer, a DMA
 //               to or from memory is done on the CPU and one with GDS is skipped. Interrupts are
 //               logged, as nothing takes them yet.
+//   2026-12-22  shadPS4's DRAW_INDEX_2.
 
 #include <algorithm>
 #include <cstring>
@@ -383,6 +384,20 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
             case PM4ItOpcode::SetUconfigRegIndirect: {
                 SetRegsIndirect(reinterpret_cast<const PM4CmdSetRegIndirect*>(header),
                                 Regs::UconfigRegWordOffset, Regs::NumUconfigRegs, "uconfig");
+                break;
+            }
+            case PM4ItOpcode::DrawIndex2: {
+                const auto* draw_index = reinterpret_cast<const PM4CmdDrawIndex2*>(header);
+                regs.max_index_size = draw_index->max_size;
+                regs.index_base_address.base_addr_lo = draw_index->index_base_lo;
+                regs.index_base_address.base_addr_hi = draw_index->index_base_hi;
+                regs.num_indices = draw_index->index_count;
+                regs.draw_initiator = draw_index->draw_initiator;
+                LOG_DEBUG(Render, "DrawIndex2: {} indices at {:#x}, {} instances, initiator {:#x}",
+                          regs.num_indices, regs.index_base_address.Address(),
+                          regs.num_instances.NumInstances(), regs.draw_initiator);
+                DebugState.IncDrawCall();
+                Draw(true);
                 break;
             }
             case PM4ItOpcode::DrawIndexOffset2: {
