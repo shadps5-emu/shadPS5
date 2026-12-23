@@ -1836,11 +1836,11 @@ TEST_F(RunTest, TheGameIsLetGo) {
     auto* process = emulator->GetProcess();
     ASSERT_EQ(process, &Core::CurProc()) << "the emulator's process";
     ASSERT_EQ(Core::SysDynlibProcessNeededAndRelocate(*process), Core::KernelError::Ok);
-    EXPECT_EQ(count(*process), 3) << "the eboot, libkernel and libGame";
+    EXPECT_EQ(count(*process), 4) << "the eboot, libkernel, libSceLibcInternal and libGame";
 
     // Running again starts from nothing.
     ASSERT_TRUE(emulator->Run(folder, {}));
-    EXPECT_EQ(count(*process), 2) << "the first run's modules are gone";
+    EXPECT_EQ(count(*process), 3) << "the first run's modules are gone";
 
     emulator.reset();
     EXPECT_EQ(count(Core::CurProc()), 0);

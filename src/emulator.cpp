@@ -33,8 +33,10 @@
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/dialogs/save_data_dialog_ui.h"
+#include "core/libraries/kernel/apr.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/threads/pthread.h"
+#include "core/libraries/libc_internal/libc_internal.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/np/np_game_intent.h"
 #include "core/libraries/np/np_trophy2.h"
@@ -130,6 +132,10 @@ void Emulator::ReleaseGame() {
     Libraries::Kernel::ResetSemaphores();
     // And its event flags.
     Libraries::Kernel::ResetEventFlags();
+    // The files it read with APR.
+    Libraries::Kernel::ResetApr();
+    // The tables its libc traced its heap in.
+    Libraries::LibcInternal::Reset();
 }
 
 namespace {

@@ -316,6 +316,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/videoout/video_out.cpp
          src/core/libraries/videoout/video_out.h
          src/core/libraries/videoout/videoout_error.h
+         src/core/libraries/kernel/apr.cpp
+         src/core/libraries/kernel/apr.h
          src/core/libraries/kernel/equeue.cpp
          src/core/libraries/kernel/equeue.h
          src/core/libraries/kernel/file_system.cpp
@@ -353,6 +355,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/threads/thread_state.h
          src/core/libraries/kernel/time.cpp
          src/core/libraries/kernel/time.h
+         src/core/libraries/libc_internal/libc_internal.cpp
+         src/core/libraries/libc_internal/libc_internal.h
          src/core/libraries/libs.cpp
          src/core/libraries/np/np_common.h
          src/core/libraries/np/np_error.h

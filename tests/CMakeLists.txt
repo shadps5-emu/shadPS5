@@ -23,12 +23,14 @@ set(TEST_TARGETS
     shadps5_np_test
     shadps5_system_test
     shadps5_user_service_test
+    shadps5_libc_internal_test
     shadps5_pad_test
     shadps5_pthread_test
     shadps5_time_test
     shadps5_signals_test
     shadps5_tls_test
     shadps5_agc_test
+    shadps5_apr_test
     shadps5_equeue_test
     shadps5_audio_test
     shadps5_videoout_test
@@ -177,6 +179,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/kernel/exec.cpp
     ${CMAKE_SOURCE_DIR}/src/core/kernel/self.cpp
     ${CMAKE_SOURCE_DIR}/src/core/kernel/self_patches.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/apr.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/equeue.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/file_system.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/kernel.cpp
@@ -199,6 +202,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/thread_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/time.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/libc_internal/libc_internal.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/audioout.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/openal_audio_out.cpp
@@ -511,6 +515,32 @@ set(USER_SERVICE_TEST_SOURCES
 
 add_executable(shadps5_user_service_test ${USER_SERVICE_TEST_SOURCES})
 target_link_libraries(shadps5_user_service_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+
+# libSceLibcInternal, as the modules that import it see it
+set(LIBC_INTERNAL_TEST_SOURCES
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_libc_internal.cpp
+)
+
+add_executable(shadps5_libc_internal_test ${LIBC_INTERNAL_TEST_SOURCES})
+target_link_libraries(shadps5_libc_internal_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+
+# libkernel's APR file reads
+set(APR_TEST_SOURCES
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_apr.cpp
+)
+
+add_executable(shadps5_apr_test ${APR_TEST_SOURCES})
+target_link_libraries(shadps5_apr_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 
 # libScePad, and the window's bindings that drive it
 set(PAD_TEST_SOURCES

@@ -14,6 +14,7 @@
 //   2026-12-20  libScePad is HLE.
 //   2026-12-22  libSceAudioOut is HLE.
 //   2026-12-22  libSceSaveData.native is HLE.
+//   2026-12-22  libSceLibcInternal is HLE, when the firmware's isn't there.
 //   2026-12-23  libSceNpTrophy2 and libSceNpUniversalDataSystem are HLE.
 //   2026-12-23  libSceCommonDialog, libSceNpGameIntent and libSceSystemService are HLE.
 //   2026-12-23  libSceSaveDataDialog.native is HLE.
@@ -27,6 +28,7 @@
 #include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/dialogs/save_data_dialog.h"
 #include "core/libraries/kernel/kernel.h"
+#include "core/libraries/libc_internal/libc_internal.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/np/np_game_intent.h"
 #include "core/libraries/np/np_trophy2.h"
@@ -46,6 +48,7 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libSceAgcDriver.sprx", Libraries::Agc::RegisterDriverLib},
     {"libSceAudioOut.sprx", Libraries::AudioOut::RegisterLib},
     {"libSceCommonDialog.sprx", Libraries::CommonDialog::RegisterLib},
+    {"libSceLibcInternal.sprx", Libraries::LibcInternal::RegisterLib},
     {"libSceNpGameIntent.sprx", Libraries::Np::NpGameIntent::RegisterLib},
     {"libSceNpTrophy2.sprx", Libraries::Np::NpTrophy2::RegisterLib},
     {"libSceNpUniversalDataSystem.sprx", Libraries::Np::NpUniversalDataSystem::RegisterLib},
@@ -62,12 +65,19 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
 // ones with no PS5 module. None has an HLE yet.
 static constexpr HleSysModule ALLOWED_LLE_MODULES[] = {
     // TODO fill the list
-    {"libSceNgs2.native.sprx", nullptr},     {"libSceUlt.sprx", nullptr},
-    {"libSceAvPlayer.native.sprx", nullptr}, {"libSceRtc.sprx", nullptr},
-    {"libSceJpegDec.sprx", nullptr},         {"libSceJpegEnc.sprx", nullptr},
-    {"libScePngDec.sprx", nullptr},          {"libScePngEnc.sprx", nullptr},
-    {"libSceJson2.sprx", nullptr},           {"libSceCesCs.sprx", nullptr},
-    {"libSceSystemGesture.sprx", nullptr},   {"libSceXml.sprx", nullptr},
+    {"libSceNgs2.native.sprx", nullptr},
+    {"libSceUlt.sprx", nullptr},
+    {"libSceAvPlayer.native.sprx", nullptr},
+    {"libSceRtc.sprx", nullptr},
+    {"libSceJpegDec.sprx", nullptr},
+    {"libSceJpegEnc.sprx", nullptr},
+    {"libScePngDec.sprx", nullptr},
+    {"libScePngEnc.sprx", nullptr},
+    {"libSceJson2.sprx", nullptr},
+    {"libSceCesCs.sprx", nullptr},
+    {"libSceSystemGesture.sprx", nullptr},
+    {"libSceXml.sprx", nullptr},
+    {"libSceAmpr.sprx", nullptr},
 };
 
 static const HleSysModule* FindAllowedLleModule(std::string_view module_name) {

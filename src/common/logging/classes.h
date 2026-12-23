@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
+//   2026-12-22  shadPS4's Lib_LibcInternal, for libSceLibcInternal.
 
 #pragma once
 
@@ -34,6 +35,7 @@ enum class Class {
     Lib_AudioOut,      ///< The LibSceAudioOut implementation.
     Lib_CommonDlg,     ///< The LibSceCommonDialog implementation.
     Lib_Kernel,        ///< The LibKernel implementation.
+    Lib_LibcInternal,  ///< The LibSceLibcInternal implementation.
     Lib_NpGameIntent,  ///< The LibSceNpGameIntent implementation.
     Lib_NpTrophy2,     ///< The LibSceNpTrophy2 implementation.
     Lib_NpUds,         ///< The LibSceNpUniversalDataSystem implementation.
