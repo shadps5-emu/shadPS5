@@ -105,7 +105,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 54u);
+    EXPECT_EQ(lib.exports.size(), 55u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -1021,6 +1021,30 @@ TEST(AgcTest, ReleaseMemAndDmaData) {
     EXPECT_EQ(eop[2], (1u << 16) | (1u << 29));
     EXPECT_EQ(patch_src(nullptr, 0), PROSPERO_AGC_ERROR_INVALID_PACKET);
     EXPECT_EQ(patch_release(nullptr, nullptr), PROSPERO_AGC_ERROR_INVALID_PACKET);
+}
+
+using WriteDataFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u8, u8, u64, const void*, u32, u8, u8);
+
+TEST(AgcTest, WriteData) {
+    TestCommandBuffer cb{16};
+    const auto write = Agc<WriteDataFn>("i1jyy49AjXU");
+    // The game's 64-bit label.
+    const u64 value = 0x1'0000'0002ull;
+    u32* cmd = write(&cb.buf, 4, 2, 0x12'3456'7898ull, &value, 2, 0, 1);
+    ASSERT_EQ(cmd, cb.memory.data());
+    EXPECT_EQ(cmd[0], Header(6, 0x37));
+    EXPECT_EQ(cmd[1], (5u << 8) | (1u << 20) | (2u << 25));
+    EXPECT_EQ(cmd[2], 0x34567898u);
+    EXPECT_EQ(cmd[3], 0x12u);
+    EXPECT_EQ(cmd[4], 2u);
+    EXPECT_EQ(cmd[5], 1u);
+    EXPECT_EQ(cb.Used(), 6u);
+
+    EXPECT_EQ(write(nullptr, 4, 0, 0x1000, &value, 2, 0, 1), nullptr);
+    EXPECT_EQ(write(&cb.buf, 4, 0, 0x1000, nullptr, 2, 0, 1), nullptr);
+    EXPECT_EQ(write(&cb.buf, 4, 0, 0x1000, &value, 0, 0, 1), nullptr);
+    EXPECT_EQ(write(&cb.buf, 0, 0, 0x1000, &value, 2, 0, 1), nullptr) << "not to memory";
+    EXPECT_EQ(cb.Used(), 6u);
 }
 
 TEST(AgcTest, WaitRegMem) {

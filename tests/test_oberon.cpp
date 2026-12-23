@@ -362,6 +362,21 @@ TEST(OberonTest, ReleaseMemWrites) {
     EXPECT_EQ(labels[5], ~0ull);
 }
 
+// Arkanoid - Eternal Battle writes a label and waits for it in the same buffer.
+TEST(OberonTest, WriteDataEndsAWait) {
+    Oberon gpu;
+    alignas(8) std::array<u64, 2> labels{0, ~0ull};
+    Dcb dcb;
+    dcb.Put({Pm4Header(6, 0x37, 0), (5u << 8) | (1u << 20), Lo(&labels[0]), Hi(&labels[0]), 2, 1})
+        .Put({Pm4Header(9, 0x93, 0), 0x10u | 3u, Lo(&labels[0]), Hi(&labels[0]), 2, 1, 0xFFFFFFFF,
+              0xFFFFFFFF, 1})
+        .Put({Pm4Header(3, 0x76, 0), 0x10, 1});
+    RunOn(gpu, dcb);
+    EXPECT_EQ(labels[0], 0x1'0000'0002ull);
+    EXPECT_EQ(labels[1], ~0ull);
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 1u);
+}
+
 TEST(OberonTest, WaitsUntilTheirTestPasses) {
     Oberon gpu;
     alignas(8) u32 flag = 0;

@@ -38,6 +38,7 @@
 //               AgcQueueEndOfPipeActionPatchAddress. A packet of another kind is an error.
 //   2026-12-22  AgcDcbDrawIndex and its size: a draw with its own index buffer, as shadPS4's
 //               DRAW_INDEX_2.
+//   2026-12-23  AgcDcbWriteData, to memory.
 
 #include <algorithm>
 #include <array>
@@ -1158,6 +1159,42 @@ u32* PS5_SYSV_ABI sceAgcDcbDmaData(CommandBuffer* buf, u8 engine, u8 dst, u8 dst
     return cmd;
 }
 
+u32* PS5_SYSV_ABI sceAgcDcbWriteData(CommandBuffer* buf, u8 dst, u8 cache_policy,
+                                     u64 address_or_offset, const void* data, u32 num_dwords,
+                                     u8 increment, u8 write_confirm) {
+    LOG_TRACE(Lib_Agc,
+              "dst = {}, cache_policy = {}, address = {:#x}, data = {}, num_dwords = {}, "
+              "increment = {}, write_confirm = {}",
+              dst, cache_policy, address_or_offset, fmt::ptr(data), num_dwords, increment,
+              write_confirm);
+    // The packet's count is 14 bits.
+    constexpr u32 MaxDwords = 0x3FFF - 2;
+    if (buf == nullptr || data == nullptr || num_dwords == 0 || num_dwords > MaxDwords) {
+        LOG_ERROR(Lib_Agc, "Can't write data: buf = {}, data = {}, num_dwords = {}", fmt::ptr(buf),
+                  fmt::ptr(data), num_dwords);
+        return nullptr;
+    }
+    // Arkanoid - Eternal Battle writes its labels with 4 and clears occlusion results with 5.
+    if (dst != 4 && dst != 5) {
+        LOG_ERROR(Lib_Agc, "Unknown destination {} for {} dwords at {:#x}", dst, num_dwords,
+                  address_or_offset);
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, num_dwords + 4);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    constexpr u32 DstMemory = 5;
+    cmd[0] = Pm4Header(num_dwords + 4, Pm4::IT_WRITE_DATA, 0);
+    // An increment of 0 is the packet's own: each dword goes after the last.
+    cmd[1] = (DstMemory << 8) | ((increment & 0x1u) << 16) | ((write_confirm & 0x1u) << 20) |
+             ((cache_policy & 0x3u) << 25);
+    cmd[2] = static_cast<u32>(address_or_offset) & ~0x3u;
+    cmd[3] = static_cast<u32>(address_or_offset >> 32);
+    std::memcpy(cmd + 4, data, static_cast<size_t>(num_dwords) * sizeof(u32));
+    return cmd;
+}
+
 u32* PS5_SYSV_ABI sceAgcDcbWaitRegMem(CommandBuffer* buf, u8 size, u8 compare_function, u8 op,
                                       u8 cache_policy, const volatile void* address, u64 reference,
                                       u64 mask, u32 poll_cycles) {
@@ -1571,6 +1608,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcCbNopGetSize>("t7PlZ9nt5Lc");
     lib.Export<&sceAgcCbReleaseMem>("wr23dPKyWc0");
     lib.Export<&sceAgcDcbDmaData>("WmAc2MEj6Io");
+    lib.Export<&sceAgcDcbWriteData>("i1jyy49AjXU");
     lib.Export<&sceAgcDcbWaitRegMem>("VmW0Tdpy420");
     lib.Export<&sceAgcDcbPushMarker>("+kSrjIVxKFE");
     lib.Export<&sceAgcDcbPopMarker>("H7uZqCoNuWk");

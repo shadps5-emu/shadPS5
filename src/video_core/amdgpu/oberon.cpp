@@ -26,6 +26,7 @@
 //               to or from memory is done on the CPU and one with GDS is skipped. Interrupts are
 //               logged, as nothing takes them yet.
 //   2026-12-22  shadPS4's DRAW_INDEX_2.
+//   2026-12-23  shadPS4's WRITE_DATA, to memory.
 
 #include <algorithm>
 #include <cstring>
@@ -471,6 +472,19 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
             case PM4ItOpcode::DmaData: {
                 const auto* dma_data = reinterpret_cast<const PM4DmaData*>(header);
                 DmaData(dma_data);
+                break;
+            }
+            case PM4ItOpcode::WriteData: {
+                const auto* write_data = reinterpret_cast<const PM4CmdWriteData*>(header);
+                const u32 dst_sel = write_data->dst_sel;
+                ASSERT_MSG(count > 3 && (dst_sel == 2 || dst_sel == 5) && !write_data->wr_one_addr,
+                           "WriteData of {} dwords, control {:#x}", count + 1, write_data->raw);
+                std::scoped_lock lock{rasterizer_mutex};
+                if (rasterizer) {
+                    rasterizer->OnFence();
+                }
+                std::memcpy(write_data->Address<void*>(), write_data->data,
+                            (count - 3) * sizeof(u32));
                 break;
             }
             case PM4ItOpcode::WaitRegMem: {

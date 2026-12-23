@@ -299,6 +299,9 @@ u32* PS5_SYSV_ABI sceAgcDcbDmaData(CommandBuffer* buf, u8 engine, u8 dst, u8 dst
                                    u64 dst_address_or_offset, u8 src, u8 src_cache_policy,
                                    u64 src_address_or_offset_or_immediate, u32 num_bytes,
                                    u8 wait_for_previous, u8 write_confirm, u8 block_engine);
+u32* PS5_SYSV_ABI sceAgcDcbWriteData(CommandBuffer* buf, u8 dst, u8 cache_policy,
+                                     u64 address_or_offset, const void* data, u32 num_dwords,
+                                     u8 increment, u8 write_confirm);
 u32* PS5_SYSV_ABI sceAgcDcbWaitRegMem(CommandBuffer* buf, u8 size, u8 compare_function, u8 op,
                                       u8 cache_policy, const volatile void* address, u64 reference,
                                       u64 mask, u32 poll_cycles);
