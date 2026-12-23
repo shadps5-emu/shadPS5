@@ -15,6 +15,7 @@
 //               vertex fetch the pipelines take, with the vertex formats where the device has no
 //               dynamic vertex input. The PS5 has no instance step rates. No compute pipelines or
 //               serialization.
+//   2026-12-23  shadPS4's compute pipelines: GetComputePipeline and the compute runtime info.
 
 #include <algorithm>
 #include <bit>
@@ -274,6 +275,23 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
             profile.needs_clip_distance_emulation;
         break;
     }
+    case HwStage::Compute: {
+        const auto& cs_program = regs.cs_program;
+        info.props.num_user_data = cs_program.settings.num_user_regs;
+        info.props.num_allocated_vgprs = (cs_program.settings.num_vgprs + 1) * 4;
+        info.props.fp_denorm_mode32 = cs_program.settings.fp_denorm_mode32;
+        info.props.fp_denorm_mode16_64 = cs_program.settings.fp_denorm_mode64;
+        info.props.fp_round_mode32 = cs_program.settings.fp_round_mode32;
+        info.props.fp_round_mode16_64 = cs_program.settings.fp_round_mode64;
+        info.props.dx10_clamp = cs_program.settings.dx10_clamp;
+        info.hw.cs.workgroup_size = {cs_program.num_thread_x.full, cs_program.num_thread_y.full,
+                                     cs_program.num_thread_z.full};
+        info.hw.cs.tgid_enable = {cs_program.IsTgidEnabled(0), cs_program.IsTgidEnabled(1),
+                                  cs_program.IsTgidEnabled(2)};
+        info.hw.cs.tg_size_en = cs_program.settings.tg_size_enable;
+        info.hw.cs.shared_memory_size = cs_program.SharedMemSize();
+        break;
+    }
     default:
         break;
     }
@@ -386,6 +404,27 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         it.value() = std::make_unique<GraphicsPipeline>(
             instance, scheduler, desc_heap, profile, graphics_key, *pipeline_cache, infos,
             runtime_infos, fetch_shader, modules, sdata, false);
+    }
+    return it->second.get();
+}
+
+const ComputePipeline* PipelineCache::GetComputePipeline() {
+    const auto& cs_program = oberon->regs.cs_program;
+    const auto params = GetParams(cs_program.Address<VAddr>(), cs_program.user_data);
+    if (!params) {
+        LOG_ERROR(Render_Vulkan, "No compute shader at {:#x}", cs_program.Address<VAddr>());
+        return nullptr;
+    }
+    Shader::Backend::Bindings binding{};
+    const auto [info, module, hash] =
+        GetProgram(HwStage::Compute, SwStage::Compute, *params, binding);
+    const ComputePipelineKey key{hash};
+    const auto [it, is_new] = compute_pipelines.try_emplace(key);
+    if (is_new) {
+        LOG_INFO(Render_Vulkan, "Compiling compute pipeline {:#x}",
+                 std::hash<ComputePipelineKey>{}(key));
+        it.value() = std::make_unique<ComputePipeline>(instance, scheduler, desc_heap, profile,
+                                                       *pipeline_cache, key, *info, module);
     }
     return it->second.get();
 }

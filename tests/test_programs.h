@@ -174,6 +174,15 @@ alignas(256) constexpr std::array<u32, 14> VsTriangle = {
     0xBF810000,             // s_endpgm
 };
 
+// A compute shader of 64 threads: each stores its index plus s4 in the buffer at s0 to s3, with
+// its thread group's in s5.
+alignas(256) constexpr std::array<u32, 6> CsFill = {
+    0xD7460001, 0x04010C05, // v_lshl_add_u32 v1, s5, 6, v0
+    0x4A000204,             // v_add_nc_u32 v0, s4, v1
+    0xE0702000, 0x80000001, // buffer_store_dword v0, v1, s[0:3], 0 idxen
+    0xBF810000,             // s_endpgm
+};
+
 // The PS5's scalar instructions on user data s0 to s3, exported.
 alignas(256) constexpr std::array<u32, 13> PsScalarAlu = {
     0x98940100,             // s_lshl4_add_u32 s20, s0, s1

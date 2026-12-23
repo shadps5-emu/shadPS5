@@ -237,8 +237,9 @@ struct ComputeProgram {
         return settings.lds_dwords * 128 * 4;
     }
 
-    u32 NumWorkgroups() const noexcept {
-        return dim_x * dim_y * dim_z;
+    // Whether the dimensions are threads, and not thread groups: USE_THREAD_DIMENSIONS.
+    bool IsSizedInThreads() const noexcept {
+        return (dispatch_initiator & 0x20) != 0;
     }
 
     bool IsTgidEnabled(u32 i) const noexcept {

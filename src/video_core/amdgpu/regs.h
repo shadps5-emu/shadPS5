@@ -59,7 +59,9 @@ union Regs {
         ShaderProgram gs_program;
         INSERT_PADDING_WORDS(28);
         u64 es_program_address; // SPI_SHADER_PGM_LO_ES and HI_ES
-        INSERT_PADDING_WORDS(29494);
+        INSERT_PADDING_WORDS(310);
+        ComputeProgram cs_program;
+        INSERT_PADDING_WORDS(29088);
         DepthRenderControl depth_render_control;
         INSERT_PADDING_WORDS(1);
         DepthView depth_view;
@@ -276,6 +278,8 @@ union Regs {
 static_assert(offsetof(Regs, ps_program) == 0x2c08 * sizeof(u32));
 static_assert(offsetof(Regs, gs_program) == 0x2c88 * sizeof(u32));
 static_assert(offsetof(Regs, es_program_address) == 0x2cc8 * sizeof(u32));
+static_assert(offsetof(Regs, cs_program) == 0x2e00 * sizeof(u32));
+static_assert(offsetof(Regs, cs_program.user_data) == 0x2e40 * sizeof(u32));
 static_assert(offsetof(Regs, depth_render_control) == 0xa000 * sizeof(u32));
 static_assert(offsetof(Regs, depth_view) == 0xa002 * sizeof(u32));
 static_assert(offsetof(Regs, depth_render_override) == 0xa003 * sizeof(u32));

@@ -1,0 +1,809 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 800a4f0..e1d6b56 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -585,6 +585,8 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
+                src/video_core/renderer_vulkan/vk_common.cpp
+                src/video_core/renderer_vulkan/vk_common.h
+                src/video_core/renderer_vulkan/vk_instance.cpp
++               src/video_core/renderer_vulkan/vk_compute_pipeline.cpp
++               src/video_core/renderer_vulkan/vk_compute_pipeline.h
+                src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+                src/video_core/renderer_vulkan/vk_graphics_pipeline.h
+                src/video_core/renderer_vulkan/vk_instance.h
+diff --git a/src/core/libraries/agc/agc.cpp b/src/core/libraries/agc/agc.cpp
+index e1f1318..99d9105 100644
+--- a/src/core/libraries/agc/agc.cpp
++++ b/src/core/libraries/agc/agc.cpp
+@@ -39,6 +39,7 @@
+ //   2026-12-22  AgcDcbDrawIndex and its size: a draw with its own index buffer, as shadPS4's
+ //               DRAW_INDEX_2.
+ //   2026-12-23  AgcDcbWriteData, to memory.
++//   2026-12-23  AgcCbSetShRegistersDirect and AgcCbDispatch.
+ 
+ #include <algorithm>
+ #include <array>
+@@ -577,6 +578,61 @@ u32* PS5_SYSV_ABI sceAgcCbSetShRegisterRangeDirect(CommandBuffer* buf, u32 offse
+     return cmd;
+ }
+ 
++u32* PS5_SYSV_ABI sceAgcCbSetShRegistersDirect(CommandBuffer* buf,
++                                               const volatile ShaderRegister* regs, u32 num_regs) {
++    LOG_TRACE(Lib_Agc, "regs = {}, num_regs = {}",
++              fmt::ptr(const_cast<const ShaderRegister*>(regs)), num_regs);
++    if (buf == nullptr || (regs == nullptr && num_regs != 0)) {
++        LOG_ERROR(Lib_Agc, "A null argument: buf = {}, regs = {}", fmt::ptr(buf),
++                  fmt::ptr(const_cast<const ShaderRegister*>(regs)));
++        return nullptr;
++    }
++    // A packet for each run of neighbours. The first is given back.
++    u32* first = num_regs == 0 ? buf->cursor_up : nullptr;
++    for (u32 start = 0; start < num_regs;) {
++        u32 end = start + 1;
++        while (end < num_regs && regs[end].offset == regs[end - 1].offset + 1) {
++            ++end;
++        }
++        const u32 count = end - start;
++        u32* cmd = AllocateDW(buf, count + 2);
++        if (cmd == nullptr) {
++            return nullptr;
++        }
++        cmd[0] = Pm4Header(count + 2, Pm4::IT_SET_SH_REG, 0);
++        cmd[1] = regs[start].offset & 0xFFFF;
++        for (u32 i = 0; i < count; ++i) {
++            cmd[2 + i] = regs[start + i].value;
++        }
++        if (first == nullptr) {
++            first = cmd;
++        }
++        start = end;
++    }
++    return first;
++}
++
++u32* PS5_SYSV_ABI sceAgcCbDispatch(CommandBuffer* buf, u32 x, u32 y, u32 z, u32 modifier) {
++    LOG_TRACE(Lib_Agc, "x = {}, y = {}, z = {}, modifier = {:#x}", x, y, z, modifier);
++    if (buf == nullptr) {
++        LOG_ERROR(Lib_Agc, "No command buffer");
++        return nullptr;
++    }
++    u32* cmd = AllocateDW(buf, 5);
++    if (cmd == nullptr) {
++        return nullptr;
++    }
++    // The shader's modifier can size the dispatch in threads, order its appends, and make its
++    // waves 32 wide. COMPUTE_SHADER_EN and ORDER_MODE are always set.
++    constexpr u32 ModifierMask = 0xA038;
++    cmd[0] = Pm4Header(5, Pm4::IT_DISPATCH_DIRECT, 0);
++    cmd[1] = x;
++    cmd[2] = y;
++    cmd[3] = z;
++    cmd[4] = (modifier & ModifierMask) | 0x41u;
++    return cmd;
++}
++
+ u32 PS5_SYSV_ABI sceAgcCbSetShRegisterRangeDirectGetSize(u32 num_values) {
+     return 4 * num_values + 8;
+ }
+@@ -1580,6 +1636,8 @@ void RegisterLib(HleModuleDefinition& module) {
+     lib.Export<&sceAgcGetDataPacketPayloadAddress>("V++UgBtQhn0");
+     lib.Export<&sceAgcCbSetShRegisterRangeDirect>("n2fD4A+pb+g");
+     lib.Export<&sceAgcCbSetShRegisterRangeDirectGetSize>("bxGoVxpdSPQ");
++    lib.Export<&sceAgcCbSetShRegistersDirect>("UZbQjYAwwXM");
++    lib.Export<&sceAgcCbDispatch>("k3GhuSNmBLU");
+     lib.Export<&sceAgcDcbResetQueue>("TRO721eVt4g");
+     lib.Export<&sceAgcDcbSetCxRegistersIndirect>("ZvwO9euwYzc");
+     lib.Export<&sceAgcDcbSetCxRegistersIndirectGetSize>("GBCh3zCihoU");
+diff --git a/src/core/libraries/agc/agc.h b/src/core/libraries/agc/agc.h
+index 6b75e5c..e28b558 100644
+--- a/src/core/libraries/agc/agc.h
++++ b/src/core/libraries/agc/agc.h
+@@ -180,6 +180,7 @@ namespace Pm4 {
+ constexpr u32 IT_NOP = 0x10;
+ constexpr u32 IT_SET_BASE = 0x11;
+ constexpr u32 IT_INDEX_BUFFER_SIZE = 0x13;
++constexpr u32 IT_DISPATCH_DIRECT = 0x15;
+ constexpr u32 IT_INDEX_BASE = 0x26;
+ constexpr u32 IT_DRAW_INDEX_2 = 0x27;
+ constexpr u32 IT_DRAW_INDEX_AUTO = 0x2D;
+@@ -299,6 +300,9 @@ u32* PS5_SYSV_ABI sceAgcDcbDmaData(CommandBuffer* buf, u8 engine, u8 dst, u8 dst
+                                    u64 dst_address_or_offset, u8 src, u8 src_cache_policy,
+                                    u64 src_address_or_offset_or_immediate, u32 num_bytes,
+                                    u8 wait_for_previous, u8 write_confirm, u8 block_engine);
++u32* PS5_SYSV_ABI sceAgcCbSetShRegistersDirect(CommandBuffer* buf,
++                                               const volatile ShaderRegister* regs, u32 num_regs);
++u32* PS5_SYSV_ABI sceAgcCbDispatch(CommandBuffer* buf, u32 x, u32 y, u32 z, u32 modifier);
+ u32* PS5_SYSV_ABI sceAgcDcbWriteData(CommandBuffer* buf, u8 dst, u8 cache_policy,
+                                      u64 address_or_offset, const void* data, u32 num_dwords,
+                                      u8 increment, u8 write_confirm);
+diff --git a/src/video_core/amdgpu/oberon.cpp b/src/video_core/amdgpu/oberon.cpp
+index e1c9fb9..3ae738f 100644
+--- a/src/video_core/amdgpu/oberon.cpp
++++ b/src/video_core/amdgpu/oberon.cpp
+@@ -27,6 +27,7 @@
+ //               logged, as nothing takes them yet.
+ //   2026-12-22  shadPS4's DRAW_INDEX_2.
+ //   2026-12-23  shadPS4's WRITE_DATA, to memory.
++//   2026-12-23  shadPS4's DISPATCH_DIRECT.
+ 
+ #include <algorithm>
+ #include <cstring>
+@@ -427,6 +428,21 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
+                 Draw(false);
+                 break;
+             }
++            case PM4ItOpcode::DispatchDirect: {
++                const auto* dispatch = reinterpret_cast<const PM4CmdDispatchDirect*>(header);
++                auto& cs_program = regs.cs_program;
++                cs_program.dim_x = dispatch->dim_x;
++                cs_program.dim_y = dispatch->dim_y;
++                cs_program.dim_z = dispatch->dim_z;
++                cs_program.dispatch_initiator = dispatch->dispatch_initiator;
++                LOG_DEBUG(Render, "DispatchDirect: {}x{}x{}, initiator {:#x}", cs_program.dim_x,
++                          cs_program.dim_y, cs_program.dim_z, cs_program.dispatch_initiator);
++                std::scoped_lock lock{rasterizer_mutex};
++                if (rasterizer && (cs_program.dispatch_initiator & 1) != 0) {
++                    rasterizer->DispatchDirect();
++                }
++                break;
++            }
+             case PM4ItOpcode::NumInstances: {
+                 const auto* num_instances_packet =
+                     reinterpret_cast<const PM4CmdDrawNumInstances*>(header);
+diff --git a/src/video_core/amdgpu/pm4_cmds.h b/src/video_core/amdgpu/pm4_cmds.h
+index 8491013..093c001 100644
+--- a/src/video_core/amdgpu/pm4_cmds.h
++++ b/src/video_core/amdgpu/pm4_cmds.h
+@@ -373,6 +373,14 @@ struct PM4DmaData {
+     }
+ };
+ 
++struct PM4CmdDispatchDirect {
++    PM4Type3Header header;
++    u32 dim_x;              ///< X dimensions of the array of thread groups to be dispatched
++    u32 dim_y;              ///< Y dimensions of the array of thread groups to be dispatched
++    u32 dim_z;              ///< Z dimensions of the array of thread groups to be dispatched
++    u32 dispatch_initiator; ///< Dispatch Initiator Register
++};
++
+ struct PM4CmdWriteData {
+     PM4Type3Header header;
+     union {
+diff --git a/src/video_core/amdgpu/regs.h b/src/video_core/amdgpu/regs.h
+index 353a116..6f5cade 100644
+--- a/src/video_core/amdgpu/regs.h
++++ b/src/video_core/amdgpu/regs.h
+@@ -59,7 +59,9 @@ union Regs {
+         ShaderProgram gs_program;
+         INSERT_PADDING_WORDS(28);
+         u64 es_program_address; // SPI_SHADER_PGM_LO_ES and HI_ES
+-        INSERT_PADDING_WORDS(29494);
++        INSERT_PADDING_WORDS(310);
++        ComputeProgram cs_program;
++        INSERT_PADDING_WORDS(29088);
+         DepthRenderControl depth_render_control;
+         INSERT_PADDING_WORDS(1);
+         DepthView depth_view;
+@@ -276,6 +278,8 @@ union Regs {
+ static_assert(offsetof(Regs, ps_program) == 0x2c08 * sizeof(u32));
+ static_assert(offsetof(Regs, gs_program) == 0x2c88 * sizeof(u32));
+ static_assert(offsetof(Regs, es_program_address) == 0x2cc8 * sizeof(u32));
++static_assert(offsetof(Regs, cs_program) == 0x2e00 * sizeof(u32));
++static_assert(offsetof(Regs, cs_program.user_data) == 0x2e40 * sizeof(u32));
+ static_assert(offsetof(Regs, depth_render_control) == 0xa000 * sizeof(u32));
+ static_assert(offsetof(Regs, depth_view) == 0xa002 * sizeof(u32));
+ static_assert(offsetof(Regs, depth_render_override) == 0xa003 * sizeof(u32));
+diff --git a/src/video_core/amdgpu/regs_shader.h b/src/video_core/amdgpu/regs_shader.h
+index 01b08ac..813cf65 100644
+--- a/src/video_core/amdgpu/regs_shader.h
++++ b/src/video_core/amdgpu/regs_shader.h
+@@ -237,8 +237,9 @@ struct ComputeProgram {
+         return settings.lds_dwords * 128 * 4;
+     }
+ 
+-    u32 NumWorkgroups() const noexcept {
+-        return dim_x * dim_y * dim_z;
++    // Whether the dimensions are threads, and not thread groups: USE_THREAD_DIMENSIONS.
++    bool IsSizedInThreads() const noexcept {
++        return (dispatch_initiator & 0x20) != 0;
+     }
+ 
+     bool IsTgidEnabled(u32 i) const noexcept {
+diff --git a/src/video_core/renderer_vulkan/vk_compute_pipeline.cpp b/src/video_core/renderer_vulkan/vk_compute_pipeline.cpp
+new file mode 100644
+index 0000000..966a8a7
+--- /dev/null
++++ b/src/video_core/renderer_vulkan/vk_compute_pipeline.cpp
+@@ -0,0 +1,116 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
++// SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++// History:
++//   2026-12-23  From shadPS4, without serialization.
++
++#include <boost/container/small_vector.hpp>
++
++#include "shader_recompiler/info.h"
++#include "video_core/renderer_vulkan/vk_compute_pipeline.h"
++#include "video_core/renderer_vulkan/vk_instance.h"
++#include "video_core/renderer_vulkan/vk_scheduler.h"
++
++namespace Vulkan {
++
++ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
++                                 DescriptorHeap& desc_heap, const Shader::Profile& profile,
++                                 vk::PipelineCache pipeline_cache, ComputePipelineKey compute_key_,
++                                 const Shader::Info& info_, vk::ShaderModule module)
++    : Pipeline{instance, scheduler, desc_heap, profile, pipeline_cache, true},
++      compute_key{compute_key_} {
++    auto& info = stages[int(Shader::SwStage::Compute)];
++    info = &info_;
++    const auto debug_str = GetDebugString();
++
++    const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size_ci = {
++        .requiredSubgroupSize = 64,
++    };
++    const vk::PipelineShaderStageCreateInfo shader_ci = {
++        .pNext = instance.IsSubgroupSize64Supported() ? &subgroup_size_ci : nullptr,
++        .stage = vk::ShaderStageFlagBits::eCompute,
++        .module = module,
++        .pName = "main",
++    };
++
++    u32 binding{};
++    boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
++    for (size_t i = 0; i < info->buffers.size(); ++i) {
++        bindings.push_back({
++            .binding = binding++,
++            .descriptorType = vk::DescriptorType::eStorageBuffer,
++            .descriptorCount = 1,
++            .stageFlags = vk::ShaderStageFlagBits::eCompute,
++        });
++    }
++    for (const auto& image : info->images) {
++        const u32 num_bindings = image.NumBindings(*info);
++        bindings.push_back({
++            .binding = binding,
++            .descriptorType = image.is_written ? vk::DescriptorType::eStorageImage
++                                               : vk::DescriptorType::eSampledImage,
++            .descriptorCount = num_bindings,
++            .stageFlags = vk::ShaderStageFlagBits::eCompute,
++        });
++        binding += num_bindings;
++    }
++    for (const auto& sampler : info->samplers) {
++        bindings.push_back({
++            .binding = binding++,
++            .descriptorType = vk::DescriptorType::eSampler,
++            .descriptorCount = 1,
++            .stageFlags = vk::ShaderStageFlagBits::eCompute,
++        });
++    }
++
++    const vk::PushConstantRange push_constants = {
++        .stageFlags = vk::ShaderStageFlagBits::eCompute,
++        .offset = 0,
++        .size = sizeof(Shader::PushData),
++    };
++
++    uses_push_descriptors = binding < instance.MaxPushDescriptors();
++    const auto flags = uses_push_descriptors
++                           ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
++                           : vk::DescriptorSetLayoutCreateFlagBits{};
++    const vk::DescriptorSetLayoutCreateInfo desc_layout_ci = {
++        .flags = flags,
++        .bindingCount = static_cast<u32>(bindings.size()),
++        .pBindings = bindings.data(),
++    };
++    const auto device = instance.GetDevice();
++    auto [descriptor_set_result, descriptor_set] =
++        device.createDescriptorSetLayoutUnique(desc_layout_ci);
++    ASSERT_MSG(descriptor_set_result == vk::Result::eSuccess,
++               "Failed to create compute descriptor set layout: {}",
++               vk::to_string(descriptor_set_result));
++    desc_layout = std::move(descriptor_set);
++
++    const vk::DescriptorSetLayout set_layout = *desc_layout;
++    const vk::PipelineLayoutCreateInfo layout_info = {
++        .setLayoutCount = 1U,
++        .pSetLayouts = &set_layout,
++        .pushConstantRangeCount = 1U,
++        .pPushConstantRanges = &push_constants,
++    };
++    auto [layout_result, layout] = instance.GetDevice().createPipelineLayoutUnique(layout_info);
++    ASSERT_MSG(layout_result == vk::Result::eSuccess,
++               "Failed to create compute pipeline layout: {}", vk::to_string(layout_result));
++    pipeline_layout = std::move(layout);
++    SetObjectName(device, *pipeline_layout, "Compute PipelineLayout {}", debug_str);
++
++    const vk::ComputePipelineCreateInfo compute_pipeline_ci = {
++        .stage = shader_ci,
++        .layout = *pipeline_layout,
++    };
++    auto [pipeline_result, pipe] =
++        instance.GetDevice().createComputePipelineUnique(pipeline_cache, compute_pipeline_ci);
++    ASSERT_MSG(pipeline_result == vk::Result::eSuccess, "Failed to create compute pipeline: {}",
++               vk::to_string(pipeline_result));
++    pipeline = std::move(pipe);
++    SetObjectName(device, *pipeline, "Compute Pipeline {}", debug_str);
++}
++
++ComputePipeline::~ComputePipeline() = default;
++
++} // namespace Vulkan
+diff --git a/src/video_core/renderer_vulkan/vk_compute_pipeline.h b/src/video_core/renderer_vulkan/vk_compute_pipeline.h
+new file mode 100644
+index 0000000..7f697f1
+--- /dev/null
++++ b/src/video_core/renderer_vulkan/vk_compute_pipeline.h
+@@ -0,0 +1,48 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
++// SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++// History:
++//   2026-12-23  From shadPS4, without serialization.
++
++#pragma once
++
++#include "video_core/renderer_vulkan/vk_common.h"
++#include "video_core/renderer_vulkan/vk_pipeline_common.h"
++
++namespace Vulkan {
++
++class Instance;
++class Scheduler;
++class DescriptorHeap;
++
++struct ComputePipelineKey {
++    size_t value;
++
++    friend bool operator==(const ComputePipelineKey& lhs, const ComputePipelineKey& rhs) {
++        return lhs.value == rhs.value;
++    }
++    friend bool operator!=(const ComputePipelineKey& lhs, const ComputePipelineKey& rhs) {
++        return !(lhs == rhs);
++    }
++};
++
++class ComputePipeline : public Pipeline {
++public:
++    ComputePipeline(const Instance& instance, Scheduler& scheduler, DescriptorHeap& desc_heap,
++                    const Shader::Profile& profile, vk::PipelineCache pipeline_cache,
++                    ComputePipelineKey compute_key, const Shader::Info& info,
++                    vk::ShaderModule module);
++    ~ComputePipeline();
++
++private:
++    ComputePipelineKey compute_key;
++};
++
++} // namespace Vulkan
++
++template <>
++struct std::hash<Vulkan::ComputePipelineKey> {
++    std::size_t operator()(const Vulkan::ComputePipelineKey& key) const noexcept {
++        return std::hash<size_t>{}(key.value);
++    }
++};
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index 722979c..29285e0 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -15,6 +15,7 @@
+ //               vertex fetch the pipelines take, with the vertex formats where the device has no
+ //               dynamic vertex input. The PS5 has no instance step rates. No compute pipelines or
+ //               serialization.
++//   2026-12-23  shadPS4's compute pipelines: GetComputePipeline and the compute runtime info.
+ 
+ #include <algorithm>
+ #include <bit>
+@@ -274,6 +275,23 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
+             profile.needs_clip_distance_emulation;
+         break;
+     }
++    case HwStage::Compute: {
++        const auto& cs_program = regs.cs_program;
++        info.props.num_user_data = cs_program.settings.num_user_regs;
++        info.props.num_allocated_vgprs = (cs_program.settings.num_vgprs + 1) * 4;
++        info.props.fp_denorm_mode32 = cs_program.settings.fp_denorm_mode32;
++        info.props.fp_denorm_mode16_64 = cs_program.settings.fp_denorm_mode64;
++        info.props.fp_round_mode32 = cs_program.settings.fp_round_mode32;
++        info.props.fp_round_mode16_64 = cs_program.settings.fp_round_mode64;
++        info.props.dx10_clamp = cs_program.settings.dx10_clamp;
++        info.hw.cs.workgroup_size = {cs_program.num_thread_x.full, cs_program.num_thread_y.full,
++                                     cs_program.num_thread_z.full};
++        info.hw.cs.tgid_enable = {cs_program.IsTgidEnabled(0), cs_program.IsTgidEnabled(1),
++                                  cs_program.IsTgidEnabled(2)};
++        info.hw.cs.tg_size_en = cs_program.settings.tg_size_enable;
++        info.hw.cs.shared_memory_size = cs_program.SharedMemSize();
++        break;
++    }
+     default:
+         break;
+     }
+@@ -390,6 +408,27 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
+     return it->second.get();
+ }
+ 
++const ComputePipeline* PipelineCache::GetComputePipeline() {
++    const auto& cs_program = oberon->regs.cs_program;
++    const auto params = GetParams(cs_program.Address<VAddr>(), cs_program.user_data);
++    if (!params) {
++        LOG_ERROR(Render_Vulkan, "No compute shader at {:#x}", cs_program.Address<VAddr>());
++        return nullptr;
++    }
++    Shader::Backend::Bindings binding{};
++    const auto [info, module, hash] =
++        GetProgram(HwStage::Compute, SwStage::Compute, *params, binding);
++    const ComputePipelineKey key{hash};
++    const auto [it, is_new] = compute_pipelines.try_emplace(key);
++    if (is_new) {
++        LOG_INFO(Render_Vulkan, "Compiling compute pipeline {:#x}",
++                 std::hash<ComputePipelineKey>{}(key));
++        it.value() = std::make_unique<ComputePipeline>(instance, scheduler, desc_heap, profile,
++                                                       *pipeline_cache, key, *info, module);
++    }
++    return it->second.get();
++}
++
+ bool PipelineCache::RefreshGraphicsKey() {
+     std::memset(&graphics_key, 0, sizeof(GraphicsPipelineKey));
+     const auto& regs = oberon->regs;
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.h b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
+index a5f0c09..b2a4a42 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.h
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
+@@ -11,6 +11,7 @@
+ //               descriptor heap and Vulkan pipeline cache, and the vertex fetch the pipelines read.
+ //               No compute pipelines or serialization.
+ //   2026-12-18  Boost's containers, as in shadPS4.
++//   2026-12-23  shadPS4's compute pipelines: GetComputePipeline.
+ 
+ #pragma once
+ 
+@@ -27,6 +28,7 @@
+ #include "shader_recompiler/specialization.h"
+ #include "video_core/amdgpu/regs.h"
+ #include "video_core/renderer_vulkan/vk_common.h"
++#include "video_core/renderer_vulkan/vk_compute_pipeline.h"
+ #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
+ #include "video_core/renderer_vulkan/vk_resource_pool.h"
+ 
+@@ -81,6 +83,9 @@ public:
+     /// The draw's pipeline, made the first time its key is seen; null if it can't be made.
+     const GraphicsPipeline* GetGraphicsPipeline(const DrawIndirectParams params = {});
+ 
++    /// The dispatch's pipeline, made the first time its key is seen; null if it can't be made.
++    const ComputePipeline* GetComputePipeline();
++
+     /// Compiles the draw's shader stages and fills the pipeline key, as shadPS4's
+     /// RefreshGraphicsKey does. False when a stage can't be compiled.
+     bool RefreshGraphicsKey();
+@@ -135,6 +140,7 @@ private:
+     DrawIndirectParams draw_indirect_params{};
+     tsl::robin_map<size_t, std::unique_ptr<Program>> program_cache;
+     tsl::robin_map<GraphicsPipelineKey, std::unique_ptr<GraphicsPipeline>> graphics_pipelines;
++    tsl::robin_map<ComputePipelineKey, std::unique_ptr<ComputePipeline>> compute_pipelines;
+     std::array<Shader::RuntimeInfo, MaxShaderStages> runtime_infos{};
+     std::array<const Shader::Info*, MaxShaderStages> infos{};
+     std::array<vk::ShaderModule, MaxShaderStages> modules{};
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+index a10e06e..835ea5c 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -14,7 +14,10 @@
+ //               the watched pages back to the guest, and unhooks the memory manager and the
+ //               scheduler's submit callback, which outlive it.
+ //   2026-12-18  Boost's interval set for the mapped ranges and its containers, as in shadPS4.
++//   2026-12-23  shadPS4's DispatchDirect and IsComputeMetaClear. A PS5 dispatch can be sized in
++//               threads. No image copy or clear detection yet.
+ 
++#include "common/div_ceil.h"
+ #include "core/debug_state.h"
+ #include "core/emulator_settings.h"
+ #include "core/kernel/kernel.h"
+@@ -373,11 +376,93 @@ void Rasterizer::OnSubmit() {
+     runtime.TickFrame();
+ }
+ 
++void Rasterizer::DispatchDirect() {
++    FlushPeriodically();
++    scheduler.PopPendingOperations();
++
++    const auto& cs_program = oberon->regs.cs_program;
++    const std::array threads = {cs_program.num_thread_x.full, cs_program.num_thread_y.full,
++                                cs_program.num_thread_z.full};
++    std::array groups = {cs_program.dim_x, cs_program.dim_y, cs_program.dim_z};
++    if (std::ranges::contains(threads, 0) || std::ranges::contains(groups, 0u)) {
++        return;
++    }
++    if (cs_program.IsSizedInThreads()) {
++        for (u32 i = 0; i < 3; ++i) {
++            // TODO: the last group's threads past the size run too, which they don't on the PS5.
++            if (groups[i] % threads[i] != 0) {
++                LOG_DEBUG(Render_Vulkan, "Dispatch of {} threads in groups of {}, rounded up",
++                          groups[i], threads[i]);
++            }
++            groups[i] = Common::DivCeil<u32>(groups[i], threads[i]);
++        }
++    }
++
++    const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline();
++    if (!pipeline || !BindResources(pipeline)) {
++        return;
++    }
++
++    if (needs_barrier) {
++        runtime.FlushBarriers();
++    }
++
++    scheduler.EndRendering();
++    pipeline->BindResources(set_writes, push_data);
++
++    const auto cmdbuf = scheduler.CommandBuffer();
++    cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->Handle());
++    cmdbuf.dispatch(groups[0], groups[1], groups[2]);
++
++    ResetBindings(true);
++}
++
+ void Rasterizer::OnFence() {
+     texture_cache.ProcessDownloadImages();
+ }
+ 
++bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
++    if (!pipeline->IsCompute()) {
++        return false;
++    }
++
++    // Most of the time when a metadata is updated with a shader it gets cleared. It means
++    // we can skip the whole dispatch and update the tracked state instead. Also, it is not
++    // intended to be consumed and in such rare cases (e.g. HTile introspection, CRAA) we
++    // will need its full emulation anyways.
++    const auto& info = pipeline->GetStage(Shader::SwStage::Compute);
++
++    // Assume if a shader reads metadata, it is a copy shader.
++    for (const auto& desc : info.buffers) {
++        const VAddr address = desc.GetSharp(info).base_address;
++        if (!desc.IsSpecial() && !desc.is_written && texture_cache.IsMeta(address)) {
++            return false;
++        }
++    }
++
++    // Metadata surfaces are tiled and thus need address calculation to be written properly.
++    // If a shader wants to encode HTILE, for example, from a depth image it will have to compute
++    // proper tile address from dispatch invocation id. This address calculation contains an xor
++    // operation so use it as a heuristic for metadata writes that are probably not clears.
++    if (!info.has_bitwise_xor) {
++        // Assume if a shader writes metadata without address calculation, it is a clear shader.
++        for (const auto& desc : info.buffers) {
++            const VAddr address = desc.GetSharp(info).base_address;
++            if (!desc.IsSpecial() && desc.is_written && texture_cache.ClearMeta(address)) {
++                // Assume all slices were updates
++                LOG_TRACE(Render_Vulkan, "Metadata update skipped");
++                return true;
++            }
++        }
++    }
++    return false;
++}
++
+ bool Rasterizer::BindResources(const Pipeline* pipeline) {
++    if (IsComputeMetaClear(pipeline)) {
++        return false;
++    }
++
+     set_write_index = 0;
+     set_writes.clear();
+     buffer_infos.clear();
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.h b/src/video_core/renderer_vulkan/vk_rasterizer.h
+index da5677b..8e4a99c 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.h
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.h
+@@ -10,6 +10,7 @@
+ //               copy, clear and metadata clear detection, as the PS5's compute queues aren't run
+ //               yet. The mapped ranges are a RangeSet, without Boost.
+ //   2026-12-18  Boost's interval set for the mapped ranges and static vectors, as in shadPS4.
++//   2026-12-23  shadPS4's DispatchDirect and IsComputeMetaClear.
+ 
+ #pragma once
+ 
+@@ -57,6 +58,9 @@ public:
+     }
+ 
+     void Draw(bool is_indexed, u32 index_offset = 0);
++
++    /// Runs the thread groups in the compute program's registers.
++    void DispatchDirect();
+     void DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u32 size, u32 max_count,
+                       VAddr count_address, u16 vertex_sgpr_offset, u16 instance_sgpr_offset);
+ 
+@@ -133,6 +137,7 @@ private:
+                          u32& num_images);
+     void BindTextures(u32 num_images);
+     bool BindResources(const Pipeline* pipeline);
++    bool IsComputeMetaClear(const Pipeline* pipeline);
+ 
+     void BindVertexBuffers(const GraphicsPipeline* pipeline);
+     void BindIndexBuffer(u32 index_offset = 0, bool is_indirect = false);
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 7549190..4cad229 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -286,6 +286,7 @@ set(RASTERIZER_SOURCES
+     ${CMAKE_SOURCE_DIR}/src/video_core/page_manager.cpp
+     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
+     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/oberon_to_vk.cpp
++    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_compute_pipeline.cpp
+     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_pipeline_common.cpp
+diff --git a/tests/stubs/rasterizer.cpp b/tests/stubs/rasterizer.cpp
+index 985463f..99de9fe 100644
+--- a/tests/stubs/rasterizer.cpp
++++ b/tests/stubs/rasterizer.cpp
+@@ -12,6 +12,7 @@ namespace Vulkan {
+ class Rasterizer {
+ public:
+     void Draw(bool is_indexed, u32 index_offset);
++    void DispatchDirect();
+     bool InvalidateMemory(VAddr addr, u64 size, bool assume_locks);
+     void MapMemory(VAddr addr, u64 size);
+     void RegisterMemory(VAddr addr, u64 size);
+@@ -24,6 +25,7 @@ public:
+ };
+ 
+ void Rasterizer::Draw(bool, u32) {}
++void Rasterizer::DispatchDirect() {}
+ bool Rasterizer::InvalidateMemory(VAddr, u64, bool) {
+     return false;
+ }
+diff --git a/tests/test_agc.cpp b/tests/test_agc.cpp
+index ec0593e..eda4559 100644
+--- a/tests/test_agc.cpp
++++ b/tests/test_agc.cpp
+@@ -105,7 +105,7 @@ TEST(AgcTest, Registered) {
+     EXPECT_EQ(lib.name, "libSceAgc");
+     EXPECT_EQ(lib.module, "libSceAgc");
+     EXPECT_EQ(lib.version, 1);
+-    EXPECT_EQ(lib.exports.size(), 55u);
++    EXPECT_EQ(lib.exports.size(), 57u);
+     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
+         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
+             return std::strcmp(e.nid, nid) == 0;
+@@ -1023,6 +1023,36 @@ TEST(AgcTest, ReleaseMemAndDmaData) {
+     EXPECT_EQ(patch_release(nullptr, nullptr), PROSPERO_AGC_ERROR_INVALID_PACKET);
+ }
+ 
++using SetShRegistersFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, const volatile ShaderRegister*, u32);
++using DispatchFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, u32, u32, u32);
++
++TEST(AgcTest, SetShRegistersDirectAndDispatch) {
++    TestCommandBuffer cb{16};
++    const auto set = Agc<SetShRegistersFn>("UZbQjYAwwXM");
++    // A packet for each run of neighbours.
++    const std::array<ShaderRegister, 4> regs{{{0x20C, 1}, {0x20D, 2}, {0x212, 3}, {0x207, 4}}};
++    EXPECT_EQ(set(&cb.buf, regs.data(), 4), cb.memory.data());
++    const std::array<u32, 10> expected = {Header(4, 0x76), 0x20C, 1, 2, Header(3, 0x76), 0x212, 3,
++                                          Header(3, 0x76), 0x207, 4};
++    EXPECT_TRUE(std::ranges::equal(expected, std::span{cb.memory}.first(10)));
++    EXPECT_EQ(cb.Used(), 10u);
++    EXPECT_EQ(set(&cb.buf, nullptr, 0), cb.memory.data() + 10) << "nothing to write";
++    EXPECT_EQ(set(&cb.buf, nullptr, 1), nullptr);
++    EXPECT_EQ(set(nullptr, regs.data(), 1), nullptr);
++
++    const auto dispatch = Agc<DispatchFn>("k3GhuSNmBLU");
++    // Sized in threads, and a bit that isn't kept.
++    u32* cmd = dispatch(&cb.buf, 100, 2, 3, 0x100021);
++    ASSERT_EQ(cmd, cb.memory.data() + 10);
++    EXPECT_EQ(cmd[0], Header(5, 0x15));
++    EXPECT_EQ(cmd[1], 100u);
++    EXPECT_EQ(cmd[2], 2u);
++    EXPECT_EQ(cmd[3], 3u);
++    EXPECT_EQ(cmd[4], 0x61u);
++    EXPECT_EQ(dispatch(nullptr, 1, 1, 1, 0), nullptr);
++    EXPECT_EQ(dispatch(&cb.buf, 1, 1, 1, 0), nullptr) << "no room";
++}
++
+ using WriteDataFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u8, u8, u64, const void*, u32, u8, u8);
+ 
+ TEST(AgcTest, WriteData) {
+diff --git a/tests/test_programs.h b/tests/test_programs.h
+index 9b98fea..9bf9296 100644
+--- a/tests/test_programs.h
++++ b/tests/test_programs.h
+@@ -174,6 +174,15 @@ alignas(256) constexpr std::array<u32, 14> VsTriangle = {
+     0xBF810000,             // s_endpgm
+ };
+ 
++// A compute shader of 64 threads: each stores its index plus s4 in the buffer at s0 to s3, with
++// its thread group's in s5.
++alignas(256) constexpr std::array<u32, 6> CsFill = {
++    0xD7460001, 0x04010C05, // v_lshl_add_u32 v1, s5, 6, v0
++    0x4A000204,             // v_add_nc_u32 v0, s4, v1
++    0xE0702000, 0x80000001, // buffer_store_dword v0, v1, s[0:3], 0 idxen
++    0xBF810000,             // s_endpgm
++};
++
+ // The PS5's scalar instructions on user data s0 to s3, exported.
+ alignas(256) constexpr std::array<u32, 13> PsScalarAlu = {
+     0x98940100,             // s_lshl4_add_u32 s20, s0, s1
+diff --git a/tests/test_rasterizer.cpp b/tests/test_rasterizer.cpp
+index db4ae72..e07298a 100644
+--- a/tests/test_rasterizer.cpp
++++ b/tests/test_rasterizer.cpp
+@@ -244,6 +244,35 @@ protected:
+         Put(ud, 12, MakeBuffer(constants, 0, 32, Format32Float));
+     }
+ 
++    // Dispatches CsFill over the buffer, from the value first on.
++    void Fill(const AmdGpu::Buffer& buffer, u32 first, u32 size, u32 modifier) {
++        const auto address = reinterpret_cast<VAddr>(CsFill.data());
++        AmdGpu::ShaderMapAdd(address, {.code_size_bytes = sizeof(CsFill), .hash = 0x7000});
++        using namespace Libraries::Agc;
++        std::array<ShaderRegister, 12> regs{{{0x20C, static_cast<u32>(address >> 8)},
++                                             {0x20D, static_cast<u32>(address >> 40)},
++                                             {0x212, 0x002C0040},
++                                             // 5 user data, and the group's x.
++                                             {0x213, (5u << 1) | (1u << 7)},
++                                             {0x207, 64},
++                                             {0x208, 1},
++                                             {0x209, 1}}};
++        std::array<u32, 5> ud{};
++        Put(ud, 0, buffer);
++        ud[4] = first;
++        for (u32 i = 0; i < 5; ++i) {
++            regs[7 + i] = {0x240 + i, ud[i]};
++        }
++        std::array<u32, 64> dcb{};
++        CommandBuffer cb{};
++        cb.bottom = cb.cursor_up = dcb.data();
++        cb.top = cb.cursor_down = dcb.data() + dcb.size();
++        ASSERT_NE(sceAgcCbSetShRegistersDirect(&cb, regs.data(), regs.size()), nullptr);
++        ASSERT_NE(sceAgcCbDispatch(&cb, size, 1, 1, modifier), nullptr);
++        Submit({dcb.data(), static_cast<size_t>(cb.cursor_up - cb.bottom)});
++        rasterizer->ReadMemory(buffer.base_address, buffer.GetSize());
++    }
++
+     void Submit(std::span<const u32> dcb) {
+         gpu->SubmitGfx(dcb);
+         Sync();
+@@ -459,6 +488,38 @@ TEST_F(RasterizerTest, DrawsPs5RectLists) {
+     EXPECT_TRUE(NoValidationErrors());
+ }
+ 
++// A compute shader writes the game's memory. The PS5's dispatches are sized in thread groups, or
++// in threads.
++TEST_F(RasterizerTest, DispatchesIntoTheGamesMemory) {
++    constexpr u32 Count = 128;
++    u32* data = At<u32>(VerticesOffset);
++    std::fill_n(data, Count + 64, 7u);
++    Fill(MakeBuffer(data, 4, Count, Format32Float), 1000, 1, 0x1);
++    for (u32 i = 0; i < Count + 64; ++i) {
++        ASSERT_EQ(data[i], i < 64 ? 1000 + i : 7u) << i << ", one group";
++    }
++    // 100 threads take two groups; the buffer ends with them.
++    Fill(MakeBuffer(data, 4, 100, Format32Float), 2000, 100, 0x21);
++    for (u32 i = 0; i < Count + 64; ++i) {
++        ASSERT_EQ(data[i], i < 100 ? 2000 + i : 7u) << i << ", 100 threads";
++    }
++    EXPECT_TRUE(NoValidationErrors());
++}
++
++// A dispatch over a drawn target, as a game clears one, is what the target then holds.
++TEST_F(RasterizerTest, DispatchesOverATarget) {
++    SetTarget();
++    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
++    Regs().num_interp = 0;
++    SetVertexShader(VsTriangle, false);
++    Submit(DrawAuto());
++    EXPECT_EQ(Rgba(Pixel(5, 5))[0], 0xFFu);
++    Fill(MakeBuffer(Target(), 4, Width * Height, Format32Float), 0x10000, Width * Height, 0x21);
++    EXPECT_EQ(Pixel(0, 0), 0x10000u);
++    EXPECT_EQ(Pixel(Width - 1, Height - 1), 0x10000u + Width * Height - 1);
++    EXPECT_TRUE(NoValidationErrors());
++}
++
+ // The GPU's draws compile their shaders on the rasterizer bound to it, as the game's do.
+ TEST_F(RasterizerTest, GpuDrawsCompileShaders) {
+     SetTarget();

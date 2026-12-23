@@ -244,6 +244,35 @@ protected:
         Put(ud, 12, MakeBuffer(constants, 0, 32, Format32Float));
     }
 
+    // Dispatches CsFill over the buffer, from the value first on.
+    void Fill(const AmdGpu::Buffer& buffer, u32 first, u32 size, u32 modifier) {
+        const auto address = reinterpret_cast<VAddr>(CsFill.data());
+        AmdGpu::ShaderMapAdd(address, {.code_size_bytes = sizeof(CsFill), .hash = 0x7000});
+        using namespace Libraries::Agc;
+        std::array<ShaderRegister, 12> regs{{{0x20C, static_cast<u32>(address >> 8)},
+                                             {0x20D, static_cast<u32>(address >> 40)},
+                                             {0x212, 0x002C0040},
+                                             // 5 user data, and the group's x.
+                                             {0x213, (5u << 1) | (1u << 7)},
+                                             {0x207, 64},
+                                             {0x208, 1},
+                                             {0x209, 1}}};
+        std::array<u32, 5> ud{};
+        Put(ud, 0, buffer);
+        ud[4] = first;
+        for (u32 i = 0; i < 5; ++i) {
+            regs[7 + i] = {0x240 + i, ud[i]};
+        }
+        std::array<u32, 64> dcb{};
+        CommandBuffer cb{};
+        cb.bottom = cb.cursor_up = dcb.data();
+        cb.top = cb.cursor_down = dcb.data() + dcb.size();
+        ASSERT_NE(sceAgcCbSetShRegistersDirect(&cb, regs.data(), regs.size()), nullptr);
+        ASSERT_NE(sceAgcCbDispatch(&cb, size, 1, 1, modifier), nullptr);
+        Submit({dcb.data(), static_cast<size_t>(cb.cursor_up - cb.bottom)});
+        rasterizer->ReadMemory(buffer.base_address, buffer.GetSize());
+    }
+
     void Submit(std::span<const u32> dcb) {
         gpu->SubmitGfx(dcb);
         Sync();
@@ -456,6 +485,38 @@ TEST_F(RasterizerTest, DrawsPs5RectLists) {
     Submit(DrawAuto());
     EXPECT_EQ(Rgba(Pixel(2, 2))[0], 0xFFu);
     EXPECT_EQ(Rgba(Pixel(Width - 3, Height - 3))[0], 0xFFu) << "past the triangle";
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A compute shader writes the game's memory. The PS5's dispatches are sized in thread groups, or
+// in threads.
+TEST_F(RasterizerTest, DispatchesIntoTheGamesMemory) {
+    constexpr u32 Count = 128;
+    u32* data = At<u32>(VerticesOffset);
+    std::fill_n(data, Count + 64, 7u);
+    Fill(MakeBuffer(data, 4, Count, Format32Float), 1000, 1, 0x1);
+    for (u32 i = 0; i < Count + 64; ++i) {
+        ASSERT_EQ(data[i], i < 64 ? 1000 + i : 7u) << i << ", one group";
+    }
+    // 100 threads take two groups; the buffer ends with them.
+    Fill(MakeBuffer(data, 4, 100, Format32Float), 2000, 100, 0x21);
+    for (u32 i = 0; i < Count + 64; ++i) {
+        ASSERT_EQ(data[i], i < 100 ? 2000 + i : 7u) << i << ", 100 threads";
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A dispatch over a drawn target, as a game clears one, is what the target then holds.
+TEST_F(RasterizerTest, DispatchesOverATarget) {
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    SetVertexShader(VsTriangle, false);
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Pixel(5, 5))[0], 0xFFu);
+    Fill(MakeBuffer(Target(), 4, Width * Height, Format32Float), 0x10000, Width * Height, 0x21);
+    EXPECT_EQ(Pixel(0, 0), 0x10000u);
+    EXPECT_EQ(Pixel(Width - 1, Height - 1), 0x10000u + Width * Height - 1);
     EXPECT_TRUE(NoValidationErrors());
 }
 

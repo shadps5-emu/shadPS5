@@ -27,6 +27,7 @@
 //               logged, as nothing takes them yet.
 //   2026-12-22  shadPS4's DRAW_INDEX_2.
 //   2026-12-23  shadPS4's WRITE_DATA, to memory.
+//   2026-12-23  shadPS4's DISPATCH_DIRECT.
 
 #include <algorithm>
 #include <cstring>
@@ -425,6 +426,21 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
                           regs.num_indices, regs.num_instances.NumInstances(), regs.draw_initiator);
                 DebugState.IncDrawCall();
                 Draw(false);
+                break;
+            }
+            case PM4ItOpcode::DispatchDirect: {
+                const auto* dispatch = reinterpret_cast<const PM4CmdDispatchDirect*>(header);
+                auto& cs_program = regs.cs_program;
+                cs_program.dim_x = dispatch->dim_x;
+                cs_program.dim_y = dispatch->dim_y;
+                cs_program.dim_z = dispatch->dim_z;
+                cs_program.dispatch_initiator = dispatch->dispatch_initiator;
+                LOG_DEBUG(Render, "DispatchDirect: {}x{}x{}, initiator {:#x}", cs_program.dim_x,
+                          cs_program.dim_y, cs_program.dim_z, cs_program.dispatch_initiator);
+                std::scoped_lock lock{rasterizer_mutex};
+                if (rasterizer && (cs_program.dispatch_initiator & 1) != 0) {
+                    rasterizer->DispatchDirect();
+                }
                 break;
             }
             case PM4ItOpcode::NumInstances: {

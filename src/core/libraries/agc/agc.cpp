@@ -39,6 +39,7 @@
 //   2026-12-22  AgcDcbDrawIndex and its size: a draw with its own index buffer, as shadPS4's
 //               DRAW_INDEX_2.
 //   2026-12-23  AgcDcbWriteData, to memory.
+//   2026-12-23  AgcCbSetShRegistersDirect and AgcCbDispatch.
 
 #include <algorithm>
 #include <array>
@@ -574,6 +575,61 @@ u32* PS5_SYSV_ABI sceAgcCbSetShRegisterRangeDirect(CommandBuffer* buf, u32 offse
     if (values != nullptr) {
         std::memcpy(cmd + 2, values, static_cast<size_t>(num_values) * sizeof(u32));
     }
+    return cmd;
+}
+
+u32* PS5_SYSV_ABI sceAgcCbSetShRegistersDirect(CommandBuffer* buf,
+                                               const volatile ShaderRegister* regs, u32 num_regs) {
+    LOG_TRACE(Lib_Agc, "regs = {}, num_regs = {}",
+              fmt::ptr(const_cast<const ShaderRegister*>(regs)), num_regs);
+    if (buf == nullptr || (regs == nullptr && num_regs != 0)) {
+        LOG_ERROR(Lib_Agc, "A null argument: buf = {}, regs = {}", fmt::ptr(buf),
+                  fmt::ptr(const_cast<const ShaderRegister*>(regs)));
+        return nullptr;
+    }
+    // A packet for each run of neighbours. The first is given back.
+    u32* first = num_regs == 0 ? buf->cursor_up : nullptr;
+    for (u32 start = 0; start < num_regs;) {
+        u32 end = start + 1;
+        while (end < num_regs && regs[end].offset == regs[end - 1].offset + 1) {
+            ++end;
+        }
+        const u32 count = end - start;
+        u32* cmd = AllocateDW(buf, count + 2);
+        if (cmd == nullptr) {
+            return nullptr;
+        }
+        cmd[0] = Pm4Header(count + 2, Pm4::IT_SET_SH_REG, 0);
+        cmd[1] = regs[start].offset & 0xFFFF;
+        for (u32 i = 0; i < count; ++i) {
+            cmd[2 + i] = regs[start + i].value;
+        }
+        if (first == nullptr) {
+            first = cmd;
+        }
+        start = end;
+    }
+    return first;
+}
+
+u32* PS5_SYSV_ABI sceAgcCbDispatch(CommandBuffer* buf, u32 x, u32 y, u32 z, u32 modifier) {
+    LOG_TRACE(Lib_Agc, "x = {}, y = {}, z = {}, modifier = {:#x}", x, y, z, modifier);
+    if (buf == nullptr) {
+        LOG_ERROR(Lib_Agc, "No command buffer");
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, 5);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    // The shader's modifier can size the dispatch in threads, order its appends, and make its
+    // waves 32 wide. COMPUTE_SHADER_EN and ORDER_MODE are always set.
+    constexpr u32 ModifierMask = 0xA038;
+    cmd[0] = Pm4Header(5, Pm4::IT_DISPATCH_DIRECT, 0);
+    cmd[1] = x;
+    cmd[2] = y;
+    cmd[3] = z;
+    cmd[4] = (modifier & ModifierMask) | 0x41u;
     return cmd;
 }
 
@@ -1580,6 +1636,8 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcGetDataPacketPayloadAddress>("V++UgBtQhn0");
     lib.Export<&sceAgcCbSetShRegisterRangeDirect>("n2fD4A+pb+g");
     lib.Export<&sceAgcCbSetShRegisterRangeDirectGetSize>("bxGoVxpdSPQ");
+    lib.Export<&sceAgcCbSetShRegistersDirect>("UZbQjYAwwXM");
+    lib.Export<&sceAgcCbDispatch>("k3GhuSNmBLU");
     lib.Export<&sceAgcDcbResetQueue>("TRO721eVt4g");
     lib.Export<&sceAgcDcbSetCxRegistersIndirect>("ZvwO9euwYzc");
     lib.Export<&sceAgcDcbSetCxRegistersIndirectGetSize>("GBCh3zCihoU");

@@ -105,7 +105,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 55u);
+    EXPECT_EQ(lib.exports.size(), 57u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -1021,6 +1021,36 @@ TEST(AgcTest, ReleaseMemAndDmaData) {
     EXPECT_EQ(eop[2], (1u << 16) | (1u << 29));
     EXPECT_EQ(patch_src(nullptr, 0), PROSPERO_AGC_ERROR_INVALID_PACKET);
     EXPECT_EQ(patch_release(nullptr, nullptr), PROSPERO_AGC_ERROR_INVALID_PACKET);
+}
+
+using SetShRegistersFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, const volatile ShaderRegister*, u32);
+using DispatchFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, u32, u32, u32);
+
+TEST(AgcTest, SetShRegistersDirectAndDispatch) {
+    TestCommandBuffer cb{16};
+    const auto set = Agc<SetShRegistersFn>("UZbQjYAwwXM");
+    // A packet for each run of neighbours.
+    const std::array<ShaderRegister, 4> regs{{{0x20C, 1}, {0x20D, 2}, {0x212, 3}, {0x207, 4}}};
+    EXPECT_EQ(set(&cb.buf, regs.data(), 4), cb.memory.data());
+    const std::array<u32, 10> expected = {Header(4, 0x76), 0x20C, 1, 2, Header(3, 0x76), 0x212, 3,
+                                          Header(3, 0x76), 0x207, 4};
+    EXPECT_TRUE(std::ranges::equal(expected, std::span{cb.memory}.first(10)));
+    EXPECT_EQ(cb.Used(), 10u);
+    EXPECT_EQ(set(&cb.buf, nullptr, 0), cb.memory.data() + 10) << "nothing to write";
+    EXPECT_EQ(set(&cb.buf, nullptr, 1), nullptr);
+    EXPECT_EQ(set(nullptr, regs.data(), 1), nullptr);
+
+    const auto dispatch = Agc<DispatchFn>("k3GhuSNmBLU");
+    // Sized in threads, and a bit that isn't kept.
+    u32* cmd = dispatch(&cb.buf, 100, 2, 3, 0x100021);
+    ASSERT_EQ(cmd, cb.memory.data() + 10);
+    EXPECT_EQ(cmd[0], Header(5, 0x15));
+    EXPECT_EQ(cmd[1], 100u);
+    EXPECT_EQ(cmd[2], 2u);
+    EXPECT_EQ(cmd[3], 3u);
+    EXPECT_EQ(cmd[4], 0x61u);
+    EXPECT_EQ(dispatch(nullptr, 1, 1, 1, 0), nullptr);
+    EXPECT_EQ(dispatch(&cb.buf, 1, 1, 1, 0), nullptr) << "no room";
 }
 
 using WriteDataFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u8, u8, u64, const void*, u32, u8, u8);

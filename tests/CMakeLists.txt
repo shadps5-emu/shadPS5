@@ -286,6 +286,7 @@ set(RASTERIZER_SOURCES
     ${CMAKE_SOURCE_DIR}/src/video_core/page_manager.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/oberon_to_vk.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_compute_pipeline.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_pipeline_common.cpp

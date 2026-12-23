@@ -10,6 +10,7 @@
 //               copy, clear and metadata clear detection, as the PS5's compute queues aren't run
 //               yet. The mapped ranges are a RangeSet, without Boost.
 //   2026-12-18  Boost's interval set for the mapped ranges and static vectors, as in shadPS4.
+//   2026-12-23  shadPS4's DispatchDirect and IsComputeMetaClear.
 
 #pragma once
 
@@ -57,6 +58,9 @@ public:
     }
 
     void Draw(bool is_indexed, u32 index_offset = 0);
+
+    /// Runs the thread groups in the compute program's registers.
+    void DispatchDirect();
     void DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u32 size, u32 max_count,
                       VAddr count_address, u16 vertex_sgpr_offset, u16 instance_sgpr_offset);
 
@@ -133,6 +137,7 @@ private:
                          u32& num_images);
     void BindTextures(u32 num_images);
     bool BindResources(const Pipeline* pipeline);
+    bool IsComputeMetaClear(const Pipeline* pipeline);
 
     void BindVertexBuffers(const GraphicsPipeline* pipeline);
     void BindIndexBuffer(u32 index_offset = 0, bool is_indirect = false);

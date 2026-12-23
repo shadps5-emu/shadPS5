@@ -11,6 +11,7 @@
 //               descriptor heap and Vulkan pipeline cache, and the vertex fetch the pipelines read.
 //               No compute pipelines or serialization.
 //   2026-12-18  Boost's containers, as in shadPS4.
+//   2026-12-23  shadPS4's compute pipelines: GetComputePipeline.
 
 #pragma once
 
@@ -27,6 +28,7 @@
 #include "shader_recompiler/specialization.h"
 #include "video_core/amdgpu/regs.h"
 #include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 
@@ -80,6 +82,9 @@ public:
 
     /// The draw's pipeline, made the first time its key is seen; null if it can't be made.
     const GraphicsPipeline* GetGraphicsPipeline(const DrawIndirectParams params = {});
+
+    /// The dispatch's pipeline, made the first time its key is seen; null if it can't be made.
+    const ComputePipeline* GetComputePipeline();
 
     /// Compiles the draw's shader stages and fills the pipeline key, as shadPS4's
     /// RefreshGraphicsKey does. False when a stage can't be compiled.
@@ -135,6 +140,7 @@ private:
     DrawIndirectParams draw_indirect_params{};
     tsl::robin_map<size_t, std::unique_ptr<Program>> program_cache;
     tsl::robin_map<GraphicsPipelineKey, std::unique_ptr<GraphicsPipeline>> graphics_pipelines;
+    tsl::robin_map<ComputePipelineKey, std::unique_ptr<ComputePipeline>> compute_pipelines;
     std::array<Shader::RuntimeInfo, MaxShaderStages> runtime_infos{};
     std::array<const Shader::Info*, MaxShaderStages> infos{};
     std::array<vk::ShaderModule, MaxShaderStages> modules{};

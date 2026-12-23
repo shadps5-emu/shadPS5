@@ -14,7 +14,10 @@
 //               the watched pages back to the guest, and unhooks the memory manager and the
 //               scheduler's submit callback, which outlive it.
 //   2026-12-18  Boost's interval set for the mapped ranges and its containers, as in shadPS4.
+//   2026-12-23  shadPS4's DispatchDirect and IsComputeMetaClear. A PS5 dispatch can be sized in
+//               threads. No image copy or clear detection yet.
 
+#include "common/div_ceil.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
 #include "core/kernel/kernel.h"
@@ -373,11 +376,93 @@ void Rasterizer::OnSubmit() {
     runtime.TickFrame();
 }
 
+void Rasterizer::DispatchDirect() {
+    FlushPeriodically();
+    scheduler.PopPendingOperations();
+
+    const auto& cs_program = oberon->regs.cs_program;
+    const std::array threads = {cs_program.num_thread_x.full, cs_program.num_thread_y.full,
+                                cs_program.num_thread_z.full};
+    std::array groups = {cs_program.dim_x, cs_program.dim_y, cs_program.dim_z};
+    if (std::ranges::contains(threads, 0) || std::ranges::contains(groups, 0u)) {
+        return;
+    }
+    if (cs_program.IsSizedInThreads()) {
+        for (u32 i = 0; i < 3; ++i) {
+            // TODO: the last group's threads past the size run too, which they don't on the PS5.
+            if (groups[i] % threads[i] != 0) {
+                LOG_DEBUG(Render_Vulkan, "Dispatch of {} threads in groups of {}, rounded up",
+                          groups[i], threads[i]);
+            }
+            groups[i] = Common::DivCeil<u32>(groups[i], threads[i]);
+        }
+    }
+
+    const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline();
+    if (!pipeline || !BindResources(pipeline)) {
+        return;
+    }
+
+    if (needs_barrier) {
+        runtime.FlushBarriers();
+    }
+
+    scheduler.EndRendering();
+    pipeline->BindResources(set_writes, push_data);
+
+    const auto cmdbuf = scheduler.CommandBuffer();
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->Handle());
+    cmdbuf.dispatch(groups[0], groups[1], groups[2]);
+
+    ResetBindings(true);
+}
+
 void Rasterizer::OnFence() {
     texture_cache.ProcessDownloadImages();
 }
 
+bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
+    if (!pipeline->IsCompute()) {
+        return false;
+    }
+
+    // Most of the time when a metadata is updated with a shader it gets cleared. It means
+    // we can skip the whole dispatch and update the tracked state instead. Also, it is not
+    // intended to be consumed and in such rare cases (e.g. HTile introspection, CRAA) we
+    // will need its full emulation anyways.
+    const auto& info = pipeline->GetStage(Shader::SwStage::Compute);
+
+    // Assume if a shader reads metadata, it is a copy shader.
+    for (const auto& desc : info.buffers) {
+        const VAddr address = desc.GetSharp(info).base_address;
+        if (!desc.IsSpecial() && !desc.is_written && texture_cache.IsMeta(address)) {
+            return false;
+        }
+    }
+
+    // Metadata surfaces are tiled and thus need address calculation to be written properly.
+    // If a shader wants to encode HTILE, for example, from a depth image it will have to compute
+    // proper tile address from dispatch invocation id. This address calculation contains an xor
+    // operation so use it as a heuristic for metadata writes that are probably not clears.
+    if (!info.has_bitwise_xor) {
+        // Assume if a shader writes metadata without address calculation, it is a clear shader.
+        for (const auto& desc : info.buffers) {
+            const VAddr address = desc.GetSharp(info).base_address;
+            if (!desc.IsSpecial() && desc.is_written && texture_cache.ClearMeta(address)) {
+                // Assume all slices were updates
+                LOG_TRACE(Render_Vulkan, "Metadata update skipped");
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool Rasterizer::BindResources(const Pipeline* pipeline) {
+    if (IsComputeMetaClear(pipeline)) {
+        return false;
+    }
+
     set_write_index = 0;
     set_writes.clear();
     buffer_infos.clear();

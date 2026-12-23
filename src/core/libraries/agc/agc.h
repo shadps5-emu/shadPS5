@@ -180,6 +180,7 @@ namespace Pm4 {
 constexpr u32 IT_NOP = 0x10;
 constexpr u32 IT_SET_BASE = 0x11;
 constexpr u32 IT_INDEX_BUFFER_SIZE = 0x13;
+constexpr u32 IT_DISPATCH_DIRECT = 0x15;
 constexpr u32 IT_INDEX_BASE = 0x26;
 constexpr u32 IT_DRAW_INDEX_2 = 0x27;
 constexpr u32 IT_DRAW_INDEX_AUTO = 0x2D;
@@ -299,6 +300,9 @@ u32* PS5_SYSV_ABI sceAgcDcbDmaData(CommandBuffer* buf, u8 engine, u8 dst, u8 dst
                                    u64 dst_address_or_offset, u8 src, u8 src_cache_policy,
                                    u64 src_address_or_offset_or_immediate, u32 num_bytes,
                                    u8 wait_for_previous, u8 write_confirm, u8 block_engine);
+u32* PS5_SYSV_ABI sceAgcCbSetShRegistersDirect(CommandBuffer* buf,
+                                               const volatile ShaderRegister* regs, u32 num_regs);
+u32* PS5_SYSV_ABI sceAgcCbDispatch(CommandBuffer* buf, u32 x, u32 y, u32 z, u32 modifier);
 u32* PS5_SYSV_ABI sceAgcDcbWriteData(CommandBuffer* buf, u8 dst, u8 cache_policy,
                                      u64 address_or_offset, const void* data, u32 num_dwords,
                                      u8 increment, u8 write_confirm);

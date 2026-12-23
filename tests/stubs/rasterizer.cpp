@@ -12,6 +12,7 @@ namespace Vulkan {
 class Rasterizer {
 public:
     void Draw(bool is_indexed, u32 index_offset);
+    void DispatchDirect();
     bool InvalidateMemory(VAddr addr, u64 size, bool assume_locks);
     void MapMemory(VAddr addr, u64 size);
     void RegisterMemory(VAddr addr, u64 size);
@@ -24,6 +25,7 @@ public:
 };
 
 void Rasterizer::Draw(bool, u32) {}
+void Rasterizer::DispatchDirect() {}
 bool Rasterizer::InvalidateMemory(VAddr, u64, bool) {
     return false;
 }
