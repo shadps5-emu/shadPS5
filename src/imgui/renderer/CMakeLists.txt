@@ -4,6 +4,7 @@
 # History:
 #   2026-12-08  Copied from shadPS4: the fonts, from src/imgui/renderer/fonts, are embedded as
 #               compressed arrays.
+#   2026-12-23  The trophies' pictures and sound, from src/resources, are embedded as they are.
 
 project(ImGui_Resources)
 
@@ -36,6 +37,18 @@ FOREACH (FONT_FILE ${FONT_LIST})
     )
     list(APPEND OutputList "${OUTPUT}.g.cpp")
 ENDFOREACH ()
+
+foreach (RESOURCE bronze.png gold.png platinum.png silver.png trophy.wav)
+    string(REPLACE "." "_" resource_cpp ${RESOURCE})
+    set(OUTPUT "generated_fonts/resources/${RESOURCE}.g.cpp")
+    add_custom_command(
+        OUTPUT "${OUTPUT}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "generated_fonts/resources"
+        COMMAND $<TARGET_FILE:Dear_ImGui_FontEmbed> -u8 -nocompress -nostatic "${CMAKE_SOURCE_DIR}/src/resources/${RESOURCE}" ${resource_cpp} > "${OUTPUT}"
+        DEPENDS Dear_ImGui_FontEmbed "${CMAKE_SOURCE_DIR}/src/resources/${RESOURCE}"
+    )
+    list(APPEND OutputList "${OUTPUT}")
+endforeach ()
 
 add_library(ImGui_Resources STATIC ${OutputList})
 set(IMGUI_RESOURCES_INCLUDE ${CMAKE_CURRENT_BINARY_DIR}/generated_fonts PARENT_SCOPE)

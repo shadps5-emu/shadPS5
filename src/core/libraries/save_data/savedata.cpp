@@ -7,6 +7,7 @@
 //               mount slots, Umount2, Prepare, Commit and Cancel, SetParam and SaveIcon. Prepare
 //               keeps a copy of the save until its update is committed. The console calls a save
 //               broken when its update wasn't; here it goes back to that copy.
+//   2026-12-23  sceSaveDataDelete.
 
 #include <algorithm>
 #include <array>
@@ -728,6 +729,55 @@ s32 PS5_SYSV_ABI sceSaveDataCancel(s32 resource) {
     return PROSPERO_OK;
 }
 
+s32 PS5_SYSV_ABI sceSaveDataDelete(const ProsperoSaveDataDelete* del) {
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_SAVE_DATA_ERROR_NOT_INITIALIZED;
+    }
+    if (del == nullptr) {
+        LOG_ERROR(Lib_SaveData, "del is null");
+        return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    }
+    if (!IsLoggedIn(del->user_id)) {
+        LOG_ERROR(Lib_SaveData, "User {:#x} isn't logged in", del->user_id);
+        return PROSPERO_SAVE_DATA_ERROR_INVALID_LOGIN_USER;
+    }
+    // A game deletes only its own saves.
+    const auto dir_name =
+        del->dir_name != nullptr ? FixedString(del->dir_name->data) : std::nullopt;
+    if (del->title_id != nullptr || !dir_name || !IsDirName(*dir_name) || del->unused != 0 ||
+        std::ranges::any_of(del->reserved, [](u8 byte) { return byte != 0; })) {
+        LOG_ERROR(Lib_SaveData, "Bad arguments: title_id = {}, dir_name = {}",
+                  fmt::ptr(del->title_id), dir_name.value_or("<bad>"));
+        return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    }
+    LOG_INFO(Lib_SaveData, "user_id = {:#x}, dir_name = {}", del->user_id, *dir_name);
+    const auto save = SaveUserDir(TitleId(), del->user_id) / *dir_name;
+    if (IsMounted(save)) {
+        LOG_ERROR(Lib_SaveData, "It's mounted");
+        return PROSPERO_SAVE_DATA_ERROR_BUSY;
+    }
+    // Its copy first, which would bring it back. Then it's gone at once, by its name, even if some
+    // of its files stay. One that isn't there is as deleted.
+    std::error_code ec;
+    if (!DropCopy(save)) {
+        return PROSPERO_SAVE_DATA_ERROR_INTERNAL;
+    }
+    if (!fs::exists(save, ec)) {
+        return PROSPERO_OK;
+    }
+    const auto temporary = Beside(save, TEMPORARY_PREFIX);
+    fs::remove_all(temporary, ec);
+    fs::rename(save, temporary, ec);
+    if (ec) {
+        LOG_ERROR(Lib_SaveData, "Couldn't delete {}: {}", Common::FS::PathToUTF8String(save),
+                  ec.message());
+        return PROSPERO_SAVE_DATA_ERROR_INTERNAL;
+    }
+    fs::remove_all(temporary, ec);
+    return PROSPERO_OK;
+}
+
 s32 PS5_SYSV_ABI sceSaveDataSetParam(const ProsperoSaveDataMountPoint* mount_point, u32 param_type,
                                      const void* param_buf, std::size_t param_buf_size) {
     std::scoped_lock lock{g_mutex};
@@ -839,6 +889,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceSaveDataPrepare>("sDCBrmc61XU");
     lib.Export<&sceSaveDataSaveIcon>("c88Yy54Mx0w");
     lib.Export<&sceSaveDataSetParam>("85zul--eGXs");
+    lib.Export<&sceSaveDataDelete>("S1GkePI17zQ");
     lib.Export<&sceSaveDataTerminate>("yKDy8S5yLA0");
     lib.Export<&sceSaveDataUmount2>("uW4vfTwMQVo");
 }

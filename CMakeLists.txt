@@ -258,6 +258,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/emulator_settings.h
          src/core/file_format/npbind.cpp
          src/core/file_format/npbind.h
+         src/core/file_format/ucp.cpp
+         src/core/file_format/ucp.h
          src/core/file_format/param.cpp
          src/core/file_format/param.h
          src/core/file_format/ps5_pkg.cpp
@@ -352,6 +354,20 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/time.cpp
          src/core/libraries/kernel/time.h
          src/core/libraries/libs.cpp
+         src/core/libraries/np/np_common.h
+         src/core/libraries/np/np_error.h
+         src/core/libraries/np/np_game_intent.cpp
+         src/core/libraries/np/np_game_intent.h
+         src/core/libraries/np/np_trophy2.cpp
+         src/core/libraries/np/np_trophy2.h
+         src/core/libraries/np/np_universal_data_system.cpp
+         src/core/libraries/np/np_universal_data_system.h
+         src/core/libraries/np/trophies.cpp
+         src/core/libraries/np/trophies.h
+         src/core/libraries/np/trophy_rules.cpp
+         src/core/libraries/np/trophy_rules.h
+         src/core/libraries/np/trophy_ui.cpp
+         src/core/libraries/np/trophy_ui.h
          src/core/libraries/sysmodule/sysmodule.cpp
          src/core/libraries/sysmodule/sysmodule.h
          src/core/libraries/sysmodule/sysmodule_error.h
@@ -361,6 +377,11 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/save_data/savedata.cpp
          src/core/libraries/save_data/savedata.h
          src/core/libraries/save_data/savedata_error.h
+         src/core/libraries/dialogs/common_dialog.cpp
+         src/core/libraries/dialogs/common_dialog.h
+         src/core/libraries/system_service/system_service.cpp
+         src/core/libraries/system_service/system_service.h
+         src/core/libraries/system_service/system_service_error.h
          src/core/libraries/user_service/user_service.cpp
          src/core/libraries/user_service/user_service.h
          src/core/libraries/user_service/user_service_error.h
@@ -599,6 +620,8 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
 set(IMGUI src/imgui/imgui_config.h
           src/imgui/imgui_layer.h
           src/imgui/imgui_std.h
+          src/imgui/imgui_texture.cpp
+          src/imgui/imgui_texture.h
           src/imgui/renderer/font_data.cpp
           src/imgui/renderer/font_data.h
           src/imgui/renderer/font_stack.cpp

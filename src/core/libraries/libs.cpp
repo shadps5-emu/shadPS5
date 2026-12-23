@@ -14,6 +14,8 @@
 //   2026-12-20  libScePad is HLE.
 //   2026-12-22  libSceAudioOut is HLE.
 //   2026-12-22  libSceSaveData.native is HLE.
+//   2026-12-23  libSceNpTrophy2 and libSceNpUniversalDataSystem are HLE.
+//   2026-12-23  libSceCommonDialog, libSceNpGameIntent and libSceSystemService are HLE.
 
 #include <algorithm>
 #include <array>
@@ -21,11 +23,16 @@
 #include "agc/agc.h"
 #include "common/logging/log.h"
 #include "core/libraries/audio/audioout.h"
+#include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/np/np_game_intent.h"
+#include "core/libraries/np/np_trophy2.h"
+#include "core/libraries/np/np_universal_data_system.h"
 #include "core/libraries/pad/pad.h"
 #include "core/libraries/save_data/savedata.h"
 #include "core/libraries/sysmodule/sysmodule.h"
+#include "core/libraries/system_service/system_service.h"
 #include "core/libraries/user_service/user_service.h"
 #include "core/libraries/videoout/video_out.h"
 
@@ -36,9 +43,14 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libSceAgc.sprx", Libraries::Agc::RegisterLib},
     {"libSceAgcDriver.sprx", Libraries::Agc::RegisterDriverLib},
     {"libSceAudioOut.sprx", Libraries::AudioOut::RegisterLib},
+    {"libSceCommonDialog.sprx", Libraries::CommonDialog::RegisterLib},
+    {"libSceNpGameIntent.sprx", Libraries::Np::NpGameIntent::RegisterLib},
+    {"libSceNpTrophy2.sprx", Libraries::Np::NpTrophy2::RegisterLib},
+    {"libSceNpUniversalDataSystem.sprx", Libraries::Np::NpUniversalDataSystem::RegisterLib},
     {"libScePad.sprx", Libraries::Pad::RegisterLib},
     {"libSceSaveData.native.sprx", Libraries::SaveData::RegisterLib},
     {"libSceSysmodule.sprx", Libraries::SysModule::RegisterLib},
+    {"libSceSystemService.sprx", Libraries::SystemService::RegisterLib},
     {"libSceUserService.sprx", Libraries::UserService::RegisterLib},
     {"libSceVideoOut.sprx", Libraries::VideoOut::RegisterLib}};
 

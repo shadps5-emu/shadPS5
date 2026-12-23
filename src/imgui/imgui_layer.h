@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-08  Copied from shadPS4.
+//   2026-12-23  OnShutdown, for what a layer has on the GPU.
 
 #pragma once
 
@@ -18,6 +19,8 @@ public:
     virtual bool ShouldKeepDrawing() {
         return true;
     }
+    // Before ImGui ends, on the thread that ends it: the layer lets go of its textures.
+    virtual void OnShutdown() {}
 };
 
 } // namespace ImGui

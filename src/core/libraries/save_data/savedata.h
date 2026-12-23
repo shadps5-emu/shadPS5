@@ -5,6 +5,7 @@
 //               parameters and icon, and the transactions. A save is a folder of the user's
 //               savedata_prospero/<title ID>, mounted at /savedata<slot>. No save data memory,
 //               backups or events.
+//   2026-12-23  sceSaveDataDelete.
 
 #pragma once
 
@@ -169,6 +170,17 @@ struct ProsperoSaveDataCommitParam {
 };
 static_assert(sizeof(ProsperoSaveDataCommitParam) == 0x28);
 
+struct ProsperoSaveDataDelete {
+    s32 user_id;
+    s32 pad;
+    const ProsperoSaveDataTitleId* title_id;
+    const ProsperoSaveDataDirName* dir_name;
+    u32 unused;
+    u8 reserved[32];
+    s32 pad2;
+};
+static_assert(sizeof(ProsperoSaveDataDelete) == 0x40);
+
 s32 PS5_SYSV_ABI sceSaveDataInitialize3(const void* init);
 s32 PS5_SYSV_ABI sceSaveDataTerminate();
 s32 PS5_SYSV_ABI sceSaveDataCreateTransactionResource(u32 size);
@@ -182,6 +194,7 @@ s32 PS5_SYSV_ABI sceSaveDataPrepare(const ProsperoSaveDataMountPoint* mount_poin
                                     const ProsperoSaveDataPrepareParam* param);
 s32 PS5_SYSV_ABI sceSaveDataCommit(const ProsperoSaveDataCommitParam* param);
 s32 PS5_SYSV_ABI sceSaveDataCancel(s32 resource);
+s32 PS5_SYSV_ABI sceSaveDataDelete(const ProsperoSaveDataDelete* del);
 s32 PS5_SYSV_ABI sceSaveDataSetParam(const ProsperoSaveDataMountPoint* mount_point, u32 param_type,
                                      const void* param_buf, std::size_t param_buf_size);
 s32 PS5_SYSV_ABI sceSaveDataSaveIcon(const ProsperoSaveDataMountPoint* mount_point,

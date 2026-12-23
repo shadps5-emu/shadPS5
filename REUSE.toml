@@ -20,6 +20,18 @@ SPDX-FileCopyrightText = "shadPS5 Project"
 SPDX-License-Identifier = "GPL-2.0-or-later"
 
 [[annotations]]
+path = [
+    "src/resources/bronze.png",
+    "src/resources/gold.png",
+    "src/resources/platinum.png",
+    "src/resources/silver.png",
+    "src/resources/trophy.wav",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "shadPS4 Emulator Project"
+SPDX-License-Identifier = "GPL-2.0-or-later"
+
+[[annotations]]
 path = "externals/cmake-modules/**"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2009-2010 Iowa State University"

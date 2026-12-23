@@ -1,0 +1,240 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <map>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <gtest/gtest.h>
+
+#include "core/emulator_settings.h"
+#include "core/kernel/dynlib.h"
+#include "core/libraries/dialogs/common_dialog.h"
+#include "core/libraries/libs.h"
+#include "core/libraries/system_service/system_service.h"
+#include "core/libraries/system_service/system_service_error.h"
+
+using namespace Libraries;
+using SystemService::ProsperoSystemServiceParamId;
+
+namespace {
+
+constexpr s32 UNSET = 0x55555555;
+
+class SystemTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        EmulatorSettingsImpl::SetInstance(std::make_shared<EmulatorSettingsImpl>());
+        SystemService::Reset();
+        CommonDialog::Reset();
+    }
+
+    void TearDown() override {
+        SystemService::Reset();
+        CommonDialog::Reset();
+        EmulatorSettingsImpl::SetInstance(nullptr);
+    }
+
+    static s32 Param(s32 id) {
+        s32 value = UNSET;
+        EXPECT_EQ(
+            SystemService::sceSystemServiceParamGetInt(ProsperoSystemServiceParamId{id}, &value),
+            PROSPERO_OK)
+            << id;
+        return value;
+    }
+};
+
+} // namespace
+
+TEST_F(SystemTest, NothingHasHappenedToTheGame) {
+    // As the game passes it: whatever was on its stack.
+    u8 bytes[sizeof(SystemService::ProsperoSystemServiceStatus)];
+    std::memset(bytes, 0xFF, sizeof(bytes));
+    auto* status = reinterpret_cast<SystemService::ProsperoSystemServiceStatus*>(bytes);
+    EXPECT_EQ(SystemService::sceSystemServiceGetStatus(status), PROSPERO_OK);
+    // Nothing over the game, and no VR play area's boundary at 6. The reserved bytes too.
+    ASSERT_EQ(sizeof(bytes), 136u);
+    for (size_t i = 0; i < sizeof(bytes); i++) {
+        EXPECT_EQ(bytes[i], 0) << i;
+    }
+    EXPECT_EQ(SystemService::sceSystemServiceGetStatus(nullptr),
+              PROSPERO_SYSTEM_SERVICE_ERROR_PARAMETER);
+    // Nor an event to receive, which isn't written.
+    bytes[0] = 0x55;
+    EXPECT_EQ(SystemService::sceSystemServiceReceiveEvent(
+                  reinterpret_cast<SystemService::ProsperoSystemServiceEvent*>(bytes)),
+              PROSPERO_SYSTEM_SERVICE_ERROR_NO_EVENT);
+    EXPECT_EQ(bytes[0], 0x55);
+}
+
+TEST_F(SystemTest, TheLanguageIsTheSettings) {
+    EXPECT_EQ(Param(1), 1);
+    EmulatorSettings.SetConsoleLanguage(4);
+    EXPECT_EQ(Param(1), 4);
+    EXPECT_EQ(Param(400), 4);
+}
+
+// A game gets another language in place of one its SDK is older than.
+TEST_F(SystemTest, TheLanguagesTheSdkKnows) {
+    auto& dynlib = Core::CurProc().p_dynlib;
+    const auto language = [&](s32 lang, u32 ps4_sdk, u32 sdk) {
+        EmulatorSettings.SetConsoleLanguage(lang);
+        dynlib.ps4_sdk_version = ps4_sdk;
+        dynlib.sdk_version = sdk;
+        // The console's own is as it is.
+        EXPECT_EQ(Param(400), lang);
+        return Param(1);
+    };
+    struct Case {
+        s32 lang;
+        u32 since;
+        s32 before;
+    };
+    for (const auto& [lang, since, before] :
+         {Case{21, 0x2000000, 18}, Case{22, 0x2500000, 2}, Case{23, 0x5000000, 18},
+          Case{24, 0x5000000, 18}, Case{25, 0x5000000, 18}, Case{26, 0x5000000, 18},
+          Case{27, 0x5000000, 1}, Case{28, 0x5000000, 1}, Case{29, 0x5000000, 1}}) {
+        EXPECT_EQ(language(lang, since, 0), lang) << lang;
+        EXPECT_EQ(language(lang, since - 1, 0x9000000), before) << lang;
+    }
+    EXPECT_EQ(language(20, 0, 0), 20);
+    // Ukrainian is by the PS5's SDK. The second is Dreaming Sarah's.
+    EXPECT_EQ(language(30, 0, 0x6000000), 30);
+    EXPECT_EQ(language(30, 0x8050001, 0x2000009), 18);
+    EXPECT_EQ(language(30, 0x12000000, 0x5FFFFFF), 18);
+    dynlib.ps4_sdk_version = 0;
+    dynlib.sdk_version = 0;
+}
+
+TEST_F(SystemTest, Parameters) {
+    const std::map<s32, s32> expected{
+        {2, 1}, // DD/MM/YYYY
+        {3, 1}, // 24 hours
+        // The captions are off, with white text on black in a window that isn't drawn.
+        {100, 0},
+        {101, 1},
+        {102, 2},
+        {103, 100},
+        {104, 0x020202},
+        {105, 0},
+        {106, 0},
+        {107, 100},
+        {108, 0},
+        {109, 100},
+        {110, 0x020202},
+        {111, 0},
+        // Accessibility is off, and the screen reader's settings are its middle ones.
+        {200, 0},
+        {201, 0},
+        {202, 0},
+        {203, 0},
+        {204, 0},
+        {205, 0},
+        {206, 0},
+        {207, 0},
+        {208, 0},
+        {209, 1},
+        {210, 71},
+        {211, 1},
+        {212, 0},
+        {213, 0},
+        {300, 0},
+    };
+    for (const auto& [id, value] : expected) {
+        EXPECT_EQ(Param(id), value) << id;
+    }
+    EXPECT_EQ(
+        SystemService::sceSystemServiceParamGetInt(ProsperoSystemServiceParamId::Lang, nullptr),
+        PROSPERO_SYSTEM_SERVICE_ERROR_PARAMETER);
+}
+
+// Those it doesn't have, two of the PS4's among them, leave the value as it was.
+TEST_F(SystemTest, UnknownParameters) {
+    for (const s32 id : {-1, 0, 6, 7, 99, 112, 199, 214, 299, 301, 399, 401, 1000, 9999}) {
+        s32 value = UNSET;
+        EXPECT_EQ(
+            SystemService::sceSystemServiceParamGetInt(ProsperoSystemServiceParamId{id}, &value),
+            PROSPERO_SYSTEM_SERVICE_ERROR_PARAMETER)
+            << id;
+        EXPECT_EQ(value, UNSET) << id;
+    }
+}
+
+#ifndef _WIN32
+TEST_F(SystemTest, TimeZoneAndSummertime) {
+    const char* old = std::getenv("TZ");
+    const std::string saved = old != nullptr ? old : "";
+    const auto set = [](const char* zone) {
+        setenv("TZ", zone, 1);
+        tzset();
+    };
+    set("EET-2");
+    EXPECT_EQ(Param(4), 120);
+    EXPECT_EQ(Param(5), 0);
+    // West of UTC, by half an hour more than three.
+    set("NST3:30");
+    EXPECT_EQ(Param(4), -210);
+    // Summer time all year: the zone's offset is still the standard one.
+    set("EET-2EEST,0/0,J365/25");
+    EXPECT_EQ(Param(4), 120);
+    EXPECT_EQ(Param(5), 1);
+    if (old != nullptr) {
+        set(saved.c_str());
+    } else {
+        unsetenv("TZ");
+        tzset();
+    }
+}
+#endif
+
+TEST_F(SystemTest, TheGameHidesItsSplashScreen) {
+    EXPECT_TRUE(SystemService::IsSplashVisible());
+    EXPECT_EQ(SystemService::sceSystemServiceHideSplashScreen(), PROSPERO_OK);
+    EXPECT_FALSE(SystemService::IsSplashVisible());
+    // The next game has its own.
+    SystemService::Reset();
+    EXPECT_TRUE(SystemService::IsSplashVisible());
+}
+
+TEST_F(SystemTest, TheDialogsInitializeOnce) {
+    EXPECT_EQ(CommonDialog::sceCommonDialogInitialize(), CommonDialog::Error::OK);
+    EXPECT_EQ(CommonDialog::sceCommonDialogInitialize(),
+              CommonDialog::Error::ALREADY_SYSTEM_INITIALIZED);
+    CommonDialog::Reset();
+    EXPECT_EQ(CommonDialog::sceCommonDialogInitialize(), CommonDialog::Error::OK);
+}
+
+// By the NIDs Dreaming Sarah asks for them by.
+TEST_F(SystemTest, Exports) {
+    HleModuleRegistry registry;
+    InitHLELibs(registry);
+    const auto find = [&](std::string_view name, std::string_view nid) -> u64 {
+        const auto* module = registry.FindModule(name);
+        if (module == nullptr) {
+            return 0;
+        }
+        for (const auto& lib : module->libraries) {
+            for (const auto& entry : lib.exports) {
+                if (lib.name == name && entry.nid == nid) {
+                    return entry.address;
+                }
+            }
+        }
+        return 0;
+    };
+    using namespace SystemService;
+    EXPECT_EQ(find("libSceSystemService", "rPo6tV8D9bM"),
+              HleFunctionAddress<&sceSystemServiceGetStatus>());
+    EXPECT_EQ(find("libSceSystemService", "Vo5V8KAwCmk"),
+              HleFunctionAddress<&sceSystemServiceHideSplashScreen>());
+    EXPECT_EQ(find("libSceSystemService", "fZo48un7LK4"),
+              HleFunctionAddress<&sceSystemServiceParamGetInt>());
+    EXPECT_EQ(find("libSceSystemService", "656LMQSrg6U"),
+              HleFunctionAddress<&sceSystemServiceReceiveEvent>());
+    EXPECT_EQ(find("libSceCommonDialog", "uoUpLGNkygk"),
+              HleFunctionAddress<&CommonDialog::sceCommonDialogInitialize>());
+}

@@ -31,12 +31,19 @@
 #include "core/kernel/kernel.h"
 #include "core/libraries/agc/agc.h"
 #include "core/libraries/audio/audioout.h"
+#include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/np/np_game_intent.h"
+#include "core/libraries/np/np_trophy2.h"
+#include "core/libraries/np/np_universal_data_system.h"
+#include "core/libraries/np/trophies.h"
+#include "core/libraries/np/trophy_ui.h"
 #include "core/libraries/pad/pad.h"
 #include "core/libraries/save_data/savedata.h"
 #include "core/libraries/sysmodule/sysmodule.h"
+#include "core/libraries/system_service/system_service.h"
 #include "core/libraries/user_service/user_service.h"
 #include "core/libraries/videoout/video_out.h"
 #include "core/loader/elf.h"
@@ -98,6 +105,8 @@ void Emulator::ReleaseGame() {
     // before the queues their events are in.
     Libraries::Agc::ResetGpu();
     Libraries::VideoOut::Reset();
+    Libraries::CommonDialog::Reset();
+    Libraries::SystemService::Reset();
     Libraries::UserService::Reset();
     Libraries::Pad::Reset();
     // The event queues the last game made; their waiters wake.
@@ -108,6 +117,11 @@ void Emulator::ReleaseGame() {
     Common::Singleton<FileSys::HandleTable>::Instance()->Reset();
     // The saves it left mounted, with their files closed.
     Libraries::SaveData::Reset();
+    // Its trophies, its contexts for them and for events, and the events it left.
+    Libraries::Np::NpGameIntent::Reset();
+    Libraries::Np::NpTrophy2::Reset();
+    Libraries::Np::NpUniversalDataSystem::Reset();
+    Libraries::Np::Trophies::Reset();
     // The system modules the last game loaded.
     Libraries::SysModule::Reset();
     // The kernel semaphores the last game made.
@@ -415,6 +429,7 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         // Their pad: the keyboard, and the window's gamepads, through this game's bindings.
         Input::Initialize();
         Input::LoadBindings(id);
+        Libraries::Np::Trophies::Load();
         auto& process = CurProc();
         Libraries::InitHLELibs(process.hle_modules);
         // execve: the eboot, libkernel and the stack. The game's other modules are loaded by
@@ -565,8 +580,12 @@ bool Emulator::OpenWindow() {
     }
     // Over the game: who a new controller belongs to. Added once, for every window.
     static Input::UserPickerLayer user_picker;
-    static const bool picker_added = (ImGui::Layer::AddLayer(&user_picker), true);
-    (void)picker_added;
+    // And the trophies the players get.
+    static Libraries::Np::Trophies::TrophyUI trophy_ui;
+    static const bool layers_added =
+        (ImGui::Layer::AddLayer(&user_picker), ImGui::Layer::AddLayer(&trophy_ui), true);
+    (void)layers_added;
+    Libraries::Np::Trophies::SetUnlockListener([](const auto& trophy) { trophy_ui.Show(trophy); });
     return true;
 }
 
@@ -575,6 +594,7 @@ void Emulator::CloseWindow() {
     Libraries::AudioOut::Reset();
     // The gamepads' light bars go out, and SDL lets go of them before its gamepads stop.
     Input::Shutdown();
+    Libraries::Np::Trophies::SetUnlockListener(nullptr);
     m_presenter.reset();
     m_window.reset();
 }

@@ -13,6 +13,8 @@
 //   2026-12-18  shadPS4's GPU readbacks_mode, readback_linear_images_enabled, userfaultfd and
 //               submit_draw_interval, and Vulkan vkguest_markers, which its renderer reads.
 //   2026-12-22  Debug aslr and aslr_seed, for the guest's address randomization.
+//   2026-12-23  shadPS4's trophy_popup_disabled, trophy_notification_duration and
+//               trophy_notification_side.
 
 #pragma once
 
@@ -128,16 +130,25 @@ struct GeneralSettings {
     Setting<int> console_language{1};
     // The game's sound volume, in percent.
     Setting<int> volume_slider{100};
+    // The notice of a trophy: its time in seconds, and where it comes from: "right", "left",
+    // "top" or "bottom".
+    Setting<bool> trophy_popup_disabled{false};
+    Setting<double> trophy_notification_duration{6.0};
+    Setting<std::string> trophy_notification_side{"right"};
 
     void ResetGameSpecific() {
         install_dirs.reset_game_specific();
         show_fps_counter.reset_game_specific();
         console_language.reset_game_specific();
         volume_slider.reset_game_specific();
+        trophy_popup_disabled.reset_game_specific();
+        trophy_notification_duration.reset_game_specific();
+        trophy_notification_side.reset_game_specific();
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GeneralSettings, install_dirs, show_fps_counter,
-                                   console_language, volume_slider)
+                                   console_language, volume_slider, trophy_popup_disabled,
+                                   trophy_notification_duration, trophy_notification_side)
 
 // -------------------------------
 // Log settings
@@ -407,6 +418,9 @@ public:
     SETTING_FORWARD_BOOL(m_general, ShowFpsCounter, show_fps_counter)
     SETTING_FORWARD(m_general, ConsoleLanguage, console_language)
     SETTING_FORWARD(m_general, VolumeSlider, volume_slider)
+    SETTING_FORWARD_BOOL(m_general, TrophyPopupDisabled, trophy_popup_disabled)
+    SETTING_FORWARD(m_general, TrophyNotificationDuration, trophy_notification_duration)
+    SETTING_FORWARD(m_general, TrophyNotificationSide, trophy_notification_side)
 
     // Log settings
     SETTING_FORWARD_BOOL(m_log, LogAppend, append)

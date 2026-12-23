@@ -5,6 +5,7 @@
 //   2026-12-17  From shadPS4's userservice.
 //   2026-12-20  Added Initialize, GetInitialUser and GetLoginUserIdList
 //   2026-12-21  GetEvent, GetUserName and GetUserColor, as shadps5test's.
+//   2026-12-23  Terminate.
 
 #pragma once
 
@@ -109,6 +110,7 @@ void Reset();
 s32 PS5_SYSV_ABI sceUserServiceGetInitialUser(int* user_id);
 s32 PS5_SYSV_ABI sceUserServiceGetLoginUserIdList(ProsperoUserServiceLoginUserIdList* userIdList);
 s32 PS5_SYSV_ABI sceUserServiceInitialize(const ProsperoUserServiceInitializeParams* initParams);
+s32 PS5_SYSV_ABI sceUserServiceTerminate();
 s32 PS5_SYSV_ABI sceUserServiceGetEvent(ProsperoUserServiceEvent* event);
 s32 PS5_SYSV_ABI sceUserServiceGetUserName(int user_id, char* user_name, std::size_t size);
 s32 PS5_SYSV_ABI sceUserServiceGetUserColor(int user_id, ProsperoUserServiceUserColor* color);

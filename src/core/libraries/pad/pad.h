@@ -7,6 +7,7 @@
 //   2026-12-20  scePadResetLightBar.
 //   2026-12-20  shadPS4's scePadGetControllerInformation and scePadSetMotionSensorState, with
 //               the controller information's structs. RegisterLib takes the HLE module.
+//   2026-12-23  scePadClose.
 
 #pragma once
 
@@ -161,6 +162,7 @@ struct ProsperoPadLightBarParam {
 int PS5_SYSV_ABI scePadInit();
 int PS5_SYSV_ABI scePadOpen(UserService::ProsperoUserServiceUserId userId, s32 type, s32 index,
                             const ProsperoPadOpenParam* pParam);
+int PS5_SYSV_ABI scePadClose(s32 handle);
 int PS5_SYSV_ABI scePadReadState(s32 handle, ProsperoPadData* pData);
 int PS5_SYSV_ABI scePadSetLightBar(s32 handle, const ProsperoPadLightBarParam* pParam);
 int PS5_SYSV_ABI scePadResetLightBar(s32 handle);

@@ -20,6 +20,8 @@ set(TEST_TARGETS
     shadps5_dynlib_test
     shadps5_sysmodule_test
     shadps5_save_data_test
+    shadps5_np_test
+    shadps5_system_test
     shadps5_user_service_test
     shadps5_pad_test
     shadps5_pthread_test
@@ -82,6 +84,7 @@ set(SETTINGS_AND_LOG_SOURCES
     ${CMAKE_SOURCE_DIR}/src/common/crypto.cpp
     ${CMAKE_SOURCE_DIR}/src/common/kraken.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_format/npbind.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/file_format/ucp.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_format/ps5_pkg.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_format/ps5_pkg_extract.cpp
     ${CMAKE_SOURCE_DIR}/src/core/file_format/ps5_pkg_image.cpp
@@ -206,7 +209,14 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/shader_map.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule_internal.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/np/np_game_intent.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/np/np_trophy2.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/np/np_universal_data_system.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/np/trophies.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/np/trophy_rules.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/save_data/savedata.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/common_dialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/system_service/system_service.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/user_service/user_service.cpp
     ${CMAKE_SOURCE_DIR}/src/core/user_manager.cpp
     ${CMAKE_SOURCE_DIR}/src/core/user_settings.cpp
@@ -320,6 +330,7 @@ set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/shader_list.cpp
     ${SHADER_DECODER_SOURCES}
     ${IMGUI_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/np/trophy_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_platform.cpp
@@ -457,6 +468,33 @@ set(SAVE_DATA_TEST_SOURCES
 
 add_executable(shadps5_save_data_test ${SAVE_DATA_TEST_SOURCES})
 target_link_libraries(shadps5_save_data_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+
+# libSceNpUniversalDataSystem's events and libSceNpTrophy2
+set(NP_TEST_SOURCES
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_np.cpp
+    test_trophies.cpp
+)
+
+add_executable(shadps5_np_test ${NP_TEST_SOURCES})
+target_link_libraries(shadps5_np_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+
+# libSceSystemService and libSceCommonDialog
+set(SYSTEM_TEST_SOURCES
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_system.cpp
+)
+
+add_executable(shadps5_system_test ${SYSTEM_TEST_SOURCES})
+target_link_libraries(shadps5_system_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 
 # libSceUserService and the users it lists
 set(USER_SERVICE_TEST_SOURCES

@@ -69,6 +69,10 @@ TEST_F(UserServiceTest, InitializesOnce) {
     Reset();
     ProsperoUserServiceInitializeParams params{.priority = 700};
     EXPECT_EQ(sceUserServiceInitialize(&params), PROSPERO_OK);
+    // And so can the game.
+    EXPECT_EQ(sceUserServiceTerminate(), PROSPERO_OK);
+    EXPECT_EQ(sceUserServiceTerminate(), PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED);
+    EXPECT_EQ(sceUserServiceInitialize(nullptr), PROSPERO_OK);
 }
 
 TEST_F(UserServiceTest, TheInitialUserIsTheFirstPlayers) {
@@ -129,6 +133,8 @@ TEST_F(UserServiceTest, ExportedByTheHleModule) {
     ASSERT_NE(initialize, nullptr);
     ASSERT_NE(initial_user, nullptr);
     ASSERT_NE(list, nullptr);
+    EXPECT_EQ(address("bwFjS+bX9mA"),
+              reinterpret_cast<void*>(HleFunctionAddress<&sceUserServiceTerminate>()));
 
     EXPECT_EQ(initialize(nullptr), PROSPERO_OK);
     s32 user_id = 0;

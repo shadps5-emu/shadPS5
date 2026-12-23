@@ -141,6 +141,9 @@ TEST_F(SettingsTest, Aslr) {
 TEST_F(SettingsTest, OverlayDefaults) {
     EXPECT_FALSE(settings.IsShowFpsCounter());
     EXPECT_EQ(settings.GetConsoleLanguage(), 1) << "English (US)";
+    EXPECT_FALSE(settings.IsTrophyPopupDisabled());
+    EXPECT_EQ(settings.GetTrophyNotificationDuration(), 6.0);
+    EXPECT_EQ(settings.GetTrophyNotificationSide(), "right");
     EXPECT_EQ(settings.GetCursorState(), HideCursorState::Idle);
     EXPECT_EQ(settings.GetCursorHideTimeout(), 5);
     EXPECT_FALSE(settings.IsCircleEnter());
@@ -149,13 +152,21 @@ TEST_F(SettingsTest, OverlayDefaults) {
 
 TEST_F(SettingsTest, OverlayLoadAndSave) {
     WriteConfig(CurrentConfig({
-        {"General", {{"show_fps_counter", true}, {"console_language", 0}}},
+        {"General",
+         {{"show_fps_counter", true},
+          {"console_language", 0},
+          {"trophy_popup_disabled", true},
+          {"trophy_notification_duration", 2.5},
+          {"trophy_notification_side", "top"}}},
         {"Input", {{"cursor_state", 2}, {"cursor_hide_timeout", 9}, {"is_circle_enter", true}}},
         {"Vulkan", {{"vkhost_markers", true}}},
     }));
     ASSERT_TRUE(settings.Load());
     EXPECT_TRUE(settings.IsShowFpsCounter());
     EXPECT_EQ(settings.GetConsoleLanguage(), 0);
+    EXPECT_TRUE(settings.IsTrophyPopupDisabled());
+    EXPECT_EQ(settings.GetTrophyNotificationDuration(), 2.5);
+    EXPECT_EQ(settings.GetTrophyNotificationSide(), "top");
     EXPECT_EQ(settings.GetCursorState(), HideCursorState::Always);
     EXPECT_EQ(settings.GetCursorHideTimeout(), 9);
     EXPECT_TRUE(settings.IsCircleEnter());
@@ -169,6 +180,7 @@ TEST_F(SettingsTest, OverlayLoadAndSave) {
     EXPECT_EQ(j.at("Input").at("is_circle_enter"), true);
     EXPECT_EQ(j.at("General").at("show_fps_counter"), false);
     EXPECT_EQ(j.at("General").at("console_language"), 0);
+    EXPECT_EQ(j.at("General").at("trophy_notification_side"), "top");
     EXPECT_EQ(j.at("Vulkan").at("vkhost_markers"), true);
 
     settings.SetDefaultValues();

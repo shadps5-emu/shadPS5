@@ -20,6 +20,7 @@
 //               scePadSetMotionSensorState accepts any handle, as shadPS4's: no motion is read.
 //               Registered in the HLE module.
 //   2026-12-21  A user's standard port is the pad of their player, 1 to 4, not only player 1's.
+//   2026-12-23  shadPS4's scePadClose.
 
 #include <algorithm>
 #include <mutex>
@@ -176,6 +177,19 @@ int PS5_SYSV_ABI scePadOpen(ProsperoUserServiceUserId userId, s32 type, s32 inde
     return new_handle;
 }
 
+int PS5_SYSV_ABI scePadClose(s32 handle) {
+    LOG_INFO(Lib_Pad, "handle = {}", handle);
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_PAD_ERROR_NOT_INITIALIZED;
+    }
+    if (g_pads.erase(handle) == 0) {
+        return PROSPERO_PAD_ERROR_INVALID_HANDLE;
+    }
+    std::erase_if(g_handles, [&](const auto& open) { return open.second == handle; });
+    return PROSPERO_OK;
+}
+
 int PS5_SYSV_ABI scePadReadState(s32 handle, ProsperoPadData* pData) {
     LOG_TRACE(Lib_Pad, "handle: {}", handle);
     if (pData == nullptr) {
@@ -283,6 +297,7 @@ void RegisterLib(HleModuleDefinition& module) {
     auto& lib = module.AddLibrary("libScePad", 1, "libScePad");
     lib.Export<&scePadInit>("hv1luiJrqQM");
     lib.Export<&scePadOpen>("xk0AcarP3V4");
+    lib.Export<&scePadClose>("6ncge5+l5Qs");
     lib.Export<&scePadReadState>("YndgXqQVV7c");
     lib.Export<&scePadSetLightBar>("RR4novUEENY");
     lib.Export<&scePadResetLightBar>("DscD1i9HX1w");

@@ -238,6 +238,7 @@ TEST_F(SaveDataTest, NothingBeforeInitialize) {
     EXPECT_EQ(Prepare(1), NOT);
     EXPECT_EQ(Commit(1), NOT);
     EXPECT_EQ(sceSaveDataCancel(1), NOT);
+    EXPECT_EQ(sceSaveDataDelete(nullptr), NOT);
     EXPECT_EQ(sceSaveDataSetParam(&point, 1, "x", 2), NOT);
     EXPECT_EQ(sceSaveDataSaveIcon(&point, nullptr), NOT);
     EXPECT_FALSE(fs::exists(saves));
@@ -654,6 +655,60 @@ TEST_F(SaveDataTest, Search) {
     EXPECT_EQ(sceSaveDataDirNameSearch(&cond, nullptr), BAD);
 }
 
+TEST_F(SaveDataTest, Deleting) {
+    ProsperoSaveDataDelete del{};
+    const auto remove = [&](std::string_view name) {
+        const auto dir_name = DirName(name);
+        del.dir_name = &dir_name;
+        const s32 error = sceSaveDataDelete(&del);
+        del.dir_name = nullptr;
+        return error;
+    };
+    constexpr s32 BAD = PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    for (const char* name : {"one", "two"}) {
+        ASSERT_EQ(Mount(name, SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
+        ASSERT_EQ(Umount(), PROSPERO_OK);
+    }
+    EXPECT_EQ(sceSaveDataDelete(nullptr), BAD);
+    del.user_id = user + 1;
+    EXPECT_EQ(remove("one"), PROSPERO_SAVE_DATA_ERROR_INVALID_LOGIN_USER);
+    del.user_id = user;
+    EXPECT_EQ(sceSaveDataDelete(&del), BAD) << "no name";
+    for (const char* name : {"", "..", "a/b", "o_e", "sce_sdmemory", "sce_prepare_one"}) {
+        EXPECT_EQ(remove(name), BAD) << name;
+    }
+    const ProsperoSaveDataTitleId title_id{};
+    del.title_id = &title_id;
+    EXPECT_EQ(remove("one"), BAD);
+    del.title_id = nullptr;
+    del.unused = 1;
+    EXPECT_EQ(remove("one"), BAD);
+    del.unused = 0;
+    del.reserved[31] = 1;
+    EXPECT_EQ(remove("one"), BAD);
+    del.reserved[31] = 0;
+    EXPECT_EQ(Search(), (Names{"one", "two"}));
+
+    // Not while it's mounted.
+    ASSERT_EQ(Mount("one", SAVE_DATA_MOUNT_MODE_RDONLY), PROSPERO_OK);
+    EXPECT_EQ(remove("one"), PROSPERO_SAVE_DATA_ERROR_BUSY);
+    ASSERT_EQ(Umount(), PROSPERO_OK);
+    EXPECT_EQ(remove("one"), PROSPERO_OK);
+    EXPECT_EQ(Search(), Names{"two"});
+    EXPECT_EQ(remove("one"), PROSPERO_OK) << "it's as deleted";
+
+    // One whose update wasn't committed doesn't come back.
+    const s32 resource = sceSaveDataCreateTransactionResource(0);
+    ASSERT_EQ(Mount("two", SAVE_DATA_MOUNT_MODE_CREATE2), PROSPERO_OK);
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    Reset();
+    ASSERT_EQ(sceSaveDataInitialize3(nullptr), PROSPERO_OK);
+    ASSERT_TRUE(fs::exists(saves / "sce_prepare_two"));
+    EXPECT_EQ(remove("two"), PROSPERO_OK);
+    EXPECT_EQ(Search(), Names{});
+    EXPECT_TRUE(fs::is_empty(saves));
+}
+
 // By the NIDs Dreaming Sarah asks for them by, from the module it names.
 TEST_F(SaveDataTest, Exports) {
     Libraries::HleModuleRegistry registry;
@@ -679,5 +734,6 @@ TEST_F(SaveDataTest, Exports) {
     EXPECT_EQ(find("sDCBrmc61XU"), HleFunctionAddress<&sceSaveDataPrepare>());
     EXPECT_EQ(find("85zul--eGXs"), HleFunctionAddress<&sceSaveDataSetParam>());
     EXPECT_EQ(find("c88Yy54Mx0w"), HleFunctionAddress<&sceSaveDataSaveIcon>());
+    EXPECT_EQ(find("S1GkePI17zQ"), HleFunctionAddress<&sceSaveDataDelete>());
     EXPECT_EQ(find("ie7qhZ4X0Cc"), HleFunctionAddress<&sceSaveDataCommit>());
 }

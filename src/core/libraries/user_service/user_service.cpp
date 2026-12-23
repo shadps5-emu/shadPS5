@@ -6,6 +6,7 @@
 //   2026-12-20  Added Initialize, GetInitialUser and GetLoginUserIdList
 //   2026-12-21  shadps5test's GetEvent, GetUserName and GetUserColor, so that a game learns of
 //               players logging in and out and can show their names and colours.
+//   2026-12-23  Terminate.
 
 #include <algorithm>
 #include <cstring>
@@ -100,6 +101,15 @@ s32 PS5_SYSV_ABI sceUserServiceInitialize(const ProsperoUserServiceInitializePar
         return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
     }
     return InitializeService(initParams->priority);
+}
+
+s32 PS5_SYSV_ABI sceUserServiceTerminate() {
+    LOG_INFO(Lib_UserService, "called");
+    if (!IsInitialized()) {
+        return PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED;
+    }
+    Reset();
+    return PROSPERO_OK;
 }
 
 s32 PS5_SYSV_ABI sceUserServiceGetInitialUser(int* user_id) {
@@ -219,6 +229,7 @@ void RegisterLib(HleModuleDefinition& module) {
     auto& lib = module.AddLibrary("libSceUserService", 1, "libSceUserService");
     lib.Export<&sceUserServiceGetInitialUser>("CdWp0oHWGr0");
     lib.Export<&sceUserServiceGetLoginUserIdList>("fPhymKNvK-A");
+    lib.Export<&sceUserServiceTerminate>("bwFjS+bX9mA");
     lib.Export<&sceUserServiceInitialize>("j3YMu1MVNNo");
     lib.Export<&sceUserServiceGetEvent>("yH17Q6NWtVg");
     lib.Export<&sceUserServiceGetUserName>("1xxcMiGu2fo");

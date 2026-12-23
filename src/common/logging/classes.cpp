@@ -44,14 +44,24 @@ std::string_view NameOf(Class log_class) {
         return "Lib.Agc";
     case Class::Lib_AudioOut:
         return "Lib.AudioOut";
+    case Class::Lib_CommonDlg:
+        return "Lib.CommonDialog";
     case Class::Lib_Kernel:
         return "Lib.Kernel";
+    case Class::Lib_NpGameIntent:
+        return "Lib.NpGameIntent";
+    case Class::Lib_NpTrophy2:
+        return "Lib.NpTrophy2";
+    case Class::Lib_NpUds:
+        return "Lib.NpUds";
     case Class::Lib_Pad:
         return "Lib.Pad";
     case Class::Lib_SaveData:
         return "Lib.SaveData";
     case Class::Lib_SysModule:
         return "Lib.SysModule";
+    case Class::Lib_SystemService:
+        return "Lib.SystemService";
     case Class::Lib_UserService:
         return "Lib.UserService";
     case Class::Lib_VideoOut:

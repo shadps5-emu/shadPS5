@@ -8,6 +8,7 @@
 //               and events and resizes that come with no ImGui are ignored. The frame is
 //               drawn over, not cleared. The layout isn't
 //               saved at quick_exit: ImGui saves it itself, every 5 seconds and at shutdown.
+//   2026-12-23  The layers are told of the shutdown.
 
 #include <algorithm>
 #include <atomic>
@@ -178,6 +179,9 @@ void Shutdown(const vk::Device& device) {
     }
 
     std::scoped_lock lock{frame_mutex};
+    for (auto* layer : layers) {
+        layer->OnShutdown();
+    }
     const ImGuiIO& io = GetIO();
     const auto ini_filename = (void*)io.IniFilename;
     const auto log_filename = (void*)io.LogFilename;

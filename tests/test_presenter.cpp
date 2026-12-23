@@ -9,12 +9,15 @@
 #include <chrono>
 #include <future>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_hints.h>
+#include <SDL3/SDL_iostream.h>
+#include <SDL3/SDL_surface.h>
 #include <SDL3/SDL_video.h>
 
 #include "common/logging/log.h"
@@ -24,6 +27,7 @@
 #include "core/emulator_settings.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/kernel/equeue.h"
+#include "core/libraries/np/trophy_ui.h"
 #include "core/libraries/videoout/video_out.h"
 #include "imgui_text.h"
 #include "input/controller.h"
@@ -763,6 +767,112 @@ TEST_F(PresenterTest, NullGpuNotice) {
     EmulatorSettings.SetNullGPU(null_gpu);
     EXPECT_GE(without, 0);
     EXPECT_GT(with_notice, without + 100) << "its letters";
+}
+
+// A PNG that's all of one color.
+std::vector<u8> ColorPng(u8 r, u8 g, u8 b) {
+    SDL_Surface* surface = SDL_CreateSurface(16, 16, SDL_PIXELFORMAT_RGBA32);
+    SDL_FillSurfaceRect(surface, nullptr, SDL_MapSurfaceRGB(surface, r, g, b));
+    SDL_IOStream* stream = SDL_IOFromDynamicMem();
+    EXPECT_TRUE(SDL_SavePNG_IO(surface, stream, false));
+    std::vector<u8> png(static_cast<size_t>(SDL_TellIO(stream)));
+    SDL_SeekIO(stream, 0, SDL_IO_SEEK_SET);
+    EXPECT_EQ(SDL_ReadIO(stream, png.data(), png.size()), png.size());
+    SDL_CloseIO(stream);
+    SDL_DestroySurface(surface);
+    return png;
+}
+
+// One comes after the other, with its picture on the right and its grade's on the left.
+TEST_F(PresenterTest, Trophies) {
+    SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+    static Libraries::Np::Trophies::TrophyUI trophy_ui;
+    ImGui::Layer::AddLayer(&trophy_ui);
+    const auto show = [&](char grade, std::vector<u8> icon) {
+        trophy_ui.Show({0x10000000, 1, grade, "A trophy", std::move(icon)});
+    };
+    const auto set = [](double duration, const char* side) {
+        EmulatorSettings.SetTrophyNotificationDuration(duration);
+        EmulatorSettings.SetTrophyNotificationSide(side);
+    };
+    using Color = std::array<u32, 3>;
+    constexpr Color red{255, 0, 0};
+    constexpr Color blue{0, 0, 255};
+
+    Readback readback{*presenter, 640, 360};
+    presenter->SetOverlay([&](vk::CommandBuffer cmdbuf, vk::ImageView, vk::Extent2D extent) {
+        if (extent.width == 640 && extent.height == 360) {
+            readback.Record(cmdbuf);
+        }
+    });
+    // Whether the pixel becomes the color, in the frames meanwhile.
+    const auto becomes = [&](u32 x, u32 y, const Color& color) {
+        const auto until = std::chrono::steady_clock::now() + 5s;
+        while (std::chrono::steady_clock::now() < until) {
+            presenter->RequestFrame();
+            std::this_thread::sleep_for(5ms);
+            if (readback.Rgb(x, y) == color) {
+                return true;
+            }
+        }
+        return false;
+    };
+    // The 1080p layout at a third: the pictures are 16 pixels wide.
+    constexpr u32 icon_x = 516 + 96 + 8;
+    constexpr u32 grade_x = 516 + 16;
+    constexpr u32 y = 28;
+    ASSERT_TRUE(WaitFor([&] { return Frames() >= 3; }));
+    const Color background = readback.Rgb(icon_x, y);
+    EXPECT_FALSE(trophy_ui.ShouldKeepDrawing());
+
+    set(2.0, "right");
+    show('G', ColorPng(255, 0, 0));
+    show('P', ColorPng(0, 0, 255));
+    EXPECT_TRUE(trophy_ui.ShouldKeepDrawing());
+    ASSERT_TRUE(becomes(icon_x, y, red));
+    // Gold has more red than blue.
+    const auto gold = readback.Rgb(grade_x, y);
+    EXPECT_GT(gold[0], gold[2] + 40) << gold[0] << ' ' << gold[1] << ' ' << gold[2];
+    ASSERT_TRUE(becomes(icon_x, y, blue));
+    EXPECT_NE(readback.Rgb(grade_x, y), gold);
+    ASSERT_TRUE(becomes(icon_x, y, background)) << "it goes";
+    EXPECT_TRUE(WaitFor([&] {
+        presenter->RequestFrame();
+        return !trophy_ui.ShouldKeepDrawing();
+    }));
+
+    // From the other sides. What isn't a picture is grey.
+    for (const auto& [side, x, side_y] : {std::tuple{"left", 6u + 96 + 8, y},
+                                          {"top", 262u + 96 + 8, 18u},
+                                          {"bottom", 262u + 96 + 8, 342u}}) {
+        set(0.0, side);
+        show('B', {1, 2, 3});
+        const auto grey = [&] {
+            const auto rgb = readback.Rgb(x, side_y);
+            return rgb[0] > 120 && rgb[0] == rgb[1] && rgb[1] == rgb[2];
+        };
+        const auto until = std::chrono::steady_clock::now() + 5s;
+        while (!grey() && std::chrono::steady_clock::now() < until) {
+            presenter->RequestFrame();
+            std::this_thread::sleep_for(5ms);
+        }
+        EXPECT_TRUE(grey()) << side;
+        EXPECT_TRUE(becomes(x, side_y, background)) << side;
+    }
+
+    EmulatorSettings.SetTrophyPopupDisabled(true);
+    show('S', {});
+    EXPECT_FALSE(trophy_ui.ShouldKeepDrawing());
+    EmulatorSettings.SetTrophyPopupDisabled(false);
+
+    // The window may close with one shown and one waiting.
+    set(6.0, "right");
+    show('S', ColorPng(255, 0, 0));
+    show('S', {});
+    EXPECT_TRUE(becomes(icon_x, y, red));
+    presenter->SetOverlay(nullptr);
+    const u64 frames = Frames();
+    ASSERT_TRUE(WaitFor([&] { return Frames() >= frames + 3; }));
 }
 
 TEST(FrameGraphTest, DrawCalls) {

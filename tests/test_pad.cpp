@@ -274,6 +274,29 @@ TEST_F(PadTest, OpensAtMost24Pads) {
     EXPECT_EQ(Open()(user, 0, 0, nullptr), PROSPERO_PAD_ERROR_ALREADY_OPENED);
 }
 
+TEST_F(PadTest, ClosedPads) {
+    const auto close = Pad<ResetLightBarFn>("6ncge5+l5Qs");
+    ASSERT_NE(close, nullptr);
+    EXPECT_EQ(close(1), PROSPERO_PAD_ERROR_NOT_INITIALIZED);
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    const s32 user = Player1()->user_id;
+    const int handle = Open()(user, 0, 0, nullptr);
+    const int special = Open()(user, PROSPERO_PAD_PORT_TYPE_SPECIAL, 0, nullptr);
+    ASSERT_GT(handle, 0);
+    ASSERT_GT(special, 0);
+    EXPECT_EQ(close(handle), PROSPERO_OK);
+    EXPECT_EQ(close(handle), PROSPERO_PAD_ERROR_INVALID_HANDLE);
+    ProsperoPadData data{};
+    EXPECT_EQ(ReadState()(handle, &data), PROSPERO_PAD_ERROR_INVALID_HANDLE);
+    // The other stays, and the port can be opened again.
+    EXPECT_EQ(ReadState()(special, &data), PROSPERO_OK);
+    EXPECT_EQ(Open()(user, PROSPERO_PAD_PORT_TYPE_SPECIAL, 0, nullptr),
+              PROSPERO_PAD_ERROR_ALREADY_OPENED);
+    const int again = Open()(user, 0, 0, nullptr);
+    ASSERT_GT(again, 0);
+    EXPECT_EQ(ReadState()(again, &data), PROSPERO_OK);
+}
+
 // A game's release lets go of the handles and the initialisation.
 TEST_F(PadTest, ResetForgetsTheHandles) {
     ASSERT_EQ(Init()(), PROSPERO_OK);
