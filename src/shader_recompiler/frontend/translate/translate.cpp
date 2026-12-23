@@ -8,6 +8,8 @@
 //   2026-12-18  The PS5's vertex fetch: ScanVertexFetch finds the vertex shader's buffer loads of
 //               its attributes, and EmitVertexFetchLoad makes each read the vertex input, as
 //               EmitFetch does for a PS4 fetch shader.
+//   2026-12-23  The PS5's waves of 32 lanes: their masks are one SGPR, EXEC_LO is written alone,
+//               and an NGG subgroup has 32 vertices. DPP's row shifts.
 
 #include "common/div_ceil.h"
 #include "common/io_file.h"
@@ -111,9 +113,9 @@ void Translator::EmitPrologue(IR::Block* first_block) {
             // each wave is one NGG subgroup of a full wave of vertices and no primitives. s2 has
             // the subgroup's vertex count in bits 12 to 20, s3 the wave's in bits 0 to 7 and the
             // subgroup's wave count in 28 to 31. v5 has the vertex index and v8 the instance.
-            constexpr u32 WaveSize = 64;
-            ir.SetScalarReg(IR::ScalarReg::S2, ir.Imm32(WaveSize << 12));
-            ir.SetScalarReg(IR::ScalarReg::S3, ir.Imm32(WaveSize | (1u << 28)));
+            const u32 wave_size = runtime_info.props.wave32 ? 32 : 64;
+            ir.SetScalarReg(IR::ScalarReg::S2, ir.Imm32(wave_size << 12));
+            ir.SetScalarReg(IR::ScalarReg::S3, ir.Imm32(wave_size | (1u << 28)));
             ir.SetVectorReg(IR::VectorReg::V5, ir.GetAttributeU32(IR::Attribute::VertexId));
             ir.SetVectorReg(IR::VectorReg::V8, ir.GetAttributeU32(IR::Attribute::InstanceId));
             break;
@@ -332,19 +334,20 @@ void Translator::EmitPrologue(IR::Block* first_block) {
             // {first_wavefront, 14’b0000, ordered_append_term[10:0],
             // threadgroup_size_in_wavefronts[5:0]}
             const auto [size_x, size_y, size_z] = runtime_info.hw.cs.workgroup_size;
-            const u32 num_waves = Common::DivCeil(size_x * size_y * size_z, 64u);
+            const u32 num_waves =
+                Common::DivCeil(size_x * size_y * size_z, runtime_info.props.wave32 ? 32u : 64u);
             ASSERT(num_waves < (1 << 6));
             IR::U32 threadgroup_info = ir.Imm32(num_waves);
 
             const IR::U32 workgroup_index{ir.GetAttributeU32(IR::Attribute::WorkgroupIndex)};
-            const IR::U32 wave_id{ir.WaveId()};
+            const IR::U32 wave_id{runtime_info.props.wave32 ? ir.SubgroupId() : ir.WaveId()};
             const IR::U32 append_term{
                 ir.IAdd(wave_id, ir.IMul(workgroup_index, ir.Imm32(num_waves)))};
             threadgroup_info =
                 ir.BitFieldInsert(threadgroup_info, append_term, ir.Imm32(6), ir.Imm32(11));
 
             const IR::U32 first_wave{
-                ir.Select(ir.IEqual(ir.WaveId(), ir.Imm32(0u)), ir.Imm32(1), ir.Imm32(0))};
+                ir.Select(ir.IEqual(wave_id, ir.Imm32(0u)), ir.Imm32(1), ir.Imm32(0))};
             threadgroup_info =
                 ir.BitFieldInsert(threadgroup_info, first_wave, ir.Imm32(31), ir.Imm32(1));
 
@@ -415,6 +418,13 @@ T Translator::GetSrc(const InstOperand& operand) {
         break;
     case OperandField::VectorGPR:
         value = ir.GetVectorReg<T>(IR::VectorReg(operand.code));
+        if (operand.dpp && operand.dpp->IsRowShift()) {
+            if constexpr (is_float) {
+                value = ir.BitCast<IR::F32>(ShiftRow(ir.BitCast<IR::U32>(value), *operand.dpp));
+            } else {
+                value = ShiftRow(value, *operand.dpp);
+            }
+        }
         break;
     case OperandField::ConstZero:
         value = get_imm(0U);
@@ -1051,6 +1061,16 @@ void Translator::SetDst(const InstOperand& operand, const IR::U32F32& value) {
         return ir.SetVccHi(result);
     case OperandField::M0:
         return ir.SetM0(result);
+    case OperandField::ExecLo: {
+        const IR::U32 lo{value.Type() == IR::Type::F32 ? ir.BitCast<IR::U32>(IR::F32{result})
+                                                       : IR::U32{result}};
+        // A wave of 64 lanes keeps EXEC_HI.
+        const IR::U32 hi =
+            runtime_info.props.wave32
+                ? lo
+                : IR::U32{ir.CompositeExtract(ir.UnpackUint2x32(ir.Ballot(ir.GetExec())), 1)};
+        return ir.SetExec(ir.InverseBallot(ir.PackUint2x32(ir.CompositeConstruct(lo, hi))));
+    }
     default:
         UNREACHABLE_MSG("Unknown field {}", u32(operand.field));
     }
@@ -1165,6 +1185,46 @@ void Translator::SetDst64(const InstOperand& operand, const IR::U64F64& value_ra
     default:
         UNREACHABLE_MSG("Unexpected operand: {}", std::to_underlying(operand.field));
     }
+}
+
+IR::U64 Translator::GetMask32(const InstOperand& operand) {
+    // The SGPR twice: each lane finds its bit, on a device with waves of 64 lanes too.
+    const IR::U32 mask{GetSrc(operand)};
+    return ir.PackUint2x32(ir.CompositeConstruct(mask, mask));
+}
+
+IR::U64 Translator::GetMask(const InstOperand& operand) {
+    return runtime_info.props.wave32 ? GetMask32(operand) : GetSrc64(operand);
+}
+
+void Translator::SetMask(const InstOperand& operand, const IR::U1& lane_bit) {
+    const IR::U64 mask{ir.Ballot(lane_bit)};
+    if (runtime_info.props.wave32) {
+        // The next SGPR isn't part of it.
+        SetDst(operand, IR::U32{ir.CompositeExtract(ir.UnpackUint2x32(mask), 0)});
+    } else {
+        SetDst64(operand, mask);
+    }
+}
+
+// DPP's row shifts: a lane reads the one that many lanes before or after it, in its row of 16. One
+// outside of the row, or that's off, reads as zero.
+IR::U32 Translator::ShiftRow(const IR::U32& value, const DppOperation& dpp) {
+    constexpr u32 RowSize = 16;
+    const IR::U32 lane{ir.LaneId()};
+    const IR::U32 lane_in_row{ir.BitwiseAnd(lane, ir.Imm32(RowSize - 1))};
+    const IR::U32 distance{ir.Imm32(u32{dpp.value})};
+    const bool is_right = dpp.op == DppCtrl::DppRowShr;
+    const IR::U32 source{is_right ? ir.ISub(lane, distance) : ir.IAdd(lane, distance)};
+    const IR::U1 in_row{is_right ? ir.IGreaterThanEqual(lane_in_row, distance, false)
+                                 : ir.ILessThan(lane_in_row, ir.Imm32(RowSize - dpp.value), false)};
+    // Outside of the row the lane reads itself, as the device may have no such lane.
+    const IR::U32 safe_source{ir.Select(in_row, source, lane)};
+    const IR::U64 exec{ir.Ballot(ir.GetExec())};
+    const IR::Value from_source{ir.UnpackUint2x32(ir.ShiftRightLogical(exec, safe_source))};
+    const IR::U32 is_on{ir.BitwiseAnd(IR::U32{ir.CompositeExtract(from_source, 0)}, ir.Imm32(1u))};
+    const IR::U1 is_valid{ir.LogicalAnd(in_row, ir.INotEqual(is_on, ir.Imm32(0u)))};
+    return IR::U32{ir.Select(is_valid, ir.Shuffle(value, safe_source), ir.Imm32(0u))};
 }
 
 template <typename T, bool is_signed>
@@ -1433,7 +1493,10 @@ void Translator::ScanVertexFetch(std::span<const GcnInst> inst_list) {
         }
         // Anything else that writes an SGPR leaves it unknown.
         for (u32 i = 0; i < inst.dst_count; i++) {
-            set_dst(inst.dst[i], OperandDwords(inst.dst[i]), {});
+            // A vector instruction's second result is a lane mask.
+            const bool is_mask32 =
+                runtime_info.props.wave32 && i == 1 && inst.category == InstCategory::VectorALU;
+            set_dst(inst.dst[i], is_mask32 ? 1 : OperandDwords(inst.dst[i]), {});
         }
     }
 }
@@ -1491,7 +1554,19 @@ void Translator::Translate(IR::Block* block, u32 start_pc, IR::Condition cond,
         TranslateInstruction(inst);
     }
     if (cond != IR::Condition::True && cond != IR::Condition::False) {
-        block->branch_cond = ir.ConditionRef(ir.Condition(cond));
+        IR::U1 value;
+        if (runtime_info.props.wave32 &&
+            (cond == IR::Condition::Vccz || cond == IR::Condition::Vccnz)) {
+            // VCC_HI is an SGPR like any other.
+            const IR::U32 vcc{ir.GetVccLo()};
+            value = ir.InverseBallot(ir.PackUint2x32(ir.CompositeConstruct(vcc, vcc)));
+            if (cond == IR::Condition::Vccz) {
+                value = ir.LogicalNot(value);
+            }
+        } else {
+            value = ir.Condition(cond);
+        }
+        block->branch_cond = ir.ConditionRef(value);
     }
 }
 

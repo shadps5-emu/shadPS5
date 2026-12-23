@@ -16,6 +16,8 @@
 //               dynamic vertex input. The PS5 has no instance step rates. No compute pipelines or
 //               serialization.
 //   2026-12-23  shadPS4's compute pipelines: GetComputePipeline and the compute runtime info.
+//   2026-12-23  The stages' waves of 32 lanes. A vertex stage that's a geometry shader, which makes
+//               primitives of its own, has its draws skipped: it needs a mesh shader.
 
 #include <algorithm>
 #include <bit>
@@ -154,6 +156,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         BuildCommon(regs.gs_program);
         info.props.num_input_vgprs = regs.gs_program.settings.gs_vgpr_comp_cnt;
         info.props.user_data_sgpr = NggUserDataSgpr;
+        info.props.wave32 = regs.stage_enable.gs_w32_en;
         info.hw.vs.ngg = true;
         info.hw.vs.user_clip_plane_mask = regs.clipper_control.user_clip_plane_enable;
         info.hw.vs.num_outputs = MapOutputs(info.hw.vs.outputs, regs.vs_output_control);
@@ -165,6 +168,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
     }
     case HwStage::Fragment: {
         BuildCommon(regs.ps_program);
+        info.props.wave32 = regs.ps_w32_en;
         info.hw.fs.en_flags = regs.ps_input_ena;
         info.hw.fs.addr_flags = regs.ps_input_addr;
         info.hw.fs.num_inputs = regs.num_interp;
@@ -284,6 +288,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         info.props.fp_round_mode32 = cs_program.settings.fp_round_mode32;
         info.props.fp_round_mode16_64 = cs_program.settings.fp_round_mode64;
         info.props.dx10_clamp = cs_program.settings.dx10_clamp;
+        info.props.wave32 = cs_program.IsWave32();
         info.hw.cs.workgroup_size = {cs_program.num_thread_x.full, cs_program.num_thread_y.full,
                                      cs_program.num_thread_z.full};
         info.hw.cs.tgid_enable = {cs_program.IsTgidEnabled(0), cs_program.IsTgidEnabled(1),
@@ -424,7 +429,8 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
         LOG_INFO(Render_Vulkan, "Compiling compute pipeline {:#x}",
                  std::hash<ComputePipelineKey>{}(key));
         it.value() = std::make_unique<ComputePipeline>(instance, scheduler, desc_heap, profile,
-                                                       *pipeline_cache, key, *info, module);
+                                                       *pipeline_cache, key, *info, module,
+                                                       cs_program.IsWave32());
     }
     return it->second.get();
 }
@@ -548,6 +554,9 @@ bool PipelineCache::RefreshGraphicsStages() {
             infos[stage_out_idx] = nullptr;
             return false;
         }
+        if (stage_in == HwStage::Vertex && IsGeometryProgram(*params)) {
+            return false;
+        }
         std::tie(infos[stage_out_idx], modules[stage_out_idx], key.stage_hashes[stage_out_idx]) =
             GetProgram(stage_in, stage_out, *params, binding);
         return true;
@@ -589,6 +598,22 @@ bool PipelineCache::RefreshGraphicsStages() {
         }
     }
 
+    return true;
+}
+
+bool PipelineCache::IsGeometryProgram(const Shader::ShaderParams& params) {
+    if (geometry_programs.contains(params.hash)) {
+        return true;
+    }
+    if (program_cache.contains(params.hash) || !Shader::UsesSharedMemory(params.code)) {
+        return false;
+    }
+    LOG_WARNING(Render_Vulkan,
+                "Shader {:#x} makes primitives of its own, which isn't supported: its draws are "
+                "skipped",
+                params.hash);
+    DumpShader(params.code, params.hash, HwStage::Geometry, 0, "bin");
+    geometry_programs.insert(params.hash);
     return true;
 }
 

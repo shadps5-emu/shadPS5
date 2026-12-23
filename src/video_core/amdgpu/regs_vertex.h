@@ -4,6 +4,7 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-23  RectList2D, the PS5's rect list, and IsRectList.
+//   2026-12-23  GS_W32_EN, the PS5's.
 
 #pragma once
 
@@ -108,6 +109,8 @@ union ShaderStageEnable {
         u32 gs_en : 1;
         u32 vs_en : 2;
         u32 dynamic_hs : 1;
+        u32 : 13;
+        u32 gs_w32_en : 1; // the PS5's geometry stage has 32 lanes to a wave, not 64
     };
 
     bool IsStageEnabled(u32 stage) const {

@@ -7,6 +7,7 @@
 //               are destroyed once the pipeline is made, as nothing else does: the device would be
 //               destroyed with them.
 //   2026-12-18  Boost's containers, as in shadPS4.
+//   2026-12-23  The PS5's waves of 32 lanes, on a device that also has 64.
 
 #include <algorithm>
 #include <utility>
@@ -258,8 +259,18 @@ GraphicsPipeline::GraphicsPipeline(
     const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size_ci = {
         .requiredSubgroupSize = 64,
     };
+    const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size_32_ci = {
+        .requiredSubgroupSize = 32,
+    };
     for (auto& stage : shader_stages) {
-        stage.pNext = instance.IsSubgroupSize64Supported() ? &subgroup_size_ci : nullptr;
+        const auto sw_stage = stage.stage == vk::ShaderStageFlagBits::eFragment
+                                  ? Shader::SwStage::Fragment
+                                  : Shader::SwStage::Vertex;
+        const bool wave32 = runtime_infos[static_cast<u32>(sw_stage)].props.wave32 &&
+                            instance.IsSubgroupSize32Supported();
+        stage.pNext = !instance.IsSubgroupSize64Supported() ? nullptr
+                      : wave32                              ? &subgroup_size_32_ci
+                                                            : &subgroup_size_ci;
     }
 
     const auto depth_format =

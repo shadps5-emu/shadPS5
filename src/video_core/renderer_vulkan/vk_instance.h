@@ -11,6 +11,7 @@
 //               they read, for the shader recompiler's profile.
 //   2026-12-18  shadPS4's VMA allocator, format queries, memory budget and usage, and the device's
 //               IDs and memory properties, for the caches.
+//   2026-12-23  IsSubgroupSize32Supported.
 
 #pragma once
 
@@ -248,6 +249,12 @@ public:
     /// Returns true if the subgroup size can be set to match guest subgroup size
     bool IsSubgroupSize64Supported() const {
         return vk13_features.subgroupSizeControl && vk13_props.maxSubgroupSize >= 64;
+    }
+
+    /// Returns true if a subgroup size of 32 can be set, the PS5's other wave size
+    bool IsSubgroupSize32Supported() const {
+        return vk13_features.subgroupSizeControl && vk13_props.minSubgroupSize <= 32 &&
+               vk13_props.maxSubgroupSize >= 32;
     }
 
     /// Returns true when VK_KHR_workgroup_memory_explicit_layout is supported.

@@ -4,6 +4,9 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-18  The PS5's S_BFE_U64, S_LSHL4_ADD_U32 and S_ANDN1_SAVEEXEC_B64.
+//   2026-12-23  The PS5's S_WQM_B32, S_AND_SAVEEXEC_B32, S_ORN2_SAVEEXEC_B32 and
+//               S_ANDN1_SAVEEXEC_B32, for its waves of 32 lanes, and S_PACK_LL_B32_B16,
+//               S_PACK_LH_B32_B16 and S_PACK_HH_B32_B16.
 
 #include <magic_enum/magic_enum.hpp>
 #include "common/assert.h"
@@ -102,6 +105,12 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             return S_BFE_U64(inst);
         case Opcode::S_LSHL4_ADD_U32:
             return S_LSHL4_ADD_U32(inst);
+        case Opcode::S_PACK_LL_B32_B16:
+            return S_PACK_B32_B16(false, false, inst);
+        case Opcode::S_PACK_LH_B32_B16:
+            return S_PACK_B32_B16(false, true, inst);
+        case Opcode::S_PACK_HH_B32_B16:
+            return S_PACK_B32_B16(true, true, inst);
         case Opcode::S_ABSDIFF_I32:
             return S_ABSDIFF_I32(inst);
 
@@ -112,6 +121,7 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             return S_MOV_B64(inst);
         case Opcode::S_NOT_B64:
             return S_NOT_B64(inst);
+        case Opcode::S_WQM_B32:
         case Opcode::S_WQM_B64:
             break;
         case Opcode::S_BREV_B32:
@@ -137,13 +147,19 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
         case Opcode::S_BITSET1_B64:
             return S_BITSET_B64(inst, 1);
         case Opcode::S_AND_SAVEEXEC_B64:
-            return S_SAVEEXEC_B64(NegateMode::None, false, inst);
+            return S_SAVEEXEC(NegateMode::None, false, false, inst);
+        case Opcode::S_AND_SAVEEXEC_B32:
+            return S_SAVEEXEC(NegateMode::None, false, true, inst);
         case Opcode::S_ORN2_SAVEEXEC_B64:
-            return S_SAVEEXEC_B64(NegateMode::Src1, true, inst);
+            return S_SAVEEXEC(NegateMode::Src1, true, false, inst);
+        case Opcode::S_ORN2_SAVEEXEC_B32:
+            return S_SAVEEXEC(NegateMode::Src1, true, true, inst);
         case Opcode::S_ABS_I32:
             return S_ABS_I32(inst);
         case Opcode::S_ANDN1_SAVEEXEC_B64:
-            return S_ANDN1_SAVEEXEC_B64(inst);
+            return S_ANDN1_SAVEEXEC(false, inst);
+        case Opcode::S_ANDN1_SAVEEXEC_B32:
+            return S_ANDN1_SAVEEXEC(true, inst);
         default:
             LogMissingOpcode(inst);
         }
@@ -472,6 +488,15 @@ void Translator::S_BFM_B64(const GcnInst& inst) {
     SetDst64(inst.dst[0], ir.ShiftLeftLogical(mask, src1));
 }
 
+// The PS5's: a half of S0 in the low half, and one of S1 in the high half.
+void Translator::S_PACK_B32_B16(bool src0_high, bool src1_high, const GcnInst& inst) {
+    const IR::U32 lo{
+        ir.BitFieldExtract(GetSrc(inst.src[0]), ir.Imm32(src0_high ? 16u : 0u), ir.Imm32(16u))};
+    const IR::U32 hi{
+        ir.BitFieldExtract(GetSrc(inst.src[1]), ir.Imm32(src1_high ? 16u : 0u), ir.Imm32(16u))};
+    SetDst(inst.dst[0], ir.BitwiseOr(lo, ir.ShiftLeftLogical(hi, ir.Imm32(16u))));
+}
+
 void Translator::S_MUL_I32(const GcnInst& inst) {
     SetDst(inst.dst[0], ir.IMul(GetSrc(inst.src[0]), GetSrc(inst.src[1])));
 }
@@ -662,10 +687,14 @@ void Translator::S_BITSET_B64(const GcnInst& inst, u32 bit_value) {
     SetDst64(inst.dst[0], result);
 }
 
-void Translator::S_SAVEEXEC_B64(NegateMode negate, bool is_or, const GcnInst& inst) {
+void Translator::S_SAVEEXEC(NegateMode negate, bool is_or, bool is_32, const GcnInst& inst) {
     IR::U64 exec{ir.Ballot(ir.GetExec())};
-    const IR::U64 src{GetSrc64(inst.src[0])};
-    SetDst64(inst.dst[0], exec);
+    const IR::U64 src{is_32 ? GetMask32(inst.src[0]) : GetSrc64(inst.src[0])};
+    if (is_32) {
+        SetDst(inst.dst[0], IR::U32{ir.CompositeExtract(ir.UnpackUint2x32(exec), 0)});
+    } else {
+        SetDst64(inst.dst[0], exec);
+    }
 
     // Update EXEC.
     if (negate == NegateMode::Src1) {
@@ -681,10 +710,14 @@ void Translator::S_SAVEEXEC_B64(NegateMode negate, bool is_or, const GcnInst& in
 }
 
 // The PS5's: D = EXEC, EXEC = ~S0 & EXEC. SCC = EXEC != 0.
-void Translator::S_ANDN1_SAVEEXEC_B64(const GcnInst& inst) {
+void Translator::S_ANDN1_SAVEEXEC(bool is_32, const GcnInst& inst) {
     const IR::U64 exec{ir.Ballot(ir.GetExec())};
-    const IR::U64 src{GetSrc64(inst.src[0])};
-    SetDst64(inst.dst[0], exec);
+    const IR::U64 src{is_32 ? GetMask32(inst.src[0]) : GetSrc64(inst.src[0])};
+    if (is_32) {
+        SetDst(inst.dst[0], IR::U32{ir.CompositeExtract(ir.UnpackUint2x32(exec), 0)});
+    } else {
+        SetDst64(inst.dst[0], exec);
+    }
     const IR::U1 result{ir.InverseBallot(ir.BitwiseAnd(ir.BitwiseNot(src), exec))};
     ir.SetExec(result);
     ir.SetScc(result);

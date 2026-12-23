@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-23  DS_READ_B96, DS_READ_B128, DS_WRITE_B96 and DS_WRITE_B128.
 
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/reg.h"
@@ -91,6 +92,14 @@ void Translator::EmitDataShare(const GcnInst& inst) {
         return DS_WRITE(64, false, true, false, inst);
     case Opcode::DS_WRITE2ST64_B64:
         return DS_WRITE(64, false, true, true, inst);
+    case Opcode::DS_WRITE_B96:
+        return DS_WRITE(96, false, false, false, inst);
+    case Opcode::DS_WRITE_B128:
+        return DS_WRITE(128, false, false, false, inst);
+    case Opcode::DS_READ_B96:
+        return DS_READ(96, false, false, false, inst);
+    case Opcode::DS_READ_B128:
+        return DS_READ(128, false, false, false, inst);
     case Opcode::DS_READ_B64:
         return DS_READ(64, false, false, false, inst);
     case Opcode::DS_READ2_B64:
@@ -267,7 +276,12 @@ void Translator::DS_WRITE(int bit_size, bool is_signed, bool is_pair, bool strid
         }
     } else {
         const IR::U32 addr0 = ir.IAdd(addr, ir.Imm32(offset));
-        if (bit_size == 64) {
+        if (bit_size > 64) {
+            for (int i = 0; i < bit_size / 32; i++) {
+                const IR::U32 dword_addr = ir.IAdd(addr, ir.Imm32(offset + i * 4));
+                ir.WriteShared(32, ir.GetVectorReg(data0 + i), dword_addr, is_gds);
+            }
+        } else if (bit_size == 64) {
             const IR::Value data =
                 ir.CompositeConstruct(ir.GetVectorReg(data0), ir.GetVectorReg(data0 + 1));
             ir.WriteShared(bit_size, ir.PackUint2x32(data), addr0, is_gds);
@@ -315,6 +329,11 @@ void Translator::DS_READ(int bit_size, bool is_signed, bool is_pair, bool stride
             ir.SetVectorReg(dst_reg++, IR::U32{data1});
         } else if (bit_size == 16) {
             ir.SetVectorReg(dst_reg++, IR::U32{ir.UConvert(32, IR::U16{data1})});
+        }
+    } else if (bit_size > 64) {
+        for (int i = 0; i < bit_size / 32; i++) {
+            const IR::U32 dword_addr = ir.IAdd(addr, ir.Imm32(offset + i * 4));
+            ir.SetVectorReg(dst_reg + i, IR::U32{ir.LoadShared(32, is_signed, dword_addr, is_gds)});
         }
     } else {
         const IR::U32 addr0 = ir.IAdd(addr, ir.Imm32(offset));

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-23  UsesSharedMemory.
 
 #pragma once
 
@@ -33,5 +34,9 @@ struct Pools {
 [[nodiscard]] IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools,
                                            Info& info, RuntimeInfo& runtime_info,
                                            const Profile& profile);
+
+/// Whether the program reads or writes the memory its workgroup shares. A vertex shader that does
+/// is the PS5's geometry shader, which makes primitives of its own from its vertices.
+[[nodiscard]] bool UsesSharedMemory(std::span<const u32> code);
 
 } // namespace Shader

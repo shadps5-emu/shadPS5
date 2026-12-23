@@ -7,6 +7,7 @@
 //               VGPR count.
 //   2026-12-18  No SearchBinaryInfo or GetParams: a PS5 program has no OrbShdr header, and its size
 //               and hash come from the shader map.
+//   2026-12-23  IsWave32, whether a compute program's waves have 32 lanes.
 
 #pragma once
 
@@ -235,6 +236,11 @@ struct ComputeProgram {
     u32 SharedMemSize() const noexcept {
         // lds_dwords is in units of 128 dwords. We return bytes.
         return settings.lds_dwords * 128 * 4;
+    }
+
+    // Whether a wave has 32 lanes, and not 64: CS_W32_EN.
+    bool IsWave32() const noexcept {
+        return (dispatch_initiator & 0x8000) != 0;
     }
 
     // Whether the dimensions are threads, and not thread groups: USE_THREAD_DIMENSIONS.

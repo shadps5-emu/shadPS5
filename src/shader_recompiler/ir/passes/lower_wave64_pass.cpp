@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-23  Not for the PS5's waves of 32 lanes.
 
 #include "common/logging/classes.h"
 #include "shader_recompiler/info.h"
@@ -106,7 +107,9 @@ static IR::Inst* FindBallotForMaskedBitCount(const IR::Inst& mbcnt) {
 
 void LowerWave64Pass(IR::Program& program, const RuntimeInfo& runtime_info,
                      const Profile& profile) {
-    if (program.info.hw_stage != HwStage::Compute || profile.subgroup_size == 64) {
+    // The PS5's waves of 32 lanes aren't split.
+    if (program.info.hw_stage != HwStage::Compute || profile.subgroup_size == 64 ||
+        runtime_info.props.wave32) {
         return;
     }
 

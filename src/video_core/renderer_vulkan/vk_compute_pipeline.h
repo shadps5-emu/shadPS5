@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-23  From shadPS4, without serialization.
+//   2026-12-23  The PS5's waves of 32 lanes, on a device that also has 64.
 
 #pragma once
 
@@ -31,7 +32,7 @@ public:
     ComputePipeline(const Instance& instance, Scheduler& scheduler, DescriptorHeap& desc_heap,
                     const Shader::Profile& profile, vk::PipelineCache pipeline_cache,
                     ComputePipelineKey compute_key, const Shader::Info& info,
-                    vk::ShaderModule module);
+                    vk::ShaderModule module, bool wave32);
     ~ComputePipeline();
 
 private:

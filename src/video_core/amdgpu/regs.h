@@ -19,6 +19,7 @@
 //               the packets' values.
 //   2026-12-18  SetDefaults, as shadPS4's: the context registers' values after a reset, which are
 //               the PS5's hardware context defaults.
+//   2026-12-23  PS_W32_EN.
 
 #pragma once
 
@@ -108,6 +109,8 @@ union Regs {
         PsInput ps_input_addr;
         INSERT_PADDING_WORDS(1);
         u32 num_interp : 6;
+        u32 : 9;
+        u32 ps_w32_en : 1; // SPI_PS_IN_CONTROL's: the pixel stage has 32 lanes to a wave
         INSERT_PADDING_WORDS(1);
         BarycentricControl barycentric_control;
         INSERT_PADDING_WORDS(10);

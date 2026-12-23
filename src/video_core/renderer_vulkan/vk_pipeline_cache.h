@@ -12,6 +12,7 @@
 //               No compute pipelines or serialization.
 //   2026-12-18  Boost's containers, as in shadPS4.
 //   2026-12-23  shadPS4's compute pipelines: GetComputePipeline.
+//   2026-12-23  IsGeometryProgram, the PS5's geometry shaders, whose draws are skipped.
 
 #pragma once
 
@@ -21,6 +22,7 @@
 #include <span>
 #include <string>
 #include <tsl/robin_map.h>
+#include <tsl/robin_set.h>
 
 #include <boost/container/small_vector.hpp>
 #include "shader_recompiler/profile.h"
@@ -122,6 +124,8 @@ public:
 private:
     bool RefreshGraphicsStages();
 
+    /// Whether the vertex stage's program is a geometry shader, which can't run as a vertex shader.
+    bool IsGeometryProgram(const Shader::ShaderParams& params);
     void DumpShader(std::span<const u32> code, u64 hash, Shader::HwStage stage, size_t perm_idx,
                     std::string_view ext);
     vk::ShaderModule CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
@@ -139,6 +143,7 @@ private:
     Shader::Pools pools;
     DrawIndirectParams draw_indirect_params{};
     tsl::robin_map<size_t, std::unique_ptr<Program>> program_cache;
+    tsl::robin_set<u64> geometry_programs;
     tsl::robin_map<GraphicsPipelineKey, std::unique_ptr<GraphicsPipeline>> graphics_pipelines;
     tsl::robin_map<ComputePipelineKey, std::unique_ptr<ComputePipeline>> compute_pipelines;
     std::array<Shader::RuntimeInfo, MaxShaderStages> runtime_infos{};

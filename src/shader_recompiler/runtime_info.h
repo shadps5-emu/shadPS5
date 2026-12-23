@@ -5,6 +5,7 @@
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-18  Up to 32 user data, the SGPR the first of them is in, and the PS5's NGG vertex
 //               shader.
+//   2026-12-23  Whether the stage's waves have 32 lanes.
 
 #pragma once
 
@@ -283,7 +284,8 @@ struct RuntimeInfo {
         u32 num_input_vgprs : 2;
         u32 dx10_clamp : 1;
         u32 user_data_sgpr : 4; // the first user data's SGPR: 8 in the PS5's merged stages
-        u32 reserved : 3;
+        u32 wave32 : 1;         // the PS5's 32 lanes to a wave, whose lane masks are one SGPR
+        u32 reserved : 2;
         bool operator==(const Properties&) const noexcept = default;
     } props;
     union SwInfo {

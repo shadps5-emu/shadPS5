@@ -8,6 +8,7 @@
 //               fetch, whose tables' and V#s' loads its loads of the vertex inputs leave dead.
 //   2026-12-18  The PS4's first instruction missing is logged at Debug: the PS5's shaders don't
 //               start with it.
+//   2026-12-23  UsesSharedMemory.
 
 #include <unordered_map>
 
@@ -247,6 +248,22 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::IR::DumpProgram(program, info);
 
     return program;
+}
+
+bool UsesSharedMemory(std::span<const u32> code) {
+    Gcn::GcnCodeSlice slice(code.data(), code.data() + code.size());
+    Gcn::GcnDecodeContext decoder;
+    while (!slice.atEnd()) {
+        const auto inst = decoder.decodeInstruction(slice);
+        // These only move values between lanes.
+        const bool is_lane_op = inst.opcode == Gcn::Opcode::DS_SWIZZLE_B32 ||
+                                inst.opcode == Gcn::Opcode::DS_PERMUTE_B32 ||
+                                inst.opcode == Gcn::Opcode::DS_BPERMUTE_B32;
+        if (inst.category == Gcn::InstCategory::DataShare && !inst.control.ds.gds && !is_lane_op) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace Shader

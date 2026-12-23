@@ -244,16 +244,18 @@ protected:
         Put(ud, 12, MakeBuffer(constants, 0, 32, Format32Float));
     }
 
-    // Dispatches CsFill over the buffer, from the value first on.
-    void Fill(const AmdGpu::Buffer& buffer, u32 first, u32 size, u32 modifier) {
-        const auto address = reinterpret_cast<VAddr>(CsFill.data());
-        AmdGpu::ShaderMapAdd(address, {.code_size_bytes = sizeof(CsFill), .hash = 0x7000});
+    // Dispatches CsFill over the buffer, from the value first on, or another program like it.
+    void Fill(const AmdGpu::Buffer& buffer, u32 first, u32 size, u32 modifier,
+              std::span<const u32> code = CsFill) {
+        const auto address = reinterpret_cast<VAddr>(code.data());
+        AmdGpu::ShaderMapAdd(address, {.code_size_bytes = static_cast<u32>(code.size_bytes()),
+                                       .hash = 0x7000 + address % 0x1000});
         using namespace Libraries::Agc;
         std::array<ShaderRegister, 12> regs{{{0x20C, static_cast<u32>(address >> 8)},
                                              {0x20D, static_cast<u32>(address >> 40)},
                                              {0x212, 0x002C0040},
-                                             // 5 user data, and the group's x.
-                                             {0x213, (5u << 1) | (1u << 7)},
+                                             // 5 user data, the group's x and its size.
+                                             {0x213, (5u << 1) | (1u << 7) | (1u << 10)},
                                              {0x207, 64},
                                              {0x208, 1},
                                              {0x209, 1}}};
@@ -335,6 +337,47 @@ TEST_F(RasterizerTest, DrawsIntoTheGamesMemory) {
         EXPECT_EQ(rgba[2], 0u);
         EXPECT_EQ(rgba[3], 0xFFu);
     }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// DPP's row shifts: each pixel's lane reads its row's lane before it, and the second one after it.
+TEST_F(RasterizerTest, ShiftsLanes) {
+    SetTarget();
+    SetPixelShader(PsRowShifts, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    Regs().ps_w32_en = 1;
+    SetVertexShader(VsTriangle, false);
+    Submit(DrawAuto());
+    const u32 num_lanes = instance->SubgroupSize();
+    u32 num_shifted = 0;
+    // Away from the target's edges, where every lane is on.
+    for (u32 y = 16; y < 48; y++) {
+        for (u32 x = 16; x < 48; x++) {
+            SCOPED_TRACE(testing::Message() << x << ", " << y);
+            const auto [lane, before, after, alpha] = Rgba(Pixel(x, y));
+            ASSERT_LT(lane, num_lanes);
+            ASSERT_EQ(before, lane % 16 == 0 ? 0 : 100 + lane - 1);
+            const bool has_after = lane % 16 < 14 && lane + 2 < num_lanes;
+            ASSERT_EQ(after, has_after ? 100 + lane + 2 : 0);
+            num_shifted += before != 0 && after != 0;
+        }
+    }
+    EXPECT_GT(num_shifted, 0u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A geometry shader's draw changes nothing, and the next one is drawn.
+TEST_F(RasterizerTest, SkipsGeometryShaders) {
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    SetVertexShader(GsSharedMemory, false);
+    const u32 pixel = Pixel(30, 20);
+    Submit(DrawAuto());
+    EXPECT_EQ(Pixel(30, 20), pixel);
+    SetVertexShader(VsTriangle, false);
+    Submit(DrawAuto());
+    EXPECT_NE(Pixel(30, 20), pixel);
     EXPECT_TRUE(NoValidationErrors());
 }
 
@@ -502,6 +545,28 @@ TEST_F(RasterizerTest, DispatchesIntoTheGamesMemory) {
     Fill(MakeBuffer(data, 4, 100, Format32Float), 2000, 100, 0x21);
     for (u32 i = 0; i < Count + 64; ++i) {
         ASSERT_EQ(data[i], i < 100 ? 2000 + i : 7u) << i << ", 100 threads";
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A thread group's waves have 64 lanes or 32, as the dispatch says.
+TEST_F(RasterizerTest, DispatchesWavesOf32Lanes) {
+    constexpr u32 Count = 64;
+    u32* data = At<u32>(VerticesOffset);
+    for (const u32 wave_size : {64u, 32u}) {
+        SCOPED_TRACE(wave_size);
+        std::fill_n(data, Count, 0u);
+        Fill(MakeBuffer(data, 4, Count, Format32Float), 0, 1, wave_size == 32 ? 0x8001 : 0x1,
+             CsWaves);
+        for (u32 i = 0; i < Count; ++i) {
+            ASSERT_EQ(data[i] >> 8, Count / wave_size) << i;
+        }
+        if (wave_size == 32) {
+            // The lanes are the device's own, and aren't put together to waves of 64.
+            for (u32 i = 0; i < Count; ++i) {
+                ASSERT_LT(data[i] & 0xFF, instance->SubgroupSize()) << i;
+            }
+        }
     }
     EXPECT_TRUE(NoValidationErrors());
 }

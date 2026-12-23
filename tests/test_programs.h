@@ -280,4 +280,118 @@ void Put(std::span<u32> user_data, u32 offset, const T& value) {
     std::memcpy(user_data.data() + offset, &value, sizeof(T));
 }
 
+// The programs below are for waves of 32 lanes, whose lane masks are one SGPR.
+
+// A pixel shader comparing s0 to 5 into s4 and VCC_LO, in front of s5 and VCC_HI, which hold s1 and
+// s2, and using the masks for selects, scopes, a branch and a carry. Then what v0 gathered, s5,
+// VCC_HI and the low halves of s1 and s2.
+alignas(256) constexpr std::array<u32, 39> PsWave32 = {
+    0x7E080200,             // v_mov_b32 v4, s0
+    0xBE850301,             // s_mov_b32 s5, s1
+    0xBEEB0302,             // s_mov_b32 vcc_hi, s2
+    0xBE87037E,             // s_mov_b32 s7, exec_lo
+    0xD4C20004, 0x00020885, // v_cmp_eq_u32_e64 s4, 5, v4
+    0x7D8A0885,             // v_cmp_ne_u32_e32 vcc_lo, 5, v4
+    0xD5010000, 0x00110481, // v_cndmask_b32_e64 v0, 1, 2, s4
+    0x02020904,             // v_cndmask_b32_e32 v1, v4, v4, vcc_lo
+    0xD5010001, 0x01A94090, // v_cndmask_b32_e64 v1, 16, 32, vcc_lo
+    0x38000300,             // v_or_b32_e32 v0, v0, v1
+    0xBE863C6A,             // s_and_saveexec_b32 s6, vcc_lo
+    0xBF880002,             // s_cbranch_execz skip
+    0x380000FF, 0x00000100, // v_or_b32_e32 v0, 0x100, v0
+    0xBEFE0306,             // s_mov_b32 exec_lo, s6
+    0xBE863C04,             // s_and_saveexec_b32 s6, s4
+    0x380000FF, 0x00000200, // v_or_b32_e32 v0, 0x200, v0
+    0xBEFE0306,             // s_mov_b32 exec_lo, s6
+    0xBF860002,             // s_cbranch_vccz taken
+    0x380000FF, 0x00000400, // v_or_b32_e32 v0, 0x400, v0
+    0xD70F0805, 0x000208C1, // v_add_co_u32 v5, s8, -1, v4
+    0xD5280906, 0x00210080, // v_add_co_ci_u32_e64 v6, s9, 0, 0, s8
+    0x340C0C8C,             // v_lshlrev_b32_e32 v6, 12, v6
+    0x38000D00,             // v_or_b32_e32 v0, v0, v6
+    0x7E020205,             // v_mov_b32_e32 v1, s5
+    0x7E04026B,             // v_mov_b32_e32 v2, vcc_hi
+    0x990A0201,             // s_pack_ll_b32_b16 s10, s1, s2
+    0x7E06020A,             // v_mov_b32_e32 v3, s10
+    0xBEFE0307,             // s_mov_b32 exec_lo, s7
+    0xF800180F, 0x03020100, // exp mrt0 v0, v1, v2, v3 done vm
+    0xBF810000,             // s_endpgm
+};
+
+// A pixel shader comparing s0 to 5 into s4, and making masks of it with logic, a select and the
+// high half of EXEC: a bit of the result is set for each that's on. Then a scope that's off, and
+// past it.
+alignas(256) constexpr std::array<u32, 36> PsMaskLogic = {
+    0x7E080200,             // v_mov_b32_e32 v4, s0
+    0xBE8A047E,             // s_mov_b64 s[10:11], exec
+    0xD4C20004, 0x00020885, // v_cmp_eq_u32_e64 s4, 5, v4
+    0xBE850704,             // s_not_b32 s5, s4
+    0x87060504,             // s_and_b32 s6, s4, s5
+    0x88070504,             // s_or_b32 s7, s4, s5
+    0x89080704,             // s_xor_b32 s8, s4, s7
+    0xBF068500,             // s_cmp_eq_u32 s0, 5
+    0x85090406,             // s_cselect_b32 s9, s6, s4
+    0xD5010000, 0x00150280, // v_cndmask_b32_e64 v0, 0, 1, s5
+    0xD5010001, 0x00190480, // v_cndmask_b32_e64 v1, 0, 2, s6
+    0x38000300,             // v_or_b32_e32 v0, v0, v1
+    0xD5010001, 0x001D0880, // v_cndmask_b32_e64 v1, 0, 4, s7
+    0x38000300,             // v_or_b32_e32 v0, v0, v1
+    0xD5010001, 0x00211080, // v_cndmask_b32_e64 v1, 0, 8, s8
+    0x38000300,             // v_or_b32_e32 v0, v0, v1
+    0xD5010001, 0x00252080, // v_cndmask_b32_e64 v1, 0, 16, s9
+    0x38000300,             // v_or_b32_e32 v0, v0, v1
+    0xD5010001, 0x002D4080, // v_cndmask_b32_e64 v1, 0, 32, s11
+    0x38000300,             // v_or_b32_e32 v0, v0, v1
+    0xBE8C3C06,             // s_and_saveexec_b32 s12, s6
+    0x380000FF, 0x00000100, // v_or_b32_e32 v0, 0x100, v0
+    0xBEFE030C,             // s_mov_b32 exec_lo, s12
+    0x380000FF, 0x00000200, // v_or_b32_e32 v0, 0x200, v0
+    0xF800180F, 0x00000000, // exp mrt0 v0, v0, v0, v0 done vm
+    0xBF810000,             // s_endpgm
+};
+
+// A pixel shader exporting its lane, and 100 more than the lane before it and the second one after
+// it, or 0 where its row of 16 has none, as 8-bit unorms.
+alignas(256) constexpr std::array<u32, 21> PsRowShifts = {
+    0xD7650000, 0x000100C1, // v_mbcnt_lo_u32_b32 v0, -1, 0
+    0x4A0200FF, 0x00000064, // v_add_nc_u32_e32 v1, 100, v0
+    0x7E0402FA, 0xFF091101, // v_mov_b32_dpp v2, v1 row_shr:1 bound_ctrl:1
+    0x7E0602FA, 0xFF090201, // v_mov_b32_dpp v3, v1 row_shl:2 bound_ctrl:1
+    0x7E002300,             // v_cvt_f32_ubyte0_e32 v0, v0
+    0x7E042302,             // v_cvt_f32_ubyte0_e32 v2, v2
+    0x7E062303,             // v_cvt_f32_ubyte0_e32 v3, v3
+    0x100000FF, 0x3B808081, // v_mul_f32_e32 v0, 0x3b808081, v0
+    0x100204FF, 0x3B808081, // v_mul_f32_e32 v1, 0x3b808081, v2
+    0x100406FF, 0x3B808081, // v_mul_f32_e32 v2, 0x3b808081, v3
+    0x7E0602F2,             // v_mov_b32_e32 v3, 1.0
+    0xF800180F, 0x03020100, // exp mrt0 v0, v1, v2, v3 done vm
+    0xBF810000,             // s_endpgm
+};
+
+// A geometry shader, as it uses the memory its lanes share: four dwords, and three, copied to the
+// 16 bytes before them, and after. Then one more, a constant that three leave as it was.
+alignas(256) constexpr std::array<u32, 16> GsSharedMemory = {
+    0x7E080280,             // v_mov_b32_e32 v4, 0
+    0x7E100287,             // v_mov_b32_e32 v8, 7
+    0xDBFC0020, 0x00000004, // ds_read_b128 v[0:3], v4 offset:32
+    0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
+    0xDB7C0010, 0x00000004, // ds_write_b128 v4, v[0:3] offset:16
+    0xDBF80040, 0x05000004, // ds_read_b96 v[5:7], v4 offset:64
+    0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
+    0xDB780050, 0x00000504, // ds_write_b96 v4, v[5:7] offset:80
+    0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
+    0xD8340060, 0x00000804, // ds_write_b32 v4, v8 offset:96
+    0xBF810000,             // s_endpgm
+};
+
+// A compute shader of 64 threads: each stores its lane, and 256 times its thread group's count of
+// waves, from s6, in the buffer at s0 to s3.
+alignas(256) constexpr std::array<u32, 8> CsWaves = {
+    0xD7650002, 0x000100C1, // v_mbcnt_lo_u32_b32 v2, -1, 0
+    0x8706BF06,             // s_and_b32 s6, s6, 63
+    0xD76F0002, 0x04091006, // v_lshl_or_b32 v2, s6, 8, v2
+    0xE0702000, 0x80000200, // buffer_store_dword v2, v0, s[0:3], 0 idxen
+    0xBF810000,             // s_endpgm
+};
+
 } // namespace TestPrograms

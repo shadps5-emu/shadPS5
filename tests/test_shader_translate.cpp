@@ -686,6 +686,24 @@ TEST_F(ShaderCompileTest, VertexShaderFetchesFromItsTables) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// A lane mask of 32 lanes in front of the attribute's word doesn't hide the fetch.
+TEST_F(ShaderCompileTest, VertexFetchInWavesOf32Lanes) {
+    alignas(256) static std::array<u32, VsFetch.size() + 2> code;
+    constexpr u32 AfterLoad = 3;
+    std::ranges::copy_n(VsFetch.begin(), AfterLoad, code.begin());
+    code[AfterLoad] = 0xD70F060E; // v_add_co_u32 v14, s6, 0, v8
+    code[AfterLoad + 1] = 0x00021080;
+    std::ranges::copy(VsFetch.begin() + AfterLoad, VsFetch.end(), code.begin() + AfterLoad + 2);
+    SetVertexTables();
+    SetVertexShader(code, true);
+    Regs().stage_enable.gs_w32_en = 1;
+    ASSERT_TRUE(Compile());
+    const auto* vs = StageInfo(Shader::SwStage::Vertex);
+    EXPECT_TRUE(vs->loads.Get(Shader::IR::Attribute::Param0));
+    EXPECT_FALSE(LoadsFormatted(*vs));
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 TEST_F(ShaderCompileTest, AttributeOffsetAndInstanceRate) {
     SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
     SetVertexTables();
@@ -834,6 +852,112 @@ TEST_F(ShaderCompileTest, RunsDot2AndCompareToExec) {
     EXPECT_EQ((*pixel)[2], user_data[1]);
     EXPECT_EQ((*pixel)[3], user_data[0]);
     EXPECT_TRUE(NoValidationErrors());
+}
+
+// A wave of 32 lanes has its masks in one SGPR: writing one leaves the next as it was.
+TEST_F(ShaderCompileTest, RunsWavesOf32Lanes) {
+    for (const bool is_five : {true, false}) {
+        SCOPED_TRACE(is_five);
+        const std::array<u32, 3> user_data = {is_five ? 5u : 6u, 0x11112222, 0x33334444};
+        SetRenderShaders(PsWave32, user_data);
+        Regs().ps_w32_en = 1;
+        ASSERT_TRUE(Compile());
+        const auto pixel = Render();
+        ASSERT_TRUE(pixel.has_value());
+        // The selects, the scope of the mask that's on, the branch, and the carry.
+        EXPECT_EQ((*pixel)[0],
+                  is_five ? 2u | 16u | 0x200u | 0x1000u : 1u | 32u | 0x100u | 0x400u | 0x1000u);
+        EXPECT_EQ((*pixel)[1], user_data[1]);
+        EXPECT_EQ((*pixel)[2], user_data[2]);
+        EXPECT_EQ((*pixel)[3], 0x44442222u);
+        // Each lane only needs its own bit of the masks, so none are gathered.
+        EXPECT_FALSE(StageInfo(Shader::SwStage::Fragment)->uses_group_ballot);
+        EXPECT_TRUE(NoValidationErrors());
+    }
+}
+
+TEST_F(ShaderCompileTest, RunsMaskLogicIn32Lanes) {
+    for (const bool is_five : {true, false}) {
+        SCOPED_TRACE(is_five);
+        const std::array<u32, 1> user_data = {is_five ? 5u : 6u};
+        SetRenderShaders(PsMaskLogic, user_data);
+        Regs().ps_w32_en = 1;
+        ASSERT_TRUE(Compile());
+        const auto pixel = Render();
+        ASSERT_TRUE(pixel.has_value());
+        // The or's; or the not's, the or's and the xor's. Past the scope the lane's on again.
+        EXPECT_EQ((*pixel)[0], is_five ? 4u | 0x200u : 1u | 4u | 8u | 0x200u);
+        EXPECT_TRUE(NoValidationErrors());
+    }
+}
+
+// The stages' wave sizes are a part of what a module is compiled for.
+TEST_F(ShaderCompileTest, WaveSizesArePermutations) {
+    SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
+    SetVertexTables();
+    SetVertexShader(VsFetch, true);
+    ASSERT_TRUE(Compile());
+    EXPECT_EQ(cache->NumModules(), 2u);
+    Regs().stage_enable.gs_w32_en = 1;
+    EXPECT_EQ(static_cast<u32>(Regs().stage_enable.raw), 0x02402000u);
+    ASSERT_TRUE(Compile());
+    EXPECT_EQ(cache->NumModules(), 3u);
+    Regs().ps_w32_en = 1;
+    EXPECT_EQ(Regs().reg_array[0xA1B6], 0x8001u);
+    ASSERT_TRUE(Compile());
+    EXPECT_EQ(cache->NumModules(), 4u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A geometry shader can't run as a vertex shader: its draws are skipped, each time.
+TEST_F(ShaderCompileTest, GeometryProgramsAreSkipped) {
+    EXPECT_TRUE(Shader::UsesSharedMemory(GsSharedMemory));
+    EXPECT_FALSE(Shader::UsesSharedMemory(VsTriangle));
+    SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
+    SetVertexShader(GsSharedMemory, false);
+    for (u32 i = 0; i < 2; i++) {
+        EXPECT_FALSE(Compile());
+        EXPECT_EQ(StageInfo(Shader::SwStage::Vertex), nullptr);
+        EXPECT_EQ(cache->NumModules(), 1u);
+    }
+    SetVertexShader(VsTriangle, false);
+    EXPECT_TRUE(Compile());
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// Three and four dwords at once of the memory a workgroup shares.
+TEST(ShaderTranslateTest, WideSharedMemory) {
+    const std::array<u32, 32> user_data{};
+    Shader::Info info{Shader::HwStage::Compute, Shader::SwStage::Compute,
+                      Shader::ShaderParams{.user_data = user_data, .code = GsSharedMemory}};
+    Shader::RuntimeInfo runtime_info{};
+    runtime_info.Initialize(Shader::HwStage::Compute, Shader::SwStage::Compute);
+    runtime_info.props.num_allocated_vgprs = 8;
+    runtime_info.props.wave32 = 1;
+    runtime_info.hw.cs.workgroup_size = {32, 1, 1};
+    runtime_info.hw.cs.shared_memory_size = 1024;
+    const Shader::Profile profile{.max_shared_memory_size = 32768, .subgroup_size = 32};
+    Shader::Pools pools;
+    const auto program =
+        Shader::TranslateProgram(GsSharedMemory, pools, info, runtime_info, profile);
+    // Where each dword goes, and where it's from, or the constant.
+    std::vector<std::pair<u32, u32>> copies;
+    for (const auto* block : program.blocks) {
+        for (const auto& inst : block->Instructions()) {
+            if (inst.GetOpcode() == Shader::IR::Opcode::WriteSharedU32) {
+                if (inst.Arg(1).IsImmediate()) {
+                    copies.emplace_back(inst.Arg(0).U32(), inst.Arg(1).U32());
+                    continue;
+                }
+                const auto* load = inst.Arg(1).Inst();
+                ASSERT_EQ(load->GetOpcode(), Shader::IR::Opcode::LoadSharedU32);
+                copies.emplace_back(inst.Arg(0).U32(), load->Arg(0).U32());
+            }
+        }
+    }
+    const std::vector<std::pair<u32, u32>> expected = {{16, 32}, {20, 36}, {24, 40}, {28, 44},
+                                                       {80, 64}, {84, 68}, {88, 72}, {96, 7}};
+    EXPECT_EQ(copies, expected);
 }
 
 TEST_F(ShaderCompileTest, ProgramsAndPermutationsAreCached) {

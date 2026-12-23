@@ -79,6 +79,12 @@ struct DppOperation {
     bool bc;
     u8 row_mask;
     u8 bank_mask;
+
+    /// Whether every lane takes part, and one whose source is outside of its row reads zero.
+    [[nodiscard]] bool IsRowShift() const {
+        return (op == DppCtrl::DppRowShl || op == DppCtrl::DppRowShr) && bc && row_mask == 0xF &&
+               bank_mask == 0xF;
+    }
 };
 
 struct InstOperand {

@@ -6,6 +6,8 @@
 //   2026-12-18  The PS5's S_BFE_U64, S_LSHL4_ADD_U32, S_ANDN1_SAVEEXEC_B64, V_XAD_U32, V_XOR3_B32,
 //               V_ADD_NC_U32, V_SUB_NC_U32, V_SUBREV_NC_U32 and V_DOT2C_F32_F16.
 //   2026-12-18  ScanVertexFetch and EmitVertexFetchLoad, the PS5's vertex fetch.
+//   2026-12-23  The lane masks of the PS5's 32-lane waves: GetMask, GetMask32 and SetMask. The
+//               S_PACKs and DPP's row shifts.
 
 #pragma once
 
@@ -122,6 +124,7 @@ public:
     void S_MUL_I32(const GcnInst& inst);
     void S_BFE(const GcnInst& inst, bool is_signed);
     void S_BFE_U64(const GcnInst& inst);
+    void S_PACK_B32_B16(bool src0_high, bool src1_high, const GcnInst& inst);
     void S_LSHL4_ADD_U32(const GcnInst& inst);
     void S_BFE_I32(const GcnInst& inst);
     void S_ABSDIFF_I32(const GcnInst& inst);
@@ -148,9 +151,9 @@ public:
     void S_BITSET_B64(const GcnInst& inst, u32 bit_value);
     void S_GETREG_B32(const GcnInst& inst);
     void S_GETPC_B64(const GcnInst& inst);
-    void S_SAVEEXEC_B64(NegateMode negate, bool is_or, const GcnInst& inst);
+    void S_SAVEEXEC(NegateMode negate, bool is_or, bool is_32, const GcnInst& inst);
     void S_ABS_I32(const GcnInst& inst);
-    void S_ANDN1_SAVEEXEC_B64(const GcnInst& inst);
+    void S_ANDN1_SAVEEXEC(bool is_32, const GcnInst& inst);
 
     // SOPC
     void S_CMP(ConditionOp cond, bool is_signed, const GcnInst& inst);
@@ -401,6 +404,12 @@ private:
     void SetDstPk(const InstOperand& operand, const pk_type<T>& value);
 
     // Vector ALU Helpers
+    // A lane mask, a bit to a lane: a pair of SGPRs, or one in a wave of 32 lanes. InverseBallot
+    // gives the lane's own bit of it.
+    [[nodiscard]] IR::U64 GetMask(const InstOperand& operand);
+    [[nodiscard]] IR::U64 GetMask32(const InstOperand& operand);
+    void SetMask(const InstOperand& operand, const IR::U1& lane_bit);
+    [[nodiscard]] IR::U32 ShiftRow(const IR::U32& value, const DppOperation& dpp);
     IR::U32 GetCarryIn(const GcnInst& inst);
     void SetCarryOut(const GcnInst& inst, const IR::U1& carry);
     IR::F32 LegacyMul(const IR::F32& a, const IR::F32& b);

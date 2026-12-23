@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-23  The scopes of the PS5's 32-lane waves, whose EXEC is one SGPR.
 
 #include <algorithm>
 #include "common/assert.h"
@@ -167,27 +168,31 @@ void CFG::EmitLabels() {
 }
 
 void CFG::SplitDivergenceScopes() {
-    const auto is_open_scope = [](const GcnInst& inst) {
+    const auto is_exec_write = [](const GcnInst& inst, Opcode wave64, Opcode wave32) {
+        return (inst.opcode == wave64 || inst.opcode == wave32) &&
+               inst.dst[0].field == OperandField::ExecLo;
+    };
+    const auto is_open_scope = [&](const GcnInst& inst) {
         // An open scope instruction is an instruction that modifies EXEC
         // but also saves the previous value to restore later. This indicates
         // we are entering a scope.
         return inst.opcode == Opcode::S_AND_SAVEEXEC_B64 ||
+               inst.opcode == Opcode::S_AND_SAVEEXEC_B32 ||
                // While this instruction does not save EXEC it is often used paired
                // with SAVEEXEC to mask the threads that didn't pass the condition
                // of initial branch.
-               (inst.opcode == Opcode::S_ANDN2_B64 && inst.dst[0].field == OperandField::ExecLo) ||
-               inst.IsCmpx();
+               is_exec_write(inst, Opcode::S_ANDN2_B64, Opcode::S_ANDN2_B32) || inst.IsCmpx();
     };
-    const auto is_close_scope = [](const GcnInst& inst) {
+    const auto is_close_scope = [&](const GcnInst& inst) {
         // Closing an EXEC scope can be either a branch instruction
         // (typical case when S_AND_SAVEEXEC_B64 is right before a branch)
         // or by a move instruction to EXEC that restores the backup.
-        return (inst.opcode == Opcode::S_MOV_B64 && inst.dst[0].field == OperandField::ExecLo) ||
+        return is_exec_write(inst, Opcode::S_MOV_B64, Opcode::S_MOV_B32) ||
                // Sometimes compiler might insert instructions between the SAVEEXEC and the branch.
                // Those instructions need to be wrapped in the condition as well so allow branch
                // as end scope instruction.
                inst.opcode == Opcode::S_CBRANCH_EXECZ || inst.opcode == Opcode::S_ENDPGM ||
-               (inst.opcode == Opcode::S_ANDN2_B64 && inst.dst[0].field == OperandField::ExecLo);
+               is_exec_write(inst, Opcode::S_ANDN2_B64, Opcode::S_ANDN2_B32);
     };
 
     for (auto blk = blocks.begin(); blk != blocks.end(); blk++) {

@@ -6,6 +6,7 @@
 //   2026-12-18  V_CMPX writes EXEC alone, as gfx10 does.
 //   2026-12-18  The PS5's V_XAD_U32, V_XOR3_B32, V_ADD_NC_U32, V_SUB_NC_U32, V_SUBREV_NC_U32 and
 //               V_DOT2C_F32_F16.
+//   2026-12-23  Lane masks are one SGPR in the PS5's waves of 32 lanes.
 
 #include <limits>
 #include "shader_recompiler/frontend/opcodes.h"
@@ -586,13 +587,14 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
 
 // VOP2
 
+// VCC, as the instructions that don't name their lane mask have it.
+constexpr InstOperand VccOperand{.field = OperandField::VccLo,
+                                 .type = ScalarType::Uint64,
+                                 .code = static_cast<u32>(OperandField::VccLo)};
+
 void Translator::V_CNDMASK_B32(const GcnInst& inst) {
-    IR::U64 mask;
-    if (inst.src[2].field == OperandField::Undefined) {
-        mask = ir.PackUint2x32(ir.CompositeConstruct(ir.GetVccLo(), ir.GetVccHi()));
-    } else {
-        mask = GetSrc64(inst.src[2]);
-    }
+    const bool uses_vcc = inst.src[2].field == OperandField::Undefined;
+    const IR::U64 mask{GetMask(uses_vcc ? VccOperand : inst.src[2])};
     const IR::Value result = ir.Select(ir.InverseBallot(mask), GetSrc<IR::F32>(inst.src[1]),
                                        GetSrc<IR::F32>(inst.src[0]));
     SetDst(inst.dst[0], IR::U32F32{result});
@@ -1276,7 +1278,7 @@ void Translator::V_CMP_F32(ConditionOp op, bool ordered, bool set_exec, const Gc
         ir.SetExec(masked);
         return;
     }
-    SetDst64(inst.dst[1], ir.Ballot(result));
+    SetMask(inst.dst[1], result);
 }
 
 void Translator::V_CMP_F64(ConditionOp op, bool ordered, bool set_exec, const GcnInst& inst) {
@@ -1310,7 +1312,7 @@ void Translator::V_CMP_F64(ConditionOp op, bool ordered, bool set_exec, const Gc
         ir.SetExec(masked);
         return;
     }
-    SetDst64(inst.dst[1], ir.Ballot(result));
+    SetMask(inst.dst[1], result);
 }
 
 void Translator::V_CMP_U32(ConditionOp op, bool is_signed, bool set_exec, const GcnInst& inst) {
@@ -1344,7 +1346,7 @@ void Translator::V_CMP_U32(ConditionOp op, bool is_signed, bool set_exec, const 
         ir.SetExec(masked);
         return;
     }
-    SetDst64(inst.dst[1], ir.Ballot(result));
+    SetMask(inst.dst[1], result);
 }
 
 void Translator::V_CMP_U64(ConditionOp op, bool is_signed, bool set_exec, const GcnInst& inst) {
@@ -1378,7 +1380,7 @@ void Translator::V_CMP_U64(ConditionOp op, bool is_signed, bool set_exec, const 
         ir.SetExec(masked);
         return;
     }
-    SetDst64(inst.dst[1], ir.Ballot(result));
+    SetMask(inst.dst[1], result);
 }
 
 void Translator::V_CMP_CLASS_F32(const GcnInst& inst) {
@@ -1400,7 +1402,7 @@ void Translator::V_CMP_CLASS_F32(const GcnInst& inst) {
         // We don't know the type yet, delay its resolution.
         value = ir.FPCmpClass32(src0, src1);
     }
-    SetDst64(inst.dst[1], ir.Ballot(value));
+    SetMask(inst.dst[1], value);
 }
 
 // VOP3a
@@ -1666,11 +1668,7 @@ void Translator::V_MAD_U64_U32(const GcnInst& inst) {
     const IR::U1 less_src1 = ir.ILessThan(sum_result, src2, false);
     const IR::U1 did_overflow = ir.LogicalOr(less_src0, less_src1);
 
-    const auto unpacked = ir.UnpackUint2x32(ir.Ballot(did_overflow));
-    const IR::U32 lo{ir.CompositeExtract(unpacked, 0U)};
-    const IR::U32 hi{ir.CompositeExtract(unpacked, 1U)};
-    ir.SetVccLo(lo);
-    ir.SetVccHi(hi);
+    SetMask(VccOperand, did_overflow);
 }
 
 void Translator::V_LSHLREV_B16(const GcnInst& inst) {
@@ -2029,26 +2027,14 @@ void Translator::V_MAD_MIXHI_F16(const GcnInst& inst) {
 }
 
 IR::U32 Translator::GetCarryIn(const GcnInst& inst) {
-    IR::U64 carry;
-    if (inst.src_count == 3) { // VOP3
-        carry = GetSrc64(inst.src[2]);
-    } else { // VOP2
-        carry = ir.PackUint2x32(ir.CompositeConstruct(ir.GetVccLo(), ir.GetVccHi()));
-    }
-
+    // VOP3 names it, VOP2 doesn't.
+    const IR::U64 carry{GetMask(inst.src_count == 3 ? inst.src[2] : VccOperand)};
     return IR::U32{ir.Select(ir.InverseBallot(carry), ir.Imm32(1), ir.Imm32(0))};
 }
 
 void Translator::SetCarryOut(const GcnInst& inst, const IR::U1& carry) {
-    if (inst.dst_count == 2) { // VOP3
-        SetDst64(inst.dst[1], ir.Ballot(carry));
-    } else { // VOP2
-        const auto unpacked = ir.UnpackUint2x32(ir.Ballot(carry));
-        const IR::U32 lo{ir.CompositeExtract(unpacked, 0U)};
-        const IR::U32 hi{ir.CompositeExtract(unpacked, 1U)};
-        ir.SetVccLo(lo);
-        ir.SetVccHi(hi);
-    }
+    // VOP3 names it, VOP2 doesn't.
+    SetMask(inst.dst_count == 2 ? inst.dst[1] : VccOperand, carry);
 }
 
 IR::F32 Translator::LegacyMul(const IR::F32& a, const IR::F32& b) {
