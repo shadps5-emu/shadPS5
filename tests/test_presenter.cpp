@@ -26,9 +26,12 @@
 #include "core/devtools/widget/shader_list.h"
 #include "core/emulator_settings.h"
 #include "core/kernel/kernel.h"
+#include "core/libraries/dialogs/save_data_dialog.h"
+#include "core/libraries/dialogs/save_data_dialog_ui.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/np/trophy_ui.h"
 #include "core/libraries/videoout/video_out.h"
+#include "imgui/renderer/imgui_core.h"
 #include "imgui_text.h"
 #include "input/controller.h"
 #include "sdl_window.h"
@@ -860,6 +863,11 @@ TEST_F(PresenterTest, Trophies) {
         EXPECT_TRUE(becomes(x, side_y, background)) << side;
     }
 
+    // The last one is let go of at the next frame.
+    EXPECT_TRUE(WaitFor([&] {
+        presenter->RequestFrame();
+        return !trophy_ui.ShouldKeepDrawing();
+    }));
     EmulatorSettings.SetTrophyPopupDisabled(true);
     show('S', {});
     EXPECT_FALSE(trophy_ui.ShouldKeepDrawing());
@@ -972,4 +980,167 @@ TEST(ShaderListTest, Window) {
     EXPECT_NE(header.find("type: ps (1)"), std::string::npos) << "its header: " << header;
     session.Click(toggle, draw);
     EXPECT_EQ(session.Frame(draw).find("type: ps (1)"), std::string::npos) << "and back";
+}
+
+// The player answers with the keyboard, which is ImGui's too.
+TEST_F(PresenterTest, SaveDataDialog) {
+    using namespace Libraries::SaveDataDialog;
+    namespace CommonDialog = Libraries::CommonDialog;
+    using CommonDialog::Status;
+    static SaveDataDialogLayer layer;
+    ImGui::Layer::AddLayer(&layer);
+    Reset();
+    CommonDialog::Reset();
+    ASSERT_EQ(CommonDialog::sceCommonDialogInitialize(), CommonDialog::Error::OK);
+    ASSERT_EQ(sceSaveDataDialogInitialize(), CommonDialog::Error::OK);
+
+    auto readback = std::make_unique<Readback>(*presenter, 640, 360);
+    presenter->SetOverlay([&](vk::CommandBuffer cmdbuf, vk::ImageView, vk::Extent2D extent) {
+        if (extent.width == 640 && extent.height == 360) {
+            readback->Record(cmdbuf);
+        }
+    });
+    const auto frames = [&](u64 count) {
+        const u64 until = Frames() + count;
+        EXPECT_TRUE(WaitFor([&] {
+            presenter->RequestFrame();
+            return Frames() >= until;
+        }));
+    };
+    const auto press = [&](SDL_Keycode code, SDL_Scancode scancode) {
+        for (const u32 type : {SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP}) {
+            SDL_Event event = Event(type);
+            event.key.key = code;
+            event.key.scancode = scancode;
+            event.key.down = type == SDL_EVENT_KEY_DOWN;
+            Send(*window, event);
+            frames(3);
+        }
+    };
+    const auto confirm = [&] { press(SDLK_SPACE, SDL_SCANCODE_SPACE); };
+    using Color = std::array<u32, 3>;
+    // The new save's picture, in the middle of it.
+    const auto picture = [&](u32 x, u32 y) { return readback->Rgb(x, y); };
+
+    const auto icon = ColorPng(255, 0, 0);
+    ProsperoSaveDataDialogNewItem new_item{"A save", icon.data(), icon.size(), {}};
+    ProsperoSaveDataDialogItems items{};
+    items.new_item = &new_item;
+    ProsperoSaveDataDialogUserMessageParam user_msg{};
+    user_msg.msg = "Save?";
+    user_msg.button_type = ButtonType::YesNo;
+    ProsperoSaveDataDialogProgressBarParam prog_bar{};
+    ProsperoSaveDataDialogParam param{};
+    param.base_param.size = sizeof(param.base_param);
+    param.size = sizeof(param);
+    param.disp_type = Type::Save;
+    param.items = &items;
+    param.user_msg_param = &user_msg;
+    param.prog_bar_param = &prog_bar;
+    ProsperoSaveDataDialogResult result{};
+    const auto open = [&](Mode mode) {
+        param.mode = mode;
+        EXPECT_EQ(sceSaveDataDialogOpen(&param), CommonDialog::Error::OK);
+        EXPECT_TRUE(layer.ShouldKeepDrawing());
+        frames(5);
+        EXPECT_TRUE(ImGui::Core::IsGamepadInputCaptured());
+    };
+    const auto answer = [&] {
+        EXPECT_EQ(sceSaveDataDialogGetStatus(), Status::FINISHED);
+        EXPECT_EQ(sceSaveDataDialogGetResult(&result), CommonDialog::Error::OK);
+        frames(3);
+        EXPECT_FALSE(layer.ShouldKeepDrawing());
+        EXPECT_FALSE(ImGui::Core::IsGamepadInputCaptured());
+        return std::pair{result.result, result.button_id};
+    };
+    using Answer = std::pair<CommonDialog::Result, ButtonId>;
+    constexpr auto ok = CommonDialog::Result::OK;
+    constexpr auto canceled = CommonDialog::Result::USER_CANCELED;
+
+    frames(3);
+    EXPECT_FALSE(layer.ShouldKeepDrawing());
+    // 600 by 300, in the middle.
+    constexpr u32 x = 20 + 8 + 8 + 76;
+    constexpr u32 y = 30 + 90;
+    const Color background = picture(x, y);
+    open(Mode::UserMessage);
+    EXPECT_EQ(picture(x, y), (Color{255, 0, 0}));
+    EXPECT_EQ(sceSaveDataDialogUpdateStatus(), Status::RUNNING) << "nobody has answered";
+    // It starts at No.
+    confirm();
+    EXPECT_EQ(answer(), (Answer{ok, ButtonId::No}));
+    EXPECT_EQ(picture(x, y), background);
+    open(Mode::UserMessage);
+    press(SDLK_LEFT, SDL_SCANCODE_LEFT);
+    confirm();
+    EXPECT_EQ(answer(), (Answer{ok, ButtonId::Yes}));
+
+    // A click outside doesn't take the keys from it.
+    open(Mode::UserMessage);
+    SDL_Event motion = Event(SDL_EVENT_MOUSE_MOTION);
+    motion.motion.x = 5.0f;
+    motion.motion.y = 5.0f;
+    Send(*window, motion);
+    frames(3);
+    for (const u32 type : {SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP}) {
+        SDL_Event click = Event(type);
+        click.button.button = SDL_BUTTON_LEFT;
+        click.button.x = 5.0f;
+        click.button.y = 5.0f;
+        click.button.down = type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+        Send(*window, click);
+        frames(3);
+    }
+    press(SDLK_LEFT, SDL_SCANCODE_LEFT);
+    confirm();
+    EXPECT_EQ(sceSaveDataDialogGetStatus(), Status::FINISHED);
+    frames(3);
+
+    // From a list, where the last one is chosen or below it the way back. 440 by 260.
+    open(Mode::List);
+    EXPECT_EQ(picture(100 + 8 + 8 + 76, 50 + 90), (Color{255, 0, 0}));
+    confirm();
+    EXPECT_EQ(answer(), (Answer{ok, ButtonId::Invalid}));
+    open(Mode::List);
+    press(SDLK_DOWN, SDL_SCANCODE_DOWN);
+    confirm();
+    EXPECT_EQ(answer(), (Answer{canceled, ButtonId::Invalid}));
+    items.new_item = nullptr;
+    open(Mode::List);
+    confirm();
+    EXPECT_EQ(answer(), (Answer{canceled, ButtonId::Invalid})) << "nothing to choose";
+
+    // The bar fills, and no key ends it.
+    open(Mode::ProgressBar);
+    const u32 bar_y = 330 - 45 + 5 + 4;
+    const Color empty = picture(400, bar_y);
+    EXPECT_EQ(sceSaveDataDialogProgressBarSetValue(ProgressBarTarget::Default, 95),
+              CommonDialog::Error::OK);
+    frames(3);
+    EXPECT_NE(picture(400, bar_y), empty);
+    confirm();
+    EXPECT_EQ(sceSaveDataDialogGetStatus(), Status::RUNNING);
+    // The game ends it.
+    EXPECT_EQ(sceSaveDataDialogClose(nullptr), CommonDialog::Error::OK);
+    EXPECT_EQ(answer(), (Answer{ok, ButtonId::Invalid}));
+
+    // One without buttons, which goes away by itself when the game ends it.
+    user_msg.button_type = ButtonType::None;
+    open(Mode::UserMessage);
+    confirm();
+    EXPECT_EQ(sceSaveDataDialogGetStatus(), Status::RUNNING);
+    EXPECT_EQ(sceSaveDataDialogClose(nullptr), CommonDialog::Error::OK);
+    EXPECT_TRUE(WaitFor([] { return !ImGui::Core::IsGamepadInputCaptured(); }));
+
+    // The window closes with one open: it isn't answered.
+    open(Mode::UserMessage);
+    presenter->SetOverlay(nullptr);
+    frames(5);
+    readback.reset();
+    presenter.reset();
+    EXPECT_FALSE(ImGui::Core::IsGamepadInputCaptured());
+    EXPECT_EQ(sceSaveDataDialogGetStatus(), Status::RUNNING);
+    Reset();
+    CommonDialog::Reset();
+    ImGui::Layer::RemoveLayer(&layer);
 }

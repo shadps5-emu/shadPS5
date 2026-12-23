@@ -6,12 +6,15 @@
 //               savedata_prospero/<title ID>, mounted at /savedata<slot>. No save data memory,
 //               backups or events.
 //   2026-12-23  sceSaveDataDelete.
+//   2026-12-23  DescribeSave, for the save data dialog.
 
 #pragma once
 
 #include <cstddef>
 #include <filesystem>
+#include <optional>
 #include <string_view>
+#include <vector>
 #include "common/types.h"
 
 namespace Libraries {
@@ -202,6 +205,18 @@ s32 PS5_SYSV_ABI sceSaveDataSaveIcon(const ProsperoSaveDataMountPoint* mount_poi
 
 // Where the user's saves of a title are on the host.
 std::filesystem::path SaveUserDir(std::string_view title_id, s32 user_id);
+
+// What a dialog shows of a save.
+struct SaveDescription {
+    ProsperoSaveDataParam param; // with the time of its last write
+    u64 size;                    // in bytes, of the blocks its files take
+    std::vector<u8> icon;        // a PNG, or nothing
+    bool is_broken;
+};
+
+// Of a title, or of the game if title_id is empty. Nothing if it isn't there.
+std::optional<SaveDescription> DescribeSave(s32 user_id, std::string_view title_id,
+                                            std::string_view dir_name);
 
 // Unmounts every save, for a game that ends. One whose update wasn't committed goes back to how it
 // was before it when it's next looked for.

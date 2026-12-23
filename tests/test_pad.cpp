@@ -15,6 +15,7 @@
 #include <SDL3/SDL_keycode.h>
 
 #include "common/path_util.h"
+#include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/pad/pad.h"
 #include "core/libraries/pad/pad_errors.h"
@@ -185,6 +186,31 @@ TEST_F(PadTest, OpensReadsAndLightsPlayer1sPad) {
 }
 
 // Only player 1's standard port is the controller: other ports read as disconnected.
+// The player answers it with the same buttons.
+TEST_F(PadTest, ADialogTakesThePads) {
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    const int handle = Open()(Player1()->user_id, 0, 0, nullptr);
+    ASSERT_GT(handle, 0);
+    Input::KeyEvent(SDLK_N, true);
+    Input::KeyEvent(SDLK_A, true);
+    ProsperoPadData data{};
+    ASSERT_EQ(ReadState()(handle, &data), PROSPERO_OK);
+    const u32 cross = Bit(ProsperoPadButtonDataOffset::Cross);
+    EXPECT_EQ(Bit(data.buttons), cross);
+    EXPECT_EQ(data.leftStick.x, 0);
+
+    Libraries::CommonDialog::SetOpen(true);
+    ASSERT_EQ(ReadState()(handle, &data), PROSPERO_OK);
+    EXPECT_EQ(Bit(data.buttons), 0x80000000u);
+    EXPECT_TRUE(data.connected);
+    EXPECT_NE(data.timestamp, 0u);
+    EXPECT_EQ(data.leftStick.x, 128);
+    Libraries::CommonDialog::SetOpen(false);
+    ASSERT_EQ(ReadState()(handle, &data), PROSPERO_OK);
+    EXPECT_EQ(Bit(data.buttons), cross);
+    EXPECT_EQ(data.leftStick.x, 0);
+}
+
 TEST_F(PadTest, OtherPortsAreUnconnected) {
     ASSERT_EQ(Init()(), PROSPERO_OK);
     const s32 user = Player1()->user_id;

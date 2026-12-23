@@ -39,6 +39,7 @@ enum class Class {
     Lib_NpUds,         ///< The LibSceNpUniversalDataSystem implementation.
     Lib_Pad,           ///< The LibScePad implementation.
     Lib_SaveData,      ///< The LibSceSaveData implementation.
+    Lib_SaveDataDlg,   ///< The LibSceSaveDataDialog implementation.
     Lib_SysModule,     ///< The libSceSysmodule implementation.
     Lib_SystemService, ///< The LibSceSystemService implementation.
     Lib_UserService,   ///< The LibSceUserService implementation.

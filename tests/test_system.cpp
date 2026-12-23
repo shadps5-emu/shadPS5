@@ -206,6 +206,19 @@ TEST_F(SystemTest, TheDialogsInitializeOnce) {
               CommonDialog::Error::ALREADY_SYSTEM_INITIALIZED);
     CommonDialog::Reset();
     EXPECT_EQ(CommonDialog::sceCommonDialogInitialize(), CommonDialog::Error::OK);
+
+    // One is used at a time.
+    EXPECT_FALSE(CommonDialog::sceCommonDialogIsUsed());
+    EXPECT_TRUE(CommonDialog::Use());
+    EXPECT_FALSE(CommonDialog::Use());
+    EXPECT_TRUE(CommonDialog::sceCommonDialogIsUsed());
+    CommonDialog::StopUsing();
+    EXPECT_TRUE(CommonDialog::Use());
+    CommonDialog::SetOpen(true);
+    CommonDialog::Reset();
+    EXPECT_FALSE(CommonDialog::sceCommonDialogIsUsed());
+    EXPECT_FALSE(CommonDialog::IsOpen());
+    EXPECT_FALSE(CommonDialog::IsInitialized());
 }
 
 // By the NIDs Dreaming Sarah asks for them by.
@@ -237,4 +250,6 @@ TEST_F(SystemTest, Exports) {
               HleFunctionAddress<&sceSystemServiceReceiveEvent>());
     EXPECT_EQ(find("libSceCommonDialog", "uoUpLGNkygk"),
               HleFunctionAddress<&CommonDialog::sceCommonDialogInitialize>());
+    EXPECT_EQ(find("libSceCommonDialog", "BQ3tey0JmQM"),
+              HleFunctionAddress<&CommonDialog::sceCommonDialogIsUsed>());
 }

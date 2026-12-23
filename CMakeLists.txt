@@ -379,6 +379,10 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/save_data/savedata_error.h
          src/core/libraries/dialogs/common_dialog.cpp
          src/core/libraries/dialogs/common_dialog.h
+         src/core/libraries/dialogs/save_data_dialog.cpp
+         src/core/libraries/dialogs/save_data_dialog.h
+         src/core/libraries/dialogs/save_data_dialog_ui.cpp
+         src/core/libraries/dialogs/save_data_dialog_ui.h
          src/core/libraries/system_service/system_service.cpp
          src/core/libraries/system_service/system_service.h
          src/core/libraries/system_service/system_service_error.h

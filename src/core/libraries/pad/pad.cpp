@@ -21,6 +21,7 @@
 //               Registered in the HLE module.
 //   2026-12-21  A user's standard port is the pad of their player, 1 to 4, not only player 1's.
 //   2026-12-23  shadPS4's scePadClose.
+//   2026-12-23  The pads read as intercepted while a dialog is open.
 
 #include <algorithm>
 #include <mutex>
@@ -28,6 +29,7 @@
 #include <utility>
 
 #include "common/logging/log.h"
+#include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/pad/pad.h"
 #include "core/libraries/pad/pad_errors.h"
@@ -111,6 +113,11 @@ void FillData(ProsperoPadData* data, const Input::ControllerState& state, bool c
     data->timestamp = state.time;
     data->connectedCount = static_cast<u8>(std::min(connected_count, 255));
     if (!connected) {
+        return;
+    }
+    // The player is answering a dialog, not playing.
+    if (CommonDialog::IsOpen()) {
+        data->buttons = ProsperoPadButtonDataOffset::Intercepted;
         return;
     }
 

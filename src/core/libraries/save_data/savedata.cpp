@@ -8,12 +8,14 @@
 //               keeps a copy of the save until its update is committed. The console calls a save
 //               broken when its update wasn't; here it goes back to that copy.
 //   2026-12-23  sceSaveDataDelete.
+//   2026-12-23  DescribeSave, for the save data dialog.
 
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -860,6 +862,29 @@ s32 PS5_SYSV_ABI sceSaveDataSaveIcon(const ProsperoSaveDataMountPoint* mount_poi
     return WriteSaveFile(SysDir(g_mounts[*slot]->path) / "icon0.png", icon->buf, icon->data_size)
                ? PROSPERO_OK
                : PROSPERO_SAVE_DATA_ERROR_INTERNAL;
+}
+
+std::optional<SaveDescription> DescribeSave(s32 user_id, std::string_view title_id,
+                                            std::string_view dir_name) {
+    if (!IsDirName(dir_name) || (!title_id.empty() && !IsTitleId(title_id))) {
+        return std::nullopt;
+    }
+    std::scoped_lock lock{g_mutex};
+    const auto save = SaveUserDir(title_id.empty() ? TitleId() : title_id, user_id) / dir_name;
+    std::error_code ec;
+    // The copy of one that couldn't be brought back.
+    const bool has_copy = !IsMounted(save) && fs::exists(Beside(save, COPY_PREFIX), ec);
+    if (!has_copy && !fs::is_directory(SysDir(save), ec)) {
+        return std::nullopt;
+    }
+    SaveDescription description{};
+    description.is_broken = !ReadSaveFile(ParamPath(save), description.param) || has_copy;
+    const auto size = GetSize(save);
+    description.param.mtime = size.mtime;
+    description.size = (size.blocks - size.free_blocks) * SAVE_DATA_BLOCK_SIZE;
+    std::ifstream icon(SysDir(save) / "icon0.png", std::ios::binary);
+    description.icon.assign(std::istreambuf_iterator<char>(icon), {});
+    return description;
 }
 
 void Reset() {

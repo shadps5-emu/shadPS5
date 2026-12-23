@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-08  Copied from shadPS4, declaring Frontend::WindowSDL.
+//   2026-12-23  It can be included after imgui_impl_vulkan.h.
 
 #pragma once
 
@@ -23,7 +24,7 @@ struct Frame;
 
 namespace ImGui::Core {
 
-void Initialize(const Vulkan::Instance& instance, const Frontend::WindowSDL& window,
+void Initialize(const ::Vulkan::Instance& instance, const Frontend::WindowSDL& window,
                 u32 image_count, vk::Format surface_format,
                 const vk::AllocationCallbacks* allocator = nullptr);
 

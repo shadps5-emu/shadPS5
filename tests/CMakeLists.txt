@@ -216,6 +216,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/np/trophy_rules.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/save_data/savedata.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/common_dialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/save_data_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/system_service/system_service.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/user_service/user_service.cpp
     ${CMAKE_SOURCE_DIR}/src/core/user_manager.cpp
@@ -330,6 +331,7 @@ set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/devtools/widget/shader_list.cpp
     ${SHADER_DECODER_SOURCES}
     ${IMGUI_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/save_data_dialog_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/np/trophy_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
@@ -464,6 +466,7 @@ set(SAVE_DATA_TEST_SOURCES
 
     # Tests
     test_save_data.cpp
+    test_save_data_dialog.cpp
 )
 
 add_executable(shadps5_save_data_test ${SAVE_DATA_TEST_SOURCES})

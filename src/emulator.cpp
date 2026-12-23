@@ -32,6 +32,7 @@
 #include "core/libraries/agc/agc.h"
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/dialogs/common_dialog.h"
+#include "core/libraries/dialogs/save_data_dialog_ui.h"
 #include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libs.h"
@@ -105,6 +106,7 @@ void Emulator::ReleaseGame() {
     // before the queues their events are in.
     Libraries::Agc::ResetGpu();
     Libraries::VideoOut::Reset();
+    Libraries::SaveDataDialog::Reset();
     Libraries::CommonDialog::Reset();
     Libraries::SystemService::Reset();
     Libraries::UserService::Reset();
@@ -582,8 +584,11 @@ bool Emulator::OpenWindow() {
     static Input::UserPickerLayer user_picker;
     // And the trophies the players get.
     static Libraries::Np::Trophies::TrophyUI trophy_ui;
+    // And what the game asks them about its saves, under the other two.
+    static Libraries::SaveDataDialog::SaveDataDialogLayer save_data_dialog;
     static const bool layers_added =
-        (ImGui::Layer::AddLayer(&user_picker), ImGui::Layer::AddLayer(&trophy_ui), true);
+        (ImGui::Layer::AddLayer(&save_data_dialog), ImGui::Layer::AddLayer(&user_picker),
+         ImGui::Layer::AddLayer(&trophy_ui), true);
     (void)layers_added;
     Libraries::Np::Trophies::SetUnlockListener([](const auto& trophy) { trophy_ui.Show(trophy); });
     return true;
