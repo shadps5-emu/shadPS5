@@ -269,7 +269,7 @@ union Regs {
     }
 
     bool IsClipDisabled() const {
-        return clipper_control.clip_disable || primitive_type == PrimitiveType::RectList;
+        return clipper_control.clip_disable || IsRectList(primitive_type);
     }
 };
 

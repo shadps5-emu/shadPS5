@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-23  RectList2D, the PS5's rect list, and IsRectList.
 
 #pragma once
 
@@ -19,6 +20,7 @@ enum class PrimitiveType : u32 {
     TriangleList = 4,
     TriangleFan = 5,
     TriangleStrip = 6,
+    RectList2D = 7, ///< Each rect is the bounding box of a triangle.
     PatchPrimitive = 9,
     AdjLineList = 10,
     AdjLineStrip = 11,
@@ -30,6 +32,11 @@ enum class PrimitiveType : u32 {
     QuadStrip = 20,
     Polygon = 21,
 };
+
+/// Whether each primitive is an axis-aligned rectangle given by three vertices.
+constexpr bool IsRectList(PrimitiveType type) {
+    return type == PrimitiveType::RectList || type == PrimitiveType::RectList2D;
+}
 
 struct IndexBufferBase {
     u32 base_addr_hi : 8;

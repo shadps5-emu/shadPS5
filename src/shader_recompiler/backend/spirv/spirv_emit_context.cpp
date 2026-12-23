@@ -53,6 +53,7 @@ static constexpr u32 NumVertices(AmdGpu::PrimitiveType type) {
     case AmdGpu::PrimitiveType::TriangleList:
     case AmdGpu::PrimitiveType::TriangleStrip:
     case AmdGpu::PrimitiveType::RectList:
+    case AmdGpu::PrimitiveType::RectList2D:
         return 3u;
     case AmdGpu::PrimitiveType::AdjTriangleList:
         return 6u;

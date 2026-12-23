@@ -1416,7 +1416,7 @@ void Rasterizer::UpdatePrimitiveState(const bool is_indexed) const {
     const auto is_patch_list_topology = [](const AmdGpu::PrimitiveType type) {
         // Quad and rect lists are emulated using tessellation.
         return type == AmdGpu::PrimitiveType::PatchPrimitive ||
-               type == AmdGpu::PrimitiveType::QuadList || type == AmdGpu::PrimitiveType::RectList;
+               type == AmdGpu::PrimitiveType::QuadList || AmdGpu::IsRectList(type);
     };
 
     const auto prim_restart =

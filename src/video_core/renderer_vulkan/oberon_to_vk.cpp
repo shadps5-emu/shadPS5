@@ -101,6 +101,7 @@ bool IsPrimitiveCulled(AmdGpu::PrimitiveType type) {
     case AmdGpu::PrimitiveType::LineStrip:
     case AmdGpu::PrimitiveType::AdjLineList:
     case AmdGpu::PrimitiveType::AdjLineStrip:
+    case AmdGpu::PrimitiveType::RectList2D:
     case AmdGpu::PrimitiveType::RectList: // Screen-aligned rectangles that are not culled
     case AmdGpu::PrimitiveType::LineLoop:
         return false;
@@ -140,6 +141,7 @@ vk::PrimitiveTopology PrimitiveType(AmdGpu::PrimitiveType type) {
         return vk::PrimitiveTopology::ePatchList;
     case AmdGpu::PrimitiveType::QuadList:
     case AmdGpu::PrimitiveType::RectList:
+    case AmdGpu::PrimitiveType::RectList2D:
         return vk::PrimitiveTopology::ePatchList;
     default:
         UNREACHABLE_MSG("Unimplemented primitive type: {}", static_cast<u32>(type));

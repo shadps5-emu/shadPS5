@@ -446,6 +446,19 @@ TEST_F(RasterizerTest, DrawsRectLists) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+TEST_F(RasterizerTest, DrawsPs5RectLists) {
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    constexpr std::array<float, 9> Corner = {-1.0f, -1.0f, 0.0f, 1.0f, -1.0f,
+                                             0.0f,  -1.0f, 1.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Corner);
+    Regs().primitive_type = AmdGpu::PrimitiveType::RectList2D;
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Pixel(2, 2))[0], 0xFFu);
+    EXPECT_EQ(Rgba(Pixel(Width - 3, Height - 3))[0], 0xFFu) << "past the triangle";
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // The GPU's draws compile their shaders on the rasterizer bound to it, as the game's do.
 TEST_F(RasterizerTest, GpuDrawsCompileShaders) {
     SetTarget();
