@@ -7,6 +7,7 @@
 //               the accessibility parameters are the PS5's. Reset, for a game that ends.
 //   2026-12-23  sceSystemServiceReceiveEvent.
 //   2026-12-23  sceSystemServiceParamGetString.
+//   2026-12-23  sceSystemServiceGetDisplaySafeAreaInfo.
 
 #pragma once
 
@@ -20,6 +21,12 @@ namespace Libraries::SystemService {
 
 // The least room for a text parameter, which fills it.
 constexpr u64 SYSTEM_PARAM_STRING_SIZE = 65;
+
+struct ProsperoSystemServiceDisplaySafeAreaInfo {
+    // How much of the display's width and height is sure to be seen
+    float ratio;
+    u8 reserved[128];
+};
 
 enum class ProsperoSystemServiceParamId : s32 {
     Lang = 1,
@@ -120,6 +127,8 @@ struct ProsperoSystemServiceEvent;
 // Whether the game hasn't hidden its splash screen.
 bool IsSplashVisible();
 
+s32 PS5_SYSV_ABI
+sceSystemServiceGetDisplaySafeAreaInfo(ProsperoSystemServiceDisplaySafeAreaInfo* info);
 s32 PS5_SYSV_ABI sceSystemServiceGetStatus(ProsperoSystemServiceStatus* status);
 s32 PS5_SYSV_ABI sceSystemServiceHideSplashScreen();
 s32 PS5_SYSV_ABI sceSystemServiceReceiveEvent(ProsperoSystemServiceEvent* event);

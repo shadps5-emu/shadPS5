@@ -10,6 +10,7 @@
 //               for an unknown parameter. The whole status is cleared.
 //   2026-12-23  sceSystemServiceReceiveEvent, which has none.
 //   2026-12-23  sceSystemServiceParamGetString, for the console's name.
+//   2026-12-23  shadPS4's sceSystemServiceGetDisplaySafeAreaInfo.
 
 #include <algorithm>
 #include <atomic>
@@ -90,6 +91,18 @@ s32 GameLanguage() {
 
 bool IsSplashVisible() {
     return g_splash_visible;
+}
+
+s32 PS5_SYSV_ABI
+sceSystemServiceGetDisplaySafeAreaInfo(ProsperoSystemServiceDisplaySafeAreaInfo* info) {
+    LOG_DEBUG(Lib_SystemService, "called");
+    if (info == nullptr) {
+        LOG_ERROR(Lib_SystemService, "info is null");
+        return PROSPERO_SYSTEM_SERVICE_ERROR_PARAMETER;
+    }
+    // A window shows all of it.
+    info->ratio = 1.0f;
+    return PROSPERO_OK;
 }
 
 s32 PS5_SYSV_ABI sceSystemServiceGetStatus(ProsperoSystemServiceStatus* status) {
@@ -221,6 +234,7 @@ void Reset() {
 
 void RegisterLib(HleModuleDefinition& module) {
     auto& lib = module.AddLibrary("libSceSystemService", 1, "libSceSystemService");
+    lib.Export<&sceSystemServiceGetDisplaySafeAreaInfo>("1n37q1Bvc5Y");
     lib.Export<&sceSystemServiceGetStatus>("rPo6tV8D9bM");
     lib.Export<&sceSystemServiceHideSplashScreen>("Vo5V8KAwCmk");
     lib.Export<&sceSystemServiceReceiveEvent>("656LMQSrg6U");

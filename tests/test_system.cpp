@@ -191,6 +191,14 @@ TEST_F(SystemTest, TimeZoneAndSummertime) {
 }
 #endif
 
+TEST_F(SystemTest, TheWholeDisplayIsSafe) {
+    SystemService::ProsperoSystemServiceDisplaySafeAreaInfo info{};
+    EXPECT_EQ(SystemService::sceSystemServiceGetDisplaySafeAreaInfo(&info), PROSPERO_OK);
+    EXPECT_EQ(info.ratio, 1.0f);
+    EXPECT_EQ(SystemService::sceSystemServiceGetDisplaySafeAreaInfo(nullptr),
+              PROSPERO_SYSTEM_SERVICE_ERROR_PARAMETER);
+}
+
 TEST_F(SystemTest, TheGameHidesItsSplashScreen) {
     EXPECT_TRUE(SystemService::IsSplashVisible());
     EXPECT_EQ(SystemService::sceSystemServiceHideSplashScreen(), PROSPERO_OK);
@@ -258,6 +266,8 @@ TEST_F(SystemTest, Exports) {
         return 0;
     };
     using namespace SystemService;
+    EXPECT_EQ(find("libSceSystemService", "1n37q1Bvc5Y"),
+              HleFunctionAddress<&sceSystemServiceGetDisplaySafeAreaInfo>());
     EXPECT_EQ(find("libSceSystemService", "rPo6tV8D9bM"),
               HleFunctionAddress<&sceSystemServiceGetStatus>());
     EXPECT_EQ(find("libSceSystemService", "Vo5V8KAwCmk"),

@@ -36,6 +36,8 @@
 #include <unistd.h>
 #endif
 
+#include <fmt/ranges.h>
+
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/thread.h"
@@ -60,6 +62,29 @@ static std::span<const u32> NextPacket(std::span<const u32> span, size_t offset)
 
     return span.subspan(offset);
 }
+
+// The last packets of a buffer: where they were and their first dwords.
+struct PacketTrail {
+    std::array<std::pair<size_t, u32>, 16> packets{};
+    size_t count = 0;
+
+    void Add(size_t offset, u32 header) {
+        packets[count++ % packets.size()] = {offset, header};
+    }
+
+    // For a packet that doesn't fit, which is the last. rest is what the buffer has from it on.
+    void Log(std::span<const u32> rest, size_t size) const {
+        LOG_ERROR(Render, "A packet is past the end of its buffer of {} dwords, after:", size);
+        for (size_t i = count - std::min(count, packets.size()); i < count; ++i) {
+            const auto [offset, header] = packets[i % packets.size()];
+            LOG_ERROR(Render, "  dword {}: {:#010x} {}, {} dwords", offset, header,
+                      Libraries::Agc::Pm4OpcodeName((header >> 8) & 0xFF),
+                      Libraries::Agc::Pm4PacketSizeDw(header));
+        }
+        LOG_ERROR(Render, "  the rest: {:#010x}",
+                  fmt::join(rest.first(std::min<size_t>(rest.size(), 16)), " "));
+    }
+};
 
 Oberon::Oberon() {
     regs.SetDefaults();
@@ -299,10 +324,13 @@ void Oberon::DmaData(const PM4DmaData* dma_data) {
 Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
     using namespace Libraries::Agc;
     const auto* const base = dcb.data();
+    const size_t size = dcb.size();
+    PacketTrail trail;
 
     while (!dcb.empty()) {
         const auto* header = reinterpret_cast<const PM4Header*>(dcb.data());
         const u32 type = header->type;
+        trail.Add(dcb.data() - base, header->raw);
 
         switch (type) {
         default:
@@ -324,6 +352,7 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
                       Pm4OpcodeName(static_cast<u32>(opcode)), static_cast<u32>(opcode), count + 1);
             if (count + 1 > dcb.size()) {
                 // NextPacket's error, before the packet is read.
+                trail.Log(dcb, size);
                 dcb = NextPacket(dcb, count + 1);
                 continue;
             }
