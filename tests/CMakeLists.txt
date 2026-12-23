@@ -207,6 +207,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libc_internal/libc_internal.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/audioout.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/audioout2.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/openal_audio_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/sdl_audio_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp

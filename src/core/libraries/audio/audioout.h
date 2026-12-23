@@ -440,6 +440,8 @@ s32 PS5_SYSV_ABI sceAudioOutSparkControlSetEqCoef();
 s32 PS5_SYSV_ABI sceAudioOutSetSystemDebugState(ProsperoAudioOutSystemDebugStateElement element,
                                                 ProsperoAudioOutSystemDebugStateParam* param);
 s32 ForceClosePort(s32 handle);
+// Initializes the output for libSceAudioOut2, unless the game already did.
+void InitForAudioOut2();
 // Closes every port and undoes sceAudioOutInit.
 void Reset();
 void AdjustVol();

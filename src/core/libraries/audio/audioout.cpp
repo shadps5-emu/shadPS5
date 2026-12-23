@@ -6,6 +6,7 @@
 //               threads are shadPS4's Kernel::Thread from shadPS5's kernel/threads.h. Mastering is
 //               not copied: sceAudioOutMastering* are stubs and nothing masters the output. Reset
 //               closes the ports and undoes sceAudioOutInit, for the tests and the next game.
+//   2026-12-23  libSceAudioOut2, in audioout2.cpp, plays through these ports.
 
 #include <algorithm>
 #include <atomic>
@@ -30,6 +31,7 @@
 #include "core/kernel/dynlib.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/audio/audioout.h"
+#include "core/libraries/audio/audioout2.h"
 #include "core/libraries/audio/audioout_backend.h"
 #include "core/libraries/audio/audioout_error.h"
 #include "core/libraries/kernel/time.h"
@@ -46,6 +48,8 @@ std::mutex port_allocation_mutex;
 
 static std::unique_ptr<AudioOutBackend> audio;
 static std::atomic<int> lazy_init{0};
+// Set when only libSceAudioOut2 initialized it: the game's own sceAudioOutInit still succeeds.
+static std::atomic<bool> init_for_audio_out2{false};
 
 // Port allocation ranges
 constexpr struct PortRange {
@@ -367,11 +371,20 @@ static u32 AllowedAttributes(ProsperoAudioOutPort type) {
 /*
  * sceAudioOut implementation
  **/
+void InitForAudioOut2() {
+    if (lazy_init.load(std::memory_order_acquire) == 0 && sceAudioOutInit() == PROSPERO_OK) {
+        init_for_audio_out2 = true;
+    }
+}
+
 s32 PS5_SYSV_ABI sceAudioOutInit() {
     LOG_TRACE(Lib_AudioOut, "called");
 
     int expected = 0;
     if (!lazy_init.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
+        if (init_for_audio_out2.exchange(false)) {
+            return PROSPERO_OK;
+        }
         return PROSPERO_AUDIO_OUT_ERROR_ALREADY_INIT;
     }
 
@@ -633,6 +646,7 @@ s32 ForceClosePort(s32 handle) {
 }
 
 void Reset() {
+    AudioOut2::Reset();
     std::vector<s32> handles;
     {
         std::shared_lock read_lock{port_table_mutex};
@@ -646,6 +660,7 @@ void Reset() {
         ForceClosePort(handle);
     }
     audio.reset();
+    init_for_audio_out2 = false;
     lazy_init.store(0, std::memory_order_release);
 }
 
@@ -1420,6 +1435,7 @@ s32 PS5_SYSV_ABI sceAudioOutSetSystemDebugState(ProsperoAudioOutSystemDebugState
 }
 
 void RegisterLib(HleModuleDefinition& module) {
+    AudioOut2::RegisterLib(module);
     auto& lib = module.AddLibrary("libSceAudioOut", 1, "libSceAudioOut");
     lib.Export<&sceAudioOutA3dControl>("Iz9X7ISldhs");
     lib.Export<&sceAudioOutA3dExit>("9RVIoocOVAo");

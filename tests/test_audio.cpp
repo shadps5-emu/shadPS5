@@ -33,6 +33,7 @@
 #include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/audio/audioout.h"
+#include "core/libraries/audio/audioout2.h"
 #include "core/libraries/audio/audioout_error.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/kernel/threads/thread_state.h"
@@ -629,6 +630,98 @@ TEST_F(AudioOutTest, OutputsTogether) {
     EXPECT_GT(played, 0);
     EXPECT_EQ(sceAudioOutClose(a), PROSPERO_OK) << "nothing still holds it";
     EXPECT_EQ(sceAudioOutClose(b), PROSPERO_OK);
+}
+
+// What FMOD does: a 7.1 main port, and an object to the right.
+TEST_F(AudioOutTest, AudioOut2MixesItsPorts) {
+    using namespace Libraries::AudioOut2;
+    const auto file = root / "played.raw";
+    SDL_SetHint(SDL_HINT_AUDIO_DISK_OUTPUT_FILE, file.string().c_str());
+    SDL_SetHint(SDL_HINT_AUDIO_FORMAT, "F32");
+    SDL_SetHint(SDL_HINT_AUDIO_CHANNELS, "8");
+    SDL_SetHint(SDL_HINT_AUDIO_FREQUENCY, "48000");
+    StartAudio("disk");
+
+    ASSERT_EQ(sceAudioOut2Initialize(), PROSPERO_OK);
+    EXPECT_EQ(sceAudioOut2Initialize(), PROSPERO_AUDIO_OUT2_ERROR_ALREADY_INIT);
+    EXPECT_EQ(sceAudioOutInit(), PROSPERO_OK) << "the game's own init";
+    EXPECT_EQ(sceAudioOutInit(), PROSPERO_AUDIO_OUT_ERROR_ALREADY_INIT);
+
+    ProsperoAudioOut2ContextParam param;
+    ASSERT_EQ(sceAudioOut2ContextResetParam(&param), PROSPERO_OK);
+    param.max_ports = 18;
+    param.num_grains = 256;
+    u64 size = 0;
+    ASSERT_EQ(sceAudioOut2ContextQueryMemory(&param, &size), PROSPERO_OK);
+    EXPECT_NE(size, 0u);
+    std::vector<u8> memory_(size);
+    u64 context = ~0ull;
+    ASSERT_EQ(sceAudioOut2ContextCreate(&param, memory_.data(), size, &context), PROSPERO_OK);
+    u64 user = ~0ull;
+    ASSERT_EQ(sceAudioOut2UserCreate(0xff, &user), PROSPERO_OK);
+    const auto create = [&](u16 type, u32 format) {
+        ProsperoAudioOut2PortParam port_param{};
+        port_param.port_type = type;
+        port_param.data_format = format;
+        port_param.sampling_freq = 48000;
+        port_param.user = user;
+        u64 port = ~0ull;
+        EXPECT_EQ(sceAudioOut2PortCreate(context, &port_param, &port), PROSPERO_OK);
+        return port;
+    };
+    const u64 bed = create(PROSPERO_AUDIO_OUT2_PORT_TYPE_MAIN, 0x800);
+    const u64 object = create(PROSPERO_AUDIO_OUT2_PORT_TYPE_OBJECT, 0x100);
+    const u64 vibration = create(PROSPERO_AUDIO_OUT2_PORT_TYPE_VIBRATION, 0x200);
+
+    // Each channel plays its own index, plus one, in sixteenths.
+    std::vector<float> bed_samples(256 * 8);
+    for (size_t i = 0; i < bed_samples.size(); i++) {
+        bed_samples[i] = static_cast<float>(i % 8 + 1) / 16.0f;
+    }
+    std::vector<float> other_samples(256 * 2, 0.5f);
+    const float* bed_pcm = bed_samples.data();
+    const float* other_pcm = other_samples.data();
+    const float gain = 0.5f;
+    const std::array<float, 3> position{3.0f, 0.0f, 0.0f};
+    const auto begin = std::chrono::steady_clock::now();
+    for (int i = 0; i < 60; i++) {
+        const ProsperoAudioOut2Attribute bed_attribute{0, 0, &bed_pcm, sizeof(bed_pcm)};
+        ASSERT_EQ(sceAudioOut2PortSetAttributes(bed, &bed_attribute, 1), PROSPERO_OK);
+        const std::array<ProsperoAudioOut2Attribute, 3> attributes{
+            {{0, 0, &other_pcm, sizeof(other_pcm)},
+             {1, 0, &gain, sizeof(gain)},
+             {3, 0, &position, sizeof(position)}}};
+        ASSERT_EQ(sceAudioOut2PortSetAttributes(object, attributes.data(), 3), PROSPERO_OK);
+        ASSERT_EQ(sceAudioOut2PortSetAttributes(vibration, attributes.data(), 1), PROSPERO_OK);
+        ASSERT_EQ(sceAudioOut2ContextAdvance(context), PROSPERO_OK);
+        ASSERT_EQ(sceAudioOut2ContextPush(context, 1), PROSPERO_OK);
+    }
+    // 60 pushes of 5.3 ms.
+    EXPECT_GT(std::chrono::steady_clock::now() - begin, 250ms) << "a push waits";
+    std::this_thread::sleep_for(100ms);
+
+    EXPECT_EQ(sceAudioOut2PortDestroy(object), PROSPERO_OK);
+    EXPECT_LT(sceAudioOut2PortDestroy(object), 0);
+    EXPECT_EQ(sceAudioOut2UserDestroy(user), PROSPERO_OK);
+    EXPECT_EQ(sceAudioOut2ContextDestroy(context), PROSPERO_OK);
+    EXPECT_LT(sceAudioOut2PortDestroy(bed), 0) << "gone with its context";
+    EXPECT_LT(sceAudioOut2ContextPush(context, 1), 0);
+    Libraries::AudioOut::Reset();
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    audio_started = false;
+
+    // The host has the back pair before the side pair. The object adds a quarter to the right.
+    std::ifstream in{file, std::ios::binary};
+    std::array<float, 8> frame{};
+    bool played = false;
+    while (!played && in.read(reinterpret_cast<char*>(frame.data()), sizeof(frame))) {
+        played = frame[0] != 0.0f;
+    }
+    ASSERT_TRUE(played);
+    const std::array<float, 8> expected{1, 6, 3, 4, 7, 8, 5, 6};
+    for (size_t i = 0; i < frame.size(); i++) {
+        EXPECT_NEAR(frame[i] * 16.0f, expected[i], 0.01f) << "channel " << i;
+    }
 }
 
 TEST_F(AudioOutTest, OpenALPlaysAtTheGamesVolume) {

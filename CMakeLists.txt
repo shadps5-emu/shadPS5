@@ -308,6 +308,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/agc/shader_dump.h
          src/core/libraries/audio/audioout.cpp
          src/core/libraries/audio/audioout.h
+         src/core/libraries/audio/audioout2.cpp
+         src/core/libraries/audio/audioout2.h
          src/core/libraries/audio/audioout_backend.h
          src/core/libraries/audio/audioout_error.h
          src/core/libraries/audio/openal_audio_out.cpp
