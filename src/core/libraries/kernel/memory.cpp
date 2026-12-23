@@ -23,6 +23,9 @@
 //               bits are the kernel's: execute is EINVAL, not EACCES.
 //   2026-12-22  Flexible and direct memory that a system module maps with no address goes to the
 //               system's heap, as libkernel and the kernel have it.
+//   2026-12-23  shadPS4's sceKernelIsAddressSanitizerEnabled, and what else the games' libc.prx
+//               asks as it starts: no sanitizer replaces its allocators, and no module keeps a
+//               segment for its heap's traces.
 
 #include <bit>
 #include <cstring>
@@ -589,10 +592,35 @@ s32 PS5_SYSV_ABI sceKernelDirectMemoryQuery(s64 offset, s32 flags, ProsperoQuery
     return ret;
 }
 
+u32 PS5_SYSV_ABI sceKernelIsAddressSanitizerEnabled() {
+    return 0;
+}
+
+const void* PS5_SYSV_ABI sceKernelGetSanitizerMallocReplaceExternal() {
+    return nullptr;
+}
+
+const void* PS5_SYSV_ABI sceKernelGetSanitizerNewReplaceExternal() {
+    return nullptr;
+}
+
+s32 PS5_SYSV_ABI
+sceKernelInternalMemoryGetModuleSegmentInfo(ProsperoKernelModuleSegmentInfo* info) {
+    if (info == nullptr) {
+        return PROSPERO_KERNEL_ERROR_EFAULT;
+    }
+    *info = {};
+    return PROSPERO_OK;
+}
+
 void RegisterMemory(HleModuleDefinition& module) {
     auto& lib = module.AddLibrary("libkernel", 1, "libkernel");
     auto& posix = module.AddLibrary("libScePosix", 1, "libkernel");
     lib.Export<&_sceKernelRtldSetApplicationHeapAPI>("p5EcQeEeJAE");
+    lib.Export<&sceKernelGetSanitizerMallocReplaceExternal>("py6L8jiVAN8");
+    lib.Export<&sceKernelGetSanitizerNewReplaceExternal>("bnZxYgAFeA0");
+    lib.Export<&sceKernelInternalMemoryGetModuleSegmentInfo>("-YTW+qXc3CQ");
+    lib.Export<&sceKernelIsAddressSanitizerEnabled>("jh+8XiK4LeE");
     lib.Export<&sceKernelVirtualQuery>("rVjRvHJ0X6c");
     lib.Export<&sceKernelQueryMemoryProtection>("WFcfL2lzido");
     lib.Export<&sceKernelIsStack>("yDBwVAolDgg");

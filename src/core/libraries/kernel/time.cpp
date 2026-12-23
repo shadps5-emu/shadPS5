@@ -21,6 +21,7 @@
 //               which both frequencies are, so games that time with it don't run at the host's
 //               speed. The host's frequency is measured once, on first use.
 //   2026-12-13  Registered as HLE exports, for the new linker.
+//   2026-12-23  getrusage's times, by which the games' libc.prx has clock().
 
 #include <algorithm>
 #include <array>
@@ -493,6 +494,36 @@ s32 PS5_SYSV_ABI sceKernelClockGettime(const u32 clock_id, ProsperoKernelTimespe
     return PROSPERO_OK;
 }
 
+s32 PS5_SYSV_ABI posix_getrusage(s32 who, ProsperoKernelRusage* usage) {
+    if (who != PROSPERO_RUSAGE_CHILDREN && who != PROSPERO_RUSAGE_SELF &&
+        who != PROSPERO_RUSAGE_THREAD) {
+        SetPosixErrno(EINVAL);
+        return -1;
+    }
+    if (usage == nullptr) {
+        SetPosixErrno(EFAULT);
+        return -1;
+    }
+    ProsperoKernelTimespec user{};
+    ProsperoKernelTimespec system{};
+    if (who == PROSPERO_RUSAGE_THREAD) {
+        // All of a thread's time is as the user's.
+        if (posix_clock_gettime(PROSPERO_CLOCK_THREAD_CPUTIME_ID, &user) != 0) {
+            return -1;
+        }
+    } else if (who == PROSPERO_RUSAGE_SELF) {
+        if (posix_clock_gettime(PROSPERO_CLOCK_VIRTUAL, &user) != 0 ||
+            posix_clock_gettime(PROSPERO_CLOCK_PROF, &system) != 0) {
+            return -1;
+        }
+    }
+    // A game has no children.
+    *usage = {.ru_utime = {user.tv_sec, user.tv_nsec / 1000},
+              .ru_stime = {system.tv_sec, system.tv_nsec / 1000},
+              .ru_others = {}};
+    return 0;
+}
+
 s32 PS5_SYSV_ABI posix_clock_getres(u32 clock_id, ProsperoKernelTimespec* res) {
     if (res == nullptr) {
         SetPosixErrno(EFAULT);
@@ -757,6 +788,7 @@ void RegisterTime(HleModuleDefinition& module) {
     initial_uptime = std::chrono::steady_clock::now();
     initial_tsc = __rdtsc();
 
+    lib.Export<&posix_getrusage>("hHlZQUnlxSM");
     lib.Export<&posix_nanosleep>("NhpspxdjEKU");
     lib.Export<&posix_nanosleep>("yS8U2TGCe1A");
     lib_posix.Export<&posix_nanosleep>("yS8U2TGCe1A");

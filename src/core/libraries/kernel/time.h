@@ -10,6 +10,7 @@
 //   2026-12-08  The local time conversions.
 //   2026-12-11  The TSC and the process time counter, at the PS5's TSC frequency.
 //   2026-12-13  RegisterTime takes the HLE module definition, for the new linker.
+//   2026-12-23  getrusage and its result.
 
 #pragma once
 
@@ -50,6 +51,18 @@ struct ProsperoKernelTimespec {
     }
 };
 
+// getrusage's result. Only the times are counted.
+struct ProsperoKernelRusage {
+    ProsperoKernelTimeval ru_utime;
+    ProsperoKernelTimeval ru_stime;
+    s64 ru_others[14];
+};
+static_assert(sizeof(ProsperoKernelRusage) == 0x90);
+
+constexpr s32 PROSPERO_RUSAGE_CHILDREN = -1;
+constexpr s32 PROSPERO_RUSAGE_SELF = 0;
+constexpr s32 PROSPERO_RUSAGE_THREAD = 1;
+
 constexpr int PROSPERO_CLOCK_REALTIME = 0;
 constexpr int PROSPERO_CLOCK_VIRTUAL = 1;
 constexpr int PROSPERO_CLOCK_PROF = 2;
@@ -87,6 +100,7 @@ s32 PS5_SYSV_ABI sceKernelConvertUtcToLocaltime(s64 time, s64* local_time,
 s32 PS5_SYSV_ABI sceKernelConvertLocaltimeToUtc(s64 local_time, s64 reserved, s64* utc_time,
                                                 ProsperoKernelTimezone* tz, s32* dst_seconds);
 s32 PS5_SYSV_ABI posix_clock_gettime(u32 clock_id, ProsperoKernelTimespec* ts);
+s32 PS5_SYSV_ABI posix_getrusage(s32 who, ProsperoKernelRusage* usage);
 
 void RegisterTime(HleModuleDefinition& module);
 

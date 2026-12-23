@@ -13,6 +13,7 @@
 //               shadPS5 registers them.
 //   2026-12-14  Registers the file system.
 //   2026-12-15  The kernel semaphores.
+//   2026-12-23  The exceptions a game raises, and the signals.
 
 #include <cerrno>
 #include "common/assert.h"
@@ -25,6 +26,7 @@
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/kernel/process.h"
+#include "core/libraries/kernel/threads/exception.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/tcb.h"
 #include "core/libraries/kernel/time.h"
@@ -132,6 +134,7 @@ void RegisterLib(HleModuleDefinition& module) {
     Libraries::Kernel::RegisterSemaphore(module);
     Libraries::Kernel::RegisterEventFlag(module);
     Libraries::Kernel::RegisterSpec(module);
+    Libraries::Kernel::RegisterException(module);
     Libraries::Kernel::RegisterTime(module);
     Libraries::Kernel::RegisterFileSystem(module);
     Libraries::Kernel::RegisterEventQueue(module);

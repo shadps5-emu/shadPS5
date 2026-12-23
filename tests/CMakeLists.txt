@@ -189,6 +189,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/barrier.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/condvar.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/event_flag.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/exception.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/mutex.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/pthread.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/pthread_attr.cpp
@@ -524,6 +525,7 @@ set(LIBC_INTERNAL_TEST_SOURCES
 
     # Tests
     test_libc_internal.cpp
+    test_libc_kernel.cpp
 )
 
 add_executable(shadps5_libc_internal_test ${LIBC_INTERNAL_TEST_SOURCES})

@@ -9,6 +9,7 @@
 //               range and query flags.
 //   2026-12-13  The libkernel memory functions shadPS5 has.
 //   2026-12-13  RegisterMemory takes the HLE module definition, for the new linker.
+//   2026-12-23  What the games' libc.prx asks as it starts.
 
 #pragma once
 
@@ -183,6 +184,17 @@ s32 PS5_SYSV_ABI sceKernelCheckedReleaseDirectMemory(s64 start, u64 len);
 s32 PS5_SYSV_ABI sceKernelReleaseDirectMemory(s64 start, u64 len);
 s32 PS5_SYSV_ABI sceKernelGetDirectMemoryType(s64 start, s32* memory_type, s64* region_start,
                                               s64* region_end);
+// Where libc keeps its heap's traces: an address of 0 for nowhere.
+struct ProsperoKernelModuleSegmentInfo {
+    u64 address;
+    u64 size;
+};
+
+u32 PS5_SYSV_ABI sceKernelIsAddressSanitizerEnabled();
+// The functions a sanitizer has in place of malloc's and new's, or null.
+const void* PS5_SYSV_ABI sceKernelGetSanitizerMallocReplaceExternal();
+const void* PS5_SYSV_ABI sceKernelGetSanitizerNewReplaceExternal();
+s32 PS5_SYSV_ABI sceKernelInternalMemoryGetModuleSegmentInfo(ProsperoKernelModuleSegmentInfo* info);
 s32 PS5_SYSV_ABI sceKernelMapNamedDirectMemory(void** addr, u64 len, s32 prot, s32 flags,
                                                s64 phys_addr, u64 alignment, const char* name);
 s32 PS5_SYSV_ABI sceKernelMapDirectMemory(void** addr, u64 len, s32 prot, s32 flags, s64 phys_addr,

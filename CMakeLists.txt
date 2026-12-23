@@ -337,6 +337,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/threads/barrier.cpp
          src/core/libraries/kernel/threads/condvar.cpp
          src/core/libraries/kernel/threads/event_flag.cpp
+         src/core/libraries/kernel/threads/exception.cpp
+         src/core/libraries/kernel/threads/exception.h
          src/core/libraries/kernel/threads/mutex.cpp
          src/core/libraries/kernel/threads/pthread.cpp
          src/core/libraries/kernel/threads/pthread.h
