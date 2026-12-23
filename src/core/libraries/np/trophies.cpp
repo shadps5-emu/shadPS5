@@ -6,6 +6,7 @@
 //               not extracted. Reading them, and unlocking by an event, a stat, a trophy's progress
 //               or, for the platinum, by the others, are from MIT-licensed code. What a user has is
 //               in a JSON file of the user's trophy2/nobackup/data for each set.
+//   2026-12-23  A set's title and groups, the trophies' other texts, and what a game asks of them.
 
 #include <algorithm>
 #include <chrono>
@@ -14,6 +15,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <utility>
 
 #include <fmt/format.h>
@@ -44,6 +46,11 @@ struct Trophy {
     char grade = 'B';
     s32 platinum_id = -1; // the platinum it counts for
     std::string name;
+    std::string description;
+    std::string reward;
+    s32 group_id = -1; // the base game's
+    bool hidden = false;
+    bool has_reward = false;
 
     // The stat that unlocks it, if one does, and what it must be.
     std::optional<u64> stat_id;
@@ -55,6 +62,7 @@ struct Trophy {
 struct TrophySet {
     std::string np_comm_id;
     std::string version;
+    std::string title;
     std::vector<Trophy> trophies;
     StatRules stat_rules;
     Ucp container;
@@ -135,8 +143,8 @@ json ReadTexts(Ucp& container, const json& conf) {
     return read(TextOr(Member(conf, "defaultLanguage")));
 }
 
-// Reads the trophies of a set's container, whose tropconf.json is conf.
-std::vector<Trophy> ReadTrophies(Ucp& container, const json& conf) {
+// Reads the trophies of a set's container, whose tropconf.json is conf, and the set's title.
+std::vector<Trophy> ReadTrophies(Ucp& container, const json& conf, std::string& title) {
     std::vector<Trophy> trophies;
     for (const auto& entry : Member(conf, "trophies")) {
         const auto id = IdOf(Member(entry, "id"));
@@ -152,6 +160,9 @@ std::vector<Trophy> ReadTrophies(Ucp& container, const json& conf) {
             trophy.grade = grade.front();
         }
         trophy.platinum_id = IdOf(Member(entry, "platinumTrophyId")).value_or(-1);
+        trophy.group_id = IdOf(Member(entry, "groupId")).value_or(-1);
+        trophy.hidden = Member(entry, "hidden") == true;
+        trophy.has_reward = Member(entry, "hasReward") == true;
         if (const auto& condition = Member(entry, "unlockCondition"); condition.is_object()) {
             trophy.stat_id = NumberOf(Member(condition, "udsStatId"));
             trophy.comparator = TextOr(Member(condition, "comparator"), "ge");
@@ -164,11 +175,15 @@ std::vector<Trophy> ReadTrophies(Ucp& container, const json& conf) {
     }
 
     const auto texts = ReadTexts(container, conf);
-    for (const auto& entry : Member(Member(texts, "metadata"), "trophyMetadata")) {
+    const auto& metadata = Member(texts, "metadata");
+    title = TextOr(Member(Member(metadata, "titleMetadata"), "name"));
+    for (const auto& entry : Member(metadata, "trophyMetadata")) {
         const auto id = IdOf(Member(entry, "id"));
         const auto trophy = id ? std::ranges::find(trophies, *id, &Trophy::id) : trophies.end();
         if (trophy != trophies.end()) {
             trophy->name = TextOr(Member(entry, "name"), trophy->name);
+            trophy->description = TextOr(Member(entry, "detail"));
+            trophy->reward = TextOr(Member(entry, "reward"));
         }
     }
     return trophies;
@@ -406,7 +421,7 @@ void Load() {
         }
         set.np_comm_id = id;
         set.version = TextOr(Member(it->conf, "trophySetVersion"));
-        set.trophies = ReadTrophies(it->container, it->conf);
+        set.trophies = ReadTrophies(it->container, it->conf, set.title);
         set.container = std::move(it->container);
         it->np_comm_id.clear();
         set.stat_rules = ReadStatRules(service_label);
@@ -470,6 +485,65 @@ void OnEvent(s32 user_id, u32 service_label, std::string_view event, const Numbe
             listener(trophy);
         }
     }
+}
+
+std::optional<SetInfo> GetSetInfo(s32 user_id, u32 service_label) {
+    std::scoped_lock lock{g_mutex};
+    if (service_label >= g_sets.size() || g_sets[service_label].trophies.empty()) {
+        return std::nullopt;
+    }
+    const auto& set = g_sets[service_label];
+    const auto& user = UserSet(user_id, service_label);
+    const auto count = [](GradeCounts& counts, char grade) {
+        counts.total++;
+        (grade == PLATINUM ? counts.platinum
+         : grade == 'G'    ? counts.gold
+         : grade == 'S'    ? counts.silver
+                           : counts.bronze)++;
+    };
+    SetInfo info{.title = set.title, .num_groups = 0, .trophies = {}, .unlocked = {}};
+    std::set<s32> groups;
+    for (const auto& trophy : set.trophies) {
+        count(info.trophies, trophy.grade);
+        if (user.unlocked.contains(trophy.id)) {
+            count(info.unlocked, trophy.grade);
+        }
+        if (trophy.group_id >= 0) {
+            groups.insert(trophy.group_id);
+        }
+    }
+    info.num_groups = static_cast<u32>(groups.size());
+    return info;
+}
+
+std::optional<TrophyInfo> GetTrophyInfo(s32 user_id, u32 service_label, s32 trophy_id) {
+    std::scoped_lock lock{g_mutex};
+    const auto* trophy =
+        service_label < g_sets.size() ? g_sets[service_label].Find(trophy_id) : nullptr;
+    if (trophy == nullptr) {
+        return std::nullopt;
+    }
+    const auto& user = UserSet(user_id, service_label);
+    TrophyInfo info{
+        .grade = trophy->grade,
+        .group_id = trophy->group_id,
+        .hidden = trophy->hidden,
+        .has_reward = trophy->has_reward,
+        .name = trophy->name,
+        .description = trophy->description,
+        .reward = trophy->reward,
+        .target = trophy->progressive ? trophy->target : std::nullopt,
+        .progress = 0,
+        .unlock_time = {},
+    };
+    if (const auto it = user.unlocked.find(trophy_id); it != user.unlocked.end()) {
+        info.unlock_time = it->second;
+        info.progress = info.target.value_or(0);
+    } else if (const auto progress = user.progress.find(trophy_id);
+               progress != user.progress.end()) {
+        info.progress = progress->second;
+    }
+    return info;
 }
 
 void Reset() {

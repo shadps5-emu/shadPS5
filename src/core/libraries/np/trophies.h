@@ -4,10 +4,12 @@
 // History:
 //   2026-12-23  The game's trophies and what each user has of them. The events the game posts
 //               unlock them, as on the console.
+//   2026-12-23  What the game asks of them: a set's and a trophy's, with what a user has.
 
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -37,6 +39,39 @@ void Load();
 // What an event of the user's does: the console's own two, which name a trophy, or one of the
 // game's, by the stats its files say it moves.
 void OnEvent(s32 user_id, u32 service_label, std::string_view event, const Numbers& numbers);
+
+// The trophies of a set, by the names of their grades in the game's files.
+struct GradeCounts {
+    u32 total = 0;
+    u32 platinum = 0;
+    u32 gold = 0;
+    u32 silver = 0;
+    u32 bronze = 0;
+};
+
+struct SetInfo {
+    std::string title;
+    u32 num_groups; // besides the base game's
+    GradeCounts trophies;
+    GradeCounts unlocked;
+};
+
+struct TrophyInfo {
+    char grade;
+    s32 group_id; // -1 for the base game
+    bool hidden;
+    bool has_reward;
+    std::string name;
+    std::string description;
+    std::string reward;
+    std::optional<u64> target; // of the progress that unlocks it, if one does
+    u64 progress;
+    std::optional<u64> unlock_time; // in seconds since 1970, if the user has it
+};
+
+// Nothing if the game has no such set, or it no such trophy.
+std::optional<SetInfo> GetSetInfo(s32 user_id, u32 service_label);
+std::optional<TrophyInfo> GetTrophyInfo(s32 user_id, u32 service_label, s32 trophy_id);
 
 // No trophies, as before the game.
 void Reset();

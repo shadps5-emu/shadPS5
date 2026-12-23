@@ -221,6 +221,24 @@ TEST_F(SystemTest, TheDialogsInitializeOnce) {
     EXPECT_FALSE(CommonDialog::IsInitialized());
 }
 
+TEST_F(SystemTest, TheConsolesName) {
+    using SystemService::sceSystemServiceParamGetString;
+    constexpr auto name = ProsperoSystemServiceParamId::SystemName;
+    constexpr s32 BAD = PROSPERO_SYSTEM_SERVICE_ERROR_PARAMETER;
+    char buf[70];
+    std::memset(buf, 0x55, sizeof(buf));
+    EXPECT_EQ(sceSystemServiceParamGetString(name, nullptr, 65), BAD);
+    EXPECT_EQ(sceSystemServiceParamGetString(name, buf, 64), BAD);
+    EXPECT_EQ(sceSystemServiceParamGetString(ProsperoSystemServiceParamId::Lang, buf, 65), BAD);
+    EXPECT_EQ(buf[0], 0x55);
+    EXPECT_EQ(sceSystemServiceParamGetString(name, buf, 65), PROSPERO_OK);
+    EXPECT_STREQ(buf, "shadPS5");
+    EXPECT_EQ(buf[64], '\0');
+    EXPECT_EQ(buf[65], 0x55) << "no further";
+    s32 value = UNSET;
+    EXPECT_EQ(SystemService::sceSystemServiceParamGetInt(name, &value), BAD) << "it isn't a number";
+}
+
 // By the NIDs Dreaming Sarah asks for them by.
 TEST_F(SystemTest, Exports) {
     HleModuleRegistry registry;

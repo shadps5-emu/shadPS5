@@ -9,6 +9,8 @@
 //               broken when its update wasn't; here it goes back to that copy.
 //   2026-12-23  sceSaveDataDelete.
 //   2026-12-23  DescribeSave, for the save data dialog.
+//   2026-12-23  Prepare makes a save that's mounted read-only writable, until its update ends:
+//               //Void Terrarium++ writes all of its saves so.
 
 #include <algorithm>
 #include <array>
@@ -51,6 +53,9 @@ constexpr std::string_view COPY_PREFIX = "sce_prepare_";
 
 struct MountedSave {
     fs::path path;
+    // Where the game has it.
+    std::string mount_point;
+    // As it was mounted. It's writable during an update anyway.
     bool read_only = false;
     // The resource of the update Prepare started, until it's committed.
     std::optional<s32> update;
@@ -308,6 +313,12 @@ void Unmount(size_t slot) {
     g_mounts[slot].reset();
 }
 
+// Mounts the save again, as it's writable now or not. The files the game has open stay as they are.
+void MountSave(const MountedSave& save) {
+    Common::Singleton<Core::FileSys::MntPoints>::Instance()->Mount(save.path, save.mount_point,
+                                                                   save.read_only && !save.update);
+}
+
 // Ends the update of the save in a slot, whose files are written as the game wrote them.
 s32 CommitSave(MountedSave& save) {
     Common::Singleton<Core::FileSys::HandleTable>::Instance()->FlushAll();
@@ -315,6 +326,7 @@ s32 CommitSave(MountedSave& save) {
         return PROSPERO_SAVE_DATA_ERROR_INTERNAL;
     }
     save.update.reset();
+    MountSave(save);
     return PROSPERO_OK;
 }
 
@@ -586,8 +598,9 @@ s32 PS5_SYSV_ABI sceSaveDataMount3(const ProsperoSaveDataMount3* mount,
 
     const auto slot = static_cast<size_t>(free_slot - g_mounts.begin());
     const auto point = MountPointName(slot);
-    Common::Singleton<Core::FileSys::MntPoints>::Instance()->Mount(save, point, read_only);
-    free_slot->emplace(MountedSave{.path = save, .read_only = read_only, .update = {}});
+    free_slot->emplace(
+        MountedSave{.path = save, .mount_point = point, .read_only = read_only, .update = {}});
+    MountSave(**free_slot);
     mount_result->mount_point = {};
     std::memcpy(mount_result->mount_point.data, point.data(), point.size());
     mount_result->mount_status = exists ? 0 : SAVE_DATA_MOUNT_STATUS_CREATED;
@@ -650,8 +663,8 @@ s32 PS5_SYSV_ABI sceSaveDataPrepare(const ProsperoSaveDataMountPoint* mount_poin
         return PROSPERO_SAVE_DATA_ERROR_NOT_MOUNTED;
     }
     auto& save = *g_mounts[*slot];
-    if (save.read_only) {
-        LOG_ERROR(Lib_SaveData, "It's mounted read-only");
+    if (IsMemoryDirName(Common::FS::PathToUTF8String(save.path.filename()))) {
+        LOG_ERROR(Lib_SaveData, "It's the save data memory's");
         return PROSPERO_SAVE_DATA_ERROR_BAD_MOUNTED;
     }
     if (!g_resources.contains(param->resource)) {
@@ -672,6 +685,7 @@ s32 PS5_SYSV_ABI sceSaveDataPrepare(const ProsperoSaveDataMountPoint* mount_poin
         }
     }
     save.update = param->resource;
+    MountSave(save);
     return PROSPERO_OK;
 }
 
@@ -727,6 +741,7 @@ s32 PS5_SYSV_ABI sceSaveDataCancel(s32 resource) {
                         Common::FS::PathToUTF8String(mounted->path));
         }
         mounted->update.reset();
+        MountSave(*mounted);
     }
     return PROSPERO_OK;
 }
@@ -801,7 +816,7 @@ s32 PS5_SYSV_ABI sceSaveDataSetParam(const ProsperoSaveDataMountPoint* mount_poi
     if (!slot) {
         return PROSPERO_SAVE_DATA_ERROR_NOT_MOUNTED;
     }
-    if (g_mounts[*slot]->read_only) {
+    if (g_mounts[*slot]->read_only && !g_mounts[*slot]->update) {
         return PROSPERO_SAVE_DATA_ERROR_BAD_MOUNTED;
     }
     const auto path = ParamPath(g_mounts[*slot]->path);
@@ -856,7 +871,7 @@ s32 PS5_SYSV_ABI sceSaveDataSaveIcon(const ProsperoSaveDataMountPoint* mount_poi
     if (!slot) {
         return PROSPERO_SAVE_DATA_ERROR_NOT_MOUNTED;
     }
-    if (g_mounts[*slot]->read_only) {
+    if (g_mounts[*slot]->read_only && !g_mounts[*slot]->update) {
         return PROSPERO_SAVE_DATA_ERROR_BAD_MOUNTED;
     }
     return WriteSaveFile(SysDir(g_mounts[*slot]->path) / "icon0.png", icon->buf, icon->data_size)

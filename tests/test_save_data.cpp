@@ -349,7 +349,6 @@ TEST_F(SaveDataTest, SixteenMounts) {
 }
 
 TEST_F(SaveDataTest, ReadOnly) {
-    const s32 resource = sceSaveDataCreateTransactionResource(0);
     ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
     ASSERT_TRUE(Write("/savedata0/file", "saved"));
     ASSERT_EQ(Umount(), PROSPERO_OK);
@@ -357,7 +356,6 @@ TEST_F(SaveDataTest, ReadOnly) {
     EXPECT_FALSE(Write("/savedata0/file", "x"));
     EXPECT_FALSE(Write("/savedata0/new", "x"));
     constexpr s32 BAD = PROSPERO_SAVE_DATA_ERROR_BAD_MOUNTED;
-    EXPECT_EQ(Prepare(resource), BAD);
     const auto point = Point("/savedata0");
     EXPECT_EQ(sceSaveDataSetParam(&point, SAVE_DATA_PARAM_TYPE_TITLE, "x", 2), BAD);
     char png[4] = "png";
@@ -365,6 +363,63 @@ TEST_F(SaveDataTest, ReadOnly) {
     EXPECT_EQ(sceSaveDataSaveIcon(&point, &icon), BAD);
     EXPECT_EQ(ReadHost(saves / "save" / "file"), "saved");
     EXPECT_FALSE(fs::exists(saves / "save" / "sce_sys" / "icon0.png"));
+}
+
+// //Void Terrarium++ mounts every save read-only, a new one too, and then prepares it.
+TEST_F(SaveDataTest, PrepareMakesAReadOnlySaveWritable) {
+    const s32 resource = sceSaveDataCreateTransactionResource(0);
+    const auto point = Point("/savedata0");
+    char png[4] = "png";
+    const ProsperoSaveDataIcon icon{png, 3, 3, {}};
+    const auto set_title = [&](const char* title) {
+        return sceSaveDataSetParam(&point, SAVE_DATA_PARAM_TYPE_TITLE, title,
+                                   std::strlen(title) + 1);
+    };
+    constexpr s32 BAD = PROSPERO_SAVE_DATA_ERROR_BAD_MOUNTED;
+    ASSERT_EQ(Mount("System", SAVE_DATA_MOUNT_MODE_RDONLY | SAVE_DATA_MOUNT_MODE_CREATE2, 96),
+              PROSPERO_OK);
+    EXPECT_FALSE(Write("/savedata0/file", "early"));
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK) << "for another file";
+    EXPECT_TRUE(Write("/savedata0/file", "first"));
+    EXPECT_EQ(set_title("System data"), PROSPERO_OK);
+    EXPECT_EQ(sceSaveDataSaveIcon(&point, &icon), PROSPERO_OK);
+    ASSERT_EQ(Commit(resource), PROSPERO_OK);
+
+    // Read-only again.
+    EXPECT_FALSE(Write("/savedata0/file", "late"));
+    EXPECT_EQ(set_title("Late"), BAD);
+    EXPECT_EQ(sceSaveDataSaveIcon(&point, &icon), BAD);
+    ASSERT_EQ(Umount(), PROSPERO_OK);
+    EXPECT_EQ(ReadHost(saves / "System" / "file"), "first");
+    EXPECT_EQ(ReadHost(saves / "System" / "sce_sys" / "icon0.png"), "png");
+
+    // The next time it's there. An update that's cancelled ends too.
+    ASSERT_EQ(Mount("System", SAVE_DATA_MOUNT_MODE_RDONLY), PROSPERO_OK);
+    ASSERT_EQ(Prepare(resource, SAVE_DATA_PREPARE_MODE_ENABLE_CANCEL), PROSPERO_OK);
+    EXPECT_TRUE(Write("/savedata0/file", "second"));
+    ASSERT_EQ(sceSaveDataCancel(resource), PROSPERO_OK);
+    EXPECT_FALSE(Write("/savedata0/file", "late"));
+    EXPECT_EQ(ReadHost(saves / "System" / "file"), "first");
+    // And one that ends with the save's unmounting.
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    EXPECT_TRUE(Write("/savedata0/file", "third"));
+    ASSERT_EQ(Umount(SAVE_DATA_UMOUNT_MODE_COMMIT), PROSPERO_OK);
+    EXPECT_EQ(ReadHost(saves / "System" / "file"), "third");
+    EXPECT_FALSE(Write("/savedata0/file", "late"));
+
+    // One that's mounted to write stays so.
+    ASSERT_EQ(Mount("System", SAVE_DATA_MOUNT_MODE_CREATE2, 96), PROSPERO_OK);
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    ASSERT_EQ(Commit(resource), PROSPERO_OK);
+    EXPECT_TRUE(Write("/savedata0/file", "fourth"));
+    ASSERT_EQ(Umount(), PROSPERO_OK);
+
+    // The save data memory's are only read.
+    fs::create_directories(saves / "sce_sdmemory" / "sce_sys");
+    ASSERT_EQ(Mount("sce_sdmemory", SAVE_DATA_MOUNT_MODE_RDONLY), PROSPERO_OK);
+    EXPECT_EQ(Prepare(resource), BAD);
+    EXPECT_FALSE(Write("/savedata0/file", "x"));
 }
 
 // An update that's never committed: the emulator closed, or the game did.

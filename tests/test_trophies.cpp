@@ -21,6 +21,7 @@
 #include "core/file_format/ucp.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/np/np_error.h"
 #include "core/libraries/np/np_trophy2.h"
 #include "core/libraries/np/np_universal_data_system.h"
 #include "core/libraries/np/trophies.h"
@@ -539,4 +540,152 @@ TEST_F(TrophyTest, Containers) {
     auto far_toc = good;
     far_toc[0x14] = '\x7F';
     EXPECT_FALSE(open(ucp, far_toc));
+}
+
+// What //Void Terrarium++ asks as it starts.
+TEST_F(TrophyTest, WhatAGameAsksOfThem) {
+    namespace Trophy2 = Libraries::Np::NpTrophy2;
+    using Trophy2::ProsperoNpTrophy2Grade;
+    using Trophy2::ProsperoNpTrophy2ProgressType;
+    auto conf = json::parse(CONF);
+    conf["trophies"][1]["hidden"] = true;
+    conf["trophies"][1]["hasReward"] = true;
+    conf["trophies"][3]["groupId"] = "0001";
+    conf["trophies"][4]["groupId"] = "0002";
+    conf["trophies"][2]["groupId"] = "0001";
+    json texts;
+    // A last character that would be cut in two.
+    const std::string long_name = std::string(126, 'n') + "\xC3\xA9" + "and more";
+    texts["metadata"]["titleMetadata"]["name"] = "The game";
+    texts["metadata"]["trophyMetadata"] = {
+        {{"id", "0001"}, {"name", "One"}, {"detail", "Do it"}, {"reward", "A hat"}},
+        {{"id", "0002"}, {"name", long_name}}};
+    Write(trophy2() / "trophy00.ucp",
+          Container({{"tropconf.json", conf.dump()}, {"tropmeta_en-GB.json", texts.dump()}}));
+    Load();
+    Trophy2::Reset();
+
+    s32 context = 0;
+    s32 other = 0;
+    s32 handle = 0;
+    ASSERT_EQ(Trophy2::sceNpTrophy2CreateContext(&context, user, 0, 0), PROSPERO_OK);
+    ASSERT_EQ(Trophy2::sceNpTrophy2CreateContext(&other, user, 1, 0), PROSPERO_OK);
+    ASSERT_EQ(Trophy2::sceNpTrophy2CreateHandle(&handle), PROSPERO_OK);
+    Trophy2::ProsperoNpTrophy2GameDetails game{};
+    Trophy2::ProsperoNpTrophy2GameData game_data{};
+    Trophy2::ProsperoNpTrophy2Details details{};
+    Trophy2::ProsperoNpTrophy2Data data{};
+    constexpr s32 BAD_CONTEXT = PROSPERO_NP_TROPHY2_ERROR_INVALID_CONTEXT;
+    constexpr s32 BAD_HANDLE = PROSPERO_NP_TROPHY2_ERROR_INVALID_HANDLE;
+    constexpr s32 BAD_ARGUMENT = PROSPERO_NP_TROPHY2_ERROR_INVALID_ARGUMENT;
+    constexpr s32 BAD_ID = PROSPERO_NP_TROPHY2_ERROR_INVALID_TROPHY_ID;
+    constexpr s32 NOT_REGISTERED = PROSPERO_NP_TROPHY2_ERROR_NOT_REGISTERED;
+
+    using Trophy2::sceNpTrophy2GetGameInfo;
+    using Trophy2::sceNpTrophy2GetTrophyInfo;
+    using Trophy2::sceNpTrophy2RegisterContext;
+    EXPECT_EQ(sceNpTrophy2GetGameInfo(context, handle, &game, nullptr), NOT_REGISTERED);
+    EXPECT_EQ(sceNpTrophy2GetTrophyInfo(context, handle, 1, &details, nullptr), NOT_REGISTERED);
+    EXPECT_EQ(sceNpTrophy2RegisterContext(-1, -1, 1), BAD_CONTEXT);
+    EXPECT_EQ(sceNpTrophy2RegisterContext(context, -1, 1), BAD_HANDLE);
+    EXPECT_EQ(sceNpTrophy2RegisterContext(77, 77, 1), BAD_ARGUMENT);
+    EXPECT_EQ(sceNpTrophy2RegisterContext(77, 77, 0), BAD_HANDLE);
+    EXPECT_EQ(sceNpTrophy2RegisterContext(77, handle, 0), BAD_CONTEXT);
+    EXPECT_EQ(sceNpTrophy2RegisterContext(other, handle, 0),
+              PROSPERO_NP_TROPHY2_ERROR_NP_BIND_DAT_NOT_FOUND)
+        << "no such set";
+    ASSERT_EQ(sceNpTrophy2RegisterContext(context, handle, 0), PROSPERO_OK);
+    EXPECT_EQ(sceNpTrophy2RegisterContext(context, handle, 0),
+              PROSPERO_NP_TROPHY2_ERROR_ALREADY_REGISTERED);
+
+    EXPECT_EQ(sceNpTrophy2GetGameInfo(-1, -1, nullptr, nullptr), BAD_CONTEXT);
+    EXPECT_EQ(sceNpTrophy2GetGameInfo(context, -1, nullptr, nullptr), BAD_HANDLE);
+    EXPECT_EQ(sceNpTrophy2GetGameInfo(77, 77, nullptr, nullptr), BAD_ARGUMENT);
+    EXPECT_EQ(sceNpTrophy2GetGameInfo(77, 77, &game, nullptr), BAD_HANDLE);
+    EXPECT_EQ(sceNpTrophy2GetGameInfo(77, handle, &game, nullptr), BAD_CONTEXT);
+    // As they're on the game's stack.
+    std::memset(&game, 0x55, sizeof(game));
+    std::memset(&game_data, 0x55, sizeof(game_data));
+    ASSERT_EQ(sceNpTrophy2GetGameInfo(context, handle, &game, &game_data), PROSPERO_OK);
+    EXPECT_STREQ(game.title, "The game");
+    EXPECT_EQ(game.title[127], '\0');
+    EXPECT_EQ(game.num_groups, 2u);
+    EXPECT_EQ(game.num_trophies, 5u);
+    EXPECT_EQ(game.num_platinum, 1u);
+    EXPECT_EQ(game.num_gold, 1u);
+    EXPECT_EQ(game.num_silver, 1u);
+    EXPECT_EQ(game.num_bronze, 2u);
+    EXPECT_EQ(game_data.unlocked_trophies, 0u);
+    EXPECT_EQ(game_data.progress_percentage, 0u);
+
+    const auto get = [&](s32 id) {
+        std::memset(&details, 0x55, sizeof(details));
+        std::memset(&data, 0x55, sizeof(data));
+        return sceNpTrophy2GetTrophyInfo(context, handle, id, &details, &data);
+    };
+    ASSERT_EQ(get(1), PROSPERO_OK);
+    EXPECT_EQ(details.trophy_id, 1);
+    EXPECT_EQ(details.grade, ProsperoNpTrophy2Grade::Gold);
+    EXPECT_EQ(details.group_id, -1);
+    EXPECT_TRUE(details.hidden);
+    EXPECT_TRUE(details.has_reward);
+    EXPECT_EQ(details.target.type, ProsperoNpTrophy2ProgressType::None);
+    EXPECT_STREQ(details.name, "One");
+    EXPECT_STREQ(details.description, "Do it");
+    EXPECT_STREQ(details.reward, "A hat");
+    EXPECT_EQ(data.trophy_id, 1);
+    EXPECT_FALSE(data.unlocked);
+    EXPECT_EQ(data.timestamp, 0u);
+    // Nothing of the stack's is left.
+    EXPECT_EQ(details.reserved[1], 0);
+    EXPECT_EQ(data.reserved[2], 0);
+
+    // By its progress.
+    Progress(2, 4);
+    ASSERT_EQ(get(2), PROSPERO_OK);
+    EXPECT_EQ(details.group_id, 1);
+    EXPECT_FALSE(details.hidden);
+    EXPECT_FALSE(details.has_reward);
+    EXPECT_EQ(details.grade, ProsperoNpTrophy2Grade::Silver);
+    EXPECT_EQ(details.target.type, ProsperoNpTrophy2ProgressType::UInt64);
+    EXPECT_EQ(details.target.value, 10u);
+    EXPECT_EQ(std::string(details.name), std::string(126, 'n')) << "a whole character less";
+    EXPECT_EQ(data.progress.type, ProsperoNpTrophy2ProgressType::UInt64);
+    EXPECT_EQ(data.progress.value, 4u);
+    EXPECT_FALSE(data.unlocked);
+    Progress(2, 12);
+    ASSERT_EQ(get(2), PROSPERO_OK);
+    EXPECT_TRUE(data.unlocked);
+    EXPECT_EQ(data.progress.value, 10u);
+    // 2026 to 2100, in microseconds since the year 1.
+    EXPECT_GT(data.timestamp, 63'902'908'800'000'000u);
+    EXPECT_LT(data.timestamp, 66'238'000'000'000'000u);
+
+    // The gold too, and with it the platinum.
+    UnlockEvent(1);
+    ASSERT_EQ(sceNpTrophy2GetGameInfo(context, handle, nullptr, &game_data), PROSPERO_OK);
+    EXPECT_EQ(game_data.unlocked_trophies, 3u);
+    EXPECT_EQ(game_data.unlocked_platinum, 1u);
+    EXPECT_EQ(game_data.unlocked_gold, 1u);
+    EXPECT_EQ(game_data.unlocked_silver, 1u);
+    EXPECT_EQ(game_data.unlocked_bronze, 0u);
+    EXPECT_EQ(game_data.progress_percentage, 60u);
+    ASSERT_EQ(get(0), PROSPERO_OK);
+    EXPECT_EQ(details.grade, ProsperoNpTrophy2Grade::Platinum);
+    ASSERT_EQ(get(3), PROSPERO_OK);
+    EXPECT_EQ(details.grade, ProsperoNpTrophy2Grade::Bronze);
+    EXPECT_EQ(details.target.type, ProsperoNpTrophy2ProgressType::None) << "a stat isn't progress";
+
+    EXPECT_EQ(sceNpTrophy2GetTrophyInfo(-1, -1, -1, nullptr, nullptr), BAD_CONTEXT);
+    EXPECT_EQ(sceNpTrophy2GetTrophyInfo(77, -1, -1, nullptr, nullptr), BAD_HANDLE);
+    EXPECT_EQ(sceNpTrophy2GetTrophyInfo(77, 77, -1, nullptr, nullptr), BAD_ID);
+    EXPECT_EQ(sceNpTrophy2GetTrophyInfo(77, 77, 1000, nullptr, nullptr), BAD_ID);
+    EXPECT_EQ(sceNpTrophy2GetTrophyInfo(77, 77, 999, nullptr, nullptr), BAD_ARGUMENT);
+    EXPECT_EQ(sceNpTrophy2GetTrophyInfo(77, 77, 999, &details, nullptr), BAD_HANDLE);
+    EXPECT_EQ(get(999), BAD_ID);
+    EXPECT_FALSE(GetTrophyInfo(user, 1, 1)) << "of no set";
+    EXPECT_FALSE(GetSetInfo(user, 1));
+    EXPECT_EQ(sceNpTrophy2GetTrophyInfo(context, handle, 1, nullptr, &data), PROSPERO_OK);
+    EXPECT_EQ(sceNpTrophy2GetTrophyInfo(context, handle, 1, &details, nullptr), PROSPERO_OK);
+    Trophy2::Reset();
 }

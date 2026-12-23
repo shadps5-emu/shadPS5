@@ -31,7 +31,8 @@ constexpr size_t SAVE_DATA_MOUNT_MAX_COUNT = 16;
 constexpr size_t SAVE_DATA_TRANSACTION_RESOURCE_MAX_COUNT = 16;
 constexpr size_t SAVE_DATA_ICON_MAX_SIZE = 776 * 436 * 4;
 
-// Mount3's modes. A save is writable unless it's read-only: RDWR isn't used.
+// Mount3's modes. A save that's mounted read-only is writable from Prepare to the end of the
+// update: RDWR isn't used.
 constexpr u32 SAVE_DATA_MOUNT_MODE_RDONLY = 1u << 0;
 constexpr u32 SAVE_DATA_MOUNT_MODE_RDWR = 1u << 1;
 constexpr u32 SAVE_DATA_MOUNT_MODE_CREATE = 1u << 2;

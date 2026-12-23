@@ -6,6 +6,7 @@
 //               sceSystemServiceParamGetInt and sceSystemServiceHideSplashScreen. The status and
 //               the accessibility parameters are the PS5's. Reset, for a game that ends.
 //   2026-12-23  sceSystemServiceReceiveEvent.
+//   2026-12-23  sceSystemServiceParamGetString.
 
 #pragma once
 
@@ -17,12 +18,16 @@ struct HleModuleDefinition;
 
 namespace Libraries::SystemService {
 
+// The least room for a text parameter, which fills it.
+constexpr u64 SYSTEM_PARAM_STRING_SIZE = 65;
+
 enum class ProsperoSystemServiceParamId : s32 {
     Lang = 1,
     DateFormat = 2,
     TimeFormat = 3,
     TimeZone = 4,
     Summertime = 5,
+    SystemName = 6,
 
     // Closed captions
     ClosedCaptionDisplay = 100,
@@ -119,6 +124,8 @@ s32 PS5_SYSV_ABI sceSystemServiceGetStatus(ProsperoSystemServiceStatus* status);
 s32 PS5_SYSV_ABI sceSystemServiceHideSplashScreen();
 s32 PS5_SYSV_ABI sceSystemServiceReceiveEvent(ProsperoSystemServiceEvent* event);
 s32 PS5_SYSV_ABI sceSystemServiceParamGetInt(ProsperoSystemServiceParamId param_id, s32* value);
+s32 PS5_SYSV_ABI sceSystemServiceParamGetString(ProsperoSystemServiceParamId param_id, char* buf,
+                                                u64 buf_size);
 
 // The splash screen shows again, as before the game.
 void Reset();

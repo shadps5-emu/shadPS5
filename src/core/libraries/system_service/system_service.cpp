@@ -9,9 +9,12 @@
 //               versions, the defaults of the captions and of the screen reader, and an error
 //               for an unknown parameter. The whole status is cleared.
 //   2026-12-23  sceSystemServiceReceiveEvent, which has none.
+//   2026-12-23  sceSystemServiceParamGetString, for the console's name.
 
+#include <algorithm>
 #include <atomic>
 #include <ctime>
+#include <string_view>
 
 #include <fmt/format.h>
 
@@ -196,6 +199,22 @@ s32 PS5_SYSV_ABI sceSystemServiceParamGetInt(ProsperoSystemServiceParamId param_
     return PROSPERO_OK;
 }
 
+s32 PS5_SYSV_ABI sceSystemServiceParamGetString(ProsperoSystemServiceParamId param_id, char* buf,
+                                                u64 buf_size) {
+    if (buf == nullptr || param_id != ProsperoSystemServiceParamId::SystemName ||
+        buf_size < SYSTEM_PARAM_STRING_SIZE) {
+        LOG_ERROR(Lib_SystemService, "param_id = {}, buf = {}, buf_size = {}",
+                  static_cast<s32>(param_id), fmt::ptr(buf), buf_size);
+        return PROSPERO_SYSTEM_SERVICE_ERROR_PARAMETER;
+    }
+    // TODO: a setting for the console's name.
+    constexpr std::string_view name = "shadPS5";
+    std::fill_n(buf, SYSTEM_PARAM_STRING_SIZE, '\0');
+    std::ranges::copy(name, buf);
+    LOG_INFO(Lib_SystemService, "param_id = {}, value = {}", static_cast<s32>(param_id), name);
+    return PROSPERO_OK;
+}
+
 void Reset() {
     g_splash_visible = true;
 }
@@ -206,6 +225,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceSystemServiceHideSplashScreen>("Vo5V8KAwCmk");
     lib.Export<&sceSystemServiceReceiveEvent>("656LMQSrg6U");
     lib.Export<&sceSystemServiceParamGetInt>("fZo48un7LK4");
+    lib.Export<&sceSystemServiceParamGetString>("SsC-m-S9JTA");
 }
 
 } // namespace Libraries::SystemService

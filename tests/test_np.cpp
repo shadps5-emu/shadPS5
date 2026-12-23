@@ -452,9 +452,38 @@ TEST_F(NpTest, Trophies) {
     EXPECT_EQ(Trophy2::GetUnlockCallback().function, OnUnlock);
     EXPECT_EQ(Trophy2::GetUnlockCallback().userdata, this);
 
+    // Room for another, with an id of its own.
+    EXPECT_EQ(Trophy2::sceNpTrophy2DestroyContext(-1), PROSPERO_NP_TROPHY2_ERROR_INVALID_CONTEXT);
+    EXPECT_EQ(Trophy2::sceNpTrophy2DestroyContext(3), PROSPERO_OK);
+    EXPECT_EQ(Trophy2::sceNpTrophy2DestroyContext(3), PROSPERO_NP_TROPHY2_ERROR_INVALID_CONTEXT);
+    EXPECT_EQ(create(user, 97), PROSPERO_OK);
+    EXPECT_EQ(context, 9);
+
     Trophy2::Reset();
     EXPECT_EQ(Trophy2::GetUnlockCallback().function, nullptr);
     EXPECT_EQ(create(user, 99), PROSPERO_OK);
+}
+
+TEST_F(NpTest, TrophyHandles) {
+    s32 handle = 77;
+    EXPECT_EQ(Trophy2::sceNpTrophy2CreateHandle(nullptr),
+              PROSPERO_NP_TROPHY2_ERROR_INVALID_ARGUMENT);
+    for (s32 i = 1; i <= 4; i++) {
+        ASSERT_EQ(Trophy2::sceNpTrophy2CreateHandle(&handle), PROSPERO_OK);
+        EXPECT_EQ(handle, i);
+    }
+    EXPECT_EQ(Trophy2::sceNpTrophy2CreateHandle(&handle),
+              PROSPERO_NP_TROPHY2_ERROR_HANDLE_EXCEEDS_MAX);
+    EXPECT_EQ(handle, -1);
+    EXPECT_EQ(Trophy2::sceNpTrophy2DestroyHandle(-1), PROSPERO_NP_TROPHY2_ERROR_INVALID_HANDLE);
+    EXPECT_EQ(Trophy2::sceNpTrophy2DestroyHandle(2), PROSPERO_OK);
+    EXPECT_EQ(Trophy2::sceNpTrophy2DestroyHandle(2), PROSPERO_NP_TROPHY2_ERROR_INVALID_HANDLE);
+    EXPECT_EQ(Trophy2::sceNpTrophy2CreateHandle(&handle), PROSPERO_OK);
+    EXPECT_EQ(handle, 5);
+    Trophy2::Reset();
+    EXPECT_EQ(Trophy2::sceNpTrophy2DestroyHandle(5), PROSPERO_NP_TROPHY2_ERROR_INVALID_HANDLE);
+    EXPECT_EQ(Trophy2::sceNpTrophy2CreateHandle(&handle), PROSPERO_OK);
+    EXPECT_EQ(handle, 1);
 }
 
 TEST_F(NpTest, GameIntents) {
@@ -562,4 +591,16 @@ TEST_F(NpTest, Exports) {
               HleFunctionAddress<&Trophy2::sceNpTrophy2CreateContext>());
     EXPECT_EQ(find("libSceNpTrophy2", "sUXGfNMalIo"),
               HleFunctionAddress<&Trophy2::sceNpTrophy2RegisterUnlockCallback>());
+    EXPECT_EQ(find("libSceNpTrophy2", "Gz1rmUZpROM"),
+              HleFunctionAddress<&Trophy2::sceNpTrophy2CreateHandle>());
+    EXPECT_EQ(find("libSceNpTrophy2", "d8P11CI40KE"),
+              HleFunctionAddress<&Trophy2::sceNpTrophy2DestroyHandle>());
+    EXPECT_EQ(find("libSceNpTrophy2", "sysY2FHYff4"),
+              HleFunctionAddress<&Trophy2::sceNpTrophy2DestroyContext>());
+    EXPECT_EQ(find("libSceNpTrophy2", "bIDov3wBu5Q"),
+              HleFunctionAddress<&Trophy2::sceNpTrophy2RegisterContext>());
+    EXPECT_EQ(find("libSceNpTrophy2", "4IzqhhUQ3nk"),
+              HleFunctionAddress<&Trophy2::sceNpTrophy2GetGameInfo>());
+    EXPECT_EQ(find("libSceNpTrophy2", "EwNylPdWUTM"),
+              HleFunctionAddress<&Trophy2::sceNpTrophy2GetTrophyInfo>());
 }
