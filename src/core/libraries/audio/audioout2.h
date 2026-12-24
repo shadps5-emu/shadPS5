@@ -3,6 +3,7 @@
 // History:
 //   2026-12-23  The part of libSceAudioOut2 that FMOD uses, with the structures as FMOD fills them.
 //   2026-12-24  The sample types.
+//   2026-12-24  sceAudioOut2ContextGetQueueLevel.
 
 #pragma once
 
@@ -81,6 +82,8 @@ s32 PS5_SYSV_ABI sceAudioOut2ContextCreate(const ProsperoAudioOut2ContextParam* 
 s32 PS5_SYSV_ABI sceAudioOut2ContextDestroy(ProsperoAudioOut2ContextHandle context);
 s32 PS5_SYSV_ABI sceAudioOut2ContextAdvance(ProsperoAudioOut2ContextHandle context);
 s32 PS5_SYSV_ABI sceAudioOut2ContextPush(ProsperoAudioOut2ContextHandle context, u32 blocking);
+s32 PS5_SYSV_ABI sceAudioOut2ContextGetQueueLevel(ProsperoAudioOut2ContextHandle context,
+                                                  u32* queue_level, u32* available_queues);
 s32 PS5_SYSV_ABI sceAudioOut2UserCreate(s32 user_id, ProsperoAudioOut2UserHandle* user);
 s32 PS5_SYSV_ABI sceAudioOut2UserDestroy(ProsperoAudioOut2UserHandle user);
 s32 PS5_SYSV_ABI sceAudioOut2PortCreate(ProsperoAudioOut2ContextHandle context,

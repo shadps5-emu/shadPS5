@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -630,6 +631,62 @@ TEST_F(AudioOutTest, OutputsTogether) {
     EXPECT_GT(played, 0);
     EXPECT_EQ(sceAudioOutClose(a), PROSPERO_OK) << "nothing still holds it";
     EXPECT_EQ(sceAudioOutClose(b), PROSPERO_OK);
+}
+
+// What CRI's sound thread asks before each push: how many are not played yet, and how many fit.
+TEST_F(AudioOutTest, AudioOut2QueueLevel) {
+    using namespace Libraries::AudioOut2;
+    Libraries::HleModuleDefinition module{"libSceAudioOut"};
+    Libraries::AudioOut2::RegisterLib(module);
+    const auto& exports = module.libraries.front().exports;
+    EXPECT_TRUE(std::ranges::any_of(
+        exports, [](const auto& e) { return std::string_view{e.nid} == "R7d0F1g2qsU"; }));
+
+    ASSERT_EQ(sceAudioOut2Initialize(), PROSPERO_OK);
+    ProsperoAudioOut2ContextParam param;
+    ASSERT_EQ(sceAudioOut2ContextResetParam(&param), PROSPERO_OK);
+    param.queue_depth = 2;
+    param.num_grains = 2048;
+    u64 context = ~0ull;
+    ASSERT_EQ(sceAudioOut2ContextCreate(&param, nullptr, 0, &context), PROSPERO_OK);
+
+    u32 level = ~0u, available = ~0u;
+    ASSERT_EQ(sceAudioOut2ContextGetQueueLevel(context, &level, &available), PROSPERO_OK);
+    EXPECT_EQ(level, 0u);
+    EXPECT_EQ(available, 2u);
+
+    // One is queued while the output plays, and a push that waits for it is the second.
+    std::atomic<bool> done{false};
+    std::thread pusher{[&] {
+        for (int i = 0; i < 12; i++) {
+            EXPECT_EQ(sceAudioOut2ContextPush(context, 1), PROSPERO_OK);
+        }
+        done = true;
+    }};
+    u32 most = 0;
+    while (!done) {
+        ASSERT_EQ(sceAudioOut2ContextGetQueueLevel(context, &level, &available), PROSPERO_OK);
+        EXPECT_EQ(level + available, 2u);
+        most = std::max(most, level);
+        std::this_thread::sleep_for(1ms);
+    }
+    pusher.join();
+    EXPECT_EQ(most, 2u);
+
+    // It drains, and either pointer can be null.
+    const auto end = std::chrono::steady_clock::now() + 5s;
+    do {
+        std::this_thread::sleep_for(1ms);
+        ASSERT_EQ(sceAudioOut2ContextGetQueueLevel(context, &level, nullptr), PROSPERO_OK);
+    } while (level != 0 && std::chrono::steady_clock::now() < end);
+    EXPECT_EQ(level, 0u);
+    available = ~0u;
+    ASSERT_EQ(sceAudioOut2ContextGetQueueLevel(context, nullptr, &available), PROSPERO_OK);
+    EXPECT_EQ(available, 2u);
+
+    ASSERT_EQ(sceAudioOut2ContextDestroy(context), PROSPERO_OK);
+    EXPECT_EQ(sceAudioOut2ContextGetQueueLevel(context, &level, &available),
+              PROSPERO_AUDIO_OUT_ERROR_INVALID_PORT);
 }
 
 // What FMOD does: a 7.1 main port, and an object to the right. And the controller speaker of Quake,

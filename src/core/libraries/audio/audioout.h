@@ -5,6 +5,7 @@
 //   2026-12-04  Copied from shadPS4 Emulator Project. Functions use PS5_SYSV_ABI. Without
 //               mastering: no audioout_mastering.h and no mastering chain in the ports. Reset, for
 //               the tests and the next game.
+//   2026-12-24  PendingOutputs, for libSceAudioOut2.
 
 #pragma once
 
@@ -440,6 +441,8 @@ s32 PS5_SYSV_ABI sceAudioOutSparkControlSetEqCoef();
 s32 PS5_SYSV_ABI sceAudioOutSetSystemDebugState(ProsperoAudioOutSystemDebugStateElement element,
                                                 ProsperoAudioOutSystemDebugStateParam* param);
 s32 ForceClosePort(s32 handle);
+// How many outputs a port has that it has not taken yet, with the one that waits for its turn.
+u32 PendingOutputs(s32 handle);
 // Initializes the output for libSceAudioOut2, unless the game already did.
 void InitForAudioOut2();
 // Closes every port and undoes sceAudioOutInit.

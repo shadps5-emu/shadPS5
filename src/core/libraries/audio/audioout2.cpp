@@ -7,6 +7,7 @@
 //               are silent. Error codes other than the two FMOD checks are libSceAudioOut's.
 //   2026-12-24  Ports of 16 bit samples. The controller speaker is mixed with the rest, at the
 //               level of libSceAudioOut's when the speaker has no device of its own.
+//   2026-12-24  sceAudioOut2ContextGetQueueLevel: the pushes the output has not taken yet.
 
 #include <algorithm>
 #include <array>
@@ -67,6 +68,7 @@ struct Port {
 
 struct Context {
     u32 num_grains{};
+    u32 queue_depth{};
     s32 output{}; // libSceAudioOut's handle, or an error: then there's no sound
     // What the last advance mixed.
     std::vector<float> mix;
@@ -169,6 +171,7 @@ s32 PS5_SYSV_ABI sceAudioOut2ContextCreate(const ProsperoAudioOut2ContextParam* 
 
     auto created = std::make_shared<Context>();
     created->num_grains = param->num_grains;
+    created->queue_depth = std::max(param->queue_depth, 1u);
     created->mix.resize(u64{param->num_grains} * NUM_CHANNELS);
     AudioOut::ProsperoAudioOutParamExtendedInformation format{};
     format.data_format.Assign(AudioOut::ProsperoAudioOutParamFormat::Float_8CH);
@@ -210,14 +213,14 @@ s32 PS5_SYSV_ABI sceAudioOut2ContextAdvance(ProsperoAudioOut2ContextHandle conte
     if (it == contexts.end()) {
         return PROSPERO_AUDIO_OUT_ERROR_INVALID_PORT;
     }
-    auto& [num_grains, output, mix] = *it->second;
+    auto& mix = it->second->mix;
     std::ranges::fill(mix, 0.0f);
     for (auto& [handle, port] : ports) {
         if (port.context != context) {
             continue;
         }
         if (port.pcm && port.IsHeard()) {
-            MixPort(port, mix, num_grains);
+            MixPort(port, mix, it->second->num_grains);
         }
         // Played once: the game reuses the buffer.
         port.pcm = nullptr;
@@ -242,6 +245,30 @@ s32 PS5_SYSV_ABI sceAudioOut2ContextPush(ProsperoAudioOut2ContextHandle context,
     if (pushed->output < 0 || AudioOut::sceAudioOutOutput(pushed->output, mix.data()) < 0) {
         // Without an output the game still has to keep the pace.
         Kernel::sceKernelUsleep(static_cast<u32>(u64{pushed->num_grains} * 1000000 / SAMPLE_RATE));
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceAudioOut2ContextGetQueueLevel(ProsperoAudioOut2ContextHandle context,
+                                                  u32* queue_level, u32* available_queues) {
+    LOG_TRACE(Lib_AudioOut, "context = {:#x}", context);
+    std::shared_ptr<Context> queried;
+    {
+        std::scoped_lock lock{mutex};
+        const auto it = contexts.find(context);
+        if (it == contexts.end()) {
+            return PROSPERO_AUDIO_OUT_ERROR_INVALID_PORT;
+        }
+        queried = it->second;
+    }
+    // Without an output a push has been played when it returns.
+    const u32 pending = queried->output >= 0 ? AudioOut::PendingOutputs(queried->output) : 0;
+    const u32 level = std::min(pending, queried->queue_depth);
+    if (queue_level) {
+        *queue_level = level;
+    }
+    if (available_queues) {
+        *available_queues = queried->queue_depth - level;
     }
     return PROSPERO_OK;
 }
@@ -363,6 +390,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAudioOut2ContextDestroy>("on6ZH7Abo10");
     lib.Export<&sceAudioOut2ContextAdvance>("PE2zHMqLSHs");
     lib.Export<&sceAudioOut2ContextPush>("aII9h5nli9U");
+    lib.Export<&sceAudioOut2ContextGetQueueLevel>("R7d0F1g2qsU");
     lib.Export<&sceAudioOut2UserCreate>("xywYcRB7nbQ");
     lib.Export<&sceAudioOut2UserDestroy>("IaZXJ9M79uo");
     lib.Export<&sceAudioOut2PortCreate>("JK2wamZPzwM");

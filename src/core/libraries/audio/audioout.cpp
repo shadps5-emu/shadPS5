@@ -7,6 +7,7 @@
 //               not copied: sceAudioOutMastering* are stubs and nothing masters the output. Reset
 //               closes the ports and undoes sceAudioOutInit, for the tests and the next game.
 //   2026-12-23  libSceAudioOut2, in audioout2.cpp, plays through these ports.
+//   2026-12-24  PendingOutputs, for its queue level.
 
 #include <algorithm>
 #include <atomic>
@@ -643,6 +644,23 @@ s32 PS5_SYSV_ABI sceAudioOutClose(s32 handle) {
 s32 ForceClosePort(s32 handle) {
     LOG_INFO(Lib_AudioOut, "handle = {:#x}", handle);
     return ClosePort(handle, true);
+}
+
+u32 PendingOutputs(s32 handle) {
+    const int port_id = GetPortId(handle);
+    if (port_id < 0) {
+        return 0;
+    }
+    std::shared_ptr<PortOut> port;
+    {
+        std::shared_lock read_lock{port_table_mutex};
+        port = port_table[port_id];
+    }
+    if (!port) {
+        return 0;
+    }
+    std::scoped_lock lock{port->mutex};
+    return (port->output_ready ? 1 : 0) + port->output_waiters;
 }
 
 void Reset() {
