@@ -220,6 +220,8 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/shader_map.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule_internal.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/network/net.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/network/netctl.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/np/np_game_intent.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/np/np_trophy2.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/np/np_universal_data_system.cpp
@@ -494,6 +496,7 @@ set(NP_TEST_SOURCES
     ${SETTINGS_AND_LOG_SOURCES}
 
     # Tests
+    test_net.cpp
     test_np.cpp
     test_trophies.cpp
 )

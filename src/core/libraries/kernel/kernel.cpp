@@ -15,10 +15,13 @@
 //   2026-12-15  The kernel semaphores.
 //   2026-12-23  The exceptions a game raises, and the signals.
 //   2026-12-24  What the firmware's libSceLibcInternal calls: shadPS4's sceKernelError,
-//               getpagesize and __sys_regmgr_call, and the process's kind.
+//               getpagesize and __sys_regmgr_call, and the process's kind. The system version
+//               libSceHttp puts in its user agent, as shadPS4's sceKernelGetSystemSwVersion.
 
 #include <cerrno>
+#include <cstdio>
 #include "common/assert.h"
+#include "common/elf_info.h"
 #include "common/logging/log.h"
 #include "core/kernel/dynlib.h"
 #include "core/libraries/kernel/apr.h"
@@ -143,6 +146,19 @@ s32 PS5_SYSV_ABI sceKernelIsPs4Process() {
     return 0;
 }
 
+s32 PS5_SYSV_ABI sceKernelGetProsperoSystemSwVersion(SwVersionStruct* version) {
+    if (version == nullptr) {
+        return PROSPERO_KERNEL_ERROR_EFAULT;
+    }
+    // The firmware the game asks for, as the emulator has none of its own.
+    const u32 fw = Common::ElfInfo::Instance().RawFirmwareVer();
+    std::snprintf(version->text_representation, sizeof(version->text_representation),
+                  "%2x.%03x.%03x", fw >> 24, fw >> 12 & 0xfff, fw & 0xfff);
+    version->hex_representation = fw;
+    LOG_INFO(Lib_Kernel, "version = {}", version->text_representation);
+    return PROSPERO_OK;
+}
+
 void RegisterLib(HleModuleDefinition& module) {
     module.entry = HleProcessEntry;
     module.AddLibrary("libkernel", 1, "libkernel");
@@ -178,6 +194,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&__sys_regmgr_call>("7NwggrWJ5cA");
     lib.Export<&sceKernelGetAppCategoryType>("+xy9ORMbd8U");
     lib.Export<&sceKernelIsPs4Process>("Yrwoq3bti3c");
+    lib.Export<&sceKernelGetProsperoSystemSwVersion>("aML18Z0J0t0");
 }
 
 } // namespace Libraries::Kernel

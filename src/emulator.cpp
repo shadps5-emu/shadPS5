@@ -40,6 +40,7 @@
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libc_internal/libc_internal.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/network/net.h"
 #include "core/libraries/np/np_game_intent.h"
 #include "core/libraries/np/np_trophy2.h"
 #include "core/libraries/np/np_universal_data_system.h"
@@ -129,6 +130,8 @@ void Emulator::ReleaseGame() {
     Libraries::Np::NpTrophy2::Reset();
     Libraries::Np::NpUniversalDataSystem::Reset();
     Libraries::Np::Trophies::Reset();
+    // Its network objects.
+    Libraries::Net::Reset();
     // The system modules the last game loaded.
     Libraries::SysModule::Reset();
     // The kernel semaphores the last game made.

@@ -4,6 +4,7 @@
 // History:
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
 //   2026-12-22  shadPS4's Lib_LibcInternal, for libSceLibcInternal.
+//   2026-12-24  shadPS4's Lib_Net and Lib_NetCtl.
 
 #pragma once
 
@@ -37,6 +38,8 @@ enum class Class {
     Lib_Kernel,        ///< The LibKernel implementation.
     Lib_LibcInternal,  ///< The LibSceLibcInternal implementation.
     Lib_MsgDlg,        ///< The LibSceMsgDialog implementation.
+    Lib_Net,           ///< The LibSceNet implementation.
+    Lib_NetCtl,        ///< The LibSceNetCtl implementation.
     Lib_NpGameIntent,  ///< The LibSceNpGameIntent implementation.
     Lib_NpTrophy2,     ///< The LibSceNpTrophy2 implementation.
     Lib_NpUds,         ///< The LibSceNpUniversalDataSystem implementation.

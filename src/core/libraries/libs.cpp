@@ -15,6 +15,8 @@
 //   2026-12-22  libSceAudioOut is HLE.
 //   2026-12-22  libSceSaveData.native is HLE.
 //   2026-12-22  libSceLibcInternal is HLE, when the firmware's isn't there.
+//   2026-12-24  libSceHttp loads as LLE. libSceNet and libSceNetCtl, which it calls, are HLE,
+//               with no network.
 //   2026-12-23  libSceNpTrophy2 and libSceNpUniversalDataSystem are HLE.
 //   2026-12-23  libSceCommonDialog, libSceNpGameIntent and libSceSystemService are HLE.
 //   2026-12-23  libSceSaveDataDialog.native is HLE.
@@ -32,6 +34,8 @@
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libc_internal/libc_internal.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/network/net.h"
+#include "core/libraries/network/netctl.h"
 #include "core/libraries/np/np_game_intent.h"
 #include "core/libraries/np/np_trophy2.h"
 #include "core/libraries/np/np_universal_data_system.h"
@@ -52,6 +56,8 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libSceCommonDialog.sprx", Libraries::CommonDialog::RegisterLib},
     {"libSceLibcInternal.sprx", Libraries::LibcInternal::RegisterLib},
     {"libSceMsgDialog.native.sprx", Libraries::MsgDialog::RegisterLib},
+    {"libSceNet.sprx", Libraries::Net::RegisterLib},
+    {"libSceNetCtl.sprx", Libraries::NetCtl::RegisterLib},
     {"libSceNpGameIntent.sprx", Libraries::Np::NpGameIntent::RegisterLib},
     {"libSceNpTrophy2.sprx", Libraries::Np::NpTrophy2::RegisterLib},
     {"libSceNpUniversalDataSystem.sprx", Libraries::Np::NpUniversalDataSystem::RegisterLib},
@@ -65,7 +71,7 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
 
 // System modules that load as LLE when the game ships them or the firmware has them, with the HLE
 // module to use when they don't: shadPS4's list, by the PS5 sysmodule table's names, less the
-// ones with no PS5 module. None has an HLE yet.
+// ones with no PS5 module, and libSceHttp. None has an HLE yet.
 static constexpr HleSysModule ALLOWED_LLE_MODULES[] = {
     // TODO fill the list
     {"libSceNgs2.native.sprx", nullptr},
@@ -82,6 +88,7 @@ static constexpr HleSysModule ALLOWED_LLE_MODULES[] = {
     {"libSceXml.sprx", nullptr},
     {"libSceFiber.sprx", nullptr},
     {"libSceAmpr.sprx", nullptr},
+    {"libSceHttp.sprx", nullptr},
 };
 
 static const HleSysModule* FindAllowedLleModule(std::string_view module_name) {

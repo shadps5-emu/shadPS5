@@ -367,6 +367,11 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/libc_internal/libc_internal.cpp
          src/core/libraries/libc_internal/libc_internal.h
          src/core/libraries/libs.cpp
+         src/core/libraries/network/net.cpp
+         src/core/libraries/network/net.h
+         src/core/libraries/network/net_error.h
+         src/core/libraries/network/netctl.cpp
+         src/core/libraries/network/netctl.h
          src/core/libraries/np/np_common.h
          src/core/libraries/np/np_error.h
          src/core/libraries/np/np_game_intent.cpp

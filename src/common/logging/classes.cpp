@@ -4,6 +4,7 @@
 // History:
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
 //   2026-12-22  shadPS4's Lib_LibcInternal, for libSceLibcInternal.
+//   2026-12-24  shadPS4's Lib_Net and Lib_NetCtl.
 
 #include "common/logging/classes.h"
 
@@ -53,6 +54,10 @@ std::string_view NameOf(Class log_class) {
         return "Lib.LibcInternal";
     case Class::Lib_MsgDlg:
         return "Lib.MsgDialog";
+    case Class::Lib_Net:
+        return "Lib.Net";
+    case Class::Lib_NetCtl:
+        return "Lib.NetCtl";
     case Class::Lib_NpGameIntent:
         return "Lib.NpGameIntent";
     case Class::Lib_NpTrophy2:
