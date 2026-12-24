@@ -857,6 +857,23 @@ TEST_F(RasterizerTest, ConvertsPackedBuffers) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// A typed buffer instruction has the PS5's formats, of 7 bits: 22 is 32_FLOAT, and 77 is
+// 32_32_32_32_FLOAT.
+TEST_F(RasterizerTest, CopiesByTheInstructionsFormat) {
+    using Element = std::array<float, 4>;
+    Element* data = At<Element>(VerticesOffset);
+    for (u32 i = 0; i < 192; ++i) {
+        const float x = static_cast<float>(i);
+        data[i] = i < 64 ? Element{x + 1.0f, -x, x * 0.5f, 1e6f - x} : Element{7, 7, 7, 7};
+    }
+    Fill(MakeBuffer(data, 16, 192, Format8_8_8_8Unorm), 0, 1, 0x1, CsCopyTyped);
+    for (u32 i = 0; i < 64; ++i) {
+        ASSERT_EQ(data[64 + i], data[i]) << i;
+        ASSERT_EQ(data[128 + i], (Element{data[i][0], 7, 7, 7})) << i;
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // A thread group's least and greatest floats, by the atomics on the memory it shares.
 TEST_F(RasterizerTest, SharesFloatsInAThreadGroup) {
     constexpr u32 Count = 128;

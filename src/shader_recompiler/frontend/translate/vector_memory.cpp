@@ -6,8 +6,10 @@
 //   2026-12-18  The PS5's MIMG addresses come from the VGPRs the decoder found for them, so NSA
 //               addresses, each in its own VGPR, are read where they are, not in a row from the
 //               first.
+//   2026-12-24  Typed buffer instructions take the PS5's formats.
 
 #include "shader_recompiler/frontend/translate/translate.h"
+#include "video_core/amdgpu/pixel_format.h"
 
 namespace Shader::Gcn {
 
@@ -236,9 +238,9 @@ void Translator::BUFFER_LOAD(u32 num_dwords, bool is_inst_typed, bool is_buffer_
     buffer_info.system_coherent.Assign(mubuf.slc);
     buffer_info.typed.Assign(is_inst_typed || is_buffer_typed);
     if (is_inst_typed) {
-        const auto& mtbuf = inst.control.mtbuf;
-        buffer_info.inst_data_fmt.Assign(static_cast<AmdGpu::DataFormat>(mtbuf.dfmt));
-        buffer_info.inst_num_fmt.Assign(static_cast<AmdGpu::NumberFormat>(mtbuf.nfmt));
+        const auto format = AmdGpu::Gfx10Format(inst.control.mtbuf.format);
+        buffer_info.inst_data_fmt.Assign(format.data_format);
+        buffer_info.inst_num_fmt.Assign(format.num_format);
     } else {
         buffer_info.inst_data_fmt.Assign(AmdGpu::DataFormat::FormatInvalid);
     }
@@ -305,9 +307,9 @@ void Translator::BUFFER_STORE(u32 num_dwords, bool is_inst_typed, bool is_buffer
     buffer_info.typed.Assign(is_inst_typed || is_buffer_typed);
     buffer_info.format_x_op.Assign(is_buffer_typed && num_dwords == 1);
     if (is_inst_typed) {
-        const auto& mtbuf = inst.control.mtbuf;
-        buffer_info.inst_data_fmt.Assign(static_cast<AmdGpu::DataFormat>(mtbuf.dfmt));
-        buffer_info.inst_num_fmt.Assign(static_cast<AmdGpu::NumberFormat>(mtbuf.nfmt));
+        const auto format = AmdGpu::Gfx10Format(inst.control.mtbuf.format);
+        buffer_info.inst_data_fmt.Assign(format.data_format);
+        buffer_info.inst_num_fmt.Assign(format.num_format);
     } else {
         buffer_info.inst_data_fmt.Assign(AmdGpu::DataFormat::FormatInvalid);
     }

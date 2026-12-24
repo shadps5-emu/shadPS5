@@ -5,6 +5,7 @@
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-18  The PS5 has 106 SGPRs. Its MIMG addresses, which needn't be in a row (NSA).
 //   2026-12-24  What the PS5's SMEM adds to an SGPR offset.
+//   2026-12-24  MTBUF has the PS5's one format. Read as the PS4's two, 32_FLOAT was 10_11_11 Snorm.
 
 #pragma once
 
@@ -205,8 +206,7 @@ struct InstControlMTBUF {
     u64 glc : 1;
     u64 addr64 : 1;
     u64 : 3;
-    u64 dfmt : 4;
-    u64 nfmt : 3;
+    u64 format : 7; // the PS5's one format, in place of the PS4's data and number formats
     u64 : 28;
     u64 slc : 1;
     u64 tfe : 1;

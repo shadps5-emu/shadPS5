@@ -430,6 +430,20 @@ alignas(256) constexpr std::array<u32, 13> CsCopyFormatted = {
     0xBF810000,             // s_endpgm
 };
 
+// A compute shader of 64 threads: each loads the element with its index of the buffer at s0 to s3
+// as a float and as four, by the instruction's format, not the buffer's, and stores the four 64
+// elements on and the one 128 on.
+alignas(256) constexpr std::array<u32, 13> CsCopyTyped = {
+    0xE8B02000, 0x80000200, // tbuffer_load_format_x v2, v0, s[0:3], 0 format:32_FLOAT idxen
+    0xEA6B2000, 0x80000300, // tbuffer_load_format_xyzw v[3:6], ... format:32_32_32_32_FLOAT idxen
+    0xBF8C0000,             // s_waitcnt 0
+    0x4A0200C0,             // v_add_nc_u32 v1, 64, v0
+    0xEA6F2000, 0x80000301, // tbuffer_store_format_xyzw v[3:6], v1, ... 32_32_32_32_FLOAT idxen
+    0x4A0200FF, 0x00000080, // v_add_nc_u32 v1, 128, v0
+    0xE8B42000, 0x80000201, // tbuffer_store_format_x v2, v1, s[0:3], 0 format:32_FLOAT idxen
+    0xBF810000,             // s_endpgm
+};
+
 // A compute shader of 64 threads: each has its index less 20, as a float, and stores the least of
 // them, and, 64 dwords on, the greatest, which they find in the memory their group shares.
 alignas(256) constexpr std::array<u32, 28> CsSharedFloats = {
