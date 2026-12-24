@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-23  The part of libSceAudioOut2 that FMOD uses, with the structures as FMOD fills them.
+//   2026-12-24  The sample types.
 
 #pragma once
 
@@ -30,6 +31,10 @@ constexpr u16 PROSPERO_AUDIO_OUT2_PORT_TYPE_AUX = 5;
 constexpr u16 PROSPERO_AUDIO_OUT2_PORT_TYPE_VIBRATION = 6;
 constexpr u16 PROSPERO_AUDIO_OUT2_PORT_TYPE_OBJECT = 0x100;
 
+// Sample types, in a port's data_format.
+constexpr u32 PROSPERO_AUDIO_OUT2_SAMPLE_TYPE_FLOAT = 0;
+constexpr u32 PROSPERO_AUDIO_OUT2_SAMPLE_TYPE_S16 = 1;
+
 struct ProsperoAudioOut2ContextParam {
     u32 max_ports;
     u32 max_object_ports;
@@ -44,7 +49,7 @@ static_assert(sizeof(ProsperoAudioOut2ContextParam) == 0x40);
 struct ProsperoAudioOut2PortParam {
     u16 port_type;
     u16 reserved2;
-    u32 data_format; // bits 0-7 the sample type (0 is float), 8-15 the number of channels
+    u32 data_format; // bits 0-7 the sample type, 8-15 the number of channels
     u32 sampling_freq;
     u32 flags;
     ProsperoAudioOut2UserHandle user;

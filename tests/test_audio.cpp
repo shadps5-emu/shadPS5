@@ -632,7 +632,8 @@ TEST_F(AudioOutTest, OutputsTogether) {
     EXPECT_EQ(sceAudioOutClose(b), PROSPERO_OK);
 }
 
-// What FMOD does: a 7.1 main port, and an object to the right.
+// What FMOD does: a 7.1 main port, and an object to the right. And the controller speaker of Quake,
+// one channel of 16 bits.
 TEST_F(AudioOutTest, AudioOut2MixesItsPorts) {
     using namespace Libraries::AudioOut2;
     const auto file = root / "played.raw";
@@ -672,6 +673,12 @@ TEST_F(AudioOutTest, AudioOut2MixesItsPorts) {
     const u64 bed = create(PROSPERO_AUDIO_OUT2_PORT_TYPE_MAIN, 0x800);
     const u64 object = create(PROSPERO_AUDIO_OUT2_PORT_TYPE_OBJECT, 0x100);
     const u64 vibration = create(PROSPERO_AUDIO_OUT2_PORT_TYPE_VIBRATION, 0x200);
+    const u64 speaker = create(PROSPERO_AUDIO_OUT2_PORT_TYPE_PADSPK, 0x101);
+    ProsperoAudioOut2PortParam unknown_type{};
+    unknown_type.data_format = 0x102;
+    unknown_type.sampling_freq = 48000;
+    u64 no_port = ~0ull;
+    EXPECT_LT(sceAudioOut2PortCreate(context, &unknown_type, &no_port), 0);
 
     // Each channel plays its own index, plus one, in sixteenths.
     std::vector<float> bed_samples(256 * 8);
@@ -681,6 +688,9 @@ TEST_F(AudioOutTest, AudioOut2MixesItsPorts) {
     std::vector<float> other_samples(256 * 2, 0.5f);
     const float* bed_pcm = bed_samples.data();
     const float* other_pcm = other_samples.data();
+    // Not longer than it has to be: read as floats, the end would be past it.
+    std::vector<s16> speaker_samples(256, -16384);
+    const s16* speaker_pcm = speaker_samples.data();
     const float gain = 0.5f;
     const std::array<float, 3> position{3.0f, 0.0f, 0.0f};
     const auto begin = std::chrono::steady_clock::now();
@@ -693,6 +703,8 @@ TEST_F(AudioOutTest, AudioOut2MixesItsPorts) {
              {3, 0, &position, sizeof(position)}}};
         ASSERT_EQ(sceAudioOut2PortSetAttributes(object, attributes.data(), 3), PROSPERO_OK);
         ASSERT_EQ(sceAudioOut2PortSetAttributes(vibration, attributes.data(), 1), PROSPERO_OK);
+        const ProsperoAudioOut2Attribute speaker_attribute{0, 0, &speaker_pcm, sizeof(speaker_pcm)};
+        ASSERT_EQ(sceAudioOut2PortSetAttributes(speaker, &speaker_attribute, 1), PROSPERO_OK);
         ASSERT_EQ(sceAudioOut2ContextAdvance(context), PROSPERO_OK);
         ASSERT_EQ(sceAudioOut2ContextPush(context, 1), PROSPERO_OK);
     }
@@ -711,6 +723,7 @@ TEST_F(AudioOutTest, AudioOut2MixesItsPorts) {
     audio_started = false;
 
     // The host has the back pair before the side pair. The object adds a quarter to the right.
+    // The speaker adds minus a half, at -9 dB, to both.
     std::ifstream in{file, std::ios::binary};
     std::array<float, 8> frame{};
     bool played = false;
@@ -718,7 +731,9 @@ TEST_F(AudioOutTest, AudioOut2MixesItsPorts) {
         played = frame[0] != 0.0f;
     }
     ASSERT_TRUE(played);
-    const std::array<float, 8> expected{1, 6, 3, 4, 7, 8, 5, 6};
+    const float speaker_level = -0.5f * 16.0f * PROSPERO_AUDIO_OUT_MIXLEVEL_PADSPK_DEFAULT /
+                                PROSPERO_AUDIO_OUT_MIXLEVEL_PADSPK_0DB;
+    const std::array<float, 8> expected{1 + speaker_level, 6 + speaker_level, 3, 4, 7, 8, 5, 6};
     for (size_t i = 0; i < frame.size(); i++) {
         EXPECT_NEAR(frame[i] * 16.0f, expected[i], 0.01f) << "channel " << i;
     }

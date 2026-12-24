@@ -5,6 +5,8 @@
 //               7.1 buffer, which goes to a main port of libSceAudioOut. Object ports are only
 //               panned left and right. Voice, personal, controller speaker, vibration and aux ports
 //               are silent. Error codes other than the two FMOD checks are libSceAudioOut's.
+//   2026-12-24  Ports of 16 bit samples. The controller speaker is mixed with the rest, at the
+//               level of libSceAudioOut's when the speaker has no device of its own.
 
 #include <algorithm>
 #include <array>
@@ -36,8 +38,9 @@ struct Port {
     u64 context{};
     u16 type{};
     u32 num_channels{};
+    bool is_float{};
     // The next samples, until an advance takes them.
-    const float* pcm{};
+    const void* pcm{};
     float gain = 1.0f;
     std::array<float, 3> position{};
 
@@ -46,7 +49,19 @@ struct Port {
     }
     bool IsHeard() const {
         return IsObject() || type == PROSPERO_AUDIO_OUT2_PORT_TYPE_MAIN ||
-               type == PROSPERO_AUDIO_OUT2_PORT_TYPE_BGM;
+               type == PROSPERO_AUDIO_OUT2_PORT_TYPE_BGM ||
+               type == PROSPERO_AUDIO_OUT2_PORT_TYPE_PADSPK;
+    }
+    float Gain() const {
+        if (type != PROSPERO_AUDIO_OUT2_PORT_TYPE_PADSPK) {
+            return gain;
+        }
+        return gain * static_cast<float>(AudioOut::PROSPERO_AUDIO_OUT_MIXLEVEL_PADSPK_DEFAULT) /
+               static_cast<float>(AudioOut::PROSPERO_AUDIO_OUT_MIXLEVEL_PADSPK_0DB);
+    }
+    float Sample(u64 index) const {
+        return is_float ? static_cast<const float*>(pcm)[index]
+                        : static_cast<const s16*>(pcm)[index] / 32768.0f;
     }
 };
 
@@ -70,16 +85,17 @@ static std::map<u64, s32> users;
 static void MixPort(const Port& port, std::vector<float>& mix, u32 num_grains) {
     if (!port.IsObject()) {
         const u32 channels = std::min(port.num_channels, NUM_CHANNELS);
+        const float gain = port.Gain();
         for (u32 i = 0; i < num_grains; i++) {
-            const float* in = port.pcm + u64{i} * port.num_channels;
+            const u64 in = u64{i} * port.num_channels;
             float* out = &mix[u64{i} * NUM_CHANNELS];
             if (port.num_channels == 1) {
-                out[0] += in[0] * port.gain;
-                out[1] += in[0] * port.gain;
+                out[0] += port.Sample(in) * gain;
+                out[1] += port.Sample(in) * gain;
                 continue;
             }
             for (u32 channel = 0; channel < channels; channel++) {
-                out[channel] += in[channel] * port.gain;
+                out[channel] += port.Sample(in + channel) * gain;
             }
         }
         return;
@@ -92,8 +108,9 @@ static void MixPort(const Port& port, std::vector<float>& mix, u32 num_grains) {
     const float left = std::cos(angle) * port.gain;
     const float right = std::sin(angle) * port.gain;
     for (u32 i = 0; i < num_grains; i++) {
-        mix[u64{i} * NUM_CHANNELS] += port.pcm[i] * left;
-        mix[u64{i} * NUM_CHANNELS + 1] += port.pcm[i] * right;
+        const float sample = port.Sample(u64{i} * port.num_channels);
+        mix[u64{i} * NUM_CHANNELS] += sample * left;
+        mix[u64{i} * NUM_CHANNELS + 1] += sample * right;
     }
 }
 
@@ -265,7 +282,10 @@ s32 PS5_SYSV_ABI sceAudioOut2PortCreate(ProsperoAudioOut2ContextHandle context,
     created.context = context;
     created.type = param->port_type;
     created.num_channels = (param->data_format >> 8) & 0xff;
-    if ((param->data_format & 0xff) != 0 || created.num_channels == 0) {
+    const u32 sample_type = param->data_format & 0xff;
+    created.is_float = sample_type == PROSPERO_AUDIO_OUT2_SAMPLE_TYPE_FLOAT;
+    if ((!created.is_float && sample_type != PROSPERO_AUDIO_OUT2_SAMPLE_TYPE_S16) ||
+        created.num_channels == 0) {
         LOG_ERROR(Lib_AudioOut, "Unsupported data_format {:#x}", param->data_format);
         return PROSPERO_AUDIO_OUT_ERROR_INVALID_FORMAT;
     }
