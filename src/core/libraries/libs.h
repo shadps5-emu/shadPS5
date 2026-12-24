@@ -117,6 +117,12 @@ struct HleLibraryDefinition {
         }
     }
 
+    // Without the wrapper, which would lose the arguments on the stack: for functions with VA_ARGS.
+    template <auto Function>
+    void ExportVariadic(const char* nid) {
+        exports.emplace_back(nid, reinterpret_cast<VAddr>(Function), HleExportType::Function);
+    }
+
     template <auto Function>
     void ExportProspero(const char* nid) {
         Export<Function, true>(nid);

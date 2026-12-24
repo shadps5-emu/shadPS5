@@ -205,6 +205,10 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/thread_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/time.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libc_internal/libc_internal.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/libc_internal/libc_internal_ctype.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/libc_internal/libc_internal_io.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/libc_internal/libc_internal_memory.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/libc_internal/libc_internal_str.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/audioout.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/audioout2.cpp

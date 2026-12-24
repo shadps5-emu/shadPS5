@@ -192,6 +192,7 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/sx_lock.h
            src/common/types.h
            src/common/unique_function.h
+           src/common/va_ctx.h
 )
 
 set(CORE src/core/aerolib/aerolib.cpp
@@ -359,6 +360,10 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/threads/thread_state.h
          src/core/libraries/kernel/time.cpp
          src/core/libraries/kernel/time.h
+         src/core/libraries/libc_internal/libc_internal_ctype.cpp
+         src/core/libraries/libc_internal/libc_internal_io.cpp
+         src/core/libraries/libc_internal/libc_internal_memory.cpp
+         src/core/libraries/libc_internal/libc_internal_str.cpp
          src/core/libraries/libc_internal/libc_internal.cpp
          src/core/libraries/libc_internal/libc_internal.h
          src/core/libraries/libs.cpp
