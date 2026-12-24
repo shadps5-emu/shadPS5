@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -375,6 +376,87 @@ TEST(OberonTest, WriteDataEndsAWait) {
     EXPECT_EQ(labels[0], 0x1'0000'0002ull);
     EXPECT_EQ(labels[1], ~0ull);
     EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 1u);
+}
+
+// A branch goes on in another buffer, as a game does when one is full. Each buffer sets a register,
+// and what's after a branch that's taken isn't run.
+TEST(OberonTest, Branches) {
+    using namespace Libraries::Agc;
+    alignas(8) u64 value = 0x5'0000'0007;
+    const auto set = [](u32 offset, u32 v) {
+        return Dcb{}.Put({Pm4Header(3, 0x76, 0), offset, v});
+    };
+    const Dcb then_dcb = set(0x11, 1), else_dcb = set(0x12, 1);
+    // Whether the then buffer, the else buffer and the rest were run.
+    const auto run = [&](u8 mode, u8 function, const u64* address, u64 mask, u64 reference,
+                         const Dcb* other) {
+        std::array<u32, 14> packet{};
+        CommandBuffer cb{};
+        cb.bottom = cb.cursor_up = packet.data();
+        cb.top = cb.cursor_down = packet.data() + packet.size();
+        EXPECT_NE(sceAgcCbBranch(&cb, mode, function, address, mask, reference, 0,
+                                 then_dcb.dwords.data(), static_cast<u32>(then_dcb.dwords.size()),
+                                 0, other ? other->dwords.data() : nullptr,
+                                 other ? static_cast<u32>(other->dwords.size()) : 0),
+                  nullptr);
+        Dcb dcb = set(0x10, 1);
+        dcb.dwords.insert(dcb.dwords.end(), packet.begin(), packet.end());
+        dcb.Put({Pm4Header(3, 0x76, 0), 0x13, 1});
+        Oberon gpu;
+        RunOn(gpu, dcb);
+        const auto& regs = gpu.regs.reg_array;
+        EXPECT_EQ(regs[Sh(0x10)], 1u);
+        return std::array<u32, 3>{regs[Sh(0x11)], regs[Sh(0x12)], regs[Sh(0x13)]};
+    };
+    const std::array<u32, 3> Then{1, 0, 0}, Else{0, 1, 0}, Rest{0, 0, 1};
+    constexpr u64 All = ~0ull;
+    // Always, which has no address.
+    EXPECT_EQ(run(1, 0, nullptr, 0, 0, nullptr), Then);
+    // Equal, in all 64 bits, and under a mask.
+    EXPECT_EQ(run(1, 3, &value, All, value, &else_dcb), Then);
+    EXPECT_EQ(run(1, 3, &value, All, 7, &else_dcb), Rest) << "no else in this mode";
+    EXPECT_EQ(run(1, 3, &value, 0xFFFFFFFF, 7, nullptr), Then);
+    EXPECT_EQ(run(1, 3, &value, 0xFFFFFFFF00000000, 0x5'0000'0000, nullptr), Then);
+    // If, then and else.
+    EXPECT_EQ(run(2, 3, &value, All, value, &else_dcb), Then);
+    EXPECT_EQ(run(2, 4, &value, All, value, &else_dcb), Else);
+    EXPECT_EQ(run(2, 4, &value, All, value, nullptr), Rest) << "nothing to go to";
+}
+
+// Buffers that go on in each other, and a wait and an unfinished packet in the last.
+TEST(OberonTest, BranchesFromBufferToBuffer) {
+    using namespace Libraries::Agc;
+    alignas(4) u32 flag = 0;
+    std::array<Dcb, 8> dcbs;
+    for (u32 i = 0; i < dcbs.size(); ++i) {
+        dcbs[i].Put({Pm4Header(3, 0x76, 0), 0x10 + i, i + 1});
+    }
+    dcbs.back()
+        .Put({Pm4Header(7, 0x3C, 0), 0x10u | 3u, Lo(&flag), Hi(&flag), 1, 1, 1})
+        .Put({Pm4Header(3, 0x76, 0), 0x20, 1})
+        .Put({Pm4Header(3, 0x76, 0), 0x21});
+    for (size_t i = dcbs.size() - 1; i-- > 0;) {
+        const auto& next = dcbs[i + 1].dwords;
+        std::array<u32, 14> packet{};
+        CommandBuffer cb{};
+        cb.bottom = cb.cursor_up = packet.data();
+        cb.top = cb.cursor_down = packet.data() + packet.size();
+        ASSERT_NE(sceAgcCbBranch(&cb, 1, 0, nullptr, 0, 0, 0, next.data(),
+                                 static_cast<u32>(next.size()), 0, nullptr, 0),
+                  nullptr);
+        dcbs[i].dwords.insert(dcbs[i].dwords.end(), packet.begin(), packet.end());
+    }
+    Oberon gpu;
+    gpu.SubmitGfx(dcbs[0].dwords);
+    EXPECT_TRUE(StillBusy(gpu));
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x20)], 0u);
+    std::atomic_ref<u32>{flag}.store(1);
+    gpu.WaitGpuIdle();
+    for (u32 i = 0; i < dcbs.size(); ++i) {
+        EXPECT_EQ(gpu.regs.reg_array[Sh(0x10 + i)], i + 1);
+    }
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x20)], 1u);
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x21)], 0u);
 }
 
 TEST(OberonTest, WaitsUntilTheirTestPasses) {

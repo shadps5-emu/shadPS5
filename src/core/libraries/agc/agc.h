@@ -16,6 +16,7 @@
 //   2026-12-18  The opcodes, R bits and USERDATA_2 tags of the NOP, DMA, end-of-pipe and wait
 //               packets, and their writers and patch functions, as libSceAgc has them.
 //   2026-12-18  sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate.
+//   2026-12-24  sceAgcCbBranch, sceAgcDcbSetIndexCount and sceAgcDcbSetMarker.
 
 #pragma once
 
@@ -188,6 +189,7 @@ constexpr u32 IT_NUM_INSTANCES = 0x2F;
 constexpr u32 IT_DRAW_INDEX_OFFSET_2 = 0x35;
 constexpr u32 IT_WRITE_DATA = 0x37;
 constexpr u32 IT_WAIT_REG_MEM = 0x3C;
+constexpr u32 IT_INDIRECT_BUFFER = 0x3F;
 constexpr u32 IT_EVENT_WRITE = 0x46;
 constexpr u32 IT_RELEASE_MEM = 0x49;
 constexpr u32 IT_DMA_DATA = 0x50;
@@ -225,6 +227,8 @@ constexpr u32 USERDATA_TAG_WAIT_BEGIN_32 = 0xC8010000;
 constexpr u32 USERDATA_TAG_WAIT_BEGIN_64 = 0xC8020000;
 constexpr u32 USERDATA_TAG_WAIT_END = 0xC8000000;
 constexpr u32 WAIT_BEGIN_DW = 4;
+// A branch is an INDIRECT_BUFFER of this size: a comparison and two targets.
+constexpr u32 BRANCH_PACKET_DW = 14;
 // The driver's own data: a SET_UCONFIG_REG of a tag to USERDATA_2.
 constexpr u32 INTERNAL_DATA_PACKET_DW = 3;
 
@@ -273,6 +277,8 @@ u32* PS5_SYSV_ABI sceAgcDcbContextStateOp_0100(CommandBuffer* buf, u32 op);
 u64 PS5_SYSV_ABI sceAgcDcbContextStateOpGetSize(u32 op);
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexSize(CommandBuffer* buf, u8 index_size, u8 cache_policy);
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexBuffer(CommandBuffer* buf, u64 index_addr);
+u32* PS5_SYSV_ABI sceAgcDcbSetIndexCount(CommandBuffer* buf, u32 index_count);
+u64 PS5_SYSV_ABI sceAgcDcbSetIndexCountGetSize();
 u32* PS5_SYSV_ABI sceAgcDcbDrawIndex(CommandBuffer* buf, u32 index_count, u64 index_addr,
                                      u64 modifier);
 u64 PS5_SYSV_ABI sceAgcDcbDrawIndexGetSize();
@@ -292,6 +298,12 @@ u64 PS5_SYSV_ABI sceAgcDcbAcquireMemGetSize();
 
 u32* PS5_SYSV_ABI sceAgcCbNop(CommandBuffer* buf, u32 size_in_dwords);
 u64 PS5_SYSV_ABI sceAgcCbNopGetSize(u32 size_in_dwords);
+u32* PS5_SYSV_ABI sceAgcCbBranch(CommandBuffer* buf, u8 mode, u8 compare_function,
+                                 const volatile u64* compare_addr, u64 mask, u64 reference,
+                                 u8 then_cache_policy, const volatile u32* then_buffer, u32 then_dw,
+                                 u8 else_cache_policy, const volatile u32* else_buffer,
+                                 u32 else_dw);
+u64 PS5_SYSV_ABI sceAgcCbBranchGetSize();
 u32* PS5_SYSV_ABI sceAgcCbReleaseMem(CommandBuffer* buf, u8 action, u16 gcr_cntl, u8 dst,
                                      u8 cache_policy, const volatile u64* address, u8 data_sel,
                                      u64 data, u16 gds_offset, u16 gds_size, u8 interrupt,
@@ -311,6 +323,7 @@ u32* PS5_SYSV_ABI sceAgcDcbWaitRegMem(CommandBuffer* buf, u8 size, u8 compare_fu
                                       u64 mask, u32 poll_cycles);
 u32* PS5_SYSV_ABI sceAgcDcbPushMarker(CommandBuffer* buf, const char* str, u32 color);
 u32* PS5_SYSV_ABI sceAgcDcbPopMarker(CommandBuffer* buf);
+u32* PS5_SYSV_ABI sceAgcDcbSetMarker(CommandBuffer* buf, const char* str, u32 color);
 u32* PS5_SYSV_ABI sceAgcDcbWaitUntilSafeForRendering(CommandBuffer* buf, u32 video_out_handle,
                                                      s32 display_buffer_index);
 s32 PS5_SYSV_ABI sceAgcDmaDataPatchSetDstAddressOrOffset(u32* cmd, u64 dst_address_or_offset);

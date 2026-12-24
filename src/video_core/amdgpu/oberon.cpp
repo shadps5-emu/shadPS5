@@ -28,6 +28,7 @@
 //   2026-12-22  shadPS4's DRAW_INDEX_2.
 //   2026-12-23  shadPS4's WRITE_DATA, to memory.
 //   2026-12-23  shadPS4's DISPATCH_DIRECT.
+//   2026-12-24  The PS5's branch, which goes on in another command buffer.
 
 #include <algorithm>
 #include <cstring>
@@ -323,8 +324,8 @@ void Oberon::DmaData(const PM4DmaData* dma_data) {
 
 Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
     using namespace Libraries::Agc;
-    const auto* const base = dcb.data();
-    const size_t size = dcb.size();
+    const auto* base = dcb.data();
+    size_t size = dcb.size();
     PacketTrail trail;
 
     while (!dcb.empty()) {
@@ -546,6 +547,22 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
                     co_yield {};
                 }
                 break;
+            }
+            case PM4ItOpcode::IndirectBuffer: {
+                ASSERT_MSG(count + 1 == Pm4::BRANCH_PACKET_DW, "IndirectBuffer of {} dwords",
+                           count + 1);
+                const auto next = reinterpret_cast<const PM4CmdBranch*>(header)->Next();
+                if (next.empty()) {
+                    break;
+                }
+                ASSERT_MSG(next.data() != nullptr, "A branch to {} dwords at null", next.size());
+                LOG_DEBUG(Render, "Branch: on in {} dwords at {}", next.size(),
+                          fmt::ptr(next.data()));
+                dcb = next;
+                base = dcb.data();
+                size = dcb.size();
+                trail = {};
+                continue;
             }
             case PM4ItOpcode::ReleaseMem: {
                 const auto* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(header);

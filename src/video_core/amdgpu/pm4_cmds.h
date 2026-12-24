@@ -10,6 +10,7 @@
 //               release's performance counter and interrupts aren't kept: the command processor is
 //               told of an interrupt. One with the context id only writes nothing.
 //   2026-12-19  The waits read their memory through a non-const atomic_ref, which libc++ has.
+//   2026-12-24  The PS5's branch, an INDIRECT_BUFFER of 14 dwords.
 
 #pragma once
 
@@ -510,6 +511,61 @@ struct PM4CmdWaitRegMem64 {
                              ref_lo | u64(ref_hi) << 32);
     }
 };
+
+// The PS5's: goes on in another buffer, if a 64-bit value in memory passes a comparison. This one
+// isn't returned to.
+struct PM4CmdBranch {
+    enum class Mode : u32 { IfThen = 1u, IfThenElse = 2u };
+
+    struct Target {
+        u32 addr_lo;
+        u32 addr_hi;
+        BitField<0, 20, u32> num_dw;
+
+        std::span<const u32> Commands() const {
+            return {std::bit_cast<const u32*>(u64(addr_lo & ~0x3u) | (u64(addr_hi) << 32)),
+                    num_dw.Value()};
+        }
+    };
+
+    PM4Type3Header header;
+    union {
+        BitField<0, 2, Mode> mode;
+        BitField<8, 3, WaitFunction> function;
+        u32 raw;
+    };
+    u32 compare_addr_lo;
+    u32 compare_addr_hi;
+    u32 mask_lo;
+    u32 mask_hi;
+    u32 ref_lo;
+    u32 ref_hi;
+    Target then_target;
+    Target else_target;
+
+    bool Test() const {
+        if (function.Value() == WaitFunction::Always) {
+            // There may be no address.
+            return true;
+        }
+        auto* address =
+            std::bit_cast<u64*>(u64(compare_addr_lo & ~0x7u) | (u64(compare_addr_hi) << 32));
+        ASSERT_MSG(address != nullptr, "A branch on a value at null");
+        return WaitTest<u64>(function.Value(), std::atomic_ref<u64>{*address}.load(),
+                             mask_lo | u64(mask_hi) << 32, ref_lo | u64(ref_hi) << 32);
+    }
+
+    // Where the GPU goes on, or an empty span for this buffer's next packet.
+    std::span<const u32> Next() const {
+        ASSERT_MSG(mode.Value() == Mode::IfThen || mode.Value() == Mode::IfThenElse,
+                   "Branch mode {}", static_cast<u32>(mode.Value()));
+        if (Test()) {
+            return then_target.Commands();
+        }
+        return mode.Value() == Mode::IfThenElse ? else_target.Commands() : std::span<const u32>{};
+    }
+};
+static_assert(sizeof(PM4CmdBranch) == 14 * sizeof(u32));
 
 enum class DataSelect : u32 {
     None = 0,

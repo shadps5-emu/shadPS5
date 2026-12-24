@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-FileCopyrightText: Copyright 2021 InoriRus
+// SPDX-License-Identifier: GPL-2.0-or-later AND MIT
 // History:
 //   2026-11-25  AgcInit, AgcGetRegisterDefaults2 and AgcGetRegisterDefaults2Internal, with the
 //               register defaults for versions 0 to 13. The rest of libSceAgc is
@@ -40,6 +41,7 @@
 //               DRAW_INDEX_2.
 //   2026-12-23  AgcDcbWriteData, to memory.
 //   2026-12-23  AgcCbSetShRegistersDirect and AgcCbDispatch.
+//   2026-12-24  AgcCbBranch and AgcDcbSetIndexCount, with their sizes, and AgcDcbSetMarker.
 
 #include <algorithm>
 #include <array>
@@ -952,6 +954,20 @@ u64 PS5_SYSV_ABI sceAgcDcbDrawIndexOffsetGetSize() {
     return u64{5} * 4;
 }
 
+u32* PS5_SYSV_ABI sceAgcDcbSetIndexCount(CommandBuffer* buf, u32 index_count) {
+    LOG_TRACE(Lib_Agc, "index_count = {}", index_count);
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    u32* cmd = AllocateDW(buf, 2);
+    ASSERT_MSG(cmd != nullptr, "The command buffer is full");
+    cmd[0] = Pm4Header(2, Pm4::IT_INDEX_BUFFER_SIZE, 0);
+    cmd[1] = index_count;
+    return cmd;
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbSetIndexCountGetSize() {
+    return u64{2} * 4;
+}
+
 u32* PS5_SYSV_ABI sceAgcDcbSetNumInstances(CommandBuffer* buf, u32 num_instances) {
     LOG_TRACE(Lib_Agc, "num_instances = {}", num_instances);
     if (buf == nullptr) {
@@ -1326,6 +1342,55 @@ u32* PS5_SYSV_ABI sceAgcDcbPushMarker(CommandBuffer* buf, const char* str, u32 /
     return cmd;
 }
 
+// A marker on its own is written as a pushed one.
+u32* PS5_SYSV_ABI sceAgcDcbSetMarker(CommandBuffer* buf, const char* str, u32 color) {
+    return sceAgcDcbPushMarker(buf, str, color);
+}
+
+namespace {
+
+void WriteBranchTarget(u32* words, const volatile u32* buffer, u8 cache_policy, u32 size_dw) {
+    const auto address = reinterpret_cast<u64>(buffer);
+    words[0] = static_cast<u32>(address) & ~0x3u;
+    words[1] = static_cast<u32>(address >> 32);
+    words[2] = (size_dw & 0xFFFFFu) | ((cache_policy & 0x3u) << 28);
+}
+
+} // namespace
+
+u32* PS5_SYSV_ABI sceAgcCbBranch(CommandBuffer* buf, u8 mode, u8 compare_function,
+                                 const volatile u64* compare_addr, u64 mask, u64 reference,
+                                 u8 then_cache_policy, const volatile u32* then_buffer, u32 then_dw,
+                                 u8 else_cache_policy, const volatile u32* else_buffer,
+                                 u32 else_dw) {
+    const auto compare = reinterpret_cast<u64>(compare_addr);
+    LOG_TRACE(Lib_Agc,
+              "mode = {}, compare_function = {}, compare_addr = {:#x}, mask = {:#x}, "
+              "reference = {:#x}, then = {:#x} of {}, else = {:#x} of {}",
+              mode, compare_function, compare, mask, reference, reinterpret_cast<u64>(then_buffer),
+              then_dw, reinterpret_cast<u64>(else_buffer), else_dw);
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    u32* cmd = AllocateDW(buf, Pm4::BRANCH_PACKET_DW);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    cmd[0] = Pm4Header(Pm4::BRANCH_PACKET_DW, Pm4::IT_INDIRECT_BUFFER, 0);
+    cmd[1] = (mode & 0x3u) | ((compare_function & 0x7u) << 8);
+    cmd[2] = static_cast<u32>(compare) & ~0x7u;
+    cmd[3] = static_cast<u32>(compare >> 32);
+    cmd[4] = static_cast<u32>(mask);
+    cmd[5] = static_cast<u32>(mask >> 32);
+    cmd[6] = static_cast<u32>(reference);
+    cmd[7] = static_cast<u32>(reference >> 32);
+    WriteBranchTarget(cmd + 8, then_buffer, then_cache_policy, then_dw);
+    WriteBranchTarget(cmd + 11, else_buffer, else_cache_policy, else_dw);
+    return cmd;
+}
+
+u64 PS5_SYSV_ABI sceAgcCbBranchGetSize() {
+    return u64{Pm4::BRANCH_PACKET_DW} * 4;
+}
+
 u32* PS5_SYSV_ABI sceAgcDcbPopMarker(CommandBuffer* buf) {
     LOG_TRACE(Lib_Agc, "called");
     if (buf == nullptr) {
@@ -1650,6 +1715,8 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDcbContextStateOpGetSize>("H6vHS5cidSA");
     lib.Export<&sceAgcDcbSetIndexSize>("GIIW2J37e70");
     lib.Export<&sceAgcDcbSetIndexBuffer>("l4fM9K-Lyks");
+    lib.Export<&sceAgcDcbSetIndexCount>("8N2tmT3jmC8");
+    lib.Export<&sceAgcDcbSetIndexCountGetSize>("mljzuGDZRQ4");
     lib.Export<&sceAgcDcbDrawIndex>("q88lQ+GP5Yk");
     lib.Export<&sceAgcDcbDrawIndexGetSize>("6ee9Hd3EWXQ");
     lib.Export<&sceAgcDcbDrawIndexOffset>("B+aG9DUnTKA");
@@ -1664,12 +1731,15 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDcbAcquireMemGetSize>("-vnlTPPXPrw");
     lib.Export<&sceAgcCbNop>("LtTouSCZjHM");
     lib.Export<&sceAgcCbNopGetSize>("t7PlZ9nt5Lc");
+    lib.Export<&sceAgcCbBranch>("w1KFAHVqpaU");
+    lib.Export<&sceAgcCbBranchGetSize>("uZW-mqsxkrM");
     lib.Export<&sceAgcCbReleaseMem>("wr23dPKyWc0");
     lib.Export<&sceAgcDcbDmaData>("WmAc2MEj6Io");
     lib.Export<&sceAgcDcbWriteData>("i1jyy49AjXU");
     lib.Export<&sceAgcDcbWaitRegMem>("VmW0Tdpy420");
     lib.Export<&sceAgcDcbPushMarker>("+kSrjIVxKFE");
     lib.Export<&sceAgcDcbPopMarker>("H7uZqCoNuWk");
+    lib.Export<&sceAgcDcbSetMarker>("QhCbS4X9Rl8");
     lib.Export<&sceAgcDcbWaitUntilSafeForRendering>("MWiElSNE8j8");
     lib.Export<&sceAgcDmaDataPatchSetDstAddressOrOffset>("IxYiarKlXxM");
     lib.Export<&sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate>("cdDRpqcFGbU");

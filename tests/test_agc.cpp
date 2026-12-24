@@ -107,7 +107,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 57u);
+    EXPECT_EQ(lib.exports.size(), 62u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -892,6 +892,54 @@ const volatile u64* AsLabel(u64 address) {
     return reinterpret_cast<const volatile u64*>(address);
 }
 
+using BranchFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u8, u8, const volatile u64*, u64, u64, u8,
+                                     const volatile u32*, u32, u8, const volatile u32*, u32);
+using IndexCountFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32);
+
+TEST(AgcTest, Branch) {
+    const auto branch = Agc<BranchFn>("w1KFAHVqpaU");
+    const auto at = [](u64 address) { return reinterpret_cast<const volatile u32*>(address); };
+    TestCommandBuffer cb{30};
+    u32* cmd =
+        branch(&cb.buf, 2, 3, AsLabel(0x1'2345'6780), 0x1111'1111'2222'2222, 0x3333'3333'4444'4444,
+               1, at(0x2'0000'1000), 0x123, 3, at(0x4'0000'2000), 0xFFFFF);
+    ASSERT_EQ(cmd, cb.memory.data());
+    const std::vector<u32> expected = {Header(14, 0x3F),
+                                       0x302,
+                                       0x23456780,
+                                       1,
+                                       0x22222222,
+                                       0x11111111,
+                                       0x44444444,
+                                       0x33333333,
+                                       0x00001000,
+                                       2,
+                                       (1u << 28) | 0x123,
+                                       0x00002000,
+                                       4,
+                                       (3u << 28) | 0xFFFFF};
+    EXPECT_EQ(std::vector<u32>(cmd, cmd + 14), expected);
+    EXPECT_EQ(cb.Used(), 14u);
+    EXPECT_EQ(Agc<SizeFn>("uZW-mqsxkrM")(), 56u);
+    EXPECT_NE(branch(&cb.buf, 1, 0, nullptr, 0, 0, 0, at(0x1000), 1, 0, nullptr, 0), nullptr);
+    EXPECT_EQ(branch(&cb.buf, 1, 0, nullptr, 0, 0, 0, at(0x1000), 1, 0, nullptr, 0), nullptr)
+        << "no room";
+    EXPECT_DEATH(branch(nullptr, 1, 0, nullptr, 0, 0, 0, at(0x1000), 1, 0, nullptr, 0), "");
+}
+
+TEST(AgcTest, SetIndexCount) {
+    const auto set_count = Agc<IndexCountFn>("8N2tmT3jmC8");
+    TestCommandBuffer cb{3};
+    u32* cmd = set_count(&cb.buf, 378);
+    ASSERT_EQ(cmd, cb.memory.data());
+    EXPECT_EQ(cmd[0], Header(2, 0x13));
+    EXPECT_EQ(cmd[1], 378u);
+    EXPECT_EQ(cb.Used(), 2u);
+    EXPECT_EQ(Agc<SizeFn>("mljzuGDZRQ4")(), 8u);
+    EXPECT_DEATH(set_count(&cb.buf, 1), "") << "no room";
+    EXPECT_DEATH(set_count(nullptr, 1), "");
+}
+
 TEST(AgcTest, NopsAndMarkers) {
     TestCommandBuffer cb{32};
     const auto nop = Agc<NopFn>("LtTouSCZjHM");
@@ -922,11 +970,14 @@ TEST(AgcTest, NopsAndMarkers) {
     cmd = push(&cb.buf, nullptr, 0);
     EXPECT_EQ(cmd[0], Header(2, 0x10, 0x0B));
     EXPECT_EQ(cmd[1], 0u);
+    cmd = Agc<PushMarkerFn>("QhCbS4X9Rl8")(&cb.buf, "set", 0);
+    EXPECT_EQ(cmd[0], Header(2, 0x10, 0x0B));
+    EXPECT_EQ(std::memcmp(cmd + 1, "set", 4), 0);
     const auto pop = Agc<PopMarkerFn>("H7uZqCoNuWk");
     cmd = pop(&cb.buf);
     EXPECT_EQ(cmd[0], Header(2, 0x10, 0x0C));
     EXPECT_EQ(cmd[1], 0u);
-    EXPECT_EQ(cb.Used(), 5u + 3 + 2 + 2 + 2);
+    EXPECT_EQ(cb.Used(), 5u + 3 + 2 + 2 + 2 + 2);
     EXPECT_EQ(push(nullptr, "x", 0), nullptr);
     EXPECT_EQ(pop(nullptr), nullptr);
     TestCommandBuffer full{2};
