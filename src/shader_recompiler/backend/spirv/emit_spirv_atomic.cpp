@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-24  Shared memory's float atomics are floats, and not integers.
 
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
@@ -40,9 +41,9 @@ static Id SharedAtomicB32(EmitContext& ctx, Id offset, Id value, AtomicFunc atom
                           bool is_float = false) {
     const Id type = is_float ? ctx.F32[1] : ctx.U32[1];
     PointerType pointer_type = is_float ? PointerType::F32 : PointerType::U32;
-    const Id pointer = ctx.EmitSharedMemoryAccess(offset, PointerType::U32);
+    const Id pointer = ctx.EmitSharedMemoryAccess(offset, pointer_type);
     const auto [scope, semantics]{SharedAtomicArgs(ctx)};
-    return (ctx.*atomic_func)(ctx.U32[1], pointer, scope, semantics, value);
+    return (ctx.*atomic_func)(type, pointer, scope, semantics, value);
 }
 
 Id SharedAtomicU32IncDec(EmitContext& ctx, Id offset, AtomicIncDecFunc atomic_func) {

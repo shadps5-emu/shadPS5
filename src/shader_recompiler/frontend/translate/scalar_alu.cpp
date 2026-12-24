@@ -8,6 +8,7 @@
 //               S_ANDN1_SAVEEXEC_B32, for its waves of 32 lanes, and S_PACK_LL_B32_B16,
 //               S_PACK_LH_B32_B16 and S_PACK_HH_B32_B16.
 //   2026-12-23  S_BITCMP0_B64 and S_BITCMP1_B64 stopped the emulator.
+//   2026-12-24  The PS5's S_LSHL1_ADD_U32, S_LSHL2_ADD_U32 and S_LSHL3_ADD_U32.
 
 #include <magic_enum/magic_enum.hpp>
 #include "common/assert.h"
@@ -104,8 +105,14 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             return S_BFE(inst, false);
         case Opcode::S_BFE_U64:
             return S_BFE_U64(inst);
+        case Opcode::S_LSHL1_ADD_U32:
+            return S_LSHL_ADD_U32(inst, 1);
+        case Opcode::S_LSHL2_ADD_U32:
+            return S_LSHL_ADD_U32(inst, 2);
+        case Opcode::S_LSHL3_ADD_U32:
+            return S_LSHL_ADD_U32(inst, 3);
         case Opcode::S_LSHL4_ADD_U32:
-            return S_LSHL4_ADD_U32(inst);
+            return S_LSHL_ADD_U32(inst, 4);
         case Opcode::S_PACK_LL_B32_B16:
             return S_PACK_B32_B16(false, false, inst);
         case Opcode::S_PACK_LH_B32_B16:
@@ -528,15 +535,15 @@ void Translator::S_BFE_U64(const GcnInst& inst) {
     ir.SetScc(ir.INotEqual(result, ir.Imm64(u64{0})));
 }
 
-// The PS5's: D = (S0 << 4) + S1. SCC = the unsigned overflow, of the shift or the add.
-void Translator::S_LSHL4_ADD_U32(const GcnInst& inst) {
+// The PS5's: D = (S0 << shift) + S1. SCC = the unsigned overflow, of the shift or the add.
+void Translator::S_LSHL_ADD_U32(const GcnInst& inst, u32 shift) {
     const IR::U32 src0{GetSrc(inst.src[0])};
     const IR::U32 src1{GetSrc(inst.src[1])};
-    const IR::U32 shifted{ir.ShiftLeftLogical(src0, ir.Imm32(4))};
+    const IR::U32 shifted{ir.ShiftLeftLogical(src0, ir.Imm32(shift))};
     const IR::U32 result{ir.IAdd(shifted, src1)};
     SetDst(inst.dst[0], result);
     const IR::U1 shift_overflow{
-        ir.INotEqual(ir.ShiftRightLogical(src0, ir.Imm32(28)), ir.Imm32(0))};
+        ir.INotEqual(ir.ShiftRightLogical(src0, ir.Imm32(32 - shift)), ir.Imm32(0))};
     const IR::U1 add_overflow{ir.ILessThan(result, shifted, false)};
     ir.SetScc(ir.LogicalOr(shift_overflow, add_overflow));
 }

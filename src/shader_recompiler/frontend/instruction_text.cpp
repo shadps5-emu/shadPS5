@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Decoded instructions as text, for the shader list.
+//   2026-12-24  What SMEM adds to an SGPR offset.
 
 #include <vector>
 #include <fmt/format.h>
@@ -130,7 +131,11 @@ std::string ControlText(const GcnInst& inst) {
             return fmt::format(" offset:{:#x}", inst.src[1].code * 4);
         }
         if (inst.src[1].field != OperandField::Undefined) {
-            return " soffset:" + OperandText(inst.src[1]);
+            std::string text = " soffset:" + OperandText(inst.src[1]);
+            if (control.smrd.sgpr_addend != 0) {
+                text += fmt::format(" offset:{:#x}", s32{control.smrd.sgpr_addend});
+            }
+            return text;
         }
         return {};
     case InstEncoding::MUBUF:

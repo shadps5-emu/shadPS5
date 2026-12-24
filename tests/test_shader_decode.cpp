@@ -50,6 +50,9 @@ TEST(ShaderDecodeTest, ScalarAlu) {
         0xbf900009,             // s_sendmsg sendmsg(MSG_GS_ALLOC_REQ)
         0xbe8403ff, 0x022c0204, // s_mov_b32 s4, 0x22c0204
         0xbf810000,             // s_endpgm
+        0x97680100,             // s_lshl1_add_u32 s104, s0, s1
+        0x97e80100,             // s_lshl2_add_u32 s104, s0, s1
+        0x98680100,             // s_lshl3_add_u32 s104, s0, s1
     };
     EXPECT_EQ(Shader::Gcn::DisassembleProgram(words),
               "0x0000: S_ADD_U32 s0, s1, s2\n"
@@ -68,7 +71,10 @@ TEST(ShaderDecodeTest, ScalarAlu) {
               "0x0038: S_INST_PREFETCH 0x3\n"
               "0x003c: S_SENDMSG 0x9\n"
               "0x0040: S_MOV_B32 s4, 0x22c0204\n"
-              "0x0048: S_ENDPGM 0x0\n");
+              "0x0048: S_ENDPGM 0x0\n"
+              "0x004c: S_LSHL1_ADD_U32 s104, s0, s1\n"
+              "0x0050: S_LSHL2_ADD_U32 s104, s0, s1\n"
+              "0x0054: S_LSHL3_ADD_U32 s104, s0, s1\n");
 }
 
 // SMEM: an immediate in dwords, an SGPR, or a literal for a large offset; a time without one.
@@ -79,13 +85,17 @@ TEST(ShaderDecodeTest, ScalarMemory) {
         0xf4300404, 0xfa000040, // s_buffer_load_dwordx16 s[16:31], s[8:11], 0x40
         0xf4200384, 0xfa001000, // s_buffer_load_dword s14, s[8:11], 0x1000
         0xf4940000, 0x00000000, // s_memrealtime s[0:1]
+        0xf4200200, 0x08000008, // s_buffer_load_dword s8, s[0:3], s4 offset:0x8
+        0xf4040400, 0x101ffffc, // s_load_dwordx2 s[16:17], s[0:1], s8 offset:-0x4
     };
     EXPECT_EQ(Shader::Gcn::DisassembleProgram(words),
               "0x0000: S_LOAD_DWORD s7, s[14:15] offset:0x8\n"
               "0x0008: S_LOAD_DWORDX4 s[0:3], s[12:13] soffset:vcc_lo\n"
               "0x0010: S_BUFFER_LOAD_DWORDX16 s[16:31], s[8:11] offset:0x40\n"
               "0x0018: S_BUFFER_LOAD_DWORD s14, s[8:11] offset:0x1000\n"
-              "0x0020: S_MEMREALTIME s[0:1]\n");
+              "0x0020: S_MEMREALTIME s[0:1]\n"
+              "0x0028: S_BUFFER_LOAD_DWORD s8, s[0:3] soffset:s4 offset:0x8\n"
+              "0x0030: S_LOAD_DWORDX2 s[16:17], s[0:1] soffset:s8 offset:-0x4\n");
 }
 
 // VOP1, VOP2 and VOPC, among them the PS5's own, SDWA and literals.
@@ -198,15 +208,13 @@ TEST(ShaderDecodeTest, Vop3pBuffersAndDataShare) {
 // Images, in a row and NSA, exports, interpolation and FLAT.
 TEST(ShaderDecodeTest, ImagesExportsInterpolationAndFlat) {
     const std::vector<u32> words = {
-        0xf080080a,
-        0x00400d08,
+        0xf080080a, 0x00400d08,
         0x00000005, // image_sample v13, [v8, v5], s[0:7], s[8:11] dmask:0x8 dim:SQ_RSRC_IMG_2D
         0xf0800f08,
         0x00400006, // image_sample v[0:3], v[6:7], s[0:7], s[8:11] dmask:0xf dim:SQ_RSRC_IMG_2D
         0xf0001f28,
         0x00020004, // image_load v[0:3], v[4:6], s[8:15] dmask:0xf dim:SQ_RSRC_IMG_2D_ARRAY unorm
-        0xf0900f0a,
-        0x00400001,
+        0xf0900f0a, 0x00400001,
         0x00000902, // image_sample_l v[0:3], [v1, v2, v9], s[0:7], s[8:11] dmask:0xf
                     // dim:SQ_RSRC_IMG_2D
         0xf0241f08,

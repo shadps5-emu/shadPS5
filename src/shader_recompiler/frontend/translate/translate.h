@@ -10,6 +10,7 @@
 //               S_PACKs and DPP's row shifts.
 //   2026-12-24  EmitMeshPrologue and LoadMeshAttribute, the PS5's geometry shader's.
 //   2026-12-24  SelectSubDword and InsertSubDword.
+//   2026-12-24  S_LSHL1_ADD_U32, S_LSHL2_ADD_U32 and S_LSHL3_ADD_U32, and ScalarMemoryOffset.
 
 #pragma once
 
@@ -129,7 +130,7 @@ public:
     void S_BFE(const GcnInst& inst, bool is_signed);
     void S_BFE_U64(const GcnInst& inst);
     void S_PACK_B32_B16(bool src0_high, bool src1_high, const GcnInst& inst);
-    void S_LSHL4_ADD_U32(const GcnInst& inst);
+    void S_LSHL_ADD_U32(const GcnInst& inst, u32 shift);
     void S_BFE_I32(const GcnInst& inst);
     void S_ABSDIFF_I32(const GcnInst& inst);
     void S_NOT_B32(const GcnInst& inst);
@@ -169,6 +170,7 @@ public:
 
     // Scalar Memory
     // SMRD
+    IR::U32 ScalarMemoryOffset(const GcnInst& inst);
     void S_LOAD_DWORD(int num_dwords, const GcnInst& inst);
     void S_BUFFER_LOAD_DWORD(int num_dwords, const GcnInst& inst);
     void S_MEMTIME(const GcnInst& inst);

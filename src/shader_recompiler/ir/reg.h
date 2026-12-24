@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-24  The PS5 has 106 SGPRs: S104 and S105.
 
 #pragma once
 
@@ -31,7 +32,7 @@ enum class FloatClassFunc : u32 {
     Infinity = PositiveInfinity | NegativeInfinity,
     Negative = NegativeInfinity | NegativeNormal | NegativeDenorm | NegativeZero,
     Finite = NegativeNormal | NegativeDenorm | NegativeZero | PositiveNormal | PositiveDenorm |
-        PositiveZero,
+             PositiveZero,
 };
 DECLARE_ENUM_FLAG_OPERATORS(FloatClassFunc)
 
@@ -173,6 +174,8 @@ enum class ScalarReg : u32 {
     S101,
     S102,
     S103,
+    S104,
+    S105,
     Max,
 };
 static constexpr size_t NumScalarRegs = static_cast<size_t>(ScalarReg::Max);

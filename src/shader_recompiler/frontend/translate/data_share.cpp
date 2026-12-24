@@ -4,6 +4,7 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-23  DS_READ_B96, DS_READ_B128, DS_WRITE_B96 and DS_WRITE_B128.
+//   2026-12-24  DS_MIN_F32 and DS_MAX_F32 return nothing, and wrote v0.
 
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/reg.h"
@@ -199,7 +200,7 @@ void Translator::DS_OP_F32(const GcnInst& inst, AtomicOp op) {
     const IR::U32 offset =
         ir.Imm32((u32(inst.control.ds.offset1) << 8u) + u32(inst.control.ds.offset0));
     const IR::U32 addr_offset = ir.IAdd(addr, offset);
-    const IR::F32 original_val = [&] {
+    [[maybe_unused]] const IR::F32 original_val = [&] {
         switch (op) {
         case AtomicOp::Fmax:
             return ir.SharedAtomicFMax(addr_offset, data, is_gds);
@@ -209,7 +210,6 @@ void Translator::DS_OP_F32(const GcnInst& inst, AtomicOp op) {
             UNREACHABLE();
         }
     }();
-    SetDst(inst.dst[0], original_val);
 }
 
 void Translator::DS_CMPST(int bit_size, bool rtn, const GcnInst& inst) {

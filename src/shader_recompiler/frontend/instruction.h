@@ -4,6 +4,7 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-18  The PS5 has 106 SGPRs. Its MIMG addresses, which needn't be in a row (NSA).
+//   2026-12-24  What the PS5's SMEM adds to an SGPR offset.
 
 #pragma once
 
@@ -180,6 +181,7 @@ struct InstControlSMRD {
     u32 imm : 1;
     u32 count : 5;
     u32 : 18;
+    s32 sgpr_addend; // the bytes the PS5's SMEM adds to an SGPR offset
 };
 
 struct InstControlMUBUF {

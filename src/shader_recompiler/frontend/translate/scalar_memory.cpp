@@ -6,6 +6,7 @@
 //   2026-12-18  An SGPR offset is read as the operand the PS5's decoder gives, which may be VCC or
 //               M0.
 //   2026-12-18  A load's dwords go to their registers through SetDst, as the PS5's may load VCC.
+//   2026-12-24  ScalarMemoryOffset: the PS5's SGPR offset may have an immediate added to it.
 
 #include "shader_recompiler/frontend/translate/translate.h"
 
@@ -55,18 +56,25 @@ static InstOperand LoadDword(InstOperand dst, u32 i) {
     return dst;
 }
 
-void Translator::S_LOAD_DWORD(int num_dwords, const GcnInst& inst) {
+// A load's offset, in dwords.
+IR::U32 Translator::ScalarMemoryOffset(const GcnInst& inst) {
     const auto& smrd = inst.control.smrd;
+    if (smrd.imm) {
+        return ir.Imm32(smrd.offset);
+    }
+    if (smrd.offset == SQ_SRC_LITERAL) {
+        return ir.Imm32(inst.src[1].code);
+    }
+    IR::U32 offset{GetSrc(inst.src[1])};
+    if (smrd.sgpr_addend != 0) {
+        offset = ir.IAdd(offset, ir.Imm32(smrd.sgpr_addend));
+    }
+    return ir.ShiftRightLogical(offset, ir.Imm32(2));
+}
+
+void Translator::S_LOAD_DWORD(int num_dwords, const GcnInst& inst) {
     const IR::ScalarReg sbase{inst.src[0].code * 2};
-    const IR::U32 dword_offset = [&] -> IR::U32 {
-        if (smrd.imm) {
-            return ir.Imm32(smrd.offset);
-        }
-        if (smrd.offset == SQ_SRC_LITERAL) {
-            return ir.Imm32(inst.src[1].code);
-        }
-        return ir.ShiftRightLogical(GetSrc(inst.src[1]), ir.Imm32(2));
-    }();
+    const IR::U32 dword_offset{ScalarMemoryOffset(inst)};
     const IR::Value base =
         ir.CompositeConstruct(ir.GetScalarReg(sbase), ir.GetScalarReg(sbase + 1));
     for (u32 i = 0; i < num_dwords; i++) {
@@ -76,17 +84,8 @@ void Translator::S_LOAD_DWORD(int num_dwords, const GcnInst& inst) {
 }
 
 void Translator::S_BUFFER_LOAD_DWORD(int num_dwords, const GcnInst& inst) {
-    const auto& smrd = inst.control.smrd;
     const IR::ScalarReg sbase{inst.src[0].code * 2};
-    const IR::U32 dword_offset = [&] -> IR::U32 {
-        if (smrd.imm) {
-            return ir.Imm32(smrd.offset);
-        }
-        if (smrd.offset == SQ_SRC_LITERAL) {
-            return ir.Imm32(inst.src[1].code);
-        }
-        return ir.ShiftRightLogical(GetSrc(inst.src[1]), ir.Imm32(2));
-    }();
+    const IR::U32 dword_offset{ScalarMemoryOffset(inst)};
 
     IR::BufferInstInfo buffer_info{};
     buffer_info.pc.Assign(pc);

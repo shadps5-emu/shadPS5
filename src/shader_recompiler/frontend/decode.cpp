@@ -10,6 +10,7 @@
 //               like it. What no table has, or an illegal encoding, stops the emulator, as in
 //               shadPS4; for the shader list's text it's decoded as UNKNOWN and logged instead.
 //   2026-12-23  DPP's row shifts aren't logged: the translator does them.
+//   2026-12-24  SMEM may have an immediate offset as well as an SGPR one.
 
 #include <algorithm>
 #include "common/assert.h"
@@ -926,10 +927,8 @@ void GcnDecodeContext::decodeInstructionSMEM(uint64_t hexInstruction) {
             m_instruction.src[1].code = static_cast<u32>(offset >> 2);
         }
     } else {
-        if (offset != 0) {
-            LOG_ERROR(Render_Recompiler, "SMEM with an SGPR offset and {:#x} more", offset);
-        }
         smrd.imm = 0;
+        smrd.sgpr_addend = offset;
         smrd.offset = soffset;
         m_instruction.src[1].field = getOperandField(soffset);
         m_instruction.src[1].type = ScalarType::Uint32;

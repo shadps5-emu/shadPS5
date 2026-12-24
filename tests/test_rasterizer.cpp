@@ -303,19 +303,21 @@ protected:
 
     // Dispatches CsFill over the buffer, from the value first on, or another program like it.
     void Fill(const AmdGpu::Buffer& buffer, u32 first, u32 size, u32 modifier,
-              std::span<const u32> code = CsFill) {
+              std::span<const u32> code = CsFill, u32 shared_memory = 0) {
         const auto address = reinterpret_cast<VAddr>(code.data());
         AmdGpu::ShaderMapAdd(address, {.code_size_bytes = static_cast<u32>(code.size_bytes()),
                                        .hash = 0x7000 + address % 0x1000});
         using namespace Libraries::Agc;
-        std::array<ShaderRegister, 12> regs{{{0x20C, static_cast<u32>(address >> 8)},
-                                             {0x20D, static_cast<u32>(address >> 40)},
-                                             {0x212, 0x002C0040},
-                                             // 5 user data, the group's x and its size.
-                                             {0x213, (5u << 1) | (1u << 7) | (1u << 10)},
-                                             {0x207, 64},
-                                             {0x208, 1},
-                                             {0x209, 1}}};
+        std::array<ShaderRegister, 12> regs{
+            {{0x20C, static_cast<u32>(address >> 8)},
+             {0x20D, static_cast<u32>(address >> 40)},
+             {0x212, 0x002C0040},
+             // 5 user data, the group's x and its size, and
+             // its shared memory, in 128 dwords.
+             {0x213, (5u << 1) | (1u << 7) | (1u << 10) | (shared_memory << 15)},
+             {0x207, 64},
+             {0x208, 1},
+             {0x209, 1}}};
         std::array<u32, 5> ud{};
         Put(ud, 0, buffer);
         ud[4] = first;
@@ -781,6 +783,35 @@ TEST_F(RasterizerTest, DispatchesWavesOf32Lanes) {
                 ASSERT_LT(data[i] & 0xFF, instance->SubgroupSize()) << i;
             }
         }
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The PS5's scalar loads may add an immediate to an SGPR's offset.
+TEST_F(RasterizerTest, LoadsAtTwoOffsets) {
+    constexpr u32 Count = 128;
+    u32* data = At<u32>(VerticesOffset);
+    for (const u32 offset : {0u, 4u, 40u}) {
+        SCOPED_TRACE(offset);
+        for (u32 i = 0; i < Count; ++i) {
+            data[i] = 500 + i;
+        }
+        Fill(MakeBuffer(data, 4, Count, Format32Float), offset, 1, 0x1, CsLoadAtOffsets);
+        for (u32 i = 0; i < Count; ++i) {
+            ASSERT_EQ(data[i], i < 64 ? 500 + i : 500 + offset / 4 + 2) << i;
+        }
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A thread group's least and greatest floats, by the atomics on the memory it shares.
+TEST_F(RasterizerTest, SharesFloatsInAThreadGroup) {
+    constexpr u32 Count = 128;
+    float* data = At<float>(VerticesOffset);
+    std::fill_n(data, Count, 7.0f);
+    Fill(MakeBuffer(data, 4, Count, Format32Float), 0, 1, 0x1, CsSharedFloats, 1);
+    for (u32 i = 0; i < Count; ++i) {
+        ASSERT_EQ(data[i], i < 64 ? -20.0f : 43.0f) << i;
     }
     EXPECT_TRUE(NoValidationErrors());
 }

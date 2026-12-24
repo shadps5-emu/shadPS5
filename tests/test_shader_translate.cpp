@@ -704,6 +704,47 @@ TEST_F(ShaderCompileTest, VertexFetchInWavesOf32Lanes) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// A shader that runs out of SGPRs puts the attribute's word away in a VGPR's lane.
+TEST_F(ShaderCompileTest, VertexFetchThroughAVectorsLanes) {
+    constexpr u32 AfterLoad = 3;
+    constexpr u32 Added = 10;
+    struct alignas(256) Code {
+        std::array<u32, VsFetch.size() + Added> words;
+    };
+    std::array<Code, 3> programs;
+    const std::array<u32, 3> lanes = {0, 1, 7};
+    for (size_t i = 0; i < lanes.size(); i++) {
+        SCOPED_TRACE(lanes[i]);
+        auto& code = programs[i].words;
+        const u32 lane = lanes[i] << 9;
+        const u32 other_lane = (lanes[i] ^ 1) << 9;
+        const std::array<u32, Added> added = {
+            0xD7610026, 0x00010007 | lane,       // v_writelane_b32 v38, s7, lane
+            0xD7610026, 0x00010006 | other_lane, // v_writelane_b32 v38, s6, other_lane
+            0xD7610027, 0x00010006 | lane,       // v_writelane_b32 v39, s6, lane
+            0xBE870380,                          // s_mov_b32 s7, 0
+            0xD7600068, 0x00010126 | lane,       // v_readlane_b32 s104, v38, lane
+            0xBE870368,                          // s_mov_b32 s7, s104
+        };
+        std::ranges::copy_n(VsFetch.begin(), AfterLoad, code.begin());
+        std::ranges::copy(added, code.begin() + AfterLoad);
+        std::ranges::copy(VsFetch.begin() + AfterLoad, VsFetch.end(),
+                          code.begin() + AfterLoad + Added);
+        AmdGpu::ShaderMapReset();
+        SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
+        SetVertexTables();
+        SetVertexShader(code, true);
+        ASSERT_TRUE(Compile());
+        const auto* vs = StageInfo(Shader::SwStage::Vertex);
+        ASSERT_NE(vs, nullptr);
+        EXPECT_TRUE(vs->loads.Get(Shader::IR::Attribute::Param0));
+        EXPECT_FALSE(LoadsFormatted(*vs));
+        EXPECT_EQ(GuestBuffers(*vs), 1u);
+        EXPECT_FALSE(vs->has_flatbuf);
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 TEST_F(ShaderCompileTest, AttributeOffsetAndInstanceRate) {
     SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
     SetVertexTables();
@@ -785,6 +826,52 @@ TEST_F(ShaderCompileTest, RunsScalarInstructions) {
     EXPECT_EQ((*pixel)[2], static_cast<u32>(field >> 32));
     // ~0 & EXEC leaves the lanes on: SCC is set.
     EXPECT_EQ((*pixel)[3], 7u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The PS5's shifts by 1 to 4 with an add, whose SCC is the carry of either, into s104. It and s105
+// are SGPRs of their own.
+TEST_F(ShaderCompileTest, RunsShiftsWithAnAdd) {
+    struct alignas(256) Code {
+        std::array<u32, 9> words;
+    };
+    std::vector<Code> programs;
+    for (u32 shift = 1; shift <= 4; shift++) {
+        programs.push_back({{
+            0xBEE70385,                            // s_mov_b32 s103, 5
+            0x97680100 + ((shift - 1) * 0x800000), // s_lshl<shift>_add_u32 s104, s0, s1
+            0x85698987,                            // s_cselect_b32 s105, 7, 9
+            0x7E000268,                            // v_mov_b32 v0, s104
+            0x7E020269,                            // v_mov_b32 v1, s105
+            0x7E040267,                            // v_mov_b32 v2, s103
+            0xF8001807, 0x00020100,                // exp mrt0 v0, v1, v2, off done vm
+            0xBF810000,                            // s_endpgm
+        }});
+    }
+    for (u32 shift = 1; shift <= 4; shift++) {
+        const std::vector<std::array<u32, 2>> cases = {
+            {0x01234567, 0x100},
+            {1u << (31 - shift), 0},                   // the top bit
+            {1u << (32 - shift), 0},                   // and out of it
+            {0xFFFFFFFFu >> shift, (1u << shift) - 1}, // all bits
+            {0xFFFFFFFFu >> shift, 1u << shift},       // and one more
+        };
+        for (const auto& user_data : cases) {
+            SCOPED_TRACE(testing::Message() << shift << ": " << user_data[0]);
+            const auto& words = programs[shift - 1].words;
+            AmdGpu::ShaderMapReset();
+            SetRenderShaders(words, user_data);
+            AmdGpu::ShaderMapAdd(reinterpret_cast<VAddr>(words.data()),
+                                 {.code_size_bytes = sizeof(words), .hash = 0x9100 + shift});
+            ASSERT_TRUE(Compile());
+            const auto pixel = Render();
+            ASSERT_TRUE(pixel.has_value());
+            const u64 sum = (u64{user_data[0]} << shift) + user_data[1];
+            EXPECT_EQ((*pixel)[0], static_cast<u32>(sum));
+            EXPECT_EQ((*pixel)[1], (sum >> 32) != 0 ? 7u : 9u);
+            EXPECT_EQ((*pixel)[2], 5u);
+        }
+    }
     EXPECT_TRUE(NoValidationErrors());
 }
 

@@ -12,6 +12,7 @@
 //               and an NGG subgroup has 32 vertices. DPP's row shifts.
 //   2026-12-24  The PS5's geometry shader's start and vertex fetch, as a mesh shader.
 //   2026-12-24  SDWA: operands read, and results are written to, a byte or a half of a register.
+//   2026-12-24  ScanVertexFetch follows the SGPRs a shader puts away in a VGPR's lanes.
 
 #include "common/div_ceil.h"
 #include "common/io_file.h"
@@ -30,7 +31,9 @@
 #include "video_core/amdgpu/resource.h"
 
 #include <algorithm>
+#include <map>
 #include <numbers>
+#include <utility>
 #include <magic_enum/magic_enum.hpp>
 
 namespace Shader::Gcn {
@@ -1424,6 +1427,18 @@ s32 FetchSlot(const InstOperand& operand) {
     }
 }
 
+// The lane V_READLANE_B32 or V_WRITELANE_B32 names, or none when it's in an SGPR.
+std::optional<u32> ConstantLane(const InstOperand& operand) {
+    switch (operand.field) {
+    case OperandField::ConstZero:
+        return 0;
+    case OperandField::SignedConstIntPos:
+        return operand.code - static_cast<u32>(OperandField::ConstZero);
+    default:
+        return std::nullopt;
+    }
+}
+
 u32 OperandDwords(const InstOperand& operand) {
     const bool is_64 = operand.type == ScalarType::Uint64 || operand.type == ScalarType::Sint64 ||
                        operand.type == ScalarType::Float64;
@@ -1484,6 +1499,9 @@ void Translator::ScanVertexFetch(std::span<const GcnInst> inst_list) {
             sgprs[slot + i] = value;
         }
     };
+
+    // What the shader puts away in VGPRs' lanes when it runs out of SGPRs, by VGPR and lane.
+    std::map<std::pair<u32, u32>, FetchValue> lanes;
 
     u32 inst_pc = 0;
     for (const auto& inst : inst_list) {
@@ -1558,6 +1576,17 @@ void Translator::ScanVertexFetch(std::span<const GcnInst> inst_list) {
                     }
                 }
             }
+            continue;
+        }
+        if (inst.opcode == Opcode::V_WRITELANE_B32) {
+            if (const auto lane = ConstantLane(inst.src[1])) {
+                lanes[{inst.dst[0].code, *lane}] = slot_value(inst.src[0]);
+            }
+            continue;
+        }
+        if (inst.opcode == Opcode::V_READLANE_B32) {
+            const auto lane = ConstantLane(inst.src[1]);
+            set_dst(inst.dst[0], 1, lane ? lanes[{inst.src[0].code, *lane}] : FetchValue{});
             continue;
         }
         // Anything else that writes an SGPR leaves it unknown.

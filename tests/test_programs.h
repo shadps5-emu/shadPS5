@@ -406,6 +406,40 @@ alignas(256) constexpr std::array<u32, 8> CsWaves = {
     0xBF810000,             // s_endpgm
 };
 
+// A compute shader of 64 threads: each stores the dword s4 + 8 bytes into the buffer at s0 to s3,
+// 64 dwords and its index into it.
+alignas(256) constexpr std::array<u32, 8> CsLoadAtOffsets = {
+    0xF4200200, 0x08000008, // s_buffer_load_dword s8, s[0:3], s4 offset:0x8
+    0xBF8C0000,             // s_waitcnt 0
+    0x4A0000C0,             // v_add_nc_u32 v0, 64, v0
+    0x7E040208,             // v_mov_b32 v2, s8
+    0xE0702000, 0x80000200, // buffer_store_dword v2, v0, s[0:3], 0 idxen
+    0xBF810000,             // s_endpgm
+};
+
+// A compute shader of 64 threads: each has its index less 20, as a float, and stores the least of
+// them, and, 64 dwords on, the greatest, which they find in the memory their group shares.
+alignas(256) constexpr std::array<u32, 28> CsSharedFloats = {
+    0x4E020094,             // v_subrev_nc_u32 v1, 20, v0
+    0x7E020B01,             // v_cvt_f32_i32 v1, v1
+    0x7E080280,             // v_mov_b32 v4, 0
+    0x7E0A02FF, 0x42C80000, // v_mov_b32 v5, 100.0
+    0x7E0C02FF, 0xC2C80000, // v_mov_b32 v6, -100.0
+    0xD8340004, 0x00000504, // ds_write_b32 v4, v5 offset:4
+    0xD8340008, 0x00000604, // ds_write_b32 v4, v6 offset:8
+    0xBF8A0000,             // s_barrier
+    0xD8480004, 0x00000104, // ds_min_f32 v4, v1 offset:4
+    0xD84C0008, 0x00000104, // ds_max_f32 v4, v1 offset:8
+    0xBF8A0000,             // s_barrier
+    0xD8D80004, 0x02000004, // ds_read_b32 v2, v4 offset:4
+    0xD8D80008, 0x03000004, // ds_read_b32 v3, v4 offset:8
+    0xBF8C0000,             // s_waitcnt 0
+    0xE0702000, 0x80000200, // buffer_store_dword v2, v0, s[0:3], 0 idxen
+    0x4A0000C0,             // v_add_nc_u32 v0, 64, v0
+    0xE0702000, 0x80000300, // buffer_store_dword v3, v0, s[0:3], 0 idxen
+    0xBF810000,             // s_endpgm
+};
+
 // A pixel shader exporting its interpolated input.
 alignas(256) constexpr std::array<u32, 11> PsParameter = {
     0xC8080000,             // v_interp_p1_f32_e32 v2, v0, attr0.x
