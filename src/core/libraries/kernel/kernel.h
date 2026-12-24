@@ -6,6 +6,7 @@
 //               process types yet.
 //   2026-12-13  RegisterLib takes the HLE module definition, for the new linker.
 //   2026-12-13  shadPS5's NativeToPosixErrno and SetPosixErrno, for the threads and time.
+//   2026-12-24  What the firmware's libSceLibcInternal calls.
 
 #pragma once
 
@@ -24,6 +25,12 @@ s32* PS5_SYSV_ABI __Error();
 // Sets the guest's errno from the host's.
 void SetPosixErrno(s32 e);
 s32 NativeToPosixErrno(s32 const e);
+
+s32 PS5_SYSV_ABI sceKernelError(s32 posix_error);
+s32 PS5_SYSV_ABI posix_getpagesize();
+s32 PS5_SYSV_ABI __sys_regmgr_call(u32 op, u32 key, void* result, void* value, u64 len);
+s32 PS5_SYSV_ABI sceKernelGetAppCategoryType(s32 pid, s32* category);
+s32 PS5_SYSV_ABI sceKernelIsPs4Process();
 
 void RegisterLib(HleModuleDefinition& module);
 

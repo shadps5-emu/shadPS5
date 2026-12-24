@@ -157,6 +157,8 @@ s32 PS5_SYSV_ABI sceKernelSetVirtualRangeName(const void* addr, u64 len, const c
 s32 PS5_SYSV_ABI sceKernelClearVirtualRangeName(const void* addr, u64 len);
 s32 PS5_SYSV_ABI sceKernelMapNamedFlexibleMemory(void** addr_in_out, u64 len, s32 prot, s32 flags,
                                                  const char* name);
+s32 PS5_SYSV_ABI sceKernelMapNamedSystemFlexibleMemory(void** addr_in_out, u64 len, s32 prot,
+                                                       s32 flags, const char* name);
 s32 PS5_SYSV_ABI sceKernelMapFlexibleMemory(void** addr_in_out, u64 len, s32 prot, s32 flags);
 s32 PS5_SYSV_ABI sceKernelReserveVirtualRange(void** addr_in_out, u64 len, s32 flags,
                                               u64 alignment);
@@ -194,6 +196,8 @@ u32 PS5_SYSV_ABI sceKernelIsAddressSanitizerEnabled();
 // The functions a sanitizer has in place of malloc's and new's, or null.
 const void* PS5_SYSV_ABI sceKernelGetSanitizerMallocReplaceExternal();
 const void* PS5_SYSV_ABI sceKernelGetSanitizerNewReplaceExternal();
+const void* PS5_SYSV_ABI sceKernelGetSanitizerMallocReplace();
+const void* PS5_SYSV_ABI sceKernelGetSanitizerNewReplace();
 s32 PS5_SYSV_ABI sceKernelInternalMemoryGetModuleSegmentInfo(ProsperoKernelModuleSegmentInfo* info);
 s32 PS5_SYSV_ABI sceKernelMapNamedDirectMemory(void** addr, u64 len, s32 prot, s32 flags,
                                                s64 phys_addr, u64 alignment, const char* name);

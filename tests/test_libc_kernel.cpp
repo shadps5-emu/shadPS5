@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// libkernel's functions that the games' libc.prx is alone to call.
+// libkernel's functions that only the games' libc.prx and libSceLibcInternal call.
 
 #include <cstddef>
 #include <cstring>
@@ -136,11 +136,25 @@ TEST(LibcKernelTest, NoSanitizerAndNoTraces) {
     EXPECT_EQ(sceKernelIsAddressSanitizerEnabled(), 0u);
     EXPECT_EQ(sceKernelGetSanitizerMallocReplaceExternal(), nullptr);
     EXPECT_EQ(sceKernelGetSanitizerNewReplaceExternal(), nullptr);
+    EXPECT_EQ(sceKernelGetSanitizerMallocReplace(), nullptr);
+    EXPECT_EQ(sceKernelGetSanitizerNewReplace(), nullptr);
     ProsperoKernelModuleSegmentInfo info{1, 2};
     EXPECT_EQ(sceKernelInternalMemoryGetModuleSegmentInfo(&info), PROSPERO_OK);
     EXPECT_EQ(info.address, 0u);
     EXPECT_EQ(info.size, 0u);
     EXPECT_EQ(sceKernelInternalMemoryGetModuleSegmentInfo(nullptr), PROSPERO_KERNEL_ERROR_EFAULT);
+}
+
+// What libSceLibcInternal asks before it maps its heap.
+TEST(LibcKernelTest, WhatTheProcessIs) {
+    s32 category = 0x55;
+    EXPECT_EQ(sceKernelGetAppCategoryType(0xBAD1, &category), PROSPERO_OK);
+    EXPECT_EQ(category, 0);
+    EXPECT_EQ(sceKernelGetAppCategoryType(0xBAD1, nullptr), PROSPERO_KERNEL_ERROR_EFAULT);
+    EXPECT_EQ(sceKernelIsPs4Process(), 0);
+    EXPECT_EQ(posix_getpagesize(), 0x4000);
+    EXPECT_EQ(sceKernelError(0), PROSPERO_OK);
+    EXPECT_EQ(sceKernelError(POSIX_EINVAL), PROSPERO_KERNEL_ERROR_EINVAL);
 }
 
 // libc goes on after exit()'s, to end as it should.
@@ -186,4 +200,13 @@ TEST(LibcKernelTest, Exports) {
     EXPECT_EQ(find("-YTW+qXc3CQ"),
               HleFunctionAddress<&sceKernelInternalMemoryGetModuleSegmentInfo>());
     EXPECT_EQ(find("jh+8XiK4LeE"), HleFunctionAddress<&sceKernelIsAddressSanitizerEnabled>());
+    EXPECT_EQ(find("kc+LEEIYakc"), HleFunctionAddress<&sceKernelMapNamedSystemFlexibleMemory>());
+    EXPECT_EQ(find("4h6F1LLbTiw"), HleFunctionAddress<&sceKernelMapNamedSystemFlexibleMemory>());
+    EXPECT_EQ(find("bt0POEUZddE"), HleFunctionAddress<&sceKernelGetSanitizerMallocReplace>());
+    EXPECT_EQ(find("F4Kib3Mb0wI"), HleFunctionAddress<&sceKernelGetSanitizerNewReplace>());
+    EXPECT_EQ(find("+xy9ORMbd8U"), HleFunctionAddress<&sceKernelGetAppCategoryType>());
+    EXPECT_EQ(find("Yrwoq3bti3c"), HleFunctionAddress<&sceKernelIsPs4Process>());
+    EXPECT_EQ(find("D4yla3vx4tY"), HleFunctionAddress<&sceKernelError>());
+    EXPECT_EQ(find("k+AXqu2-eBc"), HleFunctionAddress<&posix_getpagesize>());
+    EXPECT_EQ(find("7NwggrWJ5cA"), HleFunctionAddress<&__sys_regmgr_call>());
 }

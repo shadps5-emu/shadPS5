@@ -139,6 +139,19 @@ TEST_F(KernelMemoryTest, FlexibleMemoryArguments) {
     EXPECT_EQ(big, nullptr);
 }
 
+// libSceLibcInternal's heap, with the flag that only this call takes.
+TEST_F(KernelMemoryTest, SystemFlexibleMemory) {
+    void* addr = nullptr;
+    EXPECT_EQ(sceKernelMapNamedFlexibleMemory(&addr, 16_KB, RW, 0x8000, "heap"),
+              PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(addr, nullptr);
+    ASSERT_EQ(sceKernelMapNamedSystemFlexibleMemory(&addr, 16_KB, RW, 0x8000, "heap"), PROSPERO_OK);
+    ASSERT_NE(addr, nullptr);
+    Ptr(addr)[0] = 1;
+    EXPECT_EQ(std::string(Query(addr).name), "heap");
+    EXPECT_TRUE(Query(addr).is_flexible);
+}
+
 TEST_F(KernelMemoryTest, NamedMappings) {
     // The memory is mapped first, then named: a refused name leaves it mapped.
     void* addr = nullptr;

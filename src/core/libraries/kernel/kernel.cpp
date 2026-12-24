@@ -14,6 +14,8 @@
 //   2026-12-14  Registers the file system.
 //   2026-12-15  The kernel semaphores.
 //   2026-12-23  The exceptions a game raises, and the signals.
+//   2026-12-24  What the firmware's libSceLibcInternal calls: shadPS4's sceKernelError,
+//               getpagesize and __sys_regmgr_call, and the process's kind.
 
 #include <cerrno>
 #include "common/assert.h"
@@ -114,6 +116,33 @@ s32 ErrnoToSceKernelError(s32 error) {
     return error + PROSPERO_KERNEL_ERROR_UNKNOWN;
 }
 
+s32 PS5_SYSV_ABI sceKernelError(s32 posix_error) {
+    return posix_error == 0 ? PROSPERO_OK : ErrnoToSceKernelError(posix_error);
+}
+
+s32 PS5_SYSV_ABI posix_getpagesize() {
+    return 16_KB;
+}
+
+s32 PS5_SYSV_ABI __sys_regmgr_call(u32 op, u32 key, void* result, void* value, u64 len) {
+    LOG_ERROR(Lib_Kernel, "(STUBBED) op = {:#x}, key = {:#x}, len = {:#x}", op, key, len);
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceKernelGetAppCategoryType(s32 pid, s32* category) {
+    LOG_DEBUG(Lib_Kernel, "pid = {:#x}", pid);
+    if (category == nullptr) {
+        return PROSPERO_KERNEL_ERROR_EFAULT;
+    }
+    // None of the system's kinds, which get their libc heap from other memory.
+    *category = 0;
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceKernelIsPs4Process() {
+    return 0;
+}
+
 void RegisterLib(HleModuleDefinition& module) {
     module.entry = HleProcessEntry;
     module.AddLibrary("libkernel", 1, "libkernel");
@@ -144,6 +173,11 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&g_stack_chk_guard>("f7uOxY9mM1U");
     lib.Export<&stack_chk_fail>("Ou3iL1abvng");
     lib.Export<&__Error>("9BcDykPmo1I");
+    lib.Export<&sceKernelError>("D4yla3vx4tY");
+    lib.Export<&posix_getpagesize>("k+AXqu2-eBc");
+    lib.Export<&__sys_regmgr_call>("7NwggrWJ5cA");
+    lib.Export<&sceKernelGetAppCategoryType>("+xy9ORMbd8U");
+    lib.Export<&sceKernelIsPs4Process>("Yrwoq3bti3c");
 }
 
 } // namespace Libraries::Kernel

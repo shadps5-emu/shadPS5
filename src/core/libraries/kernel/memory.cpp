@@ -26,6 +26,8 @@
 //   2026-12-23  shadPS4's sceKernelIsAddressSanitizerEnabled, and what else the games' libc.prx
 //               asks as it starts: no sanitizer replaces its allocators, and no module keeps a
 //               segment for its heap's traces.
+//   2026-12-24  What the firmware's libSceLibcInternal asks as it starts its heap:
+//               sceKernelMapNamedSystemFlexibleMemory and the sanitizer's internal calls.
 
 #include <bit>
 #include <cstring>
@@ -210,6 +212,15 @@ s32 PS5_SYSV_ABI sceKernelMapFlexibleMemory(void** addr_in_out, u64 len, s32 pro
     }
     LOG_INFO(Kernel_Vmm, "out_addr = {}, ret = {:#x}", fmt::ptr(*addr_in_out), ret);
     return ret;
+}
+
+s32 PS5_SYSV_ABI sceKernelMapNamedSystemFlexibleMemory(void** addr_in_out, u64 len, s32 prot,
+                                                       s32 flags, const char* name) {
+    // libSceLibcInternal passes flag 0x8000, which the games' call refuses. It is dropped: there is
+    // no system budget of flexible memory, so this is the game's.
+    constexpr s32 SYSTEM_FLEXIBLE_FLAG = 0x8000;
+    return sceKernelMapNamedFlexibleMemory(addr_in_out, len, prot, flags & ~SYSTEM_FLEXIBLE_FLAG,
+                                           name);
 }
 
 s32 PS5_SYSV_ABI sceKernelReserveVirtualRange(void** addr_in_out, u64 len, s32 flags,
@@ -604,6 +615,14 @@ const void* PS5_SYSV_ABI sceKernelGetSanitizerNewReplaceExternal() {
     return nullptr;
 }
 
+const void* PS5_SYSV_ABI sceKernelGetSanitizerMallocReplace() {
+    return nullptr;
+}
+
+const void* PS5_SYSV_ABI sceKernelGetSanitizerNewReplace() {
+    return nullptr;
+}
+
 s32 PS5_SYSV_ABI
 sceKernelInternalMemoryGetModuleSegmentInfo(ProsperoKernelModuleSegmentInfo* info) {
     if (info == nullptr) {
@@ -619,6 +638,8 @@ void RegisterMemory(HleModuleDefinition& module) {
     lib.Export<&_sceKernelRtldSetApplicationHeapAPI>("p5EcQeEeJAE");
     lib.Export<&sceKernelGetSanitizerMallocReplaceExternal>("py6L8jiVAN8");
     lib.Export<&sceKernelGetSanitizerNewReplaceExternal>("bnZxYgAFeA0");
+    lib.Export<&sceKernelGetSanitizerMallocReplace>("bt0POEUZddE");
+    lib.Export<&sceKernelGetSanitizerNewReplace>("F4Kib3Mb0wI");
     lib.Export<&sceKernelInternalMemoryGetModuleSegmentInfo>("-YTW+qXc3CQ");
     lib.Export<&sceKernelIsAddressSanitizerEnabled>("jh+8XiK4LeE");
     lib.Export<&sceKernelVirtualQuery>("rVjRvHJ0X6c");
@@ -627,6 +648,10 @@ void RegisterMemory(HleModuleDefinition& module) {
     lib.Export<&sceKernelSetVirtualRangeName>("DGMG3JshrZU");
     lib.Export<&sceKernelClearVirtualRangeName>("mkgXxsoxWHg");
     lib.Export<&sceKernelMapNamedFlexibleMemory>("mL8NDH86iQI");
+    lib.Export<&sceKernelMapNamedSystemFlexibleMemory>("kc+LEEIYakc");
+    // No known name: libSceLibcInternal calls it with the same arguments, for an mspace without
+    // memory of its own.
+    lib.Export<&sceKernelMapNamedSystemFlexibleMemory>("4h6F1LLbTiw");
     lib.Export<&sceKernelMapFlexibleMemory>("IWIBBdTHit4");
     lib.Export<&sceKernelReserveVirtualRange>("7oxv3PPCumo");
     lib.Export<&posix_mmap>("BPE9s9vQQXo");
