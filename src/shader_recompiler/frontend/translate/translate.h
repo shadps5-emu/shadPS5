@@ -11,6 +11,7 @@
 //   2026-12-24  EmitMeshPrologue and LoadMeshAttribute, the PS5's geometry shader's.
 //   2026-12-24  SelectSubDword and InsertSubDword.
 //   2026-12-24  S_LSHL1_ADD_U32, S_LSHL2_ADD_U32 and S_LSHL3_ADD_U32, and ScalarMemoryOffset.
+//   2026-12-24  S_MUL_HI.
 
 #pragma once
 
@@ -127,6 +128,7 @@ public:
     void S_BFM_B32(const GcnInst& inst);
     void S_BFM_B64(const GcnInst& inst);
     void S_MUL_I32(const GcnInst& inst);
+    void S_MUL_HI(const GcnInst& inst, bool is_signed);
     void S_BFE(const GcnInst& inst, bool is_signed);
     void S_BFE_U64(const GcnInst& inst);
     void S_PACK_B32_B16(bool src0_high, bool src1_high, const GcnInst& inst);

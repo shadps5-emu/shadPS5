@@ -14,6 +14,7 @@
 //               upload and tiled on read back, a mip of all layers at a time, in place of the CPU's
 //               detiling of 32-bit render targets. One the tile manager can't do is left cleared,
 //               with one warning for each address.
+//   2026-12-24  The garbage collector dropped multisampled images the GPU had written.
 
 #include <algorithm>
 #include <limits>
@@ -888,7 +889,15 @@ void TextureCache::AssociateStencil(ImageId depth_id, const ImageInfo& depth_inf
 }
 
 void TextureCache::RefreshImage(Image& image) {
-    if (False(image.flags & ImageFlagBits::Dirty) || image.info.num_samples > 1) {
+    if (False(image.flags & ImageFlagBits::Dirty)) {
+        return;
+    }
+    if (image.info.num_samples > 1) {
+        // It isn't uploaded: what the GPU writes to it is all it has, and is lost if the garbage
+        // collector takes it for an image without the GPU's data.
+        if (True(image.flags & ImageFlagBits::GpuModified)) {
+            image.flags &= ~ImageFlagBits::Dirty;
+        }
         return;
     }
 

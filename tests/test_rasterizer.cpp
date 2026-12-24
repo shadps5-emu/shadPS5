@@ -304,34 +304,41 @@ protected:
     // Dispatches CsFill over the buffer, from the value first on, or another program like it.
     void Fill(const AmdGpu::Buffer& buffer, u32 first, u32 size, u32 modifier,
               std::span<const u32> code = CsFill, u32 shared_memory = 0) {
+        std::array<u32, 5> ud{};
+        Put(ud, 0, buffer);
+        ud[4] = first;
+        Dispatch(code, ud, size, modifier, shared_memory);
+        rasterizer->ReadMemory(buffer.base_address, buffer.GetSize());
+    }
+
+    // Dispatches a compute shader of groups of 64 threads, with its user data.
+    void Dispatch(std::span<const u32> code, std::span<const u32> ud, u32 size, u32 modifier,
+                  u32 shared_memory = 0) {
         const auto address = reinterpret_cast<VAddr>(code.data());
         AmdGpu::ShaderMapAdd(address, {.code_size_bytes = static_cast<u32>(code.size_bytes()),
                                        .hash = 0x7000 + address % 0x1000});
         using namespace Libraries::Agc;
-        std::array<ShaderRegister, 12> regs{
-            {{0x20C, static_cast<u32>(address >> 8)},
-             {0x20D, static_cast<u32>(address >> 40)},
-             {0x212, 0x002C0040},
-             // 5 user data, the group's x and its size, and
-             // its shared memory, in 128 dwords.
-             {0x213, (5u << 1) | (1u << 7) | (1u << 10) | (shared_memory << 15)},
-             {0x207, 64},
-             {0x208, 1},
-             {0x209, 1}}};
-        std::array<u32, 5> ud{};
-        Put(ud, 0, buffer);
-        ud[4] = first;
-        for (u32 i = 0; i < 5; ++i) {
-            regs[7 + i] = {0x240 + i, ud[i]};
+        const u32 num_user_regs = static_cast<u32>(ud.size());
+        std::vector<ShaderRegister> regs{
+            {0x20C, static_cast<u32>(address >> 8)},
+            {0x20D, static_cast<u32>(address >> 40)},
+            {0x212, 0x002C0040},
+            // The user data, the group's x and its size, and
+            // its shared memory, in 128 dwords.
+            {0x213, (num_user_regs << 1) | (1u << 7) | (1u << 10) | (shared_memory << 15)},
+            {0x207, 64},
+            {0x208, 1},
+            {0x209, 1}};
+        for (u32 i = 0; i < num_user_regs; ++i) {
+            regs.push_back({0x240 + i, ud[i]});
         }
-        std::array<u32, 64> dcb{};
+        std::array<u32, 96> dcb{};
         CommandBuffer cb{};
         cb.bottom = cb.cursor_up = dcb.data();
         cb.top = cb.cursor_down = dcb.data() + dcb.size();
-        ASSERT_NE(sceAgcCbSetShRegistersDirect(&cb, regs.data(), regs.size()), nullptr);
+        ASSERT_NE(sceAgcCbSetShRegistersDirect(&cb, regs.data(), num_user_regs + 7), nullptr);
         ASSERT_NE(sceAgcCbDispatch(&cb, size, 1, 1, modifier), nullptr);
         Submit({dcb.data(), static_cast<size_t>(cb.cursor_up - cb.bottom)});
-        rasterizer->ReadMemory(buffer.base_address, buffer.GetSize());
     }
 
     void Submit(std::span<const u32> dcb) {
@@ -894,6 +901,98 @@ TEST_F(RasterizerTest, SharesFloatsInAThreadGroup) {
     Fill(MakeBuffer(data, 4, Count, Format32Float), 0, 1, 0x1, CsSharedFloats, 1);
     for (u32 i = 0; i < Count; ++i) {
         ASSERT_EQ(data[i], i < 64 ? -20.0f : 43.0f) << i;
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// Every sample of a multisampled image, and of an array of two, written by one dispatch and read
+// by another, which has the image's size too. The cache keeps the image in between.
+TEST_F(RasterizerTest, WritesMultisampledImages) {
+    constexpr u32 Samples = 4;
+    constexpr u32 Count = 64 * Samples;
+    constexpr u32 Format32Uint = 20;
+    struct alignas(256) Code {
+        void Add(std::initializer_list<u32> more) {
+            size =
+                static_cast<u32>(std::ranges::copy(more, words.begin() + size).out - words.begin());
+        }
+        std::array<u32, 63> words{};
+        u32 size{};
+    };
+    static std::array<std::array<Code, 2>, 2> programs{};
+    for (const bool is_array : {false, true}) {
+        SCOPED_TRACE(is_array);
+        const u32 dim = is_array ? 0x38 : 0x30; // SQ_RSRC_IMG_2D_MSAA, and its _ARRAY
+        for (const bool is_read : {false, true}) {
+            Code& code = programs[is_array][is_read];
+            code = {};
+            code.Add({0x36080087, 0x34060082}); // v_and_b32 v4, 7, v0; v_lshlrev_b32 v3, 2, v0
+            if (is_array) {
+                code.Add({0xD5480005, 0x02090700}); // v_bfe_u32 v5, v0, 3, 2
+                code.Add({0x2C0C0085});             // v_lshrrev_b32 v6, 5, v0
+            } else {
+                code.Add({0x2C0A0083}); // v_lshrrev_b32 v5, 3, v0
+            }
+            if (!is_read) {
+                code.Add({0x4A06060C}); // v_add_nc_u32 v3, s12, v3
+            }
+            for (u32 sample = 0; sample < Samples; ++sample) {
+                // v_mov_b32 v7, its number: one too high wraps, so sample 4 is sample 0.
+                const u32 number = is_read ? Samples + sample : sample;
+                code.Add({(is_array ? 0x7E0E0280 : 0x7E0C0280) + number});
+                if (is_read) {
+                    // image_load v8, v[4:7], s[0:7] dmask:0x1
+                    code.Add({0xF0001100 | dim, 0x00000804});
+                    code.Add({0xBF8C0000});             // s_waitcnt 0
+                    code.Add({0xE0702000, 0x80020803}); // buffer_store_dword v8, v3, s[8:11], idxen
+                } else {
+                    // image_store v3, v[4:7], s[0:7] dmask:0x1 glc
+                    code.Add({0xF0203100 | dim, 0x00000304});
+                }
+                code.Add({0x4A060681}); // v_add_nc_u32 v3, 1, v3
+            }
+            if (is_read) {
+                // image_get_resinfo v[8:10], v7, s[0:7] dmask:0x7
+                code.Add({0x7E0E0280, 0xF0381700 | dim, 0x00000807});
+                code.Add({0xBF8C0000});
+                for (u32 i = 0; i < 3; ++i) {
+                    code.Add({0x7E0602FF, Count + i}); // v_mov_b32 v3, Count + i
+                    // buffer_store_dword v[8 + i], v3, s[8:11], idxen
+                    code.Add({0xE0702000, 0x80020803 + (i << 8)});
+                }
+            }
+            code.Add({0xBF810000}); // s_endpgm
+        }
+
+        u32* data = At<u32>(VerticesOffset);
+        std::fill_n(data, Count + 3, 0xFFu);
+        const VAddr address = reinterpret_cast<VAddr>(At(TextureOffset));
+        std::array<u32, 13> ud{};
+        // An 8x8 image of 4 samples, in the swizzle mode 27.
+        ud[0] = static_cast<u32>(address >> 8);
+        ud[1] = static_cast<u32>(address >> 40) | (Format32Uint << 20) | (3u << 30);
+        ud[2] = 1u | (7u << 14) | (1u << 31);
+        ud[3] = 0xFAC | (2u << 16) | (27u << 20) | ((is_array ? 15u : 14u) << 28);
+        ud[4] = is_array ? 1 : 0;
+        const auto buffer = MakeBuffer(data, 4, Count + 3, Format32Float);
+        Put(ud, 8, buffer);
+        const auto run = [&](const Code& code, std::span<const u32> user_data) {
+            Dispatch({code.words.data(), code.size}, user_data, 1, 0x1);
+        };
+        run(programs[is_array][0], ud);
+        // Another image, of other values: it gets the first's memory if the cache has dropped that.
+        auto other = ud;
+        other[0] += 0x400;
+        other[12] = 0x1000;
+        run(programs[is_array][0], other);
+        run(programs[is_array][1], ud);
+        rasterizer->ReadMemory(buffer.base_address, buffer.GetSize());
+        for (u32 i = 0; i < Count; ++i) {
+            ASSERT_EQ(data[i], i) << "sample " << i % Samples;
+        }
+        EXPECT_EQ(data[Count], 8u);
+        EXPECT_EQ(data[Count + 1], 8u);
+        EXPECT_EQ(data[Count + 2], is_array ? 2u : 0u);
     }
     EXPECT_TRUE(NoValidationErrors());
 }

@@ -9,6 +9,7 @@
 //               S_PACK_LH_B32_B16 and S_PACK_HH_B32_B16.
 //   2026-12-23  S_BITCMP0_B64 and S_BITCMP1_B64 stopped the emulator.
 //   2026-12-24  The PS5's S_LSHL1_ADD_U32, S_LSHL2_ADD_U32 and S_LSHL3_ADD_U32.
+//   2026-12-24  The PS5's S_MUL_HI_U32 and S_MUL_HI_I32.
 
 #include <magic_enum/magic_enum.hpp>
 #include "common/assert.h"
@@ -99,6 +100,10 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             return S_BFM_B64(inst);
         case Opcode::S_MUL_I32:
             return S_MUL_I32(inst);
+        case Opcode::S_MUL_HI_U32:
+            return S_MUL_HI(inst, false);
+        case Opcode::S_MUL_HI_I32:
+            return S_MUL_HI(inst, true);
         case Opcode::S_BFE_I32:
             return S_BFE(inst, true);
         case Opcode::S_BFE_U32:
@@ -507,6 +512,11 @@ void Translator::S_PACK_B32_B16(bool src0_high, bool src1_high, const GcnInst& i
 
 void Translator::S_MUL_I32(const GcnInst& inst) {
     SetDst(inst.dst[0], ir.IMul(GetSrc(inst.src[0]), GetSrc(inst.src[1])));
+}
+
+void Translator::S_MUL_HI(const GcnInst& inst, bool is_signed) {
+    // As S_MUL_I32, it leaves SCC as it was.
+    SetDst(inst.dst[0], ir.IMulHi(GetSrc(inst.src[0]), GetSrc(inst.src[1]), is_signed));
 }
 
 void Translator::S_BFE(const GcnInst& inst, bool is_signed) {

@@ -964,6 +964,46 @@ TEST_F(ShaderCompileTest, RunsLoadsThroughVcc) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// The high halves of the 64-bit products, unsigned and signed. SCC stays the compare's.
+TEST_F(ShaderCompileTest, RunsHighMultiplies) {
+    alignas(256) constexpr std::array<u32, 10> Code = {
+        0xBF0A0100,             // s_cmp_lt_u32 s0, s1
+        0x9AE80100,             // s_mul_hi_u32 s104, s0, s1
+        0x9B690100,             // s_mul_hi_i32 s105, s0, s1
+        0x85678987,             // s_cselect_b32 s103, 7, 9
+        0x7E000268,             // v_mov_b32 v0, s104
+        0x7E020269,             // v_mov_b32 v1, s105
+        0x7E040267,             // v_mov_b32 v2, s103
+        0xF8001807, 0x00020100, // exp mrt0 v0, v1, v2, off done vm
+        0xBF810000,             // s_endpgm
+    };
+    constexpr std::array<std::array<u32, 2>, 6> Cases = {{
+        {3, 5},
+        {0x12345678, 0x9ABCDEF0},
+        {0xFFFFFFFF, 0xFFFFFFFF},
+        {0x80000000, 0x80000000},
+        {0xFFFFFFFF, 2},
+        {0xAAAAAAAB, 100}, // a divide by 3
+    }};
+    for (const auto& user_data : Cases) {
+        SCOPED_TRACE(testing::Message() << user_data[0] << " * " << user_data[1]);
+        AmdGpu::ShaderMapReset();
+        SetRenderShaders(Code, user_data);
+        AmdGpu::ShaderMapAdd(reinterpret_cast<VAddr>(Code.data()),
+                             {.code_size_bytes = sizeof(Code), .hash = 0x9200});
+        ASSERT_TRUE(Compile());
+        const auto pixel = Render();
+        ASSERT_TRUE(pixel.has_value());
+        const u64 product = u64{user_data[0]} * user_data[1];
+        const s64 signed_product =
+            s64{static_cast<s32>(user_data[0])} * static_cast<s32>(user_data[1]);
+        EXPECT_EQ((*pixel)[0], static_cast<u32>(product >> 32));
+        EXPECT_EQ((*pixel)[1], static_cast<u32>(static_cast<u64>(signed_product) >> 32));
+        EXPECT_EQ((*pixel)[2], user_data[0] < user_data[1] ? 7u : 9u);
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // S_BITCMP1_B64 and S_BITCMP0_B64, with bits 4 and 63. Only the low 6 bits of a position count.
 TEST_F(ShaderCompileTest, RunsBitCompares) {
     for (const u32 bit : {0u, 4u, 5u, 31u, 32u, 36u, 62u, 63u, 64u, 68u}) {
