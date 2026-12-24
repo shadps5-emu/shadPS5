@@ -4,6 +4,7 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-24  The mesh shader's instructions.
+//   2026-12-24  Every number format of 10_11_11, not only Float.
 
 #include <array>
 #include <source_location>
@@ -1066,13 +1067,42 @@ Value IREmitter::Unpack4x8(const AmdGpu::NumberFormat number_format, const U32& 
     }
 }
 
+// X, Y and Z's bits in 10_11_11, from the lowest.
+static constexpr std::array<u32, 3> Bits10_11_11 = {11, 11, 10};
+
 U32 IREmitter::Pack10_11_11(const AmdGpu::NumberFormat number_format, const Value& vector) {
-    switch (number_format) {
-    case AmdGpu::NumberFormat::Float:
+    if (number_format == AmdGpu::NumberFormat::Float) {
         return Inst<U32>(Opcode::PackUfloat10_11_11, vector);
-    default:
-        UNREACHABLE_MSG("Unsupported 10_11_11 number format: {}", number_format);
     }
+    U32 packed = Imm32(0u);
+    u32 offset = 0;
+    for (u32 i = 0; i < Bits10_11_11.size(); i++) {
+        const u32 bits = Bits10_11_11[i];
+        const F32 value{CompositeExtract(vector, i)};
+        U32 component;
+        switch (number_format) {
+        case AmdGpu::NumberFormat::Unorm: {
+            const F32 max = Imm32(static_cast<float>((1u << bits) - 1));
+            component = U32{ConvertFToU(32, FPRoundEven(FPMul(FPSaturate(value), max)))};
+            break;
+        }
+        case AmdGpu::NumberFormat::Snorm: {
+            const F32 max = Imm32(static_cast<float>((1u << (bits - 1)) - 1));
+            const F32F64 clamped = FPClamp(value, Imm32(-1.f), Imm32(1.f));
+            component = U32{ConvertFToS(32, FPRoundEven(FPMul(clamped, max)))};
+            break;
+        }
+        case AmdGpu::NumberFormat::Uint:
+        case AmdGpu::NumberFormat::Sint:
+            component = BitCast<U32>(value);
+            break;
+        default:
+            UNREACHABLE_MSG("Unsupported 10_11_11 number format: {}", number_format);
+        }
+        packed = BitFieldInsert(packed, component, Imm32(offset), Imm32(bits));
+        offset += bits;
+    }
+    return packed;
 }
 
 U32 IREmitter::Pack2_10_10_10(const AmdGpu::NumberFormat number_format, const Value& vector) {
@@ -1106,12 +1136,38 @@ Value IREmitter::Unpack2_10_10_10(const AmdGpu::NumberFormat number_format, cons
 }
 
 Value IREmitter::Unpack10_11_11(const AmdGpu::NumberFormat number_format, const U32& value) {
-    switch (number_format) {
-    case AmdGpu::NumberFormat::Float:
+    if (number_format == AmdGpu::NumberFormat::Float) {
         return Inst(Opcode::UnpackUfloat10_11_11, value);
-    default:
-        UNREACHABLE_MSG("Unsupported 10_11_11 number format: {}", number_format);
     }
+    const bool is_signed =
+        number_format == AmdGpu::NumberFormat::Snorm || number_format == AmdGpu::NumberFormat::Sint;
+    std::array<F32, 3> components;
+    u32 offset = 0;
+    for (u32 i = 0; i < Bits10_11_11.size(); i++) {
+        const u32 bits = Bits10_11_11[i];
+        const U32 field{BitFieldExtract(value, Imm32(offset), Imm32(bits), is_signed)};
+        switch (number_format) {
+        case AmdGpu::NumberFormat::Unorm: {
+            const F32 max = Imm32(static_cast<float>((1u << bits) - 1));
+            components[i] = F32{FPDiv(ConvertUToF(32, 32, field), max)};
+            break;
+        }
+        case AmdGpu::NumberFormat::Snorm: {
+            // The lowest value is -1 as well.
+            const F32 max = Imm32(static_cast<float>((1u << (bits - 1)) - 1));
+            components[i] = F32{FPMax(FPDiv(ConvertSToF(32, 32, field), max), Imm32(-1.f))};
+            break;
+        }
+        case AmdGpu::NumberFormat::Uint:
+        case AmdGpu::NumberFormat::Sint:
+            components[i] = BitCast<F32>(field);
+            break;
+        default:
+            UNREACHABLE_MSG("Unsupported 10_11_11 number format: {}", number_format);
+        }
+        offset += bits;
+    }
+    return CompositeConstruct(components[0], components[1], components[2]);
 }
 
 F32F64 IREmitter::FPMul(const F32F64& a, const F32F64& b) {

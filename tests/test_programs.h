@@ -417,6 +417,19 @@ alignas(256) constexpr std::array<u32, 8> CsLoadAtOffsets = {
     0xBF810000,             // s_endpgm
 };
 
+// A compute shader of 64 threads: each loads x, y and z of the element with its index of the
+// buffer at s0 to s3, stores them 64 elements on, and their bits 128, 192 and 256 dwords on.
+alignas(256) constexpr std::array<u32, 13> CsCopyFormatted = {
+    0xE0082000, 0x80000200, // buffer_load_format_xyz v[2:4], v0, s[0:3], 0 idxen
+    0xBF8C0000,             // s_waitcnt 0
+    0x4A0200C0,             // v_add_nc_u32 v1, 64, v0
+    0xE0182000, 0x80000201, // buffer_store_format_xyz v[2:4], v1, s[0:3], 0 idxen
+    0xE0702200, 0x80000200, // buffer_store_dword v2, v0, s[0:3], 0 offset:512 idxen
+    0xE0702300, 0x80000300, // buffer_store_dword v3, v0, s[0:3], 0 offset:768 idxen
+    0xE0702400, 0x80000400, // buffer_store_dword v4, v0, s[0:3], 0 offset:1024 idxen
+    0xBF810000,             // s_endpgm
+};
+
 // A compute shader of 64 threads: each has its index less 20, as a float, and stores the least of
 // them, and, 64 dwords on, the greatest, which they find in the memory their group shares.
 alignas(256) constexpr std::array<u32, 28> CsSharedFloats = {

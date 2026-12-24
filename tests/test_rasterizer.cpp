@@ -804,6 +804,59 @@ TEST_F(RasterizerTest, LoadsAtTwoOffsets) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// Buffers of 10_11_11: x in the low 11 bits, y in the next 11 and z in the top 10, as the number
+// format has them. Stored again, they're the same but for the lowest of Snorm, which is -1 too.
+TEST_F(RasterizerTest, ConvertsPackedBuffers) {
+    constexpr u32 Unorm = 30, Snorm = 31, Uscaled = 32, Sscaled = 33, Uint = 34, Sint = 35;
+    constexpr std::array<u32, 3> Bits = {11, 11, 10};
+    u32* data = At<u32>(VerticesOffset);
+    for (const u32 format : {Unorm, Snorm, Uscaled, Sscaled, Uint, Sint}) {
+        SCOPED_TRACE(format);
+        const bool is_signed = format == Snorm || format == Sscaled || format == Sint;
+        std::fill_n(data, 320, 0u);
+        std::array<std::array<u32, 3>, 64> fields;
+        for (u32 i = 0; i < 64; ++i) {
+            // 0, 1, the lowest, the highest and all bits, then others.
+            const auto field = [&](u32 c) {
+                const u32 k = (i + c) % 5, bits = Bits[c], top = 1u << (bits - 1);
+                const u32 value = i >= 10  ? i * 0x9E3779B1u >> (7 + c)
+                                  : k == 0 ? 0
+                                  : k == 1 ? 1
+                                  : k == 2 ? top
+                                  : k == 3 ? top - 1
+                                           : ~0u;
+                return value & ((1u << bits) - 1);
+            };
+            fields[i] = {field(0), field(1), field(2)};
+            data[i] = fields[i][0] | fields[i][1] << 11 | fields[i][2] << 22;
+        }
+        Fill(MakeBuffer(data, 4, 320, format), 0, 1, 0x1, CsCopyFormatted);
+        for (u32 i = 0; i < 64; ++i) {
+            u32 stored = 0;
+            for (u32 c = 0; c < 3; ++c) {
+                const u32 raw = fields[i][c], bits = Bits[c];
+                const s32 value = is_signed ? static_cast<s32>(raw << (32 - bits)) >> (32 - bits)
+                                            : static_cast<s32>(raw);
+                const u32 loaded = data[128 + 64 * c + i];
+                const u32 max = (1u << (is_signed ? bits - 1 : bits)) - 1;
+                if (format == Uint || format == Sint) {
+                    ASSERT_EQ(loaded, static_cast<u32>(value)) << i << ", " << c;
+                } else if (format == Uscaled || format == Sscaled) {
+                    ASSERT_EQ(std::bit_cast<float>(loaded), static_cast<float>(value));
+                } else {
+                    const float expected = static_cast<float>(value) / static_cast<float>(max);
+                    ASSERT_NEAR(std::bit_cast<float>(loaded), std::max(expected, -1.0f), 1e-6f)
+                        << i << ", " << c;
+                }
+                const bool is_lowest = format == Snorm && raw == max + 1;
+                stored |= (is_lowest ? raw + 1 : raw) << (c * 11);
+            }
+            ASSERT_EQ(data[64 + i], stored) << i;
+        }
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // A thread group's least and greatest floats, by the atomics on the memory it shares.
 TEST_F(RasterizerTest, SharesFloatsInAThreadGroup) {
     constexpr u32 Count = 128;
