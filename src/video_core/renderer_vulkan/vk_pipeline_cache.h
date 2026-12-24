@@ -13,6 +13,7 @@
 //   2026-12-18  Boost's containers, as in shadPS4.
 //   2026-12-23  shadPS4's compute pipelines: GetComputePipeline.
 //   2026-12-23  IsGeometryProgram, the PS5's geometry shaders, whose draws are skipped.
+//   2026-12-24  Geometry shaders run as mesh shaders; SkipGeometryProgram, for those that can't.
 
 #pragma once
 
@@ -124,8 +125,11 @@ public:
 private:
     bool RefreshGraphicsStages();
 
-    /// Whether the vertex stage's program is a geometry shader, which can't run as a vertex shader.
+    /// Whether the vertex stage's program is a geometry shader, which runs as a mesh shader.
     bool IsGeometryProgram(const Shader::ShaderParams& params);
+
+    /// Logs once why a geometry shader's draws are skipped.
+    void SkipGeometryProgram(const Shader::ShaderParams& params, std::string_view reason);
     void DumpShader(std::span<const u32> code, u64 hash, Shader::HwStage stage, size_t perm_idx,
                     std::string_view ext);
     vk::ShaderModule CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
@@ -144,6 +148,8 @@ private:
     DrawIndirectParams draw_indirect_params{};
     tsl::robin_map<size_t, std::unique_ptr<Program>> program_cache;
     tsl::robin_set<u64> geometry_programs;
+    tsl::robin_set<u64> skipped_geometry_programs;
+    Shader::MeshRuntimeInfo mesh_info{};
     tsl::robin_map<GraphicsPipelineKey, std::unique_ptr<GraphicsPipeline>> graphics_pipelines;
     tsl::robin_map<ComputePipelineKey, std::unique_ptr<ComputePipeline>> compute_pipelines;
     std::array<Shader::RuntimeInfo, MaxShaderStages> runtime_infos{};

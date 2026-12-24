@@ -4,6 +4,7 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-18  A T#'s width through Width(), as it is over two dwords on the PS5.
+//   2026-12-24  BufferFormatAddressShift, out of BufferAddressShift.
 
 #include <limits>
 #include "shader_recompiler/info.h"
@@ -19,6 +20,29 @@
 #include "video_core/amdgpu/resource.h"
 
 namespace Shader::Optimization {
+
+u32 BufferFormatAddressShift(AmdGpu::DataFormat data_format) {
+    switch (data_format) {
+    case AmdGpu::DataFormat::Format8:
+        return 0;
+    case AmdGpu::DataFormat::Format8_8:
+    case AmdGpu::DataFormat::Format16:
+        return 1;
+    case AmdGpu::DataFormat::Format8_8_8_8:
+    case AmdGpu::DataFormat::Format16_16:
+    case AmdGpu::DataFormat::Format10_11_11:
+    case AmdGpu::DataFormat::Format2_10_10_10:
+    case AmdGpu::DataFormat::Format16_16_16_16:
+    case AmdGpu::DataFormat::Format32:
+    case AmdGpu::DataFormat::Format32_32:
+    case AmdGpu::DataFormat::Format32_32_32:
+    case AmdGpu::DataFormat::Format32_32_32_32:
+        return 2;
+    default:
+        return 0;
+    }
+}
+
 namespace {
 
 IR::Type BufferDataType(const IR::Inst& inst, const Profile& profile) {
@@ -66,28 +90,8 @@ u32 BufferAddressShift(const IR::Inst& inst, AmdGpu::DataFormat data_format) {
     case IR::Opcode::BufferAtomicUMin64:
         return 3;
     case IR::Opcode::LoadBufferFormatF32:
-    case IR::Opcode::StoreBufferFormatF32: {
-        switch (data_format) {
-        case AmdGpu::DataFormat::Format8:
-            return 0;
-        case AmdGpu::DataFormat::Format8_8:
-        case AmdGpu::DataFormat::Format16:
-            return 1;
-        case AmdGpu::DataFormat::Format8_8_8_8:
-        case AmdGpu::DataFormat::Format16_16:
-        case AmdGpu::DataFormat::Format10_11_11:
-        case AmdGpu::DataFormat::Format2_10_10_10:
-        case AmdGpu::DataFormat::Format16_16_16_16:
-        case AmdGpu::DataFormat::Format32:
-        case AmdGpu::DataFormat::Format32_32:
-        case AmdGpu::DataFormat::Format32_32_32:
-        case AmdGpu::DataFormat::Format32_32_32_32:
-            return 2;
-        default:
-            return 0;
-        }
-        break;
-    }
+    case IR::Opcode::StoreBufferFormatF32:
+        return BufferFormatAddressShift(data_format);
     case IR::Opcode::ReadConstBuffer:
         // Provided address is already in dwords
         return 0;

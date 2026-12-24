@@ -20,6 +20,7 @@
 //   2026-12-18  SetDefaults, as shadPS4's: the context registers' values after a reset, which are
 //               the PS5's hardware context defaults.
 //   2026-12-23  PS_W32_EN.
+//   2026-12-24  The geometry stage's registers a mesh shader's groups are sized by.
 
 #pragma once
 
@@ -123,7 +124,8 @@ union Regs {
         IndexBufferBase index_base_address; // INDEX_BASE's, as shadPS4 keeps it
         INSERT_PADDING_WORDS(1);
         u32 draw_initiator;
-        INSERT_PADDING_WORDS(3);
+        INSERT_PADDING_WORDS(2);
+        u32 ge_max_output_per_subgroup; // vertices
         DepthControl depth_control;
         Eqaa depth_eqaa;
         ColorControl color_control;
@@ -136,12 +138,20 @@ union Regs {
         LineControl line_control;
         INSERT_PADDING_WORDS(15);
         ModeControl mode_control;
-        INSERT_PADDING_WORDS(10);
+        INSERT_PADDING_WORDS(8);
+        GsOutputPrimitiveType vgt_gs_out_prim_type;
+        INSERT_PADDING_WORDS(1);
         u32 index_size; // INDEX_BUFFER_SIZE's, as shadPS4 keeps it
         u32 max_index_size;
         INSERT_PADDING_WORDS(2);
         u32 enable_primitive_id;
-        INSERT_PADDING_WORDS(51);
+        INSERT_PADDING_WORDS(9);
+        u32 vgt_esgs_ring_itemsize; // dwords
+        INSERT_PADDING_WORDS(34);
+        u32 vgt_gs_max_vert_out;
+        INSERT_PADDING_WORDS(4);
+        GeNggSubgroupControl ge_ngg_subgrp_cntl;
+        INSERT_PADDING_WORDS(1);
         ShaderStageEnable stage_enable;
         LsHsConfig ls_hs_config;
         INSERT_PADDING_WORDS(4);
@@ -170,6 +180,8 @@ union Regs {
         u32 enable_primitive_restart; // GE_MULTI_PRIM_IB_RESET_EN
         u32 num_indices;
         VgtNumInstances num_instances;
+        INSERT_PADDING_WORDS(13);
+        GeControl ge_cntl;
     };
     std::array<u32, NumRegs> reg_array;
 
@@ -320,6 +332,7 @@ static_assert(offsetof(Regs, color_export_format) == 0xa1c5 * sizeof(u32));
 static_assert(offsetof(Regs, blend_control) == 0xa1e0 * sizeof(u32));
 static_assert(offsetof(Regs, index_base_address) == 0xa1f9 * sizeof(u32));
 static_assert(offsetof(Regs, draw_initiator) == 0xa1fc * sizeof(u32));
+static_assert(offsetof(Regs, ge_max_output_per_subgroup) == 0xa1ff * sizeof(u32));
 static_assert(offsetof(Regs, depth_control) == 0xa200 * sizeof(u32));
 static_assert(offsetof(Regs, depth_eqaa) == 0xa201 * sizeof(u32));
 static_assert(offsetof(Regs, color_control) == 0xa202 * sizeof(u32));
@@ -330,9 +343,13 @@ static_assert(offsetof(Regs, viewport_control) == 0xa206 * sizeof(u32));
 static_assert(offsetof(Regs, vs_output_control) == 0xa207 * sizeof(u32));
 static_assert(offsetof(Regs, line_control) == 0xa282 * sizeof(u32));
 static_assert(offsetof(Regs, mode_control) == 0xa292 * sizeof(u32));
+static_assert(offsetof(Regs, vgt_gs_out_prim_type) == 0xa29b * sizeof(u32));
 static_assert(offsetof(Regs, index_size) == 0xa29d * sizeof(u32));
 static_assert(offsetof(Regs, max_index_size) == 0xa29e * sizeof(u32));
 static_assert(offsetof(Regs, enable_primitive_id) == 0xa2a1 * sizeof(u32));
+static_assert(offsetof(Regs, vgt_esgs_ring_itemsize) == 0xa2ab * sizeof(u32));
+static_assert(offsetof(Regs, vgt_gs_max_vert_out) == 0xa2ce * sizeof(u32));
+static_assert(offsetof(Regs, ge_ngg_subgrp_cntl) == 0xa2d3 * sizeof(u32));
 static_assert(offsetof(Regs, stage_enable) == 0xa2d5 * sizeof(u32));
 static_assert(offsetof(Regs, ls_hs_config) == 0xa2d6 * sizeof(u32));
 static_assert(offsetof(Regs, tess_config) == 0xa2db * sizeof(u32));
@@ -354,6 +371,7 @@ static_assert(offsetof(Regs, index_offset) == 0xc24a * sizeof(u32));
 static_assert(offsetof(Regs, enable_primitive_restart) == 0xc24b * sizeof(u32));
 static_assert(offsetof(Regs, num_indices) == 0xc24c * sizeof(u32));
 static_assert(offsetof(Regs, num_instances) == 0xc24d * sizeof(u32));
+static_assert(offsetof(Regs, ge_cntl) == 0xc25b * sizeof(u32));
 
 #undef DO_CONCAT2
 #undef CONCAT2

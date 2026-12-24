@@ -4,6 +4,7 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-18  The PS5's vertex fetch, from the shader's params.
+//   2026-12-24  GetVertexAttribute.
 
 #pragma once
 
@@ -194,6 +195,9 @@ struct Info : InfoPersistent {
         std::memcpy(&data, base + dword_offset, sizeof(T));
         return data;
     }
+
+    // The V# of one of the PS5's vertex fetch's attributes.
+    AmdGpu::Buffer GetVertexAttribute(u32 index) const noexcept;
 
     void AddBindings(Backend::Bindings& bnd) const {
         bnd.buffer += buffers.size();

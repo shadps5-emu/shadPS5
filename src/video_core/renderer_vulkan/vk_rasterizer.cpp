@@ -16,6 +16,7 @@
 //   2026-12-18  Boost's interval set for the mapped ranges and its containers, as in shadPS4.
 //   2026-12-23  shadPS4's DispatchDirect and IsComputeMetaClear. A PS5 dispatch can be sized in
 //               threads. No image copy or clear detection yet.
+//   2026-12-24  Geometry shaders are drawn as mesh shaders.
 
 #include "common/div_ceil.h"
 #include "core/debug_state.h"
@@ -230,32 +231,40 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     }
 
     PrepareRenderState(pipeline);
+    mesh_first_index = is_indexed ? std::optional{index_offset} : std::nullopt;
     if (!BindResources(pipeline)) {
         return;
     }
     const auto state = BeginRendering(pipeline);
 
-    BindVertexBuffers(pipeline);
-    if (is_indexed) {
-        BindIndexBuffer(index_offset);
+    if (!pipeline->IsMesh()) {
+        BindVertexBuffers(pipeline);
+        if (is_indexed) {
+            BindIndexBuffer(index_offset);
+        }
     }
 
     if (needs_barrier) {
         runtime.FlushBarriers();
     }
 
+    const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
+    const auto& fetch_shader = pipeline->GetFetchShader();
+    const auto [vertex_offset, instance_offset] = GetDrawOffsets(regs, vs_info, fetch_shader);
+    push_data.SetMeshDraw(Shader::MeshDrawParameter::VertexCount, regs.num_indices);
+    push_data.SetMeshDraw(Shader::MeshDrawParameter::VertexOffset, vertex_offset);
+    push_data.SetMeshDraw(Shader::MeshDrawParameter::InstanceOffset, instance_offset);
+
     pipeline->BindResources(set_writes, push_data);
     UpdateDynamicState(pipeline, is_indexed);
     scheduler.BeginRendering(state);
 
-    const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
-    const auto& fetch_shader = pipeline->GetFetchShader();
-    const auto [vertex_offset, instance_offset] = GetDrawOffsets(regs, vs_info, fetch_shader);
-
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
 
-    if (is_indexed) {
+    if (pipeline->IsMesh()) {
+        DrawMesh(pipeline);
+    } else if (is_indexed) {
         cmdbuf.drawIndexed(regs.num_indices, regs.num_instances.NumInstances(), 0,
                            s32(vertex_offset), instance_offset);
     } else {
@@ -264,6 +273,22 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     }
 
     ResetBindings(false);
+}
+
+void Rasterizer::DrawMesh(const GraphicsPipeline* pipeline) {
+    const auto& regs = oberon->regs;
+    const auto& limits = instance.GetMeshShaderProperties();
+    const u32 groups = Common::DivCeil(regs.num_indices, pipeline->GetMeshPoints());
+    const u32 instances = regs.num_instances.NumInstances();
+    if (groups > limits.maxMeshWorkGroupCount[0] || instances > limits.maxMeshWorkGroupCount[1] ||
+        u64(groups) * instances > limits.maxMeshWorkGroupTotalCount) {
+        LOG_WARNING(Render_Vulkan, "A mesh shader's draw of {} groups and {} instances is skipped",
+                    groups, instances);
+    } else {
+        scheduler.CommandBuffer().drawMeshTasksEXT(groups, instances, 1);
+    }
+    // The pipeline has no primitive restart state, so the next one needs it set again.
+    scheduler.GetDynamicState().InvalidatePrimitiveRestart();
 }
 
 void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u32 stride,
@@ -597,6 +622,39 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
     }
 }
 
+void Rasterizer::BindMeshIndexBuffer(Shader::PushData& push_data) {
+    const auto& regs = oberon->regs;
+    const VAddr base_address = regs.index_base_address.Address<VAddr>();
+    if (!mesh_first_index) {
+        buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
+        return;
+    }
+    const bool is_index16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
+    const u32 index_size = is_index16 ? sizeof(u16) : sizeof(u32);
+    push_data.SetMeshDraw(Shader::MeshDrawParameter::IndexSize, index_size);
+
+    // The shader reads the indices' dwords, whose first may start before them.
+    const VAddr index_address = base_address + u64(*mesh_first_index) * index_size;
+    const VAddr address = Common::AlignDown(index_address, sizeof(u32));
+    const u32 num_indices = std::min(regs.num_indices, regs.max_index_size);
+    const u64 requested_size =
+        Common::AlignUp(index_address + u64(num_indices) * index_size - address, sizeof(u32));
+    const u64 size =
+        base_address != 0 && num_indices != 0 ? MappedSize(address, requested_size) : 0;
+    if (size == 0) {
+        buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
+        return;
+    }
+    const auto [buffer, offset] = buffer_cache.ObtainBuffer(address, size);
+    const u64 offset_aligned = Common::AlignDown(offset, instance.StorageMinAlignment());
+    const u64 adjust = offset - offset_aligned;
+    push_data.SetMeshDraw(Shader::MeshDrawParameter::IndexOffset,
+                          static_cast<u32>(adjust + index_address - address));
+    buffer_infos.emplace_back(buffer->Handle(), offset_aligned, size + adjust);
+    needs_barrier |= runtime.IsBufferAccessed(buffer, offset, size);
+    bound_buffers.emplace_back(buffer, offset, size, vk::AccessFlagBits2::eShaderRead);
+}
+
 void Rasterizer::BindIndexBuffer(u32 index_offset, bool is_indirect) {
     const auto& regs = oberon->regs;
 
@@ -700,6 +758,8 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
             } else if (desc.buffer_type == Shader::BufferType::BdaPagetable) {
                 const auto* bda_buffer = buffer_cache.GetBdaPageTableBuffer();
                 buffer_infos.emplace_back(bda_buffer->Handle(), 0, bda_buffer->SizeBytes());
+            } else if (desc.buffer_type == Shader::BufferType::IndexBuffer) {
+                BindMeshIndexBuffer(push_data);
             } else if (desc.buffer_type == Shader::BufferType::OrderedCountUtility) {
                 auto& ordered_count_buffer = buffer_cache.GetStreamBuffer();
                 const u32 scratch_size = OrderedCount::UtilityBufferSize;
@@ -1287,7 +1347,7 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
 void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
     UpdateViewportScissorState();
     UpdateDepthStencilState();
-    UpdatePrimitiveState(is_indexed);
+    UpdatePrimitiveState(pipeline, is_indexed);
     UpdateRasterizationState();
     UpdateColorBlendingState(pipeline);
 
@@ -1486,7 +1546,8 @@ void Rasterizer::UpdateDepthStencilState() const {
     }
 }
 
-void Rasterizer::UpdatePrimitiveState(const bool is_indexed) const {
+void Rasterizer::UpdatePrimitiveState(const GraphicsPipeline* pipeline,
+                                      const bool is_indexed) const {
     const auto& regs = oberon->regs;
     auto& dynamic_state = scheduler.GetDynamicState();
 
@@ -1508,11 +1569,13 @@ void Rasterizer::UpdatePrimitiveState(const bool is_indexed) const {
         (regs.enable_primitive_restart & 1) != 0 &&
         (instance.IsListRestartSupported() || !is_list_topology(regs.primitive_type)) &&
         (instance.IsPatchListRestartSupported() || !is_patch_list_topology(regs.primitive_type));
-    ASSERT_MSG(!is_indexed || !prim_restart || regs.primitive_restart_index == 0xFFFF ||
+    ASSERT_MSG(!is_indexed || !prim_restart || pipeline->IsMesh() ||
+                   regs.primitive_restart_index == 0xFFFF ||
                    regs.primitive_restart_index == 0xFFFFFFFF,
                "Primitive restart index other than -1 is not supported yet");
 
-    const auto cull_mode = OberonToVK::IsPrimitiveCulled(regs.primitive_type)
+    // A mesh shader's primitives are triangles, whatever the draw's are.
+    const auto cull_mode = pipeline->IsMesh() || OberonToVK::IsPrimitiveCulled(regs.primitive_type)
                                ? OberonToVK::CullMode(regs.polygon_control.CullingMode())
                                : vk::CullModeFlagBits::eNone;
     const auto front_face = OberonToVK::FrontFace(regs.polygon_control.front_face);

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-24  The mesh shader's opcodes.
 
 //     opcode name,                                         return type,    arg1 type,      arg2 type,      arg3 type,      arg4 type,      arg4 type,      ...
 OPCODE(Phi,                                                 Opaque,                                                                                         )
@@ -29,6 +30,11 @@ OPCODE(SubgroupBarrier,                                     Void,               
 // Geometry shader specific
 OPCODE(EmitVertex,                                          Void,                                                                                           )
 OPCODE(EmitPrimitive,                                       Void,                                                                                           )
+
+// Mesh shader specific
+OPCODE(GetMeshDrawParameter,                                U32,            U32,                                                                            )
+OPCODE(SetMeshAllocation,                                   Void,           U32,                                                                            )
+OPCODE(SetMeshPrimitive,                                    Void,           U32,                                                                            )
 
 // Shared memory operations
 OPCODE(LoadSharedU16,                                       U16,            U32,                                                                            )

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-24  The mesh shader's outputs.
 
 #pragma once
 
@@ -260,6 +261,18 @@ public:
     Id clip_distances{};
     Id cull_distances{};
 
+    // A mesh shader's outputs: each thread keeps its vertex's and primitive's, and the entry point
+    // copies them to the group's once it has said how many there are.
+    struct MeshOutput {
+        Id type;
+        Id thread;
+        Id group;
+    };
+    boost::container::small_vector<MeshOutput, 8> mesh_outputs;
+    Id mesh_allocation{};
+    Id mesh_primitive{};
+    Id mesh_indices{};
+
     Id patch_vertices{};
     Id output_tess_level_outer{};
     Id output_tess_level_inner{};
@@ -452,6 +465,7 @@ private:
     void DefineArithmeticTypes();
     void DefineInterfaces();
     void DefineInputs();
+    void DefineMeshOutputs();
     void DefineVertexBlock();
     void DefineOutputs();
     void DefinePrivateVars();
@@ -460,6 +474,10 @@ private:
     void DefineImagesAndSamplers();
     void DefineSharedMemory();
     void DefineFunctions();
+
+    // An output of a vertex, which a mesh shader has one of for each of its group's.
+    Id DefineVertexOutput(Id type, std::optional<u32> location, std::optional<spv::BuiltIn> builtin,
+                          std::optional<Id> initializer = std::nullopt);
 
     SpirvAttribute GetAttributeInfo(AmdGpu::NumberClass num_class, Id id, u32 num_components,
                                     bool output, bool loaded = false, bool array = false);

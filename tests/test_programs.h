@@ -406,4 +406,112 @@ alignas(256) constexpr std::array<u32, 8> CsWaves = {
     0xBF810000,             // s_endpgm
 };
 
+// A pixel shader exporting its interpolated input.
+alignas(256) constexpr std::array<u32, 11> PsParameter = {
+    0xC8080000,             // v_interp_p1_f32_e32 v2, v0, attr0.x
+    0xC8090001,             // v_interp_p2_f32_e32 v2, v1, attr0.x
+    0xC80C0100,             // v_interp_p1_f32_e32 v3, v0, attr0.y
+    0xC80D0101,             // v_interp_p2_f32_e32 v3, v1, attr0.y
+    0xC8100200,             // v_interp_p1_f32_e32 v4, v0, attr0.z
+    0xC8110201,             // v_interp_p2_f32_e32 v4, v1, attr0.z
+    0xC8140300,             // v_interp_p1_f32_e32 v5, v0, attr0.w
+    0xC8150301,             // v_interp_p2_f32_e32 v5, v1, attr0.w
+    0xF800180F, 0x05040302, // exp mrt0 v2, v3, v4, v5 done vm
+    0xBF810000,             // s_endpgm
+};
+
+// A geometry shader making a square out of each point, 4 vertices and 2 triangles, without lane
+// operations, so it runs with any lanes to a wave. Its first threads fetch the points, a position
+// and half the square's side, and the instance's color, from the tables VsFetch has, into the
+// memory the group shares; the instance's number is added to y. A square with a negative side has
+// null triangles. A thread's count is a byte of s3, and a corner's x is counted in a branch.
+alignas(256) constexpr std::array<u32, 117> GsSquares = {
+    0x2C280082,             // v_lshrrev_b32_e32 v20, 2, v0
+    0x362A289F,             // v_and_b32_e32 v21, 31, v20
+    0x9385FF03, 0x00040018, // s_bfe_u32 s5, s3, 0x40018
+    0xD7460014, 0x04550A05, // v_lshl_add_u32 v20, s5, 5, v21
+    0x7E3002F9, 0x00800603, // v_mov_b32_sdwa v24, s3 src0_sel:BYTE_0
+    0x9385FF03, 0x00080008, // s_bfe_u32 s5, s3, 0x80008
+    0x26303005,             // v_min_u32_e32 v24, s5, v24
+    0x9385FF03, 0x00040018, // s_bfe_u32 s5, s3, 0x40018
+    0x9386FF02, 0x0009000C, // s_bfe_u32 s6, s2, 0x9000c
+    0x7DA82B18,             // v_cmpx_gt_u32_e32 v24, v21
+    0xBF88001A,             // s_cbranch_execz L1
+    0xF4040507, 0xFA000000, // s_load_dwordx2 s[20:21], s[14:15], 0x0
+    0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
+    0x8F6B8414,             // s_lshl_b32 vcc_hi, s20, 4
+    0x876AFF6B, 0x000001F0, // s_and_b32 vcc_lo, vcc_hi, 0x1f0
+    0xF4080606, 0xD4000000, // s_load_dwordx4 s[24:27], s[12:13], vcc_lo
+    0x8F6B8415,             // s_lshl_b32 vcc_hi, s21, 4
+    0x876AFF6B, 0x000001F0, // s_and_b32 vcc_lo, vcc_hi, 0x1f0
+    0xF4080706, 0xD4000000, // s_load_dwordx4 s[28:31], s[12:13], vcc_lo
+    0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
+    0xE0082000, 0x80060A05, // buffer_load_format_xyz v[10:12], v5, s[24:27], 0 idxen
+    0xE00C2000, 0x80070E08, // buffer_load_format_xyzw v[14:17], v8, s[28:31], 0 idxen
+    0xBF8C3F70,             // s_waitcnt vmcnt(0)
+    0x7E1A0D08,             // v_cvt_f32_u32_e32 v13, v8
+    0x06161B0B,             // v_add_f32_e32 v11, v11, v13
+    0x342C2885,             // v_lshlrev_b32_e32 v22, 5, v20
+    0xDB780000, 0x00000A16, // ds_write_b96 v22, v[10:12]
+    0xDB7C0010, 0x00000E16, // ds_write_b128 v22, v[14:17] offset:16
+    0xBEFE03C1,             // s_mov_b32 exec_lo, -1
+    0xBF8A0000,             // s_barrier
+    0xBF068005,             // s_cmp_eq_u32 s5, 0
+    0xBF840004,             // s_cbranch_scc0 L2
+    0x8F078206,             // s_lshl_b32 s7, s6, 2
+    0x8F108D06,             // s_lshl_b32 s16, s6, 13
+    0x887C1007,             // s_or_b32 m0, s7, s16
+    0xBF900009,             // s_sendmsg sendmsg(MSG_GS_ALLOC_REQ)
+    0x8F078106,             // s_lshl_b32 s7, s6, 1
+    0x90109C03,             // s_lshr_b32 s16, s3, 28
+    0x8F108510,             // s_lshl_b32 s16, s16, 5
+    0x83871007,             // s_min_u32 s7, s7, s16
+    0x7DA82807,             // v_cmpx_gt_u32_e32 s7, v20
+    0xBF880017,             // s_cbranch_execz L3
+    0x2C022881,             // v_lshrrev_b32_e32 v1, 1, v20
+    0x34040285,             // v_lshlrev_b32_e32 v2, 5, v1
+    0xD8D80008, 0x03000002, // ds_read_b32 v3, v2 offset:8
+    0x360C2881,             // v_and_b32_e32 v6, 1, v20
+    0x34080282,             // v_lshlrev_b32_e32 v4, 2, v1
+    0xD7460007, 0x04110306, // v_lshl_add_u32 v7, v6, 1, v4
+    0x4A120906,             // v_add_nc_u32_e32 v9, v6, v4
+    0x3408088A,             // v_lshlrev_b32_e32 v4, 10, v4
+    0x34121294,             // v_lshlrev_b32_e32 v9, 20, v9
+    0xD7720009, 0x04260907, // v_or3_b32 v9, v7, v4, v9
+    0x4A1212FF, 0x00200400, // v_add_nc_u32_e32 v9, 0x200400, v9
+    0x7C0C0680,             // v_cmp_ge_f32_e32 vcc_lo, 0, v3
+    0xD5010003, 0x01A98280, // v_cndmask_b32_e64 v3, 0, -1, vcc_lo
+    0x360606FF, 0x80000000, // v_and_b32_e32 v3, 0x80000000, v3
+    0x38120709,             // v_or_b32_e32 v9, v9, v3
+    0xF8000941, 0x00000009, // exp prim v9, off, off, off done
+    0xBEFE03C1,             // s_mov_b32 exec_lo, -1
+    0x8F078206,             // s_lshl_b32 s7, s6, 2
+    0x7DA82807,             // v_cmpx_gt_u32_e32 s7, v20
+    0xBF880020,             // s_cbranch_execz L4
+    0x2C022882,             // v_lshrrev_b32_e32 v1, 2, v20
+    0x34040285,             // v_lshlrev_b32_e32 v2, 5, v1
+    0xDBF80000, 0x0A000002, // ds_read_b96 v[10:12], v2
+    0xDBFC0010, 0x0E000002, // ds_read_b128 v[14:17], v2 offset:16
+    0x36062881,             // v_and_b32_e32 v3, 1, v20
+    0x7E2E0280,             // v_mov_b32_e32 v23, 0
+    0x7D840681,             // v_cmp_eq_u32_e32 vcc_lo, 1, v3
+    0xBE903C6A,             // s_and_saveexec_b32 s16, vcc_lo
+    0xBF880001,             // s_cbranch_execz L5
+    0x4A2E2E81,             // v_add_nc_u32_e32 v23, 1, v23
+    0xBEFE0310,             // s_mov_b32 exec_lo, s16
+    0x7E060317,             // v_mov_b32_e32 v3, v23
+    0xD5480004, 0x02050314, // v_bfe_u32 v4, v20, 1, 1
+    0x7E060D03,             // v_cvt_f32_u32_e32 v3, v3
+    0x7E080D04,             // v_cvt_f32_u32_e32 v4, v4
+    0xD5410003, 0x03CE06F4, // v_mad_f32 v3, 2.0, v3, -1.0
+    0xD5410004, 0x03CE08F4, // v_mad_f32 v4, 2.0, v4, -1.0
+    0xD541000A, 0x042A1903, // v_mad_f32 v10, v3, v12, v10
+    0xD541000B, 0x042E1904, // v_mad_f32 v11, v4, v12, v11
+    0x7E240280,             // v_mov_b32_e32 v18, 0
+    0x7E2602F2,             // v_mov_b32_e32 v19, 1.0
+    0xF80008CF, 0x13120B0A, // exp pos0 v10, v11, v18, v19 done
+    0xF800020F, 0x11100F0E, // exp param0 v14, v15, v16, v17
+    0xBF810000,             // s_endpgm
+};
+
 } // namespace TestPrograms

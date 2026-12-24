@@ -8,6 +8,7 @@
 //   2026-12-18  No SearchBinaryInfo or GetParams: a PS5 program has no OrbShdr header, and its size
 //               and hash come from the shader map.
 //   2026-12-23  IsWave32, whether a compute program's waves have 32 lanes.
+//   2026-12-24  The geometry stage's LDS_SIZE.
 
 #pragma once
 
@@ -83,7 +84,8 @@ struct ShaderProgram {
         u32 num_user_regs : 5;
         u32 : 1;
         u32 oc_lds_en : 1;
-        u32 : 19;
+        u32 : 11;
+        u32 gs_lds_size : 8;   // the PS5's geometry stage's shared memory, in 128 dwords
         u32 user_regs_msb : 1; // the PS5's 32nd user data
     } settings;
     UserData user_data;

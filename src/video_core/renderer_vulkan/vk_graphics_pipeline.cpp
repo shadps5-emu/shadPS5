@@ -8,6 +8,7 @@
 //               destroyed with them.
 //   2026-12-18  Boost's containers, as in shadPS4.
 //   2026-12-23  The PS5's waves of 32 lanes, on a device that also has 64.
+//   2026-12-24  The PS5's geometry shader as a mesh shader, in the vertex shader's place.
 
 #include <algorithm>
 #include <utility>
@@ -50,11 +51,16 @@ GraphicsPipeline::GraphicsPipeline(
 
     const vk::Device device = instance.GetDevice();
     std::ranges::copy(infos, stages.begin());
+    const auto& vertex_runtime_info = runtime_infos[u32(Shader::SwStage::Vertex)];
+    is_mesh = infos[u32(Shader::SwStage::Vertex)] && vertex_runtime_info.IsMesh();
+    if (is_mesh) {
+        mesh_points = vertex_runtime_info.hw.vs.mesh.points;
+    }
     BuildDescSetLayout(preloading);
     const auto debug_str = GetDebugString();
 
     const vk::PushConstantRange push_constants = {
-        .stageFlags = AllGraphicsStageBits,
+        .stageFlags = is_mesh ? MeshStageBits : AllGraphicsStageBits,
         .offset = 0,
         .size = sizeof(Shader::PushData),
     };
@@ -74,7 +80,7 @@ GraphicsPipeline::GraphicsPipeline(
 
     if (!preloading) {
         VertexInputs<AmdGpu::Buffer> guest_buffers;
-        if (!instance.IsVertexInputDynamicState()) {
+        if (!instance.IsVertexInputDynamicState() && !is_mesh) {
             const auto& vs_info = runtime_infos[u32(Shader::SwStage::Vertex)].sw.vs;
             GetVertexInputs(sdata.vertex_attributes, sdata.vertex_bindings, sdata.divisors,
                             guest_buffers, vs_info.step_rate_0, vs_info.step_rate_1);
@@ -158,8 +164,12 @@ GraphicsPipeline::GraphicsPipeline(
         vk::DynamicState::eStencilCompareMask, vk::DynamicState::eStencilWriteMask,
         vk::DynamicState::eStencilOp,          vk::DynamicState::eCullMode,
         vk::DynamicState::eFrontFace,          vk::DynamicState::eRasterizerDiscardEnable,
-        vk::DynamicState::eLineWidth,          vk::DynamicState::ePrimitiveRestartEnable,
+        vk::DynamicState::eLineWidth,
     };
+    // A mesh shader has no input assembly.
+    if (!is_mesh) {
+        dynamic_states.push_back(vk::DynamicState::ePrimitiveRestartEnable);
+    }
 
     if (instance.IsDepthBoundsSupported()) {
         dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);
@@ -168,7 +178,7 @@ GraphicsPipeline::GraphicsPipeline(
     if (instance.IsDynamicColorWriteMaskSupported()) {
         dynamic_states.push_back(vk::DynamicState::eColorWriteMaskEXT);
     }
-    if (instance.IsVertexInputDynamicState()) {
+    if (instance.IsVertexInputDynamicState() && !is_mesh) {
         dynamic_states.push_back(vk::DynamicState::eVertexInputEXT);
     } else if (!sdata.vertex_bindings.empty()) {
         dynamic_states.push_back(vk::DynamicState::eVertexInputBindingStride);
@@ -185,7 +195,7 @@ GraphicsPipeline::GraphicsPipeline(
     auto stage = u32(Shader::SwStage::Vertex);
     if (infos[stage]) {
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
-            .stage = vk::ShaderStageFlagBits::eVertex,
+            .stage = is_mesh ? vk::ShaderStageFlagBits::eMeshEXT : vk::ShaderStageFlagBits::eVertex,
             .module = modules[stage],
             .pName = "main",
         });
@@ -271,6 +281,12 @@ GraphicsPipeline::GraphicsPipeline(
         stage.pNext = !instance.IsSubgroupSize64Supported() ? nullptr
                       : wave32                              ? &subgroup_size_32_ci
                                                             : &subgroup_size_ci;
+        if (stage.stage == vk::ShaderStageFlagBits::eMeshEXT) {
+            const bool is_wave32 = vertex_runtime_info.props.wave32;
+            stage.pNext = !instance.CanRequireMeshSubgroupSize(is_wave32 ? 32 : 64) ? nullptr
+                          : is_wave32 ? &subgroup_size_32_ci
+                                      : &subgroup_size_ci;
+        }
     }
 
     const auto depth_format =
@@ -511,7 +527,9 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
         if (!stage) {
             continue;
         }
-        const auto stage_bit = LogicalStageToStageBit[u32(stage->sw_stage)];
+        const auto stage_bit = is_mesh && stage->sw_stage == Shader::SwStage::Vertex
+                                   ? vk::ShaderStageFlagBits::eMeshEXT
+                                   : LogicalStageToStageBit[u32(stage->sw_stage)];
         for (const auto& buffer : stage->buffers) {
             const auto sharp =
                 preloading ? AmdGpu::Buffer{}

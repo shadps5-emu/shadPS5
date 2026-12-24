@@ -8,6 +8,8 @@
 //   2026-12-18  ScanVertexFetch and EmitVertexFetchLoad, the PS5's vertex fetch.
 //   2026-12-23  The lane masks of the PS5's 32-lane waves: GetMask, GetMask32 and SetMask. The
 //               S_PACKs and DPP's row shifts.
+//   2026-12-24  EmitMeshPrologue and LoadMeshAttribute, the PS5's geometry shader's.
+//   2026-12-24  SelectSubDword and InsertSubDword.
 
 #pragma once
 
@@ -79,10 +81,12 @@ public:
 
     // Instruction categories
     void EmitPrologue(IR::Block* first_block);
+    void EmitMeshPrologue();
     void EmitFetch(const GcnInst& inst);
     // The PS5's vertex fetch: finds the buffer loads of the vertex shader's attributes.
     void ScanVertexFetch(std::span<const GcnInst> inst_list);
     void EmitVertexFetchLoad(const GcnInst& inst, u32 attribute);
+    IR::Value LoadMeshAttribute(const IR::U32& index, u32 attribute);
     void EmitExport(const GcnInst& inst);
     void EmitFlowControl(const GcnInst& inst);
     void EmitScalarAlu(const GcnInst& inst);
@@ -387,6 +391,9 @@ public:
     void IMAGE_GET_LOD(const GcnInst& inst);
 
 private:
+    // SDWA: the byte or half of a register an operand reads, or writes with the rest of it.
+    [[nodiscard]] IR::U32 SelectSubDword(const InstOperand& operand, const IR::U32& value);
+    [[nodiscard]] IR::U32 InsertSubDword(const InstOperand& operand, const IR::U32& value);
     template <typename T = IR::U32>
     [[nodiscard]] T GetSrc(const InstOperand& operand);
     template <typename T = IR::U32, bool is_signed = false>

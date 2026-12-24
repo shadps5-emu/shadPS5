@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-24  The PS5's geometry shader as a mesh shader. GroupNonUniform for a shader that asks
+//               only for its subgroup.
 
 #include <mutex>
 #include <span>
@@ -302,7 +304,7 @@ void SetupCapabilities(const Info& info, const Profile& profile, const RuntimeIn
         ctx.AddExtension("SPV_EXT_shader_atomic_float_min_max");
         ctx.AddCapability(spv::Capability::AtomicFloat32MinMaxEXT);
     }
-    if (info.uses_lane_id) {
+    if (info.uses_lane_id || info.uses_subgroup_id) {
         ctx.AddCapability(spv::Capability::GroupNonUniform);
     }
     if (info.uses_group_quad) {
@@ -328,7 +330,10 @@ void SetupCapabilities(const Info& info, const Profile& profile, const RuntimeIn
         }
     }
     const auto stage = info.sw_stage;
-    if (stage == SwStage::Vertex) {
+    if (runtime_info.IsMesh()) {
+        ctx.AddExtension("SPV_EXT_mesh_shader");
+        ctx.AddCapability(spv::Capability::MeshShadingEXT);
+    } else if (stage == SwStage::Vertex) {
         ctx.AddExtension("SPV_KHR_shader_draw_parameters");
         ctx.AddCapability(spv::Capability::DrawParameters);
     }
@@ -410,6 +415,16 @@ void DefineEntryPoint(const Info& info, const RuntimeInfo& runtime_info, EmitCon
         break;
     }
     case SwStage::Vertex:
+        if (runtime_info.IsMesh()) {
+            const auto& mesh = runtime_info.hw.vs.mesh;
+            execution_model = spv::ExecutionModel::MeshEXT;
+            ctx.AddExecutionMode(main, spv::ExecutionMode::LocalSize, mesh.threads, 1u, 1u);
+            ctx.AddExecutionMode(main, spv::ExecutionMode::OutputVertices, mesh.max_vertices);
+            ctx.AddExecutionMode(main, spv::ExecutionMode::OutputPrimitivesEXT,
+                                 mesh.max_primitives);
+            ctx.AddExecutionMode(main, spv::ExecutionMode::OutputTrianglesEXT);
+            break;
+        }
         execution_model = spv::ExecutionModel::Vertex;
         break;
     case SwStage::TessellationControl:
@@ -677,7 +692,10 @@ void PatchPhiNodes(const IR::Program& program, EmitContext& ctx) {
 std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_info,
                            const IR::Program& program, Bindings& binding) {
     EmitContext ctx{profile, runtime_info, program.info, binding};
-    const Id main{DefineMain(ctx, program)};
+    Id main{DefineMain(ctx, program)};
+    if (runtime_info.IsMesh()) {
+        main = DefineMeshMain(ctx, main);
+    }
     DefineEntryPoint(program.info, runtime_info, ctx, main);
     SetupCapabilities(program.info, profile, runtime_info, ctx);
     SetupFloatMode(ctx, profile, runtime_info, main);

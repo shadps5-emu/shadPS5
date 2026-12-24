@@ -9,6 +9,8 @@
 #include <memory>
 #include <set>
 #include <span>
+#include <utility>
+#include <vector>
 
 #include <SDL3/SDL_hints.h>
 
@@ -51,8 +53,8 @@ constexpr u64 TablesOffset = 2_MB + 0x2000;
 // The target's color before the draws.
 constexpr u32 Cleared = 0x11223344;
 
-std::array<u32, 3> DrawAuto() {
-    return {Libraries::Agc::Pm4Header(3, 0x2D, 0), 3, 2};
+std::array<u32, 3> DrawAuto(u32 count = 3) {
+    return {Libraries::Agc::Pm4Header(3, 0x2D, 0), count, 2};
 }
 
 // The GPU drawing into the game's memory with the rasterizer bound to it, on a Vulkan device
@@ -223,6 +225,61 @@ protected:
         AmdGpu::ShaderMapAdd(address, entry);
     }
 
+    // The geometry shader of squares, its groups of 16 points, and the points and the colors of
+    // the instances it fetches: its registers are the game's, but for the size of its groups.
+    void SetGeometryShader(std::span<const std::array<float, 3>> points,
+                           std::span<const u32> colors, std::span<const u32> code = GsSquares) {
+        SetVertexShader(code, true);
+        const auto address = reinterpret_cast<VAddr>(code.data());
+        AmdGpu::ShaderMapAdd(address, {
+                                          .code_size_bytes = static_cast<u32>(code.size_bytes()),
+                                          .hash = 0x6000 + address % 0x1000,
+                                          .attrib_table_ud = 6,
+                                          .buffer_table_ud = 4,
+                                          .input_semantics = square_semantics,
+                                      });
+        std::ranges::copy(points, At<std::array<float, 3>>(VerticesOffset));
+        u32* color_data = At<u32>(VerticesOffset + 0xC00);
+        // Its attribute starts at the buffer's second dword.
+        std::ranges::copy(colors, color_data + 1);
+        const std::array buffers{
+            MakeBuffer(At(VerticesOffset), 12, static_cast<u32>(points.size()), Format32Float),
+            MakeBuffer(color_data, 4, static_cast<u32>(colors.size()) + 1, Format32Float)};
+        std::memcpy(At(TablesOffset + 0x100), buffers.data(), sizeof(buffers));
+        u32* attrib_table = At<u32>(TablesOffset);
+        attrib_table[0] = 0 | (((Format32_32_32Float << 2) | 2) << 5);
+        attrib_table[1] = 1 | (((Format8_8_8_8Unorm << 2) | 3) << 5) | (4u << 14) | (1u << 26);
+
+        auto& regs = Regs();
+        regs.stage_enable.raw = static_cast<AmdGpu::ShaderStageEnable::VgtStages>(0x00402020);
+        regs.gs_program.settings.num_vgprs = 7;
+        regs.gs_program.settings.gs_lds_size = 1;
+        regs.ge_cntl.primitive_group_size = 32;
+        regs.ge_cntl.vertex_group_size = 32;
+        regs.ge_max_output_per_subgroup = 64;
+        regs.vgt_gs_max_vert_out = 4;
+        regs.ge_ngg_subgrp_cntl.primitive_amplification = 2;
+        regs.vgt_gs_out_prim_type = AmdGpu::GsOutputPrimitiveType::TriangleStrip;
+        regs.vgt_esgs_ring_itemsize = 4;
+        regs.primitive_type = AmdGpu::PrimitiveType::PointList;
+        SetPixelShader(PsParameter, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    }
+
+    // A row of 8 squares of 4 pixels, 8 apart, for each 8 points, from the target's corner.
+    static std::vector<std::array<float, 3>> SquareGrid(u32 count) {
+        std::vector<std::array<float, 3>> points;
+        for (u32 i = 0; i < count; i++) {
+            points.push_back({(static_cast<float>(i % 8) * 8 + 4) / 32 - 1,
+                              (static_cast<float>(i / 8) * 8 + 4) / 32 - 1, 2.0f / 32});
+        }
+        return points;
+    }
+
+    // The color in the middle of a square of the grid.
+    u32 Square(u32 index) {
+        return Pixel(index % 8 * 8 + 4, index / 8 * 8 + 4);
+    }
+
     // The textured pixel shader's 8x8 8_8_8_8 unorm texture of one color, in the swizzle mode,
     // its sampler, and the constant buffer that scales its sample by one. The PS5's linear rows
     // are 256 bytes apart; a tiled texture fills its 64 KB block.
@@ -309,6 +366,8 @@ protected:
     std::unique_ptr<Vulkan::Rasterizer> rasterizer;
     // Semantic 0, in hardware slot 9, 3 components.
     std::array<u32, 1> semantics = {0 | (9u << 8) | (3u << 16)};
+    // The squares' 0 and 1, of 3 and 4.
+    std::array<u32, 2> square_semantics = {0 | (9u << 8) | (3u << 16), 1 | (13u << 8) | (4u << 16)};
 };
 
 // R, G, B and A of a pixel, as bytes.
@@ -378,6 +437,161 @@ TEST_F(RasterizerTest, SkipsGeometryShaders) {
     SetVertexShader(VsTriangle, false);
     Submit(DrawAuto());
     EXPECT_NE(Pixel(30, 20), pixel);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A geometry shader's squares: 20 points, a whole group and a part of one, for two instances. A
+// square of null triangles isn't drawn, nor is anything between them.
+TEST_F(RasterizerTest, DrawsGeometryShaders) {
+    if (!instance->IsMeshShaderSupported()) {
+        GTEST_SKIP() << "no mesh shaders";
+    }
+    SetTarget();
+    auto points = SquareGrid(20);
+    points[5][2] = -points[5][2];
+    constexpr std::array<u32, 2> Colors = {0xFF0000FF, 0xFF00FF00};
+    SetGeometryShader(points, Colors);
+    Regs().num_instances.num_instances = 2;
+    Submit(DrawAuto(20));
+    for (u32 instance = 0; instance < 2; instance++) {
+        for (u32 i = 0; i < 32; i++) {
+            SCOPED_TRACE(testing::Message() << "instance " << instance << ", square " << i);
+            EXPECT_EQ(Square(instance * 32 + i), i < 20 && i != 5 ? Colors[instance] : Cleared);
+        }
+    }
+    // The first square's edges.
+    EXPECT_EQ(Pixel(1, 1), Cleared);
+    EXPECT_EQ(Pixel(2, 2), Colors[0]);
+    EXPECT_EQ(Pixel(5, 5), Colors[0]);
+    EXPECT_EQ(Pixel(6, 6), Cleared);
+
+    // The next draw, with a vertex shader, is as ever.
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    SetVertexShader(VsTriangle, false);
+    Regs().primitive_type = AmdGpu::PrimitiveType::TriangleList;
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Square(5))[0], 0xFFu);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A geometry shader's points by their indices, of 2 bytes, starting in the middle of a dword, and
+// of 4, with an offset added to them.
+TEST_F(RasterizerTest, DrawsIndexedGeometryShaders) {
+    if (!instance->IsMeshShaderSupported()) {
+        GTEST_SKIP() << "no mesh shaders";
+    }
+    SetTarget();
+    constexpr std::array<u32, 1> Colors = {0xFF0000FF};
+    SetGeometryShader(SquareGrid(64), Colors);
+    const std::set<u32> drawn = {3, 8, 21, 34, 63};
+    const auto draw = [&](VAddr address, u32 index_type) {
+        using Libraries::Agc::Pm4Header;
+        const std::array<u32, 10> packets = {
+            Pm4Header(3, 0x26, 0),
+            static_cast<u32>(address),
+            static_cast<u32>(address >> 32),
+            Pm4Header(2, 0x13, 0),
+            5,
+            Pm4Header(5, 0x35, 0),
+            5,
+            0,
+            5,
+            0,
+        };
+        std::fill_n(Target(), Width * Height, Cleared);
+        Regs().index_buffer_type.index_type = static_cast<AmdGpu::IndexType>(index_type);
+        Submit(packets);
+        for (u32 i = 0; i < 64; i++) {
+            SCOPED_TRACE(testing::Message() << "square " << i);
+            EXPECT_EQ(Square(i), drawn.contains(i) ? Colors[0] : Cleared);
+        }
+    };
+    std::ranges::copy(drawn, At<u16>(VerticesOffset + 0x802));
+    draw(guest + VerticesOffset + 0x802, 0);
+    std::ranges::transform(drawn, At<u32>(VerticesOffset + 0x844), [](u32 i) { return i - 2; });
+    Regs().index_offset = 2;
+    draw(guest + VerticesOffset + 0x844, 1);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A geometry shader's triangles are culled, though its draw's points wouldn't be.
+TEST_F(RasterizerTest, CullsGeometryShadersTriangles) {
+    if (!instance->IsMeshShaderSupported()) {
+        GTEST_SKIP() << "no mesh shaders";
+    }
+    SetTarget();
+    constexpr std::array<u32, 1> Colors = {0xFF0000FF};
+    SetGeometryShader(SquareGrid(1), Colors);
+    u32 num_drawn = 0;
+    for (const u32 cull : {1u, 2u}) {
+        std::fill_n(Target(), Width * Height, Cleared);
+        Regs().polygon_control.cull_front = cull == 1;
+        Regs().polygon_control.cull_back = cull == 2;
+        Submit(DrawAuto(1));
+        num_drawn += Square(0) == Colors[0];
+    }
+    EXPECT_EQ(num_drawn, 1u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// What a mesh shader can't do is skipped: each register is as in DrawsGeometryShaders but one.
+TEST_F(RasterizerTest, SkipsGeometryShadersTheDeviceCantRun) {
+    SetTarget();
+    constexpr std::array<u32, 1> Colors = {0xFF0000FF};
+    const std::vector<std::pair<const char*, void (*)(AmdGpu::Regs&)>> changes = {
+        {"other primitives in",
+         [](auto& regs) { regs.primitive_type = AmdGpu::PrimitiveType::TriangleList; }},
+        {"other primitives out",
+         [](auto& regs) { regs.vgt_gs_out_prim_type = AmdGpu::GsOutputPrimitiveType::LineStrip; }},
+        {"fast launch", [](auto& regs) { regs.stage_enable.gs_fast_launch = 1; }},
+        {"no geometry stage", [](auto& regs) { regs.stage_enable.gs_en = 0; }},
+        {"no vertices", [](auto& regs) { regs.vgt_gs_max_vert_out = 0; }},
+        {"no primitives", [](auto& regs) { regs.ge_ngg_subgrp_cntl.raw = 0; }},
+        {"too many threads", [](auto& regs) { regs.ge_max_output_per_subgroup = 32 * 16; }},
+        {"too much shared memory", [](auto& regs) { regs.gs_program.settings.gs_lds_size = 255; }},
+    };
+    for (const auto& [name, change] : changes) {
+        SCOPED_TRACE(name);
+        SetGeometryShader(SquareGrid(3), Colors);
+        change(Regs());
+        Submit(DrawAuto());
+        EXPECT_EQ(Square(0), Cleared);
+    }
+    SetGeometryShader(SquareGrid(3), Colors);
+    if (instance->IsMeshShaderSupported()) {
+        // An indirect draw's counts aren't known.
+        gpu->SendCommand<true>([this] {
+            rasterizer->DrawIndirect(false, guest + VerticesOffset + 0x800, 0, 16, 1, 0, 0, 0);
+        });
+        Sync();
+        EXPECT_EQ(Square(0), Cleared);
+        Submit(DrawAuto());
+        EXPECT_EQ(Square(0), Colors[0]) << "drawn again";
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A geometry shader that asks for its threads' lanes needs waves of the PS5's size.
+TEST_F(RasterizerTest, DrawsGeometryShadersWithLanes) {
+    // GsSquares, with a thread's place in its wave from v_mbcnt_lo_u32_b32 v21, -1, 0 and not
+    // v_and_b32 v21, 31, v20.
+    alignas(256) static const auto Code = [] {
+        std::array<u32, GsSquares.size() + 1> code{GsSquares[0], 0xD7650015, 0x000100C1};
+        std::copy(GsSquares.begin() + 2, GsSquares.end(), code.begin() + 3);
+        return code;
+    }();
+    SetTarget();
+    constexpr std::array<u32, 1> Colors = {0xFF0000FF};
+    SetGeometryShader(SquareGrid(20), Colors, Code);
+    const bool can_draw =
+        instance->IsMeshShaderSupported() && instance->IsMeshSubgroupSizeSupported(32);
+    for (u32 i = 0; i < 2; i++) {
+        Submit(DrawAuto(20));
+        EXPECT_EQ(Square(0), can_draw ? Colors[0] : Cleared);
+        EXPECT_EQ(Square(19), can_draw ? Colors[0] : Cleared);
+        EXPECT_EQ(Square(20), Cleared);
+    }
     EXPECT_TRUE(NoValidationErrors());
 }
 

@@ -9,6 +9,7 @@
 //   2026-12-18  The PS4's first instruction missing is logged at Debug: the PS5's shaders don't
 //               start with it.
 //   2026-12-23  UsesSharedMemory.
+//   2026-12-24  A vertex shader with the PS5's vertex fetch keeps the values its branches change.
 
 #include <unordered_map>
 
@@ -208,6 +209,15 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
         // The PS5's vertex fetch leaves the loads of its tables and V#s dead: they go before the
         // resource passes look for the pointers and sharps they load.
         Shader::Optimization::DeadCodeEliminationPass(program);
+        // The registers' writes went too, so LowerPhisToRegsPass can't make the phis again from
+        // their registers. Without a tag it gives each a register of its own.
+        for (IR::Block* const block : program.blocks) {
+            for (IR::Inst& inst : block->Instructions()) {
+                if (inst.GetOpcode() == IR::Opcode::Phi) {
+                    inst.SetRegTag(IR::RegTag{});
+                }
+            }
+        }
     }
     Shader::IR::DumpProgram(program, info, "pre-res-discover.");
     auto resources = Shader::Optimization::ResourceDiscoverPass(program, profile);

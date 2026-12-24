@@ -6,6 +6,7 @@
 //   2026-12-18  Up to 32 user data, the SGPR the first of them is in, and the PS5's NGG vertex
 //               shader.
 //   2026-12-23  Whether the stage's waves have 32 lanes.
+//   2026-12-24  MeshRuntimeInfo, for the PS5's geometry shader.
 
 #pragma once
 
@@ -97,6 +98,19 @@ struct HwExportRuntimeInfo {
     bool operator==(const HwExportRuntimeInfo& other) const noexcept = default;
 };
 
+// The PS5's geometry shader, which makes its primitives itself and runs as a mesh shader. A group
+// of its threads takes some of the draw's points and makes up to so many vertices and triangles.
+struct MeshRuntimeInfo {
+    u32 threads; // none for a vertex shader
+    u32 points;
+    u32 max_vertices;
+    u32 max_primitives;
+    u32 shared_memory_size;
+    u32 item_size; // of a vertex in the ES to GS ring, in dwords
+
+    bool operator==(const MeshRuntimeInfo& other) const noexcept = default;
+};
+
 struct HwVertexRuntimeInfo {
     u32 num_outputs;
     std::array<OutputMap, 3> outputs;
@@ -105,6 +119,7 @@ struct HwVertexRuntimeInfo {
     u32 user_clip_plane_mask{};
     // The PS5's vertex shader, which runs as the geometry stage in NGG mode.
     bool ngg{};
+    MeshRuntimeInfo mesh{};
 
     bool operator==(const HwVertexRuntimeInfo& other) const noexcept = default;
 };
@@ -309,6 +324,11 @@ struct RuntimeInfo {
         if (stage == HwStage::Fragment) {
             hw.fs.num_samples = 1;
         }
+    }
+
+    // Whether the stage is the PS5's geometry shader.
+    [[nodiscard]] bool IsMesh() const noexcept {
+        return hw_stage == HwStage::Vertex && hw.vs.mesh.threads != 0;
     }
 
     bool operator==(const RuntimeInfo& other) const noexcept {

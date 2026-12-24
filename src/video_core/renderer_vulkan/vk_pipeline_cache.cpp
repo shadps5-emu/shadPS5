@@ -18,6 +18,7 @@
 //   2026-12-23  shadPS4's compute pipelines: GetComputePipeline and the compute runtime info.
 //   2026-12-23  The stages' waves of 32 lanes. A vertex stage that's a geometry shader, which makes
 //               primitives of its own, has its draws skipped: it needs a mesh shader.
+//   2026-12-24  A geometry shader runs as a mesh shader, or its draws are skipped if it can't.
 
 #include <algorithm>
 #include <bit>
@@ -39,6 +40,7 @@
 #include "video_core/renderer_vulkan/oberon_to_vk.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_mesh_shader.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -158,6 +160,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         info.props.user_data_sgpr = NggUserDataSgpr;
         info.props.wave32 = regs.stage_enable.gs_w32_en;
         info.hw.vs.ngg = true;
+        info.hw.vs.mesh = mesh_info;
         info.hw.vs.user_clip_plane_mask = regs.clipper_control.user_clip_plane_enable;
         info.hw.vs.num_outputs = MapOutputs(info.hw.vs.outputs, regs.vs_output_control);
         info.hw.vs.emulate_depth_negative_one_to_one =
@@ -554,11 +557,28 @@ bool PipelineCache::RefreshGraphicsStages() {
             infos[stage_out_idx] = nullptr;
             return false;
         }
+        mesh_info = {};
         if (stage_in == HwStage::Vertex && IsGeometryProgram(*params)) {
-            return false;
+            if (draw_indirect_params.is_indirect) {
+                SkipGeometryProgram(*params, "the draw is indirect");
+                return false;
+            }
+            if (const auto problem = GetMeshRuntimeInfo(regs, instance, mesh_info);
+                !problem.empty()) {
+                SkipGeometryProgram(*params, problem);
+                return false;
+            }
         }
         std::tie(infos[stage_out_idx], modules[stage_out_idx], key.stage_hashes[stage_out_idx]) =
             GetProgram(stage_in, stage_out, *params, binding);
+        if (mesh_info.threads != 0) {
+            const auto problem = FindMeshProgramProblem(*infos[stage_out_idx],
+                                                        regs.stage_enable.gs_w32_en, instance);
+            if (!problem.empty()) {
+                SkipGeometryProgram(*params, problem);
+                return false;
+            }
+        }
         return true;
     };
 
@@ -584,7 +604,8 @@ bool PipelineCache::RefreshGraphicsStages() {
     }
 
     const auto* vs_info = infos[static_cast<u32>(SwStage::Vertex)];
-    if (vs_info && fetch_shader && !instance.IsVertexInputDynamicState()) {
+    if (vs_info && fetch_shader && !instance.IsVertexInputDynamicState() &&
+        mesh_info.threads == 0) {
         // Without vertex input dynamic state, the pipeline needs to specialize on format.
         // Stride will still be handled outside the pipeline using dynamic state.
         u32 vertex_binding = 0;
@@ -608,13 +629,19 @@ bool PipelineCache::IsGeometryProgram(const Shader::ShaderParams& params) {
     if (program_cache.contains(params.hash) || !Shader::UsesSharedMemory(params.code)) {
         return false;
     }
-    LOG_WARNING(Render_Vulkan,
-                "Shader {:#x} makes primitives of its own, which isn't supported: its draws are "
-                "skipped",
-                params.hash);
-    DumpShader(params.code, params.hash, HwStage::Geometry, 0, "bin");
     geometry_programs.insert(params.hash);
     return true;
+}
+
+void PipelineCache::SkipGeometryProgram(const Shader::ShaderParams& params,
+                                        std::string_view reason) {
+    if (!skipped_geometry_programs.insert(params.hash).second) {
+        return;
+    }
+    LOG_WARNING(Render_Vulkan,
+                "Geometry shader {:#x} can't run as a mesh shader, as {}: its draws are skipped",
+                params.hash, reason);
+    DumpShader(params.code, params.hash, HwStage::Geometry, 0, "bin");
 }
 
 vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,

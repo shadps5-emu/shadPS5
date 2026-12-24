@@ -11,6 +11,7 @@
 //               yet. The mapped ranges are a RangeSet, without Boost.
 //   2026-12-18  Boost's interval set for the mapped ranges and static vectors, as in shadPS4.
 //   2026-12-23  shadPS4's DispatchDirect and IsComputeMetaClear.
+//   2026-12-24  DrawMesh, for the PS5's geometry shaders, and their index buffer.
 
 #pragma once
 
@@ -125,7 +126,7 @@ private:
     void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed) const;
     void UpdateViewportScissorState() const;
     void UpdateDepthStencilState() const;
-    void UpdatePrimitiveState(bool is_indexed) const;
+    void UpdatePrimitiveState(const GraphicsPipeline* pipeline, bool is_indexed) const;
     void UpdateRasterizationState() const;
     void UpdateColorBlendingState(const GraphicsPipeline* pipeline) const;
 
@@ -141,6 +142,10 @@ private:
 
     void BindVertexBuffers(const GraphicsPipeline* pipeline);
     void BindIndexBuffer(u32 index_offset = 0, bool is_indirect = false);
+
+    /// Binds the draw's indices as a storage buffer, for a mesh shader to read.
+    void BindMeshIndexBuffer(Shader::PushData& push_data);
+    void DrawMesh(const GraphicsPipeline* pipeline);
 
     void ResetBindings(bool is_compute);
 
@@ -200,6 +205,9 @@ private:
 
     bool attachment_feedback_loop{};
     bool needs_barrier{};
+
+    /// The first of the draw's indices, for a mesh shader; none without them.
+    std::optional<u32> mesh_first_index;
 };
 
 } // namespace Vulkan

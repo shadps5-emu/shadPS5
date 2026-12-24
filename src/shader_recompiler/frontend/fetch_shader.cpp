@@ -6,6 +6,7 @@
 //   2026-12-18  The PS5's vertex fetch: the attributes a vertex shader reads from its attribute and
 //               buffer tables, as the PS5 lays them out, in place of a fetch shader's.
 //               VertexAttribute::GetSharp is here.
+//   2026-12-24  Info::GetVertexAttribute.
 
 #include <cstring>
 #include <utility>
@@ -77,24 +78,27 @@ AmdGpu::Buffer VertexAttribute::GetSharp(const Shader::Info& info) const noexcep
 
 // The PS5's vertex fetch, which has no fetch shader: each input semantic reads its attribute
 // from the attribute table, which names its buffer, format and offset.
+static VertexAttribute ReadAttribute(const Shader::Info& info, u32 input_semantic) {
+    const u32 semantic = input_semantic & 0xFF;
+    const u32 attrib = ReadTable(info, info.vertex_fetch.attrib_table_ud)[semantic];
+    return VertexAttribute{
+        .num_elements = static_cast<u8>((input_semantic >> 16) & 0xF),
+        .instance_data =
+            static_cast<u8>(((attrib >> 26) & 1) != 0 ? VertexAttribute::InstanceIdType::Plain
+                                                      : VertexAttribute::InstanceIdType::None),
+        .from_tables = true,
+        .semantic = static_cast<u8>(semantic),
+        .buffer_index = static_cast<u8>(attrib & 0x1F),
+        .attrib_format = static_cast<u16>((attrib >> 5) & 0x1FF),
+        .attrib_offset = static_cast<u16>((attrib >> 14) & 0xFFF),
+    };
+}
+
 static bool ParseVertexFetch(const Shader::Info& info, FetchShaderData& out_fetch_data) {
     const auto& fetch = info.vertex_fetch;
-    const u32* attribs = ReadTable(info, fetch.attrib_table_ud);
     out_fetch_data.attributes.clear();
     for (const u32 word : fetch.input_semantics) {
-        const u32 semantic = word & 0xFF;
-        const u32 attrib = attribs[semantic];
-        out_fetch_data.attributes.push_back(VertexAttribute{
-            .num_elements = static_cast<u8>((word >> 16) & 0xF),
-            .instance_data =
-                static_cast<u8>(((attrib >> 26) & 1) != 0 ? VertexAttribute::InstanceIdType::Plain
-                                                          : VertexAttribute::InstanceIdType::None),
-            .from_tables = true,
-            .semantic = static_cast<u8>(semantic),
-            .buffer_index = static_cast<u8>(attrib & 0x1F),
-            .attrib_format = static_cast<u16>((attrib >> 5) & 0x1FF),
-            .attrib_offset = static_cast<u16>((attrib >> 14) & 0xFFF),
-        });
+        out_fetch_data.attributes.push_back(ReadAttribute(info, word));
     }
     out_fetch_data.size = static_cast<u32>(fetch.input_semantics.size_bytes());
     return true;
@@ -205,3 +209,11 @@ bool ParseFetchShader(const Shader::Info& info, FetchShaderData& out_fetch_data)
 }
 
 } // namespace Shader::Gcn
+
+namespace Shader {
+
+AmdGpu::Buffer Info::GetVertexAttribute(u32 index) const noexcept {
+    return Gcn::ReadAttribute(*this, vertex_fetch.input_semantics[index]).GetSharp(*this);
+}
+
+} // namespace Shader

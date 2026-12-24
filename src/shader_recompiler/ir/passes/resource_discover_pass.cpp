@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-24  A buffer the translator already gave its binding has no sharp to look for.
 
 #include "common/assert.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
@@ -403,7 +404,7 @@ ResourceDiscoveryList ResourceDiscoverPass(IR::Program& program, const Profile& 
 
     for (IR::Block* const block : program.blocks) {
         for (IR::Inst& inst : block->Instructions()) {
-            if (IsBufferInstruction(inst)) {
+            if (IsBufferInstruction(inst) && !inst.Arg(0).IsImmediate()) {
                 DiscoverBufferSharp(*block, inst, sharp_usages);
             } else if (IsImageInstruction(inst)) {
                 DiscoverImageSharp(*block, inst, sharp_usages);

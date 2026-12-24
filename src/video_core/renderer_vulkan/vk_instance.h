@@ -12,6 +12,8 @@
 //   2026-12-18  shadPS4's VMA allocator, format queries, memory budget and usage, and the device's
 //               IDs and memory properties, for the caches.
 //   2026-12-23  IsSubgroupSize32Supported.
+//   2026-12-24  VK_EXT_mesh_shader: IsMeshShaderSupported, GetMeshShaderProperties and
+//               IsMeshSubgroupSizeSupported.
 
 #pragma once
 
@@ -279,6 +281,31 @@ public:
         return features.geometryShader;
     }
 
+    /// Returns true when VK_EXT_mesh_shader is supported.
+    bool IsMeshShaderSupported() const {
+        return mesh_shader;
+    }
+
+    /// Returns the limits of the device's mesh shaders.
+    const vk::PhysicalDeviceMeshShaderPropertiesEXT& GetMeshShaderProperties() const {
+        return mesh_shader_props;
+    }
+
+    /// Returns true if a mesh shader's subgroups can be given this size.
+    bool CanRequireMeshSubgroupSize(u32 size) const {
+        return vk13_features.subgroupSizeControl &&
+               (vk13_props.requiredSubgroupSizeStages & vk::ShaderStageFlagBits::eMeshEXT) &&
+               size >= vk13_props.minSubgroupSize && size <= vk13_props.maxSubgroupSize;
+    }
+
+    /// Returns true if a mesh shader's subgroups can have this size, given or not.
+    bool IsMeshSubgroupSizeSupported(u32 size) const {
+        const bool is_only_size =
+            vk13_props.minSubgroupSize == size && vk13_props.maxSubgroupSize == size;
+        return (vk11_props.subgroupSupportedStages & vk::ShaderStageFlagBits::eMeshEXT) &&
+               (is_only_size || CanRequireMeshSubgroupSize(size));
+    }
+
     /// Returns true when tessellation is supported by the device
     bool IsTessellationSupported() const {
         return features.tessellationShader;
@@ -521,6 +548,7 @@ private:
     vk::PhysicalDeviceVulkan12Properties vk12_props;
     vk::PhysicalDeviceVulkan13Properties vk13_props;
     vk::PhysicalDevicePushDescriptorPropertiesKHR push_descriptor_props;
+    vk::PhysicalDeviceMeshShaderPropertiesEXT mesh_shader_props;
     vk::PhysicalDeviceFeatures features;
     vk::PhysicalDeviceVulkan12Features vk12_features;
     vk::PhysicalDeviceVulkan13Features vk13_features;
@@ -557,6 +585,7 @@ private:
     bool image_2d_view_of_3d{};
     bool image_view_min_lod{};
     bool shader_clock{};
+    bool mesh_shader{};
     bool supports_memory_budget{};
     bool supports_block_texel_view{};
     u64 total_memory_budget{};

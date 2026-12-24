@@ -6,6 +6,7 @@
 //               vector and without the serialization of the keys and pipeline data, as there's no
 //               pipeline disk cache.
 //   2026-12-18  Boost's containers, as in shadPS4.
+//   2026-12-24  GetMeshPoints, for a mesh shader's pipeline.
 
 #pragma once
 
@@ -109,6 +110,11 @@ public:
         return key;
     }
 
+    /// How many of the draw's points each of a mesh shader's groups takes.
+    u32 GetMeshPoints() const {
+        return mesh_points;
+    }
+
     /// Gets the attributes and bindings for vertex inputs.
     template <typename Attribute, typename Binding>
     void GetVertexInputs(VertexInputs<Attribute>& attributes, VertexInputs<Binding>& bindings,
@@ -122,6 +128,7 @@ private:
 private:
     GraphicsPipelineKey key;
     Shader::Gcn::FetchShaderData fetch_shader{};
+    u32 mesh_points{};
 };
 
 struct ClipDistanceShaderKey {

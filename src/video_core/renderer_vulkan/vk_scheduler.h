@@ -4,6 +4,7 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project, without the profiler.
 //   2026-12-18  Boost's containers, as in shadPS4.
+//   2026-12-24  InvalidatePrimitiveRestart, for after a mesh shader's pipeline.
 
 #pragma once
 
@@ -289,6 +290,10 @@ struct DynamicState {
             stencil_back_compare_mask = back_compare_mask;
             dirty_state.stencil_back_compare_mask = true;
         }
+    }
+
+    void InvalidatePrimitiveRestart() {
+        dirty_state.primitive_restart_enable = true;
     }
 
     void SetPrimitiveRestartEnabled(const bool enabled) {

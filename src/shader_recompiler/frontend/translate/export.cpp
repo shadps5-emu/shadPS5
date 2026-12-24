@@ -4,6 +4,7 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-18  gfx10's primitive export does nothing: Vulkan assembles the primitives.
+//   2026-12-24  A geometry shader's primitive export gives the mesh shader's.
 
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/position.h"
@@ -268,9 +269,12 @@ void Translator::EmitExport(const GcnInst& inst) {
     }
 
     const IR::Attribute attrib{inst.control.exp.target};
-    // gfx10's primitive export, from an NGG shader: Vulkan assembles the primitives.
+    // gfx10's primitive export, from an NGG shader: Vulkan assembles a vertex shader's primitives.
     constexpr u32 ExportPrimitive = 20;
     if (inst.control.exp.target == ExportPrimitive) {
+        if (runtime_info.IsMesh()) {
+            ir.SetMeshPrimitive(ir.GetVectorReg(IR::VectorReg(inst.src[0].code)));
+        }
         return;
     }
     if (IR::IsMrt(attrib)) {

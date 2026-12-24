@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-24  The mesh shader's shared memory.
 
 #include <unordered_set>
 #include "shader_recompiler/ir/breadth_first_search.h"
@@ -125,10 +126,26 @@ static NodeSet FindDivergentLoops(const IR::AbstractSyntaxList& syntax_list,
     return divergent_loops;
 }
 
+// GCN waves can use shared memory between invocations without explicit barriers because they run in
+// lockstep. Host compilers can reorder these accesses, so keep their order with subgroup memory
+// barriers.
+static void EmitSubgroupBarriers(IR::Program& program) {
+    for (const IR::AbstractSyntaxNode& node : program.syntax_list) {
+        if (node.type == IR::AbstractSyntaxNode::Type::Block) {
+            EmitBarrierInBlock(node.data.block, true);
+        }
+    }
+}
+
 static constexpr u32 GcnSubgroupSize = 64;
 
 void SharedMemoryBarrierPass(IR::Program& program, const RuntimeInfo& runtime_info,
                              const Profile& profile) {
+    if (runtime_info.IsMesh()) {
+        // A mesh shader's waves use barriers of their own.
+        EmitSubgroupBarriers(program);
+        return;
+    }
     if (program.info.hw_stage != HwStage::Compute) {
         return;
     }
@@ -142,14 +159,7 @@ void SharedMemoryBarrierPass(IR::Program& program, const RuntimeInfo& runtime_in
     // The compiler can only omit barriers when the local workgroup size is the same as the HW
     // subgroup.
     if (threadgroup_size != GcnSubgroupSize || !profile.needs_lds_barriers) {
-        // GCN waves can use shared memory between invocations without explicit barriers because
-        // they run in lockstep. Host compilers can reorder these accesses, so keep their order
-        // with subgroup memory barriers.
-        for (const IR::AbstractSyntaxNode& node : program.syntax_list) {
-            if (node.type == IR::AbstractSyntaxNode::Type::Block) {
-                EmitBarrierInBlock(node.data.block, true);
-            }
-        }
+        EmitSubgroupBarriers(program);
         return;
     }
     using Type = IR::AbstractSyntaxNode::Type;

@@ -5,6 +5,8 @@
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-18  32 user data, the PS5's. A T# has no pitch on the PS5, so an r128 one doesn't set
 //               it.
+//   2026-12-24  The buffers of a mesh shader's vertex attributes and indices, and its draw's
+//               parameters.
 
 #pragma once
 
@@ -89,12 +91,15 @@ enum class BufferType : u8 {
     SharedMemory,
     ClipPlanes,
     OrderedCountUtility,
+    VertexAttribute,
+    IndexBuffer,
 };
 
 struct BufferResource {
     SharpFetch<AmdGpu::Buffer> sharp_fetch{};
     IR::Type used_types{};
     BufferType buffer_type{};
+    u8 vertex_attribute{}; // which of the vertex fetch's a VertexAttribute buffer has
     bool is_written{};
     bool is_formatted{};
     SharpFetchPostOp post_op{};
@@ -102,11 +107,15 @@ struct BufferResource {
     u32 post_op_dw2_shift{};
 
     bool IsSpecial() const noexcept {
-        return buffer_type != BufferType::Guest;
+        return buffer_type != BufferType::Guest && buffer_type != BufferType::VertexAttribute;
     }
 
     constexpr AmdGpu::Buffer GetSharp(const auto& info) const noexcept {
         AmdGpu::Buffer buffer;
+        if (buffer_type == BufferType::VertexAttribute) {
+            buffer = info.GetVertexAttribute(vertex_attribute);
+            return buffer.Valid() ? buffer : AmdGpu::Buffer::Null();
+        }
         if (!sharp_fetch.Fetch(info.flattened_ud_buf.data(), &buffer)) {
             return AmdGpu::Buffer::Null();
         }
@@ -225,22 +234,38 @@ struct FMaskResource {
 };
 using FMaskResourceList = boost::container::static_vector<FMaskResource, NUM_FMASKS>;
 
+// What a mesh shader needs to know of its draw.
+enum class MeshDrawParameter : u32 {
+    VertexCount,
+    VertexOffset,
+    InstanceOffset,
+    IndexSize,   // in bytes, none for a draw without indices
+    IndexOffset, // the first index's in the index buffer, in bytes
+};
+constexpr u32 NumMeshDrawParameters = 5;
+
 struct PushData {
     static constexpr u32 XOffsetIndex = 0;
     static constexpr u32 YOffsetIndex = 1;
     static constexpr u32 XScaleIndex = 2;
     static constexpr u32 YScaleIndex = 3;
     static constexpr u32 BufOffsetIndex = 4;
+    static constexpr u32 MeshDrawIndex = 8;
 
     float xoffset;
     float yoffset;
     float xscale;
     float yscale;
     std::array<u8, NUM_BUFFERS> buf_offsets;
+    std::array<u32, NumMeshDrawParameters> mesh_draw;
 
     void AddOffset(u32 binding, u32 offset) {
         ASSERT(offset < 256 && binding < buf_offsets.size());
         buf_offsets[binding] = offset;
+    }
+
+    void SetMeshDraw(MeshDrawParameter parameter, u32 value) {
+        mesh_draw[static_cast<u32>(parameter)] = value;
     }
 };
 static_assert(sizeof(PushData) <= 128,

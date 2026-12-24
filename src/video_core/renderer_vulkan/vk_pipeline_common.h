@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-24  IsMesh and a mesh shader's stages.
 
 #pragma once
 
@@ -21,6 +22,9 @@ static constexpr auto AllGraphicsStageBits =
     vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eTessellationControl |
     vk::ShaderStageFlagBits::eTessellationEvaluation | vk::ShaderStageFlagBits::eGeometry |
     vk::ShaderStageFlagBits::eFragment;
+
+static constexpr auto MeshStageBits =
+    vk::ShaderStageFlagBits::eMeshEXT | vk::ShaderStageFlagBits::eFragment;
 
 class Instance;
 class Scheduler;
@@ -58,6 +62,11 @@ public:
         return is_compute;
     }
 
+    /// Whether a mesh shader takes the place of the vertex shader.
+    bool IsMesh() const {
+        return is_mesh;
+    }
+
     using DescriptorWrites = std::vector<vk::WriteDescriptorSet>;
     void BindResources(DescriptorWrites& set_writes, const Shader::PushData& push_data) const;
 
@@ -74,6 +83,7 @@ protected:
     std::array<const Shader::Info*, Shader::MaxStageTypes> stages{};
     bool uses_push_descriptors{};
     bool is_compute;
+    bool is_mesh{};
 };
 
 } // namespace Vulkan

@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-24  The PS5's geometry shader as a mesh shader: its inputs, outputs, shared memory and
+//               draw parameters.
 
 #include "common/assert.h"
 #include "common/div_ceil.h"
@@ -168,9 +170,11 @@ void EmitContext::DefineArithmeticTypes() {
     input_u32 = Name(TypePointer(spv::StorageClass::Input, U32[1]), "input_u32");
     input_s32 = Name(TypePointer(spv::StorageClass::Input, S32[1]), "input_s32");
 
-    output_f32 = Name(TypePointer(spv::StorageClass::Output, F32[1]), "output_f32");
-    output_u32 = Name(TypePointer(spv::StorageClass::Output, U32[1]), "output_u32");
-    output_s32 = Name(TypePointer(spv::StorageClass::Output, S32[1]), "output_s32");
+    const auto output_class =
+        runtime_info.IsMesh() ? spv::StorageClass::Private : spv::StorageClass::Output;
+    output_f32 = Name(TypePointer(output_class, F32[1]), "output_f32");
+    output_u32 = Name(TypePointer(output_class, U32[1]), "output_u32");
+    output_s32 = Name(TypePointer(output_class, S32[1]), "output_s32");
 
     full_result_i32x2 = Name(TypeStruct(S32[1], S32[1]), "full_result_i32x2");
     full_result_u32x2 = Name(TypeStruct(U32[1], U32[1]), "full_result_u32x2");
@@ -256,7 +260,7 @@ void EmitContext::DefineBufferProperties() {
         auto& buffer = buffers[i];
         const auto& desc = info.buffers[i];
         const u32 binding = buffer.binding;
-        if (buffer.buffer_type != BufferType::Guest) {
+        if (desc.IsSpecial()) {
             continue;
         }
 
@@ -343,6 +347,13 @@ void EmitContext::DefineInputs() {
     }
     switch (sw_stage) {
     case SwStage::Vertex: {
+        if (runtime_info.IsMesh()) {
+            workgroup_id =
+                DefineVariable(U32[3], spv::BuiltIn::WorkgroupId, spv::StorageClass::Input);
+            local_invocation_index = DefineVariable(U32[1], spv::BuiltIn::LocalInvocationIndex,
+                                                    spv::StorageClass::Input);
+            break;
+        }
         vertex_index = DefineVariable(U32[1], spv::BuiltIn::VertexIndex, spv::StorageClass::Input);
         instance_id = DefineVariable(U32[1], spv::BuiltIn::InstanceIndex, spv::StorageClass::Input);
         if (info.loads.Get(IR::Attribute::BaseVertex)) {
@@ -608,10 +619,30 @@ void EmitContext::DefineInputs() {
     }
 }
 
+Id EmitContext::DefineVertexOutput(Id type, std::optional<u32> location,
+                                   std::optional<spv::BuiltIn> builtin,
+                                   std::optional<Id> initializer) {
+    Id output;
+    Id result;
+    if (runtime_info.IsMesh()) {
+        const Id array{TypeArray(type, ConstU32(runtime_info.hw.vs.mesh.max_vertices))};
+        output = DefineVariable(array, builtin, spv::StorageClass::Output);
+        result = DefineVariable(type, std::nullopt, spv::StorageClass::Private, initializer);
+        mesh_outputs.push_back({type, result, output});
+    } else {
+        output = DefineVariable(type, builtin, spv::StorageClass::Output, initializer);
+        result = output;
+    }
+    if (location) {
+        Decorate(output, spv::Decoration::Location, *location);
+    }
+    return result;
+}
+
 void EmitContext::DefineVertexBlock() {
     const std::array<Id, 8> zero{f32_zero_value, f32_zero_value, f32_zero_value, f32_zero_value,
                                  f32_zero_value, f32_zero_value, f32_zero_value, f32_zero_value};
-    output_position = DefineVariable(F32[4], spv::BuiltIn::Position, spv::StorageClass::Output);
+    output_position = DefineVertexOutput(F32[4], std::nullopt, spv::BuiltIn::Position);
     const bool needs_clip_distance_emulation = sw_stage == SwStage::Vertex &&
                                                hw_stage == HwStage::Vertex &&
                                                profile.needs_clip_distance_emulation;
@@ -619,18 +650,17 @@ void EmitContext::DefineVertexBlock() {
     if (has_clip_distance_outputs && !needs_clip_distance_emulation) {
         const Id type{TypeArray(F32[1], ConstU32(8U))};
         const Id initializer{ConstantComposite(type, zero)};
-        clip_distances = DefineVariable(type, spv::BuiltIn::ClipDistance, spv::StorageClass::Output,
-                                        initializer);
+        clip_distances =
+            DefineVertexOutput(type, std::nullopt, spv::BuiltIn::ClipDistance, initializer);
     }
     if (info.stores.GetAny(IR::Attribute::CullDistance)) {
         const Id type{TypeArray(F32[1], ConstU32(8U))};
         const Id initializer{ConstantComposite(type, zero)};
-        cull_distances = DefineVariable(type, spv::BuiltIn::CullDistance, spv::StorageClass::Output,
-                                        initializer);
+        cull_distances =
+            DefineVertexOutput(type, std::nullopt, spv::BuiltIn::CullDistance, initializer);
     }
     if (info.stores.GetAny(IR::Attribute::PointSize)) {
-        output_point_size =
-            DefineVariable(F32[1], spv::BuiltIn::PointSize, spv::StorageClass::Output);
+        output_point_size = DefineVertexOutput(F32[1], std::nullopt, spv::BuiltIn::PointSize);
     }
     if (info.stores.GetAny(IR::Attribute::RenderTargetIndex)) {
         output_layer = DefineVariable(U32[1], spv::BuiltIn::Layer, spv::StorageClass::Output);
@@ -641,9 +671,26 @@ void EmitContext::DefineVertexBlock() {
     }
 }
 
+// The counts the group's first wave gives, and its triangles.
+void EmitContext::DefineMeshOutputs() {
+    const u32 max_primitives = runtime_info.hw.vs.mesh.max_primitives;
+    mesh_allocation = DefineVariable(U32[1], std::nullopt, spv::StorageClass::Workgroup);
+    Name(mesh_allocation, "mesh_allocation");
+    // A thread that exports no primitive has none.
+    mesh_primitive =
+        DefineVariable(U32[1], std::nullopt, spv::StorageClass::Private, ConstU32(1u << 31));
+    Name(mesh_primitive, "mesh_primitive");
+    mesh_indices =
+        DefineVariable(TypeArray(U32[3], ConstU32(max_primitives)),
+                       spv::BuiltIn::PrimitiveTriangleIndicesEXT, spv::StorageClass::Output);
+}
+
 void EmitContext::DefineOutputs() {
     switch (sw_stage) {
     case SwStage::Vertex: {
+        if (runtime_info.IsMesh()) {
+            DefineMeshOutputs();
+        }
         DefineVertexBlock();
         if (hw_stage == Shader::HwStage::Local) {
             const u32 num_attrs = Common::AlignUp(runtime_info.hw.ls.ls_stride, 16) >> 4;
@@ -663,8 +710,9 @@ void EmitContext::DefineOutputs() {
                     continue;
                 }
                 const u32 num_components = info.stores.NumComponents(param);
-                const Id id{
-                    DefineOutput(F32[num_components], i + (needs_clip_distance_emulation ? 1 : 0))};
+                const Id id{DefineVertexOutput(F32[num_components],
+                                               i + (needs_clip_distance_emulation ? 1 : 0),
+                                               std::nullopt)};
                 Name(id, fmt::format("out_attr{}", i));
                 output_params[i] =
                     GetAttributeInfo(AmdGpu::NumberClass::Float, id, num_components, true);
@@ -672,7 +720,7 @@ void EmitContext::DefineOutputs() {
             }
 
             if (needs_clip_distance_emulation) {
-                clip_distances = Id{DefineOutput(F32[MaxEmulatedClipDistances], 0)};
+                clip_distances = DefineVertexOutput(F32[MaxEmulatedClipDistances], 0, std::nullopt);
                 output_params[num_attrs] = GetAttributeInfo(
                     AmdGpu::NumberClass::Float, clip_distances, MaxEmulatedClipDistances, true);
                 Name(clip_distances, fmt::format("cldist_attr{}", 0));
@@ -790,8 +838,10 @@ void EmitContext::DefineOutputs() {
 
 void EmitContext::DefinePushDataBlock() {
     // Create push constants block for instance steps rates
-    const Id struct_type{
-        Name(TypeStruct(F32[1], F32[1], F32[1], F32[1], U32[4], U32[4], U32[2]), "AuxData")};
+    static_assert(NUM_BUFFERS == 56 && NumMeshDrawParameters == 5);
+    const Id struct_type{Name(TypeStruct(F32[1], F32[1], F32[1], F32[1], U32[4], U32[4], U32[4],
+                                         U32[2], U32[1], U32[1], U32[1], U32[1], U32[1]),
+                              "AuxData")};
     Decorate(struct_type, spv::Decoration::Block);
     MemberName(struct_type, PushData::XOffsetIndex, "xoffset");
     MemberName(struct_type, PushData::YOffsetIndex, "yoffset");
@@ -800,6 +850,7 @@ void EmitContext::DefinePushDataBlock() {
     MemberName(struct_type, PushData::BufOffsetIndex + 0, "buf_offsets0");
     MemberName(struct_type, PushData::BufOffsetIndex + 1, "buf_offsets1");
     MemberName(struct_type, PushData::BufOffsetIndex + 2, "buf_offsets2");
+    MemberName(struct_type, PushData::BufOffsetIndex + 3, "buf_offsets3");
     MemberDecorate(struct_type, PushData::XOffsetIndex, spv::Decoration::Offset, 0U);
     MemberDecorate(struct_type, PushData::YOffsetIndex, spv::Decoration::Offset, 4U);
     MemberDecorate(struct_type, PushData::XScaleIndex, spv::Decoration::Offset, 8U);
@@ -807,6 +858,12 @@ void EmitContext::DefinePushDataBlock() {
     MemberDecorate(struct_type, PushData::BufOffsetIndex + 0, spv::Decoration::Offset, 16U);
     MemberDecorate(struct_type, PushData::BufOffsetIndex + 1, spv::Decoration::Offset, 32U);
     MemberDecorate(struct_type, PushData::BufOffsetIndex + 2, spv::Decoration::Offset, 48U);
+    MemberDecorate(struct_type, PushData::BufOffsetIndex + 3, spv::Decoration::Offset, 64U);
+    for (u32 i = 0; i < NumMeshDrawParameters; ++i) {
+        MemberName(struct_type, PushData::MeshDrawIndex + i, fmt::format("mesh_draw{}", i));
+        MemberDecorate(struct_type, PushData::MeshDrawIndex + i, spv::Decoration::Offset,
+                       static_cast<u32>(offsetof(PushData, mesh_draw) + i * sizeof(u32)));
+    }
     push_data_block = DefineVar(struct_type, spv::StorageClass::PushConstant);
     Name(push_data_block, "push_data");
     interfaces.push_back(push_data_block);
@@ -863,6 +920,9 @@ EmitContext::BufferSpv EmitContext::DefineBuffer(bool is_written, bool is_cohere
     case BufferType::OrderedCountUtility:
         ordered_count_utility_buffer_binding = binding.unified;
         Name(id, "ordered_count_utility");
+        break;
+    case BufferType::IndexBuffer:
+        Name(id, "index_buffer");
         break;
     default:
         Name(id, fmt::format("ssbo_{}", binding.buffer));
@@ -1071,11 +1131,13 @@ void EmitContext::DefineImagesAndSamplers() {
 }
 
 void EmitContext::DefineSharedMemory() {
-    if (info.hw_stage != HwStage::Compute) {
+    if (info.hw_stage != HwStage::Compute && !runtime_info.IsMesh()) {
         return;
     }
 
-    info.shared_guest_segment.size = runtime_info.hw.cs.shared_memory_size;
+    info.shared_guest_segment.size = runtime_info.IsMesh()
+                                         ? runtime_info.hw.vs.mesh.shared_memory_size
+                                         : runtime_info.hw.cs.shared_memory_size;
 
     const auto make_type = [&](IR::Type type, Id element_type, u32 element_size,
                                std::string_view name, u32 offset, u32 segment_size) -> SharedSpv {

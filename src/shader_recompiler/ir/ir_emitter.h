@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-24  The mesh shader's instructions.
 
 #pragma once
 
@@ -16,6 +17,10 @@
 #include "shader_recompiler/ir/shared_memory.h"
 #include "shader_recompiler/ir/value.h"
 #include "shader_recompiler/ordered_count.h"
+
+namespace Shader {
+enum class MeshDrawParameter : u32;
+}
 
 namespace Shader::IR {
 
@@ -440,6 +445,9 @@ public:
 
     void EmitVertex();
     void EmitPrimitive();
+    [[nodiscard]] U32 GetMeshDrawParameter(MeshDrawParameter parameter);
+    void SetMeshAllocation(const U32& allocation);
+    void SetMeshPrimitive(const U32& primitive);
     U64 Memtime();
 
 private:

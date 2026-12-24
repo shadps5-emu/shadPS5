@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-24  The mesh shader's outputs are side effects.
 
 #include <algorithm>
 #include <memory>
@@ -133,6 +134,8 @@ bool Inst::MayHaveSideEffects() const noexcept {
     case Opcode::DebugPrint:
     case Opcode::EmitVertex:
     case Opcode::EmitPrimitive:
+    case Opcode::SetMeshAllocation:
+    case Opcode::SetMeshPrimitive:
     case Opcode::OrderedCount:
         return true;
     default:

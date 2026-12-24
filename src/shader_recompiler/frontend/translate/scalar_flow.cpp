@@ -8,6 +8,7 @@
 //   2026-12-18  S_INST_PREFETCH and S_CODE_END, the PS5's, do nothing, as S_NOP.
 //   2026-12-18  S_CLAUSE and S_WAITCNT_DEPCTR, the PS5's scheduling hints, and the S_CBRANCH_CDBG
 //               branches, which wait for a debugger that is never attached, do nothing.
+//   2026-12-24  A geometry shader's GS_ALLOC_REQ gives the mesh shader's counts.
 
 #include "shader_recompiler/frontend/opcodes.h"
 #include "shader_recompiler/frontend/translate/translate.h"
@@ -116,8 +117,11 @@ void Translator::S_SENDMSG(const GcnInst& inst) {
         break;
     }
     case SendMsgSimm::Message::GsAllocReq:
-        // An NGG shader asking for space for its vertices and primitives: Vulkan assembles the
-        // primitives, so there's nothing to ask for.
+        // An NGG shader asking for space for its vertices and primitives: Vulkan assembles a
+        // vertex shader's primitives, so there's nothing to ask for.
+        if (runtime_info.IsMesh()) {
+            ir.SetMeshAllocation(ir.GetM0());
+        }
         break;
     default:
         UNREACHABLE();

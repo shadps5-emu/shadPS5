@@ -5,6 +5,7 @@
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-23  RectList2D, the PS5's rect list, and IsRectList.
 //   2026-12-23  GS_W32_EN, the PS5's.
+//   2026-12-24  GS_FAST_LAUNCH, GE_CNTL and GE_NGG_SUBGRP_CNTL, the PS5's.
 
 #pragma once
 
@@ -109,7 +110,9 @@ union ShaderStageEnable {
         u32 gs_en : 1;
         u32 vs_en : 2;
         u32 dynamic_hs : 1;
-        u32 : 13;
+        u32 : 10;
+        u32 gs_fast_launch : 2; // the PS5's geometry stage starts without vertices
+        u32 : 1;
         u32 gs_w32_en : 1; // the PS5's geometry stage has 32 lanes to a wave, not 64
     };
 
@@ -148,6 +151,24 @@ enum class GsOutputPrimitiveType : u32 {
     PointList = 0,
     LineStrip = 1,
     TriangleStrip = 2,
+};
+
+// The PS5's: how many of a draw's primitives and vertices a geometry shader's group takes.
+union GeControl {
+    u32 raw;
+    struct {
+        u32 primitive_group_size : 9;
+        u32 vertex_group_size : 9;
+        u32 : 14;
+    };
+};
+
+union GeNggSubgroupControl {
+    u32 raw;
+    struct {
+        u32 primitive_amplification : 9; // the primitives a group makes out of each it takes
+        u32 : 23;
+    };
 };
 
 union RingOffset {

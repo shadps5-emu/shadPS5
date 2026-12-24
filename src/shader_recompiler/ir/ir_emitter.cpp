@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-24  The mesh shader's instructions.
 
 #include <array>
 #include <source_location>
@@ -2296,6 +2297,18 @@ void IREmitter::EmitVertex() {
 
 void IREmitter::EmitPrimitive() {
     Inst(Opcode::EmitPrimitive);
+}
+
+U32 IREmitter::GetMeshDrawParameter(MeshDrawParameter parameter) {
+    return Inst<U32>(Opcode::GetMeshDrawParameter, Imm32(static_cast<u32>(parameter)));
+}
+
+void IREmitter::SetMeshAllocation(const U32& allocation) {
+    Inst(Opcode::SetMeshAllocation, allocation);
+}
+
+void IREmitter::SetMeshPrimitive(const U32& primitive) {
+    Inst(Opcode::SetMeshPrimitive, primitive);
 }
 
 U64 IREmitter::Memtime() {

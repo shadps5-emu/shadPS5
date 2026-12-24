@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-24  The mesh shader's instructions.
 
 #pragma once
 
@@ -504,5 +505,9 @@ Id EmitOrderedCount(EmitContext& ctx, IR::Inst* inst, Id value, Id gds_offset, I
 
 void EmitEmitVertex(EmitContext& ctx);
 void EmitEmitPrimitive(EmitContext& ctx);
+Id EmitGetMeshDrawParameter(EmitContext& ctx, u32 parameter);
+void EmitSetMeshAllocation(EmitContext& ctx, Id allocation);
+void EmitSetMeshPrimitive(EmitContext& ctx, Id primitive);
+Id DefineMeshMain(EmitContext& ctx, Id guest_main);
 
 } // namespace Shader::Backend::SPIRV

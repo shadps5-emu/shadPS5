@@ -424,6 +424,7 @@ set(SHADER_RECOMPILER src/shader_recompiler/backend/bindings.h
                       src/shader_recompiler/backend/spirv/emit_spirv.h
                       src/shader_recompiler/backend/spirv/emit_spirv_atomic.cpp
                       src/shader_recompiler/backend/spirv/emit_spirv_barriers.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_mesh.cpp
                       src/shader_recompiler/backend/spirv/emit_spirv_bitwise_conversion.cpp
                       src/shader_recompiler/backend/spirv/emit_spirv_composite.cpp
                       src/shader_recompiler/backend/spirv/emit_spirv_context_get_set.cpp
@@ -465,6 +466,7 @@ set(SHADER_RECOMPILER src/shader_recompiler/backend/bindings.h
                       src/shader_recompiler/frontend/tessellation.h
                       src/shader_recompiler/frontend/translate/data_share.cpp
                       src/shader_recompiler/frontend/translate/export.cpp
+                      src/shader_recompiler/frontend/translate/mesh.cpp
                       src/shader_recompiler/frontend/translate/scalar_alu.cpp
                       src/shader_recompiler/frontend/translate/scalar_flow.cpp
                       src/shader_recompiler/frontend/translate/scalar_memory.cpp
@@ -592,6 +594,8 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
                src/video_core/renderer_vulkan/vk_graphics_pipeline.h
                src/video_core/renderer_vulkan/vk_instance.h
+               src/video_core/renderer_vulkan/vk_mesh_shader.cpp
+               src/video_core/renderer_vulkan/vk_mesh_shader.h
                src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
                src/video_core/renderer_vulkan/vk_pipeline_cache.h
                src/video_core/renderer_vulkan/vk_pipeline_common.cpp
@@ -710,6 +714,7 @@ set(SHADPS4_RENDERER_SOURCES src/common/number_utils.cpp
                              src/video_core/renderer_vulkan/vk_common.cpp
                              src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
                              src/video_core/renderer_vulkan/vk_instance.cpp
+                             src/video_core/renderer_vulkan/vk_mesh_shader.cpp
                              src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
                              src/video_core/renderer_vulkan/vk_pipeline_common.cpp
                              src/video_core/renderer_vulkan/vk_presenter.cpp

@@ -870,6 +870,80 @@ TEST_F(ShaderCompileTest, RunsDot2AndCompareToExec) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// SDWA: the byte or half of a register an instruction reads, and the one it writes, with zeros, its
+// sign or what was there in the rest of it.
+TEST_F(ShaderCompileTest, RunsSubDwordInstructions) {
+    constexpr u32 Bits = 0x81C2F3A4;
+    constexpr u32 Floats = 0x42003C00; // 3 and 1, as 16-bit floats
+    constexpr u32 Before = 0x11223344;
+    // The instruction on v4 and v5, from s0 and s1, and what it leaves in v6.
+    struct Case {
+        const char* name;
+        std::array<u32, 2> instruction;
+        u32 s0;
+        u32 s1;
+        u32 expected;
+    };
+    const auto float_bits = [](float value) { return std::bit_cast<u32>(value); };
+    const std::vector<Case> cases = {
+        {"v_mov_b32 v6, v4 BYTE_0", {0x7E0C02F9, 0x00001604}, Bits, 0, 0xA4},
+        {"v_mov_b32 v6, v4 BYTE_3", {0x7E0C02F9, 0x00031604}, Bits, 0, 0x81},
+        {"v_mov_b32 v6, v4 WORD_1", {0x7E0C02F9, 0x00051604}, Bits, 0, 0x81C2},
+        {"v_mov_b32 v6, sext(v4) BYTE_1", {0x7E0C02F9, 0x00091604}, Bits, 0, 0xFFFFFFF3},
+        {"v_mov_b32 v6, s0 BYTE_2", {0x7E0C02F9, 0x00821600}, Bits, 0, 0xC2},
+        {"v_lshlrev_b32 v6, v5, v4 BYTE_2", {0x340C08F9, 0x02061605}, Bits, 5, 0xC2 << 5},
+        {"v_cvt_f32_u32 v6, v4 BYTE_3", {0x7E0C0CF9, 0x00031604}, Bits, 0, float_bits(129)},
+        {"v_cvt_u32_f32 v6, v4 WORD_0", {0x7E0C0EF9, 0x00041604}, Floats, 0, 0},
+        {"v_mov_b32 v6 BYTE_1 pad, v4", {0x7E0C02F9, 0x00060104}, Bits, 0, 0xA400},
+        {"v_mov_b32 v6 BYTE_2 sext, v4", {0x7E0C02F9, 0x00060A04}, Bits, 0, 0xFFA40000},
+        {"v_mov_b32 v6 WORD_1 preserve, v4", {0x7E0C02F9, 0x00061504}, Bits, 0, 0xF3A43344},
+        {"v_mul_f32 v6 WORD_0 preserve, v4, v5",
+         {0x100C0AF9, 0x06061404},
+         float_bits(1.0f + 0x1p-20f),
+         float_bits(1.0f),
+         0x11220008},
+        {"v_add_f16 v6, v4 WORD_1, v5 WORD_0", {0x640C0AF9, 0x04050604}, Floats, 0x4400, 0x4700},
+        {"v_add_f16 v6 WORD_1 preserve, v4 WORD_0, v5 WORD_1",
+         {0x640C0AF9, 0x05041504},
+         Floats,
+         0x44000000,
+         0x45003344},
+        {"v_add_f16 v6, s0 WORD_1, v5 WORD_0", {0x640C0AF9, 0x04850600}, Floats, 0x4400, 0x4700},
+        {"v_cvt_f32_f16 v6, -v4 WORD_1", {0x7E0C16F9, 0x00151604}, Floats, 0, float_bits(-3)},
+        {"v_cvt_f32_f16 v6, |v4| WORD_1", {0x7E0C16F9, 0x00251604}, 0xC2000000, 0, float_bits(3)},
+    };
+    struct alignas(256) Code {
+        std::array<u32, 8> words;
+    };
+    std::vector<Code> programs;
+    for (const auto& test : cases) {
+        programs.push_back({{
+            0x7E080200, // v_mov_b32 v4, s0
+            0x7E0A0201, // v_mov_b32 v5, s1
+            0x7E0C0202, // v_mov_b32 v6, s2
+            test.instruction[0], test.instruction[1],
+            0xF800180F, // exp mrt0 v6, v6, v6, v6 done vm
+            0x06060606,
+            0xBF810000, // s_endpgm
+        }});
+    }
+    for (size_t i = 0; i < cases.size(); i++) {
+        SCOPED_TRACE(cases[i].name);
+        const std::array<u32, 3> user_data = {cases[i].s0, cases[i].s1, Before};
+        AmdGpu::ShaderMapReset();
+        SetRenderShaders(programs[i].words, user_data);
+        // The programs' addresses may end alike, and the cache goes by their hashes.
+        const auto address = reinterpret_cast<VAddr>(programs[i].words.data());
+        AmdGpu::ShaderMapAdd(address,
+                             {.code_size_bytes = sizeof(programs[i].words), .hash = 0x9000 + i});
+        ASSERT_TRUE(Compile());
+        const auto pixel = Render();
+        ASSERT_TRUE(pixel.has_value());
+        EXPECT_EQ((*pixel)[0], cases[i].expected) << std::hex << (*pixel)[0];
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // A wave of 32 lanes has its masks in one SGPR: writing one leaves the next as it was.
 TEST_F(ShaderCompileTest, RunsWavesOf32Lanes) {
     for (const bool is_five : {true, false}) {

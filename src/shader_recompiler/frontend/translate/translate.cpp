@@ -10,6 +10,8 @@
 //               EmitFetch does for a PS4 fetch shader.
 //   2026-12-23  The PS5's waves of 32 lanes: their masks are one SGPR, EXEC_LO is written alone,
 //               and an NGG subgroup has 32 vertices. DPP's row shifts.
+//   2026-12-24  The PS5's geometry shader's start and vertex fetch, as a mesh shader.
+//   2026-12-24  SDWA: operands read, and results are written to, a byte or a half of a register.
 
 #include "common/div_ceil.h"
 #include "common/io_file.h"
@@ -108,6 +110,10 @@ void Translator::EmitPrologue(IR::Block* first_block) {
     IR::VectorReg dst_vreg = IR::VectorReg::V0;
     switch (info.sw_stage) {
     case SwStage::Vertex: {
+        if (runtime_info.IsMesh()) {
+            EmitMeshPrologue();
+            break;
+        }
         if (runtime_info.hw.vs.ngg) {
             // The PS5's vertex shader: Vulkan assembles the primitives, so
             // each wave is one NGG subgroup of a full wave of vertices and no primitives. s2 has
@@ -399,6 +405,48 @@ IR::VectorReg Translator::GetScratchVgpr(u32 offset) {
     return it->second;
 }
 
+// Where an SDWA operand's byte or half starts, and its bits: all 32 without one.
+static std::pair<u32, u32> SubDwordBits(SdwaSelector selector) {
+    const u32 index = static_cast<u32>(selector);
+    if (selector <= SdwaSelector::Byte3) {
+        return {index * 8, 8};
+    }
+    if (selector <= SdwaSelector::Word1) {
+        return {(index - static_cast<u32>(SdwaSelector::Word0)) * 16, 16};
+    }
+    return {0, 32};
+}
+
+IR::U32 Translator::SelectSubDword(const InstOperand& operand, const IR::U32& value) {
+    const auto [offset, width] = SubDwordBits(operand.sdwa_sel);
+    if (width == 32) {
+        return value;
+    }
+    return ir.BitFieldExtract(value, ir.Imm32(offset), ir.Imm32(width),
+                              operand.input_modifier.sext);
+}
+
+IR::U32 Translator::InsertSubDword(const InstOperand& operand, const IR::U32& value) {
+    const auto [offset, width] = SubDwordBits(operand.sdwa_sel);
+    if (width == 32) {
+        return value;
+    }
+    switch (operand.sdwa_dst) {
+    case SdwaDstUnused::Pad:
+        return ir.ShiftLeftLogical(ir.BitFieldExtract(value, ir.Imm32(0u), ir.Imm32(width)),
+                                   ir.Imm32(offset));
+    case SdwaDstUnused::Sext:
+        return ir.ShiftLeftLogical(ir.BitFieldExtract(value, ir.Imm32(0u), ir.Imm32(width), true),
+                                   ir.Imm32(offset));
+    case SdwaDstUnused::Preserve:
+        ASSERT(operand.field == OperandField::VectorGPR);
+        return ir.BitFieldInsert(ir.GetVectorReg(IR::VectorReg(operand.code)), value,
+                                 ir.Imm32(offset), ir.Imm32(width));
+    default:
+        UNREACHABLE_MSG("Invalid SDWA destination");
+    }
+}
+
 template <typename T>
 T Translator::GetSrc(const InstOperand& operand) {
     constexpr bool is_float = std::is_same_v<T, IR::F32>;
@@ -518,6 +566,9 @@ T Translator::GetSrc(const InstOperand& operand) {
     }
 
     if constexpr (is_float) {
+        if (operand.sdwa_sel < SdwaSelector::Dword) {
+            value = ir.BitCast<IR::F32>(SelectSubDword(operand, ir.BitCast<IR::U32>(value)));
+        }
         if (operand.input_modifier.abs) {
             value = ir.FPAbs(value);
         }
@@ -525,11 +576,16 @@ T Translator::GetSrc(const InstOperand& operand) {
             value = ir.FPNeg(value);
         }
     } else {
+        value = SelectSubDword(operand, value);
+        // A 16-bit float that a half has keeps its sign below the register's.
+        const bool is_half =
+            operand.sdwa_sel == SdwaSelector::Word0 || operand.sdwa_sel == SdwaSelector::Word1;
+        const u32 sign = is_half ? 0x8000u : 0x80000000u;
         if (operand.input_modifier.abs) {
-            value = ir.BitwiseAnd(value, ir.Imm32(0x7FFFFFFFu));
+            value = ir.BitwiseAnd(value, ir.Imm32(sign - 1));
         }
         if (operand.input_modifier.neg) {
-            value = ir.BitwiseXor(value, ir.Imm32(0x80000000u));
+            value = ir.BitwiseXor(value, ir.Imm32(sign));
         }
     }
     return value;
@@ -581,14 +637,16 @@ T Translator::GetSrc16(const InstOperand& operand) {
     switch (operand.field) {
     case OperandField::ScalarGPR: {
         const auto f = ir.GetScalarReg<T>(IR::ScalarReg(operand.code));
-        value = cast(IR::F32{
-            ir.CompositeExtract(ir.Unpack2x16(number_format, bitcast_to_u(f)), op_sel ? 1 : 0)});
+        value = cast(IR::F32{ir.CompositeExtract(
+            ir.Unpack2x16(number_format, SelectSubDword(operand, bitcast_to_u(f))),
+            op_sel ? 1 : 0)});
         break;
     }
     case OperandField::VectorGPR: {
         const auto v = ir.GetVectorReg<T>(IR::VectorReg(operand.code));
-        value = cast(IR::F32{
-            ir.CompositeExtract(ir.Unpack2x16(number_format, bitcast_to_u(v)), op_sel ? 1 : 0)});
+        value = cast(IR::F32{ir.CompositeExtract(
+            ir.Unpack2x16(number_format, SelectSubDword(operand, bitcast_to_u(v))),
+            op_sel ? 1 : 0)});
         break;
     }
     case OperandField::ConstZero:
@@ -1050,6 +1108,12 @@ void Translator::SetDst(const InstOperand& operand, const IR::U32F32& value) {
         }
     }
 
+    if (operand.sdwa_dst != SdwaDstUnused::Invalid && operand.sdwa_sel < SdwaSelector::Dword) {
+        const IR::U32 bits{value.Type() == IR::Type::F32 ? ir.BitCast<IR::U32>(IR::F32{result})
+                                                         : IR::U32{result}};
+        result = InsertSubDword(operand, bits);
+    }
+
     switch (operand.field) {
     case OperandField::ScalarGPR:
         return ir.SetScalarReg(IR::ScalarReg(operand.code), result);
@@ -1121,8 +1185,13 @@ void Translator::SetDst16(const InstOperand& operand, const IR::U32F32& value) {
         return ir.SetScalarReg(IR::ScalarReg(operand.code), new_dst);
     }
     case OperandField::VectorGPR: {
-        const auto prev_dst = ir.GetVectorReg<IR::U32>(IR::VectorReg(operand.code));
         const auto result_16 = cast(result);
+        if (operand.sdwa_dst != SdwaDstUnused::Invalid) {
+            // The whole register gets the result with zeros above it.
+            const IR::U32 bits = ir.BitFieldExtract(result_16, ir.Imm32(0u), ir.Imm32(16u));
+            return ir.SetVectorReg(IR::VectorReg(operand.code), InsertSubDword(operand, bits));
+        }
+        const auto prev_dst = ir.GetVectorReg<IR::U32>(IR::VectorReg(operand.code));
         const auto new_dst =
             ir.BitFieldInsert(prev_dst, result_16, ir.Imm32(op_sel ? 16 : 0), ir.Imm32(16));
         return ir.SetVectorReg(IR::VectorReg(operand.code), new_dst);
@@ -1508,6 +1577,15 @@ void Translator::EmitVertexFetchLoad(const GcnInst& inst, u32 attribute) {
     const IR::Attribute attr{IR::Attribute::Param0 + attribute};
     // The load's data VGPRs, as BUFFER_LOAD has them.
     IR::VectorReg dst_reg{inst.src[1].code};
+    if (runtime_info.IsMesh()) {
+        // Vulkan's mesh shaders have no vertex input.
+        const auto value =
+            LoadMeshAttribute(ir.GetVectorReg(IR::VectorReg{inst.src[0].code}), attribute);
+        for (u32 i = 0; i < FetchLoadDwords(inst.opcode); i++) {
+            ir.SetVectorReg(dst_reg++, IR::F32{ir.CompositeExtract(value, i)});
+        }
+        return;
+    }
     const auto buffer = attrib.GetSharp(info);
     const auto values = ir.CompositeConstruct(ir.GetAttribute(attr, 0), ir.GetAttribute(attr, 1),
                                               ir.GetAttribute(attr, 2), ir.GetAttribute(attr, 3));
