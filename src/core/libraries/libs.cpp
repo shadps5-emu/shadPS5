@@ -21,12 +21,14 @@
 //   2026-12-23  libSceCommonDialog, libSceNpGameIntent and libSceSystemService are HLE.
 //   2026-12-23  libSceSaveDataDialog.native is HLE.
 //   2026-12-23  libSceMsgDialog.native is HLE.
+//   2026-12-24  libSceAppContent, libSceNpEntitlementAccess and libSceNpManager are HLE.
 
 #include <algorithm>
 #include <array>
 
 #include "agc/agc.h"
 #include "common/logging/log.h"
+#include "core/libraries/app_content/app_content.h"
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/dialogs/message_dialog.h"
@@ -36,7 +38,9 @@
 #include "core/libraries/libs.h"
 #include "core/libraries/network/net.h"
 #include "core/libraries/network/netctl.h"
+#include "core/libraries/np/np_entitlement_access.h"
 #include "core/libraries/np/np_game_intent.h"
+#include "core/libraries/np/np_manager.h"
 #include "core/libraries/np/np_trophy2.h"
 #include "core/libraries/np/np_universal_data_system.h"
 #include "core/libraries/pad/pad.h"
@@ -52,13 +56,16 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libkernel.sprx", Libraries::Kernel::RegisterLib},
     {"libSceAgc.sprx", Libraries::Agc::RegisterLib},
     {"libSceAgcDriver.sprx", Libraries::Agc::RegisterDriverLib},
+    {"libSceAppContent.sprx", Libraries::AppContent::RegisterLib},
     {"libSceAudioOut.sprx", Libraries::AudioOut::RegisterLib},
     {"libSceCommonDialog.sprx", Libraries::CommonDialog::RegisterLib},
     {"libSceLibcInternal.sprx", Libraries::LibcInternal::RegisterLib},
     {"libSceMsgDialog.native.sprx", Libraries::MsgDialog::RegisterLib},
     {"libSceNet.sprx", Libraries::Net::RegisterLib},
     {"libSceNetCtl.sprx", Libraries::NetCtl::RegisterLib},
+    {"libSceNpEntitlementAccess.sprx", Libraries::Np::NpEntitlementAccess::RegisterLib},
     {"libSceNpGameIntent.sprx", Libraries::Np::NpGameIntent::RegisterLib},
+    {"libSceNpManager.sprx", Libraries::Np::NpManager::RegisterLib},
     {"libSceNpTrophy2.sprx", Libraries::Np::NpTrophy2::RegisterLib},
     {"libSceNpUniversalDataSystem.sprx", Libraries::Np::NpUniversalDataSystem::RegisterLib},
     {"libScePad.sprx", Libraries::Pad::RegisterLib},

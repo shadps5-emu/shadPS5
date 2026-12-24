@@ -5,6 +5,7 @@
 //   2026-12-23  The game's trophies and what each user has of them. The events the game posts
 //               unlock them, as on the console.
 //   2026-12-23  What the game asks of them: a set's and a trophy's, with what a user has.
+//   2026-12-24  The ids of a set's trophies.
 
 #pragma once
 
@@ -72,6 +73,9 @@ struct TrophyInfo {
 // Nothing if the game has no such set, or it no such trophy.
 std::optional<SetInfo> GetSetInfo(s32 user_id, u32 service_label);
 std::optional<TrophyInfo> GetTrophyInfo(s32 user_id, u32 service_label, s32 trophy_id);
+
+// The ids of its trophies, in the order of the game's files.
+std::vector<s32> GetTrophyIds(u32 service_label);
 
 // No trophies, as before the game.
 void Reset();

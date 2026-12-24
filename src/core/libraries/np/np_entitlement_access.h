@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2021 InoriRus
+// SPDX-License-Identifier: GPL-2.0-or-later AND MIT
+// History:
+//   2026-12-24  libSceNpEntitlementAccess's sceNpEntitlementAccessInitialize and
+//               sceNpEntitlementAccessGetAddcontEntitlementInfoList.
+
+#pragma once
+
+#include "common/types.h"
+
+namespace Libraries {
+struct HleModuleDefinition;
+}
+
+namespace Libraries::Np::NpEntitlementAccess {
+
+struct ProsperoNpEntitlementAccessInitParam {
+    u8 reserved[32];
+};
+
+struct ProsperoNpEntitlementAccessBootParam {
+    u8 reserved[32];
+};
+
+struct ProsperoNpUnifiedEntitlementLabel {
+    char data[17];
+    u8 padding[3];
+};
+
+struct ProsperoNpEntitlementAccessAddcontEntitlementInfo {
+    ProsperoNpUnifiedEntitlementLabel entitlement_label;
+    u32 package_type;
+    u32 download_status;
+};
+static_assert(sizeof(ProsperoNpEntitlementAccessAddcontEntitlementInfo) == 28);
+
+s32 PS5_SYSV_ABI
+sceNpEntitlementAccessInitialize(const ProsperoNpEntitlementAccessInitParam* init_param,
+                                 ProsperoNpEntitlementAccessBootParam* boot_param);
+// hit_num is how many the user has, which may be more than the list has room for.
+s32 PS5_SYSV_ABI sceNpEntitlementAccessGetAddcontEntitlementInfoList(
+    u32 service_label, ProsperoNpEntitlementAccessAddcontEntitlementInfo* list, u32 list_num,
+    u32* hit_num);
+
+void RegisterLib(HleModuleDefinition& module);
+
+} // namespace Libraries::Np::NpEntitlementAccess

@@ -3,6 +3,7 @@
 // History:
 //   2026-12-23  The errors libSceNpUniversalDataSystem, libSceNpGameIntent and libSceNpTrophy2
 //               give here.
+//   2026-12-24  libSceNpEntitlementAccess's.
 
 #pragma once
 
@@ -30,6 +31,9 @@ constexpr int PROSPERO_NP_UNIVERSAL_DATA_SYSTEM_ERROR_INVALID_ARRAY = 0x8055311A
 constexpr int PROSPERO_NP_UNIVERSAL_DATA_SYSTEM_ERROR_NOT_REGISTERED = 0x80553120;
 constexpr int PROSPERO_NP_UNIVERSAL_DATA_SYSTEM_ERROR_ALREADY_REGISTERED = 0x80553121;
 constexpr int PROSPERO_NP_UNIVERSAL_DATA_SYSTEM_ERROR_INVALID_NP_SERVICE_LABEL = 0x80553122;
+
+// NpEntitlementAccess library
+constexpr int PROSPERO_NP_ENTITLEMENT_ACCESS_ERROR_PARAMETER = 0x817D0002;
 
 // NpGameIntent library
 constexpr int PROSPERO_NP_GAME_INTENT_ERROR_UNKNOWN = 0x80553800;

@@ -6,6 +6,8 @@
 //               not called: that's for sceNpCheckCallback.
 //   2026-12-23  The handles, destroying and registering a context, sceNpTrophy2GetGameInfo and
 //               sceNpTrophy2GetTrophyInfo, with the library's checks, in its order.
+//   2026-12-24  sceNpTrophy2GetTrophyInfoArray. The unlock callback is called for each trophy
+//               unlocked, from sceNpCheckCallback.
 
 #include <algorithm>
 #include <map>
@@ -13,6 +15,8 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <fmt/format.h>
 
@@ -40,6 +44,8 @@ std::set<s32> g_handles;
 s32 g_last_context = 0;
 s32 g_last_handle = 0;
 UnlockCallback g_unlock_callback;
+// The contexts and trophies the game is to be told of.
+std::vector<std::pair<s32, s32>> g_unlocked;
 
 // The context, if a game can ask about its trophies with the handle, or else the error. g_mutex is
 // held.
@@ -100,6 +106,31 @@ ProsperoNpTrophy2Progress Progress(bool has_progress, u64 value) {
 
 // The seconds from the year 1 to 1970.
 constexpr u64 UNIX_EPOCH = 62'135'596'800;
+
+// What a game sees of a trophy. Either may be null.
+void Describe(s32 trophy_id, const Trophies::TrophyInfo& info, ProsperoNpTrophy2Details* details,
+              ProsperoNpTrophy2Data* data) {
+    const bool has_progress = info.target.has_value();
+    if (details != nullptr) {
+        *details = {};
+        details->trophy_id = trophy_id;
+        details->grade = Grade(info.grade);
+        details->group_id = info.group_id;
+        details->hidden = info.hidden;
+        details->has_reward = info.has_reward;
+        details->target = Progress(has_progress, info.target.value_or(0));
+        CopyText(details->name, info.name);
+        CopyText(details->description, info.description);
+        CopyText(details->reward, info.reward);
+    }
+    if (data != nullptr) {
+        *data = {};
+        data->trophy_id = trophy_id;
+        data->unlocked = info.unlock_time.has_value();
+        data->progress = Progress(has_progress, info.progress);
+        data->timestamp = info.unlock_time ? (*info.unlock_time + UNIX_EPOCH) * 1'000'000 : 0;
+    }
+}
 
 } // namespace
 
@@ -268,26 +299,42 @@ s32 PS5_SYSV_ABI sceNpTrophy2GetTrophyInfo(s32 context, s32 handle, s32 trophy_i
     }
     LOG_DEBUG(Lib_NpTrophy2, "context = {}, trophy {}: {}", context, trophy_id,
               info->unlock_time ? "unlocked" : "locked");
-    const bool has_progress = info->target.has_value();
-    if (details != nullptr) {
-        *details = {};
-        details->trophy_id = trophy_id;
-        details->grade = Grade(info->grade);
-        details->group_id = info->group_id;
-        details->hidden = info->hidden;
-        details->has_reward = info->has_reward;
-        details->target = Progress(has_progress, info->target.value_or(0));
-        CopyText(details->name, info->name);
-        CopyText(details->description, info->description);
-        CopyText(details->reward, info->reward);
+    Describe(trophy_id, *info, details, data);
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceNpTrophy2GetTrophyInfoArray(s32 context, s32 handle, u32 offset, u32 limit,
+                                                ProsperoNpTrophy2Details* details,
+                                                ProsperoNpTrophy2Data* data, u32* count) {
+    if (const s32 error = CheckIds(context, handle); error != PROSPERO_OK) {
+        return error;
     }
-    if (data != nullptr) {
-        *data = {};
-        data->trophy_id = trophy_id;
-        data->unlocked = info->unlock_time.has_value();
-        data->progress = Progress(has_progress, info->progress);
-        data->timestamp = info->unlock_time ? (*info->unlock_time + UNIX_EPOCH) * 1'000'000 : 0;
+    if (count == nullptr || (details == nullptr && data == nullptr)) {
+        return PROSPERO_NP_TROPHY2_ERROR_INVALID_ARGUMENT;
     }
+    std::scoped_lock lock{g_mutex};
+    Context* found = nullptr;
+    if (const s32 error = FindContext(context, handle, found); error != PROSPERO_OK) {
+        return error;
+    }
+    if (!found->registered) {
+        LOG_ERROR(Lib_NpTrophy2, "Context {} isn't registered", context);
+        return PROSPERO_NP_TROPHY2_ERROR_NOT_REGISTERED;
+    }
+    const auto ids = Trophies::GetTrophyIds(found->service_label);
+    u32 given = 0;
+    for (size_t i = offset; i < ids.size() && given < limit; i++) {
+        const auto info = Trophies::GetTrophyInfo(found->user_id, found->service_label, ids[i]);
+        if (!info) {
+            break;
+        }
+        Describe(ids[i], *info, details != nullptr ? &details[given] : nullptr,
+                 data != nullptr ? &data[given] : nullptr);
+        given++;
+    }
+    *count = given;
+    LOG_INFO(Lib_NpTrophy2, "context = {}, offset = {}, limit = {}: {} of {} trophies", context,
+             offset, limit, given, ids.size());
     return PROSPERO_OK;
 }
 
@@ -308,6 +355,34 @@ UnlockCallback GetUnlockCallback() {
     return g_unlock_callback;
 }
 
+void OnTrophyUnlocked(s32 user_id, u32 service_label, s32 trophy_id) {
+    std::scoped_lock lock{g_mutex};
+    if (g_unlock_callback.function == nullptr) {
+        return;
+    }
+    for (const auto& [id, context] : g_contexts) {
+        if (context.registered && context.user_id == user_id &&
+            context.service_label == service_label) {
+            g_unlocked.emplace_back(id, trophy_id);
+        }
+    }
+}
+
+void RunUnlockCallbacks() {
+    std::vector<std::pair<s32, s32>> unlocked;
+    UnlockCallback callback;
+    {
+        std::scoped_lock lock{g_mutex};
+        unlocked = std::exchange(g_unlocked, {});
+        callback = g_unlock_callback;
+    }
+    // Not under the lock: the callback may ask about the trophy.
+    for (const auto& [context, trophy_id] : unlocked) {
+        LOG_INFO(Lib_NpTrophy2, "Telling the game of trophy {}", trophy_id);
+        callback.function(context, trophy_id, callback.userdata);
+    }
+}
+
 void Reset() {
     std::scoped_lock lock{g_mutex};
     g_contexts.clear();
@@ -315,6 +390,7 @@ void Reset() {
     g_last_context = 0;
     g_last_handle = 0;
     g_unlock_callback = {};
+    g_unlocked.clear();
 }
 
 void RegisterLib(HleModuleDefinition& module) {
@@ -325,6 +401,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceNpTrophy2DestroyHandle>("d8P11CI40KE");
     lib.Export<&sceNpTrophy2GetGameInfo>("4IzqhhUQ3nk");
     lib.Export<&sceNpTrophy2GetTrophyInfo>("EwNylPdWUTM");
+    lib.Export<&sceNpTrophy2GetTrophyInfoArray>("y3zHpdZO6ME");
     lib.Export<&sceNpTrophy2RegisterContext>("bIDov3wBu5Q");
     lib.Export<&sceNpTrophy2RegisterUnlockCallback>("sUXGfNMalIo");
 }

@@ -9,9 +9,12 @@
 #include <vector>
 #include <gtest/gtest.h>
 
+#include "core/libraries/app_content/app_content.h"
 #include "core/libraries/libs.h"
+#include "core/libraries/np/np_entitlement_access.h"
 #include "core/libraries/np/np_error.h"
 #include "core/libraries/np/np_game_intent.h"
+#include "core/libraries/np/np_manager.h"
 #include "core/libraries/np/np_trophy2.h"
 #include "core/libraries/np/np_universal_data_system.h"
 #include "core/user_settings.h"
@@ -33,6 +36,7 @@ constexpr auto SetInt64 = sceNpUniversalDataSystemEventPropertyObjectSetInt64;
 constexpr auto SetUInt64 = sceNpUniversalDataSystemEventPropertyObjectSetUInt64;
 constexpr auto SetArray = sceNpUniversalDataSystemEventPropertyObjectSetArray;
 constexpr auto AddString = sceNpUniversalDataSystemEventPropertyArraySetString;
+constexpr auto AddObject = sceNpUniversalDataSystemEventPropertyArraySetObject;
 
 // What's wrong with a text for the library, and what isn't.
 constexpr const char* BAD_TEXTS[] = {
@@ -543,14 +547,137 @@ TEST_F(NpTest, GameIntents) {
     EXPECT_EQ(sceNpGameIntentTerminate(), NOT);
 }
 
-// By the NIDs Dreaming Sarah asks for them by, from the modules it names.
+TEST_F(NpTest, ObjectsInArrays) {
+    Object* object = nullptr;
+    EXPECT_EQ(AddObject(nullptr, nullptr, &object),
+              PROSPERO_NP_UNIVERSAL_DATA_SYSTEM_ERROR_NOT_INITIALIZED);
+    ASSERT_EQ(Initialize(), PROSPERO_OK);
+    Create();
+    Array* array = nullptr;
+    ASSERT_EQ(SetArray(properties, "a", nullptr, &array), PROSPERO_OK);
+    EXPECT_EQ(AddObject(nullptr, nullptr, &object),
+              PROSPERO_NP_UNIVERSAL_DATA_SYSTEM_ERROR_INVALID_ARRAY);
+    EXPECT_EQ(AddObject(array, reinterpret_cast<Object*>(array), &object),
+              PROSPERO_NP_UNIVERSAL_DATA_SYSTEM_ERROR_INVALID_VALUE);
+    EXPECT_EQ(object, nullptr);
+
+    // Its values are set after it's in, with others added around it.
+    ASSERT_EQ(AddObject(array, nullptr, &object), PROSPERO_OK);
+    ASSERT_NE(object, nullptr);
+    ASSERT_EQ(AddString(array, "text"), PROSPERO_OK);
+    ASSERT_EQ(SetString(object, "id", "one"), PROSPERO_OK);
+    ASSERT_EQ(SetInt32(object, "n", -5), PROSPERO_OK);
+    Array* inner = nullptr;
+    ASSERT_EQ(SetArray(object, "in", nullptr, &inner), PROSPERO_OK);
+    ASSERT_EQ(AddString(inner, "deep"), PROSPERO_OK);
+    // A copy of one, with its own values from then on.
+    Object* copy = nullptr;
+    ASSERT_EQ(AddObject(array, object, &copy), PROSPERO_OK);
+    ASSERT_NE(copy, object);
+    ASSERT_EQ(SetString(copy, "id", "two"), PROSPERO_OK);
+    ASSERT_EQ(AddObject(array, nullptr, nullptr), PROSPERO_OK);
+    constexpr const char* JSON = R"({"a":[{"id":"one","n":-5,"in":["deep"]},"text",)"
+                                 R"({"id":"two","n":-5,"in":["deep"]},{}]})";
+    EXPECT_EQ(EventProperties(event), JSON);
+
+    // An event made of another's properties has copies of them all.
+    Event* second = nullptr;
+    ASSERT_EQ(sceNpUniversalDataSystemCreateEvent("event", properties, &second, nullptr),
+              PROSPERO_OK);
+    EXPECT_EQ(sceNpUniversalDataSystemDestroyEvent(event), PROSPERO_OK);
+    EXPECT_EQ(EventProperties(second), JSON);
+    EXPECT_EQ(SetInt32(object, "n", 1), PROSPERO_NP_UNIVERSAL_DATA_SYSTEM_ERROR_INVALID_OBJECT)
+        << "it went with its event";
+}
+
+// The most text that fits beside an object in an array: the object takes its header, and each key
+// and value.
+TEST_F(NpTest, SizeOfObjectsInArrays) {
+    ASSERT_EQ(Initialize(), PROSPERO_OK);
+    Register();
+    const auto most_text = [&](auto&& add) {
+        u64 least = 0;
+        u64 most = UDS_EVENT_DATA_SIZE_MAX;
+        while (least < most) {
+            const u64 middle = (least + most + 1) / 2;
+            Create();
+            Array* array = nullptr;
+            EXPECT_EQ(SetArray(properties, "a", nullptr, &array), PROSPERO_OK);
+            add(array);
+            EXPECT_EQ(SetString(properties, "t", std::string(middle, 'x').c_str()), PROSPERO_OK);
+            const bool fits = Post() == PROSPERO_OK;
+            EXPECT_EQ(sceNpUniversalDataSystemDestroyEvent(event), PROSPERO_OK);
+            (fits ? least : most) = fits ? middle : middle - 1;
+        }
+        return least;
+    };
+    const u64 empty = most_text([](Array*) {});
+    EXPECT_EQ(empty - most_text([](Array* array) { AddObject(array, nullptr, nullptr); }), 1u);
+    EXPECT_EQ(empty - most_text([](Array* array) {
+                  Object* object = nullptr;
+                  AddObject(array, nullptr, &object);
+                  SetString(object, "key", "value");
+              }),
+              1u + 4u + 6u);
+}
+
+// What Puyo Puyo Tetris 2 asks as it starts.
+TEST(AppContentTest, Parameters) {
+    using namespace Libraries::AppContent;
+    ProsperoAppContentInitParam init{};
+    ProsperoAppContentBootParam boot;
+    std::memset(&boot, 0x55, sizeof(boot));
+    EXPECT_EQ(sceAppContentInitialize(&init, &boot), PROSPERO_OK);
+    EXPECT_EQ(boot.attr, 0u);
+    EXPECT_EQ(boot.reserved2[31], 0u);
+    EXPECT_EQ(sceAppContentInitialize(nullptr, nullptr), PROSPERO_OK);
+
+    SetUserDefinedParams({10, -20, 30, 40});
+    constexpr s32 VALUES[] = {3, 10, -20, 30, 40};
+    for (u32 id = 0; id < std::size(VALUES); id++) {
+        s32 value = 0x55555555;
+        EXPECT_EQ(sceAppContentAppParamGetInt(id, &value), PROSPERO_OK);
+        EXPECT_EQ(value, VALUES[id]) << id;
+    }
+    s32 value = 77;
+    EXPECT_EQ(sceAppContentAppParamGetInt(5, &value), PROSPERO_APP_CONTENT_ERROR_PARAMETER);
+    EXPECT_EQ(value, 77);
+    EXPECT_EQ(sceAppContentAppParamGetInt(0, nullptr), PROSPERO_APP_CONTENT_ERROR_PARAMETER);
+    SetUserDefinedParams({});
+}
+
+TEST(EntitlementTest, NoAdditionalContent) {
+    using namespace Libraries::Np::NpEntitlementAccess;
+    constexpr s32 BAD = PROSPERO_NP_ENTITLEMENT_ACCESS_ERROR_PARAMETER;
+    ProsperoNpEntitlementAccessInitParam init{};
+    ProsperoNpEntitlementAccessBootParam boot;
+    std::memset(&boot, 0x55, sizeof(boot));
+    EXPECT_EQ(sceNpEntitlementAccessInitialize(nullptr, &boot), BAD);
+    EXPECT_EQ(sceNpEntitlementAccessInitialize(&init, nullptr), BAD);
+    EXPECT_EQ(sceNpEntitlementAccessInitialize(&init, &boot), PROSPERO_OK);
+    EXPECT_EQ(boot.reserved[31], 0u);
+
+    ProsperoNpEntitlementAccessAddcontEntitlementInfo list[2]{};
+    u32 count = 77;
+    EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfoList(0, list, 2, &count), PROSPERO_OK);
+    EXPECT_EQ(count, 0u);
+    count = 77;
+    EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfoList(0, nullptr, 0, &count),
+              PROSPERO_OK);
+    EXPECT_EQ(count, 0u);
+    EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfoList(0, list, 2, nullptr), BAD);
+}
+
+// By the NIDs the games ask for them by, from the modules they name.
 TEST_F(NpTest, Exports) {
     Libraries::HleModuleRegistry registry;
     Libraries::InitHLELibs(registry);
-    const auto find = [&](std::string_view name, std::string_view nid) -> u64 {
+    const auto find = [&](std::string_view name, std::string_view nid,
+                          std::string_view own_name = {}) -> u64 {
         const auto* module = registry.FindModule(std::string(name) + ".prx");
         if (module == nullptr || module->libraries.size() != 1 ||
-            module->libraries.front().name != name || module->libraries.front().module != name) {
+            module->libraries.front().name != name ||
+            module->libraries.front().module != (own_name.empty() ? name : own_name)) {
             return 0;
         }
         const auto& exports = module->libraries.front().exports;
@@ -603,4 +730,21 @@ TEST_F(NpTest, Exports) {
               HleFunctionAddress<&Trophy2::sceNpTrophy2GetGameInfo>());
     EXPECT_EQ(find("libSceNpTrophy2", "EwNylPdWUTM"),
               HleFunctionAddress<&Trophy2::sceNpTrophy2GetTrophyInfo>());
+    EXPECT_EQ(find("libSceNpTrophy2", "y3zHpdZO6ME"),
+              HleFunctionAddress<&Trophy2::sceNpTrophy2GetTrophyInfoArray>());
+    EXPECT_EQ(uds("XY14n3jNIpE"),
+              HleFunctionAddress<&sceNpUniversalDataSystemEventPropertyArraySetObject>());
+    EXPECT_EQ(find("libSceNpManager", "3Zl8BePTh9Y"),
+              HleFunctionAddress<&Libraries::Np::NpManager::sceNpCheckCallback>());
+    namespace Entitlement = Libraries::Np::NpEntitlementAccess;
+    EXPECT_EQ(find("libSceNpEntitlementAccess", "jO8DM8oyego"),
+              HleFunctionAddress<&Entitlement::sceNpEntitlementAccessInitialize>());
+    EXPECT_EQ(
+        find("libSceNpEntitlementAccess", "TFyU+KFBv54"),
+        HleFunctionAddress<&Entitlement::sceNpEntitlementAccessGetAddcontEntitlementInfoList>());
+    // Its own name isn't its library's.
+    EXPECT_EQ(find("libSceAppContent", "R9lA82OraNs", "libSceAppContentUtil"),
+              HleFunctionAddress<&Libraries::AppContent::sceAppContentInitialize>());
+    EXPECT_EQ(find("libSceAppContent", "99b82IKXpH4", "libSceAppContentUtil"),
+              HleFunctionAddress<&Libraries::AppContent::sceAppContentAppParamGetInt>());
 }

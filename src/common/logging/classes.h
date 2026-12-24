@@ -33,6 +33,7 @@ enum class Class {
     Kernel_Fs,         ///< The filesystem implementation of the kernel.
     Kernel_Vmm,        ///< The virtual memory implementation of the kernel.
     Lib_Agc,           ///< The LibSceAgc implementation.
+    Lib_AppContent,    ///< The LibSceAppContent implementation.
     Lib_AudioOut,      ///< The LibSceAudioOut implementation.
     Lib_CommonDlg,     ///< The LibSceCommonDialog implementation.
     Lib_Kernel,        ///< The LibKernel implementation.
@@ -40,7 +41,9 @@ enum class Class {
     Lib_MsgDlg,        ///< The LibSceMsgDialog implementation.
     Lib_Net,           ///< The LibSceNet implementation.
     Lib_NetCtl,        ///< The LibSceNetCtl implementation.
+    Lib_NpEntitlement, ///< The LibSceNpEntitlementAccess implementation.
     Lib_NpGameIntent,  ///< The LibSceNpGameIntent implementation.
+    Lib_NpManager,     ///< The LibSceNpManager implementation.
     Lib_NpTrophy2,     ///< The LibSceNpTrophy2 implementation.
     Lib_NpUds,         ///< The LibSceNpUniversalDataSystem implementation.
     Lib_Pad,           ///< The LibScePad implementation.

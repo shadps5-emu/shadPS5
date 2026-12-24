@@ -22,6 +22,7 @@
 #include "core/file_sys/fs.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/np/np_error.h"
+#include "core/libraries/np/np_manager.h"
 #include "core/libraries/np/np_trophy2.h"
 #include "core/libraries/np/np_universal_data_system.h"
 #include "core/libraries/np/trophies.h"
@@ -688,4 +689,151 @@ TEST_F(TrophyTest, WhatAGameAsksOfThem) {
     EXPECT_EQ(sceNpTrophy2GetTrophyInfo(context, handle, 1, nullptr, &data), PROSPERO_OK);
     EXPECT_EQ(sceNpTrophy2GetTrophyInfo(context, handle, 1, &details, nullptr), PROSPERO_OK);
     Trophy2::Reset();
+}
+
+TEST_F(TrophyTest, TheListOfThem) {
+    namespace Trophy2 = Libraries::Np::NpTrophy2;
+    using Trophy2::sceNpTrophy2GetTrophyInfoArray;
+    Load();
+    Trophy2::Reset();
+    s32 context = 0;
+    s32 handle = 0;
+    ASSERT_EQ(Trophy2::sceNpTrophy2CreateContext(&context, user, 0, 0), PROSPERO_OK);
+    ASSERT_EQ(Trophy2::sceNpTrophy2CreateHandle(&handle), PROSPERO_OK);
+    std::vector<Trophy2::ProsperoNpTrophy2Details> details(6);
+    std::vector<Trophy2::ProsperoNpTrophy2Data> data(6);
+    u32 count = 77;
+    const auto get = [&](u32 offset, u32 limit) {
+        std::memset(details.data(), 0x55, details.size() * sizeof(details[0]));
+        std::memset(data.data(), 0x55, data.size() * sizeof(data[0]));
+        return sceNpTrophy2GetTrophyInfoArray(context, handle, offset, limit, details.data(),
+                                              data.data(), &count);
+    };
+    EXPECT_EQ(get(0, 6), PROSPERO_NP_TROPHY2_ERROR_NOT_REGISTERED);
+    EXPECT_EQ(count, 77u);
+    ASSERT_EQ(Trophy2::sceNpTrophy2RegisterContext(context, handle, 0), PROSPERO_OK);
+    UnlockEvent(1);
+
+    constexpr s32 UNTOUCHED = 0x55555555;
+    ASSERT_EQ(get(0, 6), PROSPERO_OK);
+    ASSERT_EQ(count, 5u);
+    for (s32 i = 0; i < 5; i++) {
+        EXPECT_EQ(details[i].trophy_id, i);
+        EXPECT_EQ(data[i].trophy_id, i);
+        EXPECT_EQ(data[i].unlocked, i == 1);
+    }
+    EXPECT_STREQ(details[1].name, "One in British");
+    EXPECT_EQ(details[5].trophy_id, UNTOUCHED);
+    EXPECT_EQ(data[5].trophy_id, UNTOUCHED);
+
+    // A part of them, at the start of the arrays.
+    ASSERT_EQ(get(1, 2), PROSPERO_OK);
+    EXPECT_EQ(count, 2u);
+    EXPECT_EQ(details[0].trophy_id, 1);
+    EXPECT_EQ(data[1].trophy_id, 2);
+    EXPECT_EQ(details[2].trophy_id, UNTOUCHED);
+    ASSERT_EQ(get(4, 6), PROSPERO_OK);
+    EXPECT_EQ(count, 1u);
+    EXPECT_EQ(details[0].trophy_id, 4);
+    for (const auto& [offset, limit] : {std::pair{5u, 6u}, {0xFFFFFFFFu, 6u}, {0u, 0u}}) {
+        ASSERT_EQ(get(offset, limit), PROSPERO_OK);
+        EXPECT_EQ(count, 0u);
+        EXPECT_EQ(details[0].trophy_id, UNTOUCHED);
+    }
+
+    // Either array on its own.
+    EXPECT_EQ(
+        sceNpTrophy2GetTrophyInfoArray(context, handle, 3, 1, details.data(), nullptr, &count),
+        PROSPERO_OK);
+    EXPECT_EQ(details[0].trophy_id, 3);
+    EXPECT_EQ(sceNpTrophy2GetTrophyInfoArray(context, handle, 3, 1, nullptr, data.data(), &count),
+              PROSPERO_OK);
+    EXPECT_EQ(data[0].trophy_id, 3);
+
+    const auto bad = [&](s32 a_context, s32 a_handle, auto* a_details, u32* a_count) {
+        return sceNpTrophy2GetTrophyInfoArray(a_context, a_handle, 0, 1, a_details, nullptr,
+                                              a_count);
+    };
+    decltype(details.data()) none = nullptr;
+    EXPECT_EQ(bad(-1, -1, none, nullptr), PROSPERO_NP_TROPHY2_ERROR_INVALID_CONTEXT);
+    EXPECT_EQ(bad(77, -1, none, nullptr), PROSPERO_NP_TROPHY2_ERROR_INVALID_HANDLE);
+    EXPECT_EQ(bad(77, 77, none, &count), PROSPERO_NP_TROPHY2_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(bad(77, 77, details.data(), nullptr), PROSPERO_NP_TROPHY2_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(bad(77, 77, details.data(), &count), PROSPERO_NP_TROPHY2_ERROR_INVALID_HANDLE);
+    EXPECT_EQ(bad(77, handle, details.data(), &count), PROSPERO_NP_TROPHY2_ERROR_INVALID_CONTEXT);
+    EXPECT_TRUE(GetTrophyIds(1).empty()) << "no such set";
+    Trophy2::Reset();
+}
+
+namespace {
+
+// What a game's callback was told, and what it could ask of the trophy from there.
+struct Told {
+    s32 handle = 0;
+    std::vector<std::pair<s32, s32>> trophies;
+    std::vector<bool> unlocked;
+};
+
+void PS5_SYSV_ABI OnTrophy(s32 context, s32 trophy_id, void* userdata) {
+    auto& told = *static_cast<Told*>(userdata);
+    told.trophies.emplace_back(context, trophy_id);
+    Libraries::Np::NpTrophy2::ProsperoNpTrophy2Data data{};
+    Libraries::Np::NpTrophy2::sceNpTrophy2GetTrophyInfo(context, told.handle, trophy_id, nullptr,
+                                                        &data);
+    told.unlocked.push_back(data.unlocked);
+}
+
+} // namespace
+
+TEST_F(TrophyTest, TheGameIsToldOfThem) {
+    namespace Trophy2 = Libraries::Np::NpTrophy2;
+    using Libraries::Np::NpManager::sceNpCheckCallback;
+    using Pairs = std::vector<std::pair<s32, s32>>;
+    auto conf = json::parse(CONF);
+    conf["trophyNpCommId"] = "NPWR22222_00";
+    Write(trophy2() / "npbind.dat", NpBind({"NPWR11111_00", "NPWR22222_00"}));
+    Write(trophy2() / "trophy01.ucp", Container({{"tropconf.json", conf.dump()}}));
+    Load();
+    Trophy2::Reset();
+    Told told;
+    s32 context = 0;
+    s32 other_context = 0;
+    s32 other_label = 0;
+    EXPECT_EQ(sceNpCheckCallback(), PROSPERO_OK) << "with nothing to tell, nor a callback";
+    ASSERT_EQ(Trophy2::sceNpTrophy2CreateContext(&other_label, user, 1, 0), PROSPERO_OK);
+    ASSERT_EQ(Trophy2::sceNpTrophy2CreateContext(&other_context, other_user, 0, 0), PROSPERO_OK);
+    ASSERT_EQ(Trophy2::sceNpTrophy2CreateContext(&context, user, 0, 0), PROSPERO_OK);
+    ASSERT_EQ(Trophy2::sceNpTrophy2CreateHandle(&told.handle), PROSPERO_OK);
+    ASSERT_EQ(Trophy2::sceNpTrophy2RegisterContext(other_context, told.handle, 0), PROSPERO_OK);
+    ASSERT_EQ(Trophy2::sceNpTrophy2RegisterContext(other_label, told.handle, 0), PROSPERO_OK);
+
+    // Not before it has a callback, nor before its context is registered.
+    ASSERT_EQ(Post("_UnlockTrophy", {{"_trophy_id", {Type::Int32, 1}}}, 0, other_user), Ids{1});
+    ASSERT_EQ(Trophy2::sceNpTrophy2RegisterUnlockCallback(OnTrophy, &told), PROSPERO_OK);
+    ASSERT_EQ(Post("_UnlockTrophy", {{"_trophy_id", {Type::Int32, 4}}}), Ids{4});
+    EXPECT_EQ(sceNpCheckCallback(), PROSPERO_OK);
+    EXPECT_EQ(told.trophies, Pairs{});
+
+    // Only from the call, once, and with the platinum it brings.
+    ASSERT_EQ(Trophy2::sceNpTrophy2RegisterContext(context, told.handle, 0), PROSPERO_OK);
+    ASSERT_EQ(UnlockEvent(1), Ids{1});
+    ASSERT_EQ(Progress(2, 10), (Ids{2, 0}));
+    EXPECT_EQ(told.trophies, Pairs{});
+    EXPECT_EQ(sceNpCheckCallback(), PROSPERO_OK);
+    EXPECT_EQ(told.trophies, (Pairs{{context, 1}, {context, 2}, {context, 0}}));
+    EXPECT_EQ(told.unlocked, (std::vector<bool>{true, true, true}));
+    EXPECT_EQ(sceNpCheckCallback(), PROSPERO_OK);
+    EXPECT_EQ(told.trophies.size(), 3u);
+
+    // The other user's, by their context.
+    ASSERT_EQ(Post("_UnlockTrophy", {{"_trophy_id", {Type::Int32, 4}}}, 0, other_user), Ids{4});
+    EXPECT_EQ(sceNpCheckCallback(), PROSPERO_OK);
+    ASSERT_EQ(told.trophies.size(), 4u);
+    EXPECT_EQ(told.trophies.back(), std::pair(other_context, 4));
+
+    // None is left for the next game.
+    Trophy2::OnTrophyUnlocked(user, 0, 1);
+    Trophy2::Reset();
+    EXPECT_EQ(sceNpCheckCallback(), PROSPERO_OK);
+    EXPECT_EQ(told.trophies.size(), 4u);
 }

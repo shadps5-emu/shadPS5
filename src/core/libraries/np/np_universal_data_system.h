@@ -4,6 +4,7 @@
 //   2026-12-23  libSceNpUniversalDataSystem's contexts, handles and events, with string, number
 //               and array properties. The console unlocks trophies and fills the player's activity
 //               by the events; here they unlock trophies, and are logged.
+//   2026-12-24  Objects in arrays.
 
 #pragma once
 
@@ -62,6 +63,11 @@ s32 PS5_SYSV_ABI sceNpUniversalDataSystemEventPropertyObjectSetArray(
     ProsperoNpUniversalDataSystemEventPropertyArray** new_value);
 s32 PS5_SYSV_ABI sceNpUniversalDataSystemEventPropertyArraySetString(
     ProsperoNpUniversalDataSystemEventPropertyArray* array, const char* value);
+// Adds an object of its own, a copy of value's if it isn't null, for the game to set values in.
+s32 PS5_SYSV_ABI sceNpUniversalDataSystemEventPropertyArraySetObject(
+    ProsperoNpUniversalDataSystemEventPropertyArray* array,
+    const ProsperoNpUniversalDataSystemEventPropertyObject* value,
+    ProsperoNpUniversalDataSystemEventPropertyObject** new_value);
 s32 PS5_SYSV_ABI sceNpUniversalDataSystemPostEvent(s32 context, s32 handle,
                                                    const ProsperoNpUniversalDataSystemEvent* event,
                                                    u64 options);

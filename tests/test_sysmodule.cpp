@@ -569,14 +569,15 @@ TEST_F(SysmoduleTest, PreloadsTheCoreModules) {
     };
 
     // libSceRtc is there and libSceAgc, libSceAgcDriver, libSceAudioOut, libSceCommonDialog,
-    // libSceNpGameIntent, libScePad, libSceSaveData.native, libSceSystemService, libSceUserService
-    // and libSceVideoOut have an HLE module; the others aren't and have none: they count as loaded.
+    // libSceNet, libSceNetCtl, libSceNpGameIntent, libSceNpManager, libScePad,
+    // libSceSaveData.native, libSceSystemService, libSceUserService and libSceVideoOut have an HLE
+    // module; the others aren't and have none: they count as loaded.
     Write(sys / "libSceRtc.sprx", SystemModule("libSceRtc"));
     const u32 modules = NumModules();
     EXPECT_EQ(Find("libSceAgc.sprx"), nullptr);
     EXPECT_EQ(Find("libSceVideoOut.sprx"), nullptr);
     EXPECT_EQ(preload(), PROSPERO_OK);
-    EXPECT_EQ(NumModules(), modules + 11);
+    EXPECT_EQ(NumModules(), modules + 14);
     EXPECT_NE(Find("libSceRtc.sprx"), nullptr);
     EXPECT_NE(Find("libSceAgc.sprx"), nullptr);
     EXPECT_NE(Find("libSceAudioOut.sprx"), nullptr);
@@ -588,6 +589,9 @@ TEST_F(SysmoduleTest, PreloadsTheCoreModules) {
     EXPECT_NE(Find("libSceCommonDialog.sprx"), nullptr);
     EXPECT_NE(Find("libSceSystemService.sprx"), nullptr);
     EXPECT_NE(Find("libSceNpGameIntent.sprx"), nullptr);
+    EXPECT_NE(Find("libSceNet.sprx"), nullptr);
+    EXPECT_NE(Find("libSceNetCtl.sprx"), nullptr);
+    EXPECT_NE(Find("libSceNpManager.sprx"), nullptr);
     EXPECT_EQ(started, 1u);
     for (const u32 id :
          {0x80000020u, 0x8000001cu, 0x80000022u, 0x80000080u, 0x80000094u, 0x80000001u, 0x80000024u,
@@ -601,10 +605,9 @@ TEST_F(SysmoduleTest, PreloadsTheCoreModules) {
     }
     // libc, which the game doesn't have, is the system's.
     EXPECT_NE(Log().find("path = /system/common/lib/libc.sprx"), std::string::npos);
-    // In the order for a game built before PS5 SDK 8.00 (2.00 here): libSceAmpr, then libSceRtc,
-    // then libSceRazorCpu.
-    EXPECT_LT(handle(0x800000b7), handle(0x8000001c));
-    EXPECT_GT(handle(0x800000c2), handle(0x8000001c));
+    // In the order for a game built before PS5 SDK 8.00 (2.00 here): libSceAmpr, then
+    // libSceRazorCpu.
+    EXPECT_LT(handle(0x800000b7), handle(0x800000c2));
 
     // The preload's modules stay: an unload that would end their last load does nothing.
     const s32 rtc = handle(0x80000020);

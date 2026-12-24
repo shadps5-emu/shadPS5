@@ -5,6 +5,7 @@
 //               errors, limits of contexts and handles, and size of an event. PostEvent logs the
 //               event, where the library sends it to the console's own process.
 //   2026-12-23  The setters of the other whole numbers, and the events posted unlock trophies.
+//   2026-12-24  Objects in arrays, as Puyo Puyo Tetris 2 has them.
 
 #include <algorithm>
 #include <map>
@@ -34,8 +35,10 @@ using Event = ProsperoNpUniversalDataSystemEvent;
 
 namespace {
 
-// An array is on its own, so the game's pointer to it holds while values are added around it.
-using Value = std::variant<std::string, Trophies::Number, std::unique_ptr<Array>>;
+// An array or an object is on its own, so the game's pointer to it holds while values are added
+// around it.
+using Value =
+    std::variant<std::string, Trophies::Number, std::unique_ptr<Array>, std::unique_ptr<Object>>;
 
 struct Context {
     s32 user_id;
@@ -57,14 +60,11 @@ std::set<const Array*> g_arrays;
 struct ProsperoNpUniversalDataSystemEventPropertyArray {
     std::vector<Value> values;
 
-    ProsperoNpUniversalDataSystemEventPropertyArray() {
-        g_arrays.insert(this);
-    }
+    // Below: its values may be objects, which aren't defined yet.
+    ProsperoNpUniversalDataSystemEventPropertyArray();
     ProsperoNpUniversalDataSystemEventPropertyArray(const Array&) = delete;
     Array& operator=(const Array&) = delete;
-    ~ProsperoNpUniversalDataSystemEventPropertyArray() {
-        g_arrays.erase(this);
-    }
+    ~ProsperoNpUniversalDataSystemEventPropertyArray();
 };
 
 struct ProsperoNpUniversalDataSystemEventPropertyObject {
@@ -90,6 +90,14 @@ struct ProsperoNpUniversalDataSystemEventPropertyObject {
         }
     }
 };
+
+Array::ProsperoNpUniversalDataSystemEventPropertyArray() {
+    g_arrays.insert(this);
+}
+
+Array::~ProsperoNpUniversalDataSystemEventPropertyArray() {
+    g_arrays.erase(this);
+}
 
 struct ProsperoNpUniversalDataSystemEvent {
     std::string name;
@@ -131,6 +139,7 @@ bool IsName(const char* text) {
 }
 
 std::unique_ptr<Array> Copy(const Array& array);
+std::unique_ptr<Object> Copy(const Object& object);
 
 Value Copy(const Value& value) {
     if (const auto* text = std::get_if<std::string>(&value)) {
@@ -139,6 +148,9 @@ Value Copy(const Value& value) {
     if (const auto* number = std::get_if<Trophies::Number>(&value)) {
         return *number;
     }
+    if (const auto* object = std::get_if<std::unique_ptr<Object>>(&value)) {
+        return Copy(**object);
+    }
     return Copy(*std::get<std::unique_ptr<Array>>(value));
 }
 
@@ -146,6 +158,14 @@ std::unique_ptr<Array> Copy(const Array& array) {
     auto copy = std::make_unique<Array>();
     for (const auto& value : array.values) {
         copy->values.push_back(Copy(value));
+    }
+    return copy;
+}
+
+std::unique_ptr<Object> Copy(const Object& object) {
+    auto copy = std::make_unique<Object>();
+    for (const auto& [key, value] : object.values) {
+        copy->values.emplace_back(key, Copy(value));
     }
     return copy;
 }
@@ -174,12 +194,17 @@ u64 HeaderSize(u64 count) {
     return count < 16 ? 1 : count < 0x10000 ? 3 : 5;
 }
 
+u64 DataSize(const Object& object);
+
 u64 DataSize(const Value& value) {
     if (const auto* text = std::get_if<std::string>(&value)) {
         return TextSize(*text);
     }
     if (const auto* number = std::get_if<Trophies::Number>(&value)) {
         return NumberSize(*number);
+    }
+    if (const auto* object = std::get_if<std::unique_ptr<Object>>(&value)) {
+        return DataSize(**object);
     }
     const auto& values = std::get<std::unique_ptr<Array>>(value)->values;
     u64 size = HeaderSize(values.size());
@@ -189,14 +214,27 @@ u64 DataSize(const Value& value) {
     return size;
 }
 
-u64 DataSize(const Event& event) {
-    const auto& values = event.properties.values;
-    u64 size = HeaderSize(2) + TextSize("eventName") + TextSize(event.name) +
-               TextSize("properties") + HeaderSize(values.size());
-    for (const auto& [key, value] : values) {
+u64 DataSize(const Object& object) {
+    u64 size = HeaderSize(object.values.size());
+    for (const auto& [key, value] : object.values) {
         size += TextSize(key) + DataSize(value);
     }
     return size;
+}
+
+u64 DataSize(const Event& event) {
+    return HeaderSize(2) + TextSize("eventName") + TextSize(event.name) + TextSize("properties") +
+           DataSize(event.properties);
+}
+
+nlohmann::ordered_json ToJson(const Value& value);
+
+nlohmann::ordered_json ObjectToJson(const Object& object) {
+    auto json = nlohmann::ordered_json::object();
+    for (const auto& [key, value] : object.values) {
+        json[key] = ToJson(value);
+    }
+    return json;
 }
 
 nlohmann::ordered_json ToJson(const Value& value) {
@@ -207,6 +245,9 @@ nlohmann::ordered_json ToJson(const Value& value) {
         return number->IsNegative() ? nlohmann::ordered_json(static_cast<s64>(number->value))
                                     : nlohmann::ordered_json(number->value);
     }
+    if (const auto* object = std::get_if<std::unique_ptr<Object>>(&value)) {
+        return ObjectToJson(**object);
+    }
     auto json = nlohmann::ordered_json::array();
     for (const auto& element : std::get<std::unique_ptr<Array>>(value)->values) {
         json.push_back(ToJson(element));
@@ -215,12 +256,9 @@ nlohmann::ordered_json ToJson(const Value& value) {
 }
 
 std::string ToJson(const Object& object) {
-    auto json = nlohmann::ordered_json::object();
-    for (const auto& [key, value] : object.values) {
-        json[key] = ToJson(value);
-    }
     // The library's check of the text is laxer than JSON's.
-    return json.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
+    return ObjectToJson(object).dump(-1, ' ', false,
+                                     nlohmann::ordered_json::error_handler_t::replace);
 }
 
 // The checks each of the setters has, before that of its value.
@@ -492,6 +530,29 @@ s32 PS5_SYSV_ABI sceNpUniversalDataSystemEventPropertyArraySetString(Array* arra
     return PROSPERO_OK;
 }
 
+s32 PS5_SYSV_ABI sceNpUniversalDataSystemEventPropertyArraySetObject(Array* array,
+                                                                     const Object* value,
+                                                                     Object** new_value) {
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_NP_UNIVERSAL_DATA_SYSTEM_ERROR_NOT_INITIALIZED;
+    }
+    if (!g_arrays.contains(array)) {
+        LOG_ERROR(Lib_NpUds, "There's no array {}", fmt::ptr(array));
+        return PROSPERO_NP_UNIVERSAL_DATA_SYSTEM_ERROR_INVALID_ARRAY;
+    }
+    if (value != nullptr && !g_objects.contains(value)) {
+        LOG_ERROR(Lib_NpUds, "There's no object {}", fmt::ptr(value));
+        return PROSPERO_NP_UNIVERSAL_DATA_SYSTEM_ERROR_INVALID_VALUE;
+    }
+    auto object = value != nullptr ? Copy(*value) : std::make_unique<Object>();
+    if (new_value != nullptr) {
+        *new_value = object.get();
+    }
+    array->values.emplace_back(std::move(object));
+    return PROSPERO_OK;
+}
+
 s32 PS5_SYSV_ABI sceNpUniversalDataSystemPostEvent(s32 context, s32 handle, const Event* event,
                                                    u64 options) {
     std::scoped_lock lock{g_mutex};
@@ -576,6 +637,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceNpUniversalDataSystemEventPropertyObjectSetUInt64>("xvsP5Yz6FmY");
     lib.Export<&sceNpUniversalDataSystemEventPropertyObjectSetArray>("Wxbg5x3pTXA");
     lib.Export<&sceNpUniversalDataSystemEventPropertyArraySetString>("4llLk7YJRTE");
+    lib.Export<&sceNpUniversalDataSystemEventPropertyArraySetObject>("XY14n3jNIpE");
     lib.Export<&sceNpUniversalDataSystemPostEvent>("CzkKf7ahIyU");
 }
 

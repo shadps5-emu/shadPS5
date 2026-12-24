@@ -44,6 +44,8 @@ std::string_view NameOf(Class log_class) {
         return "Kernel.Vmm";
     case Class::Lib_Agc:
         return "Lib.Agc";
+    case Class::Lib_AppContent:
+        return "Lib.AppContent";
     case Class::Lib_AudioOut:
         return "Lib.AudioOut";
     case Class::Lib_CommonDlg:
@@ -58,8 +60,12 @@ std::string_view NameOf(Class log_class) {
         return "Lib.Net";
     case Class::Lib_NetCtl:
         return "Lib.NetCtl";
+    case Class::Lib_NpEntitlement:
+        return "Lib.NpEntitlementAccess";
     case Class::Lib_NpGameIntent:
         return "Lib.NpGameIntent";
+    case Class::Lib_NpManager:
+        return "Lib.NpManager";
     case Class::Lib_NpTrophy2:
         return "Lib.NpTrophy2";
     case Class::Lib_NpUds:

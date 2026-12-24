@@ -4,6 +4,7 @@
 //   2026-12-23  libSceNpTrophy2's contexts and its unlock callback. A PS5 game doesn't unlock
 //               trophies, the console does by the events it posts: see trophies.h.
 //   2026-12-23  The handles, registering a context, and what a game asks of its trophies.
+//   2026-12-24  sceNpTrophy2GetTrophyInfoArray, and the unlock callback is called.
 
 #pragma once
 
@@ -103,11 +104,23 @@ s32 PS5_SYSV_ABI sceNpTrophy2GetGameInfo(s32 context, s32 handle,
 s32 PS5_SYSV_ABI sceNpTrophy2GetTrophyInfo(s32 context, s32 handle, s32 trophy_id,
                                            ProsperoNpTrophy2Details* details,
                                            ProsperoNpTrophy2Data* data);
+// Those from offset on, limit at most: count is how many it gives. Either array may be null, but
+// not both.
+s32 PS5_SYSV_ABI sceNpTrophy2GetTrophyInfoArray(s32 context, s32 handle, u32 offset, u32 limit,
+                                                ProsperoNpTrophy2Details* details,
+                                                ProsperoNpTrophy2Data* data, u32* count);
 s32 PS5_SYSV_ABI sceNpTrophy2RegisterUnlockCallback(ProsperoNpTrophy2UnlockCallback callback,
                                                     void* userdata);
 
 // What the game wants to be told of an unlocked trophy with, from its sceNpCheckCallback.
 UnlockCallback GetUnlockCallback();
+
+// A user has a new trophy: the game is told at its next sceNpCheckCallback, if it has a registered
+// context for it and a callback.
+void OnTrophyUnlocked(s32 user_id, u32 service_label, s32 trophy_id);
+
+// sceNpCheckCallback's part: calls the game's callback for each new trophy, on its own thread.
+void RunUnlockCallbacks();
 
 // No contexts and no callback, as before the game.
 void Reset();

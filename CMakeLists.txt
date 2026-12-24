@@ -367,15 +367,21 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/libc_internal/libc_internal.cpp
          src/core/libraries/libc_internal/libc_internal.h
          src/core/libraries/libs.cpp
+         src/core/libraries/app_content/app_content.cpp
+         src/core/libraries/app_content/app_content.h
          src/core/libraries/network/net.cpp
          src/core/libraries/network/net.h
          src/core/libraries/network/net_error.h
          src/core/libraries/network/netctl.cpp
          src/core/libraries/network/netctl.h
          src/core/libraries/np/np_common.h
+         src/core/libraries/np/np_entitlement_access.cpp
+         src/core/libraries/np/np_entitlement_access.h
          src/core/libraries/np/np_error.h
          src/core/libraries/np/np_game_intent.cpp
          src/core/libraries/np/np_game_intent.h
+         src/core/libraries/np/np_manager.cpp
+         src/core/libraries/np/np_manager.h
          src/core/libraries/np/np_trophy2.cpp
          src/core/libraries/np/np_trophy2.h
          src/core/libraries/np/np_universal_data_system.cpp

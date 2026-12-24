@@ -30,6 +30,7 @@
 #include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/agc/agc.h"
+#include "core/libraries/app_content/app_content.h"
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/dialogs/message_dialog.h"
@@ -444,6 +445,7 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         Input::Initialize();
         Input::LoadBindings(id);
         Libraries::Np::Trophies::Load();
+        Libraries::AppContent::SetUserDefinedParams(m_param.user_defined_params);
         auto& process = CurProc();
         Libraries::InitHLELibs(process.hle_modules);
         // execve: the eboot, libkernel and the stack. The game's other modules are loaded by

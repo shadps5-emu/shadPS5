@@ -7,6 +7,7 @@
 //               or, for the platinum, by the others, are from MIT-licensed code. What a user has is
 //               in a JSON file of the user's trophy2/nobackup/data for each set.
 //   2026-12-23  A set's title and groups, the trophies' other texts, and what a game asks of them.
+//   2026-12-24  The ids of a set's trophies, and libSceNpTrophy2 is told of those unlocked.
 
 #include <algorithm>
 #include <chrono>
@@ -28,6 +29,7 @@
 #include "core/file_format/npbind.h"
 #include "core/file_format/ucp.h"
 #include "core/file_sys/fs.h"
+#include "core/libraries/np/np_trophy2.h"
 #include "core/libraries/np/trophies.h"
 #include "core/user_manager.h"
 
@@ -480,8 +482,9 @@ void OnEvent(s32 user_id, u32 service_label, std::string_view event, const Numbe
         }
         listener = g_listener;
     }
-    if (listener) {
-        for (const auto& trophy : unlocked) {
+    for (const auto& trophy : unlocked) {
+        NpTrophy2::OnTrophyUnlocked(user_id, service_label, trophy.trophy_id);
+        if (listener) {
             listener(trophy);
         }
     }
@@ -544,6 +547,17 @@ std::optional<TrophyInfo> GetTrophyInfo(s32 user_id, u32 service_label, s32 trop
         info.progress = progress->second;
     }
     return info;
+}
+
+std::vector<s32> GetTrophyIds(u32 service_label) {
+    std::scoped_lock lock{g_mutex};
+    std::vector<s32> ids;
+    if (service_label < g_sets.size()) {
+        for (const auto& trophy : g_sets[service_label].trophies) {
+            ids.push_back(trophy.id);
+        }
+    }
+    return ids;
 }
 
 void Reset() {
