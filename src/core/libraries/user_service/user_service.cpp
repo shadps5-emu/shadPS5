@@ -7,6 +7,7 @@
 //   2026-12-21  shadps5test's GetEvent, GetUserName and GetUserColor, so that a game learns of
 //               players logging in and out and can show their names and colours.
 //   2026-12-23  Terminate.
+//   2026-12-24  shadps5test's GetUserNumber: the user's player number, 1 to 4.
 
 #include <algorithm>
 #include <cstring>
@@ -206,6 +207,25 @@ s32 PS5_SYSV_ABI sceUserServiceGetUserName(int user_id, char* user_name, std::si
     return PROSPERO_OK;
 }
 
+s32 PS5_SYSV_ABI sceUserServiceGetUserNumber(int user_id, s32* number) {
+    LOG_DEBUG(Lib_UserService, "called user_id = {}", user_id);
+    if (!IsInitialized()) {
+        return PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED;
+    }
+    const auto* user = UserManagement.GetUserByID(user_id);
+    if (user == nullptr || !user->logged_in) {
+        LOG_ERROR(Lib_UserService, "No user is logged in for user_id = {}", user_id);
+        return PROSPERO_USER_SERVICE_ERROR_NOT_LOGGED_IN;
+    }
+    if (number == nullptr) {
+        LOG_ERROR(Lib_UserService, "number is null");
+        return PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT;
+    }
+    // The user's player number, 1 to 4.
+    *number = user->player_index;
+    return PROSPERO_OK;
+}
+
 s32 PS5_SYSV_ABI sceUserServiceGetUserColor(int user_id, ProsperoUserServiceUserColor* color) {
     LOG_DEBUG(Lib_UserService, "called user_id = {}", user_id);
     if (color == nullptr) {
@@ -233,6 +253,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceUserServiceInitialize>("j3YMu1MVNNo");
     lib.Export<&sceUserServiceGetEvent>("yH17Q6NWtVg");
     lib.Export<&sceUserServiceGetUserName>("1xxcMiGu2fo");
+    lib.Export<&sceUserServiceGetUserNumber>("qbwy0Ub8b3M");
     lib.Export<&sceUserServiceGetUserColor>("lUoqwTQu4Go");
 }
 

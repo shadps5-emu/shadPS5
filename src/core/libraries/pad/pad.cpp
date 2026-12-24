@@ -24,6 +24,7 @@
 //   2026-12-23  The pads read as intercepted while a dialog is open.
 //   2026-12-24  scePadSetVibration, at the intensity the user set, and scePadSetVibrationMode: the
 //               two motors work in every mode. They stop when the game closes the pad or ends.
+//   2026-12-24  scePadOpen logs why it refuses.
 
 #include <algorithm>
 #include <mutex>
@@ -161,13 +162,18 @@ int PS5_SYSV_ABI scePadOpen(ProsperoUserServiceUserId userId, s32 type, s32 inde
                             [[maybe_unused]] const ProsperoPadOpenParam* pParam) {
     std::scoped_lock lock{g_mutex};
     if (!g_initialized) {
+        LOG_ERROR(Lib_Pad, "Not initialized");
         return PROSPERO_PAD_ERROR_NOT_INITIALIZED;
     }
     if (!IsPortType(type) || (type == PROSPERO_PAD_PORT_TYPE_REMOTE_CONTROL &&
                               userId != PROSPERO_USER_SERVICE_USER_ID_SYSTEM)) {
+        LOG_ERROR(Lib_Pad, "Invalid port: user_id = {}, type = {}, index = {}", userId, type,
+                  index);
         return PROSPERO_PAD_ERROR_INVALID_ARG;
     }
     if (g_handles.contains({userId, type, index}) || g_handles.size() >= MaxHandles) {
+        LOG_ERROR(Lib_Pad, "Opened already, or no room: user_id = {}, type = {}, index = {}",
+                  userId, type, index);
         return PROSPERO_PAD_ERROR_ALREADY_OPENED;
     }
 
@@ -175,10 +181,12 @@ int PS5_SYSV_ABI scePadOpen(ProsperoUserServiceUserId userId, s32 type, s32 inde
     const User* u = nullptr;
     if (type != PROSPERO_PAD_PORT_TYPE_REMOTE_CONTROL) {
         if (!IsValidUserId(userId)) {
+            LOG_ERROR(Lib_Pad, "Invalid user_id = {}", userId);
             return PROSPERO_DEVICE_SERVICE_ERROR_INVALID_USER;
         }
         u = UserManagement.GetUserByID(userId);
         if (u == nullptr || !u->logged_in) {
+            LOG_ERROR(Lib_Pad, "user_id = {} is not logged in", userId);
             return PROSPERO_DEVICE_SERVICE_ERROR_USER_NOT_LOGIN;
         }
     }

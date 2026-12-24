@@ -243,6 +243,26 @@ TEST_F(UserServiceTest, UserNames) {
 }
 
 // The four default players are blue, red, green and pink, as on a console.
+// A logged in user's player number.
+TEST_F(UserServiceTest, UserNumbers) {
+    const auto get_number = Export<s32 PS5_SYSV_ABI (*)(int, s32*)>("qbwy0Ub8b3M");
+    ASSERT_NE(get_number, nullptr);
+    LogInFour();
+    s32 number = -1;
+    EXPECT_EQ(get_number(First, &number), PROSPERO_USER_SERVICE_ERROR_NOT_INITIALIZED);
+    ASSERT_EQ(sceUserServiceInitialize(nullptr), PROSPERO_OK);
+    for (s32 i = 0; i < 4; i++) {
+        ASSERT_EQ(get_number(First + i, &number), PROSPERO_OK);
+        EXPECT_EQ(number, i + 1);
+    }
+    EXPECT_EQ(get_number(First, nullptr), PROSPERO_USER_SERVICE_ERROR_INVALID_ARGUMENT);
+    number = -1;
+    EXPECT_EQ(get_number(First + 100, &number), PROSPERO_USER_SERVICE_ERROR_NOT_LOGGED_IN);
+    UserManagement.LogoutUser(UserManagement.GetUserByPlayerIndex(2));
+    EXPECT_EQ(get_number(First + 1, &number), PROSPERO_USER_SERVICE_ERROR_NOT_LOGGED_IN);
+    EXPECT_EQ(number, -1) << "left alone";
+}
+
 TEST_F(UserServiceTest, UserColors) {
     using enum ProsperoUserServiceUserColor;
     ProsperoUserServiceUserColor color{};
