@@ -13,6 +13,7 @@
 //   2026-12-24  The PS5's geometry shader's start and vertex fetch, as a mesh shader.
 //   2026-12-24  SDWA: operands read, and results are written to, a byte or a half of a register.
 //   2026-12-24  ScanVertexFetch follows the SGPRs a shader puts away in a VGPR's lanes.
+//   2026-12-24  A fetch shader's dump goes to the game's folder.
 
 #include "common/div_ceil.h"
 #include "common/io_file.h"
@@ -1371,10 +1372,7 @@ void Translator::EmitFetch(const GcnInst& inst) {
 
     if (EmulatorSettings.IsDumpShaders()) {
         using namespace Common::FS;
-        const auto dump_dir = GetUserPath(PathType::ShaderDir) / "dumps";
-        if (!std::filesystem::exists(dump_dir)) {
-            std::filesystem::create_directories(dump_dir);
-        }
+        const auto dump_dir = MakeShaderDumpDir();
         const auto filename = fmt::format("vs_{:#018x}.fetch.bin", info.pgm_hash);
         const auto file = IOFile{dump_dir / filename, FileAccessMode::Create};
         const auto* code = GetFetchShaderCode(info, code_sgpr_base);

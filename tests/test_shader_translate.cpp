@@ -11,7 +11,9 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
+#include <string>
 #include <vector>
 
 #include <SDL3/SDL_hints.h>
@@ -35,6 +37,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/blit_helper.h"
 
+#include "running_game.h"
 #include "test_programs.h"
 #include "vulkan_window.h"
 
@@ -618,6 +621,64 @@ TEST_F(ShaderCompileTest, ConstantPixelShader) {
     EXPECT_TRUE(NoValidationErrors());
     EXPECT_EQ(BuildPipeline(), vk::Result::eSuccess);
     EXPECT_TRUE(NoValidationErrors());
+}
+
+// What the recompiler dumps goes to the game's folder, or to the dumps folder without a game.
+TEST_F(ShaderCompileTest, DumpsToTheGamesFolder) {
+    namespace fs = std::filesystem;
+    using Common::FS::PathType;
+    const auto saved_dir = Common::FS::GetUserPath(PathType::ShaderDir);
+    const auto shader_dir = fs::temp_directory_path() / "shadps5_recompiler_dump_test";
+    fs::remove_all(shader_dir);
+    fs::create_directories(shader_dir);
+    Common::FS::SetUserPath(PathType::ShaderDir, shader_dir);
+    EmulatorSettings.SetDumpShaders(true);
+
+    // It reads its color through a pointer, which takes an SRT program.
+    alignas(256) static constexpr std::array<u32, 7> PsPointer = {
+        0xF4000080, 0xFA000000, // s_load_dword s2, s[0:1], 0x0
+        0xBF8C0000,             // s_waitcnt 0
+        0x7E000202,             // v_mov_b32 v0, s2
+        0xF8001801, 0x00000000, // exp mrt0 v0, off, off, off done vm
+        0xBF810000,             // s_endpgm
+    };
+    const auto color = std::bit_cast<std::array<u32, 2>>(constants.data());
+    const auto compile = [&] {
+        SetRenderShaders(PsPointer, color);
+        EXPECT_TRUE(Compile());
+    };
+    // The files in a folder, by what follows their hash, and its folders.
+    const auto list = [](const fs::path& dir) {
+        std::set<std::string> out;
+        for (const auto& entry : fs::directory_iterator(dir)) {
+            const auto name = entry.path().filename().string();
+            out.insert(entry.is_directory() ? name : name.substr(0, 2) + name.substr(21));
+        }
+        return out;
+    };
+    std::set<std::string> game_files;
+    {
+        const RunningGame game{"PPSA01234"};
+        compile();
+        EXPECT_EQ(list(shader_dir / "dumps"), std::set<std::string>{"PPSA01234"});
+        game_files = list(shader_dir / "dumps" / "PPSA01234");
+    }
+    for (const char* file : {"fs_0.bin", "fs_0.spv", "vs_0.bin", "vs_0.spv", "fs.srtprogram.txt"}) {
+        EXPECT_TRUE(game_files.contains(file)) << file;
+    }
+    EXPECT_TRUE(std::ranges::any_of(
+        game_files, [](const auto& file) { return file.ends_with("irprogram.txt"); }));
+    EXPECT_TRUE(std::ranges::any_of(game_files,
+                                    [](const auto& file) { return file.ends_with("asl.txt"); }));
+
+    fs::remove_all(shader_dir / "dumps");
+    cache = std::make_unique<Vulkan::PipelineCache>(*instance, *scheduler, gpu.get(), 31);
+    compile();
+    EXPECT_EQ(list(shader_dir / "dumps"), game_files);
+
+    EmulatorSettings.SetDumpShaders(false);
+    Common::FS::SetUserPath(PathType::ShaderDir, saved_dir);
+    fs::remove_all(shader_dir);
 }
 
 TEST_F(ShaderCompileTest, TexturedPixelShader) {

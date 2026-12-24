@@ -9,6 +9,8 @@
 
 #include "common/path_util.h"
 
+#include "running_game.h"
+
 namespace fs = std::filesystem;
 using Common::FS::PathType;
 
@@ -59,18 +61,21 @@ protected:
         saved_user = Common::FS::GetUserPath(PathType::UserDir);
         saved_log = Common::FS::GetUserPath(PathType::LogDir);
         ps5_saved = Common::FS::GetUserPath(PathType::Ps5Dir);
+        shader_saved = Common::FS::GetUserPath(PathType::ShaderDir);
     }
 
     void TearDown() override {
         Common::FS::SetUserPath(PathType::UserDir, saved_user);
         Common::FS::SetUserPath(PathType::LogDir, saved_log);
         Common::FS::SetUserPath(PathType::Ps5Dir, ps5_saved);
+        Common::FS::SetUserPath(PathType::ShaderDir, shader_saved);
         TempDirTest::TearDown();
     }
 
     fs::path saved_user;
     fs::path saved_log;
     fs::path ps5_saved;
+    fs::path shader_saved;
 };
 
 using FindGameTest = TempDirTest;
@@ -147,6 +152,22 @@ TEST_F(UserPathTest, SetToExistingFolder) {
     EXPECT_EQ(Common::FS::GetUserPathString(PathType::LogDir), Common::FS::PathToUTF8String(root));
     // Only the path that was set changes.
     EXPECT_EQ(Common::FS::GetUserPath(PathType::UserDir), saved_user);
+}
+
+TEST_F(UserPathTest, ShaderDumpsAreByGame) {
+    Common::FS::SetUserPath(PathType::ShaderDir, root);
+    const auto dumps = root / "dumps";
+    EXPECT_EQ(Common::FS::ShaderDumpDir(GAME_ID), dumps / GAME_ID);
+    EXPECT_EQ(Common::FS::ShaderDumpDir(""), dumps) << "no title ID";
+    EXPECT_FALSE(fs::exists(dumps));
+
+    EXPECT_EQ(Common::FS::MakeShaderDumpDir(), dumps) << "no game";
+    EXPECT_TRUE(fs::is_directory(dumps));
+    const RunningGame game{GAME_ID};
+    for (int i = 0; i < 2; i++) {
+        EXPECT_EQ(Common::FS::MakeShaderDumpDir(), dumps / GAME_ID);
+        EXPECT_TRUE(fs::is_directory(dumps / GAME_ID));
+    }
 }
 
 TEST_F(UserPathTest, MissingFolderIsIgnored) {

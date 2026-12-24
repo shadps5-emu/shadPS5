@@ -19,6 +19,7 @@
 //   2026-12-23  The stages' waves of 32 lanes. A vertex stage that's a geometry shader, which makes
 //               primitives of its own, has its draws skipped: it needs a mesh shader.
 //   2026-12-24  A geometry shader runs as a mesh shader, or its draws are skipped if it can't.
+//   2026-12-24  The dumps go to the game's folder.
 
 #include <algorithm>
 #include <bit>
@@ -731,10 +732,7 @@ void PipelineCache::DumpShader(std::span<const u32> code, u64 hash, Shader::HwSt
     }
 
     using namespace Common::FS;
-    const auto dump_dir = GetUserPath(PathType::ShaderDir) / "dumps";
-    if (!std::filesystem::exists(dump_dir)) {
-        std::filesystem::create_directories(dump_dir);
-    }
+    const auto dump_dir = MakeShaderDumpDir();
     const auto filename = fmt::format("{}.{}", GetShaderName(stage, hash, perm_idx), ext);
     const auto file = IOFile{dump_dir / filename, FileAccessMode::Create};
     file.WriteSpan(code);

@@ -8,17 +8,15 @@
 //   2026-12-18  A created shader goes to the shader map, with the tables a vertex shader fetches
 //               its attributes from, and the program's code size apart from its literals, which the
 //               shader map gives the recompiler, as it would decode the literals as instructions.
+//   2026-12-24  ShaderDumpDir is in path_util, for the recompiler's dumps too.
 
 #include <cstring>
-#include <filesystem>
 #include <iterator>
 #include <optional>
-#include <system_error>
 #include <fmt/format.h>
 #include <xxhash.h>
 
 #include "common/alignment.h"
-#include "common/elf_info.h"
 #include "common/io_file.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
@@ -35,12 +33,7 @@ namespace {
 // Writes a dump, as shadPS4's PipelineCache::DumpShader does, to the game's dump folder.
 void DumpShader(std::span<const u8> code, const std::string& name, std::string_view ext) {
     using namespace Common::FS;
-    const auto& info = Common::ElfInfo::Instance();
-    const auto dump_dir = ShaderDumpDir(info.IsInitialized() ? info.GameSerial() : "");
-    std::error_code ec;
-    if (!std::filesystem::exists(dump_dir, ec)) {
-        std::filesystem::create_directories(dump_dir, ec);
-    }
+    const auto dump_dir = MakeShaderDumpDir();
     const auto filename = fmt::format("{}.{}", name, ext);
     const auto file = IOFile{dump_dir / filename, FileAccessMode::Create};
     if (!file.IsOpen()) {
@@ -133,11 +126,6 @@ std::string ShaderTypeName(u8 type) {
         return "fs";
     }
     return fmt::format("type{}", type);
-}
-
-std::filesystem::path ShaderDumpDir(std::string_view title_id) {
-    const auto dumps = Common::FS::GetUserPath(Common::FS::PathType::ShaderDir) / "dumps";
-    return title_id.empty() ? dumps : dumps / title_id;
 }
 
 std::string ShaderName(u8 type, u64 hash) {

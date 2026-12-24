@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-24  The dumps go to the game's folder.
 
 #include <map>
 #include <string>
@@ -26,10 +27,7 @@ void DumpProgram(const Program& program, const Info& info, const std::string& ty
         return;
     }
 
-    const auto dump_dir = GetUserPath(PathType::ShaderDir) / "dumps";
-    if (!std::filesystem::exists(dump_dir)) {
-        std::filesystem::create_directories(dump_dir);
-    }
+    const auto dump_dir = MakeShaderDumpDir();
     const auto ir_filename =
         fmt::format("{}_{:#018x}.{}irprogram.txt", info.hw_stage, info.pgm_hash, type);
     const auto ir_file = IOFile{dump_dir / ir_filename, FileAccessMode::Create, FileType::TextFile};

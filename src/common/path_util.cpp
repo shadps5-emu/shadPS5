@@ -8,9 +8,13 @@
 //   2026-12-14  Games found by ID may be .pkg files too
 //   2026-12-18  ShadPS4's ShaderDir, for the shader dumps.
 //   2026-12-19  shadPS4's HomeDir, where the users' directories are: the PS5's /user/home.
+//   2026-12-24  ShaderDumpDir, from shader_dump, and MakeShaderDumpDir: all the shader dumps go to
+//               the game's folder.
 
 #include <fstream>
+#include <system_error>
 #include <unordered_map>
+#include "common/elf_info.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "common/types.h"
@@ -150,6 +154,23 @@ fs::path GetPs5Path(std::string_view ps5_path) {
         ps5_path.remove_prefix(1);
     }
     return (GetUserPath(PathType::Ps5Dir) / ps5_path).make_preferred();
+}
+
+fs::path ShaderDumpDir(std::string_view title_id) {
+    const auto dumps = GetUserPath(PathType::ShaderDir) / "dumps";
+    return title_id.empty() ? dumps : dumps / title_id;
+}
+
+fs::path MakeShaderDumpDir() {
+    const auto& info = ElfInfo::Instance();
+    auto dump_dir = ShaderDumpDir(info.IsInitialized() ? info.GameSerial() : "");
+    std::error_code ec;
+    fs::create_directories(dump_dir, ec);
+    if (ec) {
+        LOG_ERROR(Common_Filesystem, "Can't create {}: {}", PathToUTF8String(dump_dir),
+                  ec.message());
+    }
+    return dump_dir;
 }
 
 std::optional<fs::path> FindGameByID(const fs::path& dir, const std::string& game_id,

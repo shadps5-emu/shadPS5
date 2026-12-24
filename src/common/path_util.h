@@ -6,11 +6,14 @@
 //   2026-11-19  Copied from shadPS4 Emulator Project
 //   2026-12-18  ShadPS4's ShaderDir, for the shader dumps.
 //   2026-12-19  shadPS4's HomeDir, where the users' directories are: the PS5's /user/home.
+//   2026-12-24  ShaderDumpDir, from shader_dump, and MakeShaderDumpDir: all the shader dumps go to
+//               the game's folder.
 
 #pragma once
 
 #include <filesystem>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace Common::FS {
@@ -101,6 +104,22 @@ void CreatePs5Folders(const std::filesystem::path& root);
  * @returns The host path, under the Ps5Dir path.
  */
 [[nodiscard]] std::filesystem::path GetPs5Path(std::string_view ps5_path);
+
+/**
+ * Gets where a game's shaders are dumped.
+ *
+ * @param title_id The game's title ID
+ *
+ * @returns user/shader/dumps/{title_id}, or the dumps folder itself when there's no title ID.
+ */
+[[nodiscard]] std::filesystem::path ShaderDumpDir(std::string_view title_id);
+
+/**
+ * Creates the folder the running game's shaders are dumped to, if it isn't there.
+ *
+ * @returns Its path: the dumps folder itself when no game is running.
+ */
+std::filesystem::path MakeShaderDumpDir();
 
 /**
  * Recursively searches for an installed game by its ID.

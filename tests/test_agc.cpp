@@ -28,6 +28,8 @@
 #include "core/libraries/libs.h"
 #include "video_core/amdgpu/shader_map.h"
 
+#include "running_game.h"
+
 using namespace Libraries::Agc;
 
 namespace {
@@ -1336,11 +1338,21 @@ TEST(ShaderDumpNames, ProgramSizeAndNames) {
     EXPECT_EQ(ShaderTypeName(static_cast<u8>(ShaderType::Fs)), "fs");
     EXPECT_EQ(ShaderTypeName(9), "type9");
     EXPECT_EQ(ShaderName(static_cast<u8>(ShaderType::Cs), 0xABC), "cs_0x0000000000000abc");
+}
 
-    // A game's dumps go in a folder named for its title ID.
-    const auto dumps = Common::FS::GetUserPath(Common::FS::PathType::ShaderDir) / "dumps";
-    EXPECT_EQ(ShaderDumpDir("PPSA01234"), dumps / "PPSA01234");
-    EXPECT_EQ(ShaderDumpDir(""), dumps) << "no title ID";
+// A game's dumps go in a folder named for its title ID.
+TEST_F(ShaderDumpTest, DumpsToTheGamesFolder) {
+    ShaderCode code;
+    const auto name = ShaderName(static_cast<u8>(ShaderType::Ps), ShaderProgramHash(code.Span()));
+    const RunningGame game{"PPSA01234"};
+    EmulatorSettings.SetDumpShaders(true);
+    ShaderBinary ps{ShaderType::Ps, SPI_SHADER_PGM_LO_PS};
+    ps.header.shader_size = ShaderCode::Size;
+    Shader* shader = nullptr;
+    ASSERT_EQ(create(&shader, &ps.header, code.bytes), PROSPERO_OK);
+    EXPECT_EQ(Dumps(), std::vector<fs::path>{"PPSA01234"});
+    EXPECT_TRUE(fs::exists(shader_dir / "dumps" / "PPSA01234" / (name + ".bin")));
+    EXPECT_TRUE(fs::exists(shader_dir / "dumps" / "PPSA01234" / (name + ".txt")));
 }
 
 TEST_F(ShaderDumpTest, DumpsCreatedShaders) {
