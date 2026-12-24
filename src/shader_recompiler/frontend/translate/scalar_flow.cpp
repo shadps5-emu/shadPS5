@@ -9,6 +9,7 @@
 //   2026-12-18  S_CLAUSE and S_WAITCNT_DEPCTR, the PS5's scheduling hints, and the S_CBRANCH_CDBG
 //               branches, which wait for a debugger that is never attached, do nothing.
 //   2026-12-24  A geometry shader's GS_ALLOC_REQ gives the mesh shader's counts.
+//   2026-12-24  S_GETPC_B64 into VCC.
 
 #include "shader_recompiler/frontend/opcodes.h"
 #include "shader_recompiler/frontend/translate/translate.h"
@@ -86,6 +87,12 @@ void Translator::S_GETREG_B32(const GcnInst& inst) {
 }
 
 void Translator::S_GETPC_B64(const GcnInst& inst) {
+    // Into SGPRs or VCC.
+    if (inst.dst[0].field == OperandField::VccLo) {
+        ir.SetVccLo(ir.GetPcLo(ir.Imm32(pc)));
+        ir.SetVccHi(ir.Imm32(0));
+        return;
+    }
     const IR::ScalarReg dst{inst.dst[0].code};
     ir.SetScalarReg(dst, ir.GetPcLo(ir.Imm32(pc)));
     ir.SetScalarReg(dst + 1, ir.Imm32(0));

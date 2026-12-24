@@ -936,6 +936,34 @@ TEST_F(ShaderCompileTest, RunsShiftsWithAnAdd) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// A load's address may be in VCC, which s_getpc_b64 may write too.
+TEST_F(ShaderCompileTest, RunsLoadsThroughVcc) {
+    alignas(256) static constexpr std::array<u32, 10> program = {
+        0xBEEA1F00,             // s_getpc_b64 vcc
+        0xBEEA0400,             // s_mov_b64 vcc, s[0:1]
+        0xF4040135, 0xFA000004, // s_load_dwordx2 s[4:5], vcc, 4
+        0x7E000205,             // v_mov_b32 v0, s5
+        0x7E02026B,             // v_mov_b32 v1, vcc_hi
+        0x7E040204,             // v_mov_b32 v2, s4
+        0xF8001807, 0x00020100, // exp mrt0 v0, v1, v2, off done vm
+        0xBF810000,             // s_endpgm
+    };
+    alignas(256) static constexpr std::array<u32, 4> table = {1, 2, 3, 4};
+    const auto address = reinterpret_cast<u64>(table.data());
+    const std::array<u32, 2> user_data = {static_cast<u32>(address),
+                                          static_cast<u32>(address >> 32)};
+    SetRenderShaders(program, user_data);
+    AmdGpu::ShaderMapAdd(reinterpret_cast<VAddr>(program.data()),
+                         {.code_size_bytes = sizeof(program), .hash = 0x9200});
+    ASSERT_TRUE(Compile());
+    const auto pixel = Render();
+    ASSERT_TRUE(pixel.has_value());
+    EXPECT_EQ((*pixel)[0], 3u);
+    EXPECT_EQ((*pixel)[1], user_data[1]);
+    EXPECT_EQ((*pixel)[2], 2u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // S_BITCMP1_B64 and S_BITCMP0_B64, with bits 4 and 63. Only the low 6 bits of a position count.
 TEST_F(ShaderCompileTest, RunsBitCompares) {
     for (const u32 bit : {0u, 4u, 5u, 31u, 32u, 36u, 62u, 63u, 64u, 68u}) {
