@@ -409,8 +409,8 @@ KernelError DynlibsInfo::ProcInitializeStep1(ExecImageParams& image, LibraryInfo
     lib->eh_frame_hdr_addr = image.eh_frame_hdr_addr;
     lib->eh_frame_hdr_size = image.eh_frame_hdr_size;
     if (lib->eh_frame_hdr_addr != 0 && lib->eh_frame_hdr_size != 0) {
-        Elf64GetEhFrameInfo(lib->eh_frame_hdr_addr, lib->eh_frame_hdr_size, 0, lib->mapbase,
-                            lib->mapbase + lib->text_size, lib->eh_frame_addr, lib->eh_frame_size);
+        Elf64GetEhFrameInfo(lib->eh_frame_hdr_addr, lib->eh_frame_hdr_size, lib->relocbase,
+                            lib->elf.GetProgramHeader(), lib->eh_frame_addr, lib->eh_frame_size);
     }
     lib->tls = image.tls;
     lib->tls.modid = 1;

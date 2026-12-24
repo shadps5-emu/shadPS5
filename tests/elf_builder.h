@@ -337,6 +337,8 @@ struct Ps5Module {
     static constexpr u64 LOADER = 0xFE10;
     static constexpr u64 DATA_MEMSZ = 0x3E00;
     static constexpr u64 RODATA_FILL = 0x55;
+    static constexpr u64 UNWIND_HEADER = RODATA + 0x80;
+    static constexpr u64 UNWIND_TABLE = RODATA + 0x90;
 
     Options options{};
     std::vector<u8> code{0xC3};
@@ -355,13 +357,14 @@ struct Ps5Module {
     std::vector<Rela> jmprels;
     u64 tls_size = 0; // a PT_TLS of this many bytes at DATA, when not 0
     bool gnu_relro = true;
+    bool unwind_table = false;        // PT_GNU_EH_FRAME and its .eh_frame, in the read-only data
     u32 loader_flags = 0;             // no access, as the PS5's SDK makes it
     u32 procparam_magic = 0x4942524F; // "ORBI"
     // The param's segment type and size field: a module's param is 0x61000002, with the magic
     // 0x3C13F4BF and SDKs at the same places.
     u32 param_segment = 0x61000001;
     u64 param_size = 0x60;
-    bool libversion = false;          // a PT_SCE_LIBVERSION record
+    bool libversion = false; // a PT_SCE_LIBVERSION record
     // Tags left out (for broken modules) or added after the others.
     std::vector<s64> drop;
     std::vector<std::pair<s64, u64>> extra;
@@ -488,6 +491,17 @@ struct Ps5Module {
         rodata.Add(options.ps5_sdk, 4);
         rodata.Pad(0x60);
         rodata.bytes.resize(0x80, RODATA_FILL);
+        if (unwind_table) {
+            // The header: version, encodings (the table's address is relative), the address.
+            rodata.Add(0x3b031b01, 4);
+            rodata.Add(UNWIND_TABLE - (UNWIND_HEADER + 4), 4);
+            rodata.Pad(UNWIND_TABLE - RODATA);
+            // A record of 0x14 bytes, then the end.
+            rodata.Add(0x14, 4);
+            rodata.bytes.resize(rodata.bytes.size() + 0x14, 0xEE);
+            rodata.Add(0, 4);
+            rodata.bytes.resize(rodata.bytes.size() + 0x20, RODATA_FILL);
+        }
 
         std::vector<Segment> segments = {
             {1, 5, 0, code},
@@ -504,6 +518,10 @@ struct Ps5Module {
         }
         if (gnu_relro) {
             segments.push_back({0x6474e552, 4, RELRO, std::vector<u8>(0x40, 0xAA), 0x3000, 1});
+        }
+        if (unwind_table) {
+            const auto at = rodata.bytes.begin() + (UNWIND_HEADER - RODATA);
+            segments.push_back({0x6474e550, 4, UNWIND_HEADER, std::vector<u8>(at, at + 8), 0, 4});
         }
         if (tls_size != 0) {
             // Its image is the start of DATA.

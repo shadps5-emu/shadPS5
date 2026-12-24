@@ -410,6 +410,31 @@ TEST_F(DynlibTest, GnuRelroIsReadOnlyOnceRelocated) {
     EXPECT_EQ(dl().libprogram->relro_addr, 0u);
 }
 
+TEST_F(DynlibTest, UnwindTableInTheReadOnlyData) {
+    auto eboot = Eboot();
+    eboot.needed = {"libGame.prx"};
+    eboot.unwind_table = true;
+    auto library = GameLibrary();
+    library.unwind_table = true;
+    Write("sce_module/libGame.prx", library.Build());
+    ASSERT_EQ(Exec(eboot.Build()), KernelError::Ok);
+    ASSERT_EQ(Link(), KernelError::Ok);
+
+    // The game's C++ runtime can't unwind through a module that has no table address.
+    const auto* game = Find("libGame.prx");
+    ASSERT_NE(game, nullptr);
+    for (const auto* object : {static_cast<const LibraryInfo*>(dl().libprogram), game}) {
+        Libraries::Kernel::ProsperoModuleInfoForUnwind info{};
+        info.st_size = sizeof(info);
+        ASSERT_EQ(Libraries::Kernel::sceKernelGetModuleInfoForUnwind(object->mapbase, 1, &info),
+                  PROSPERO_OK);
+        EXPECT_EQ(info.eh_frame_hdr_addr, object->relocbase + TestElf::Ps5Module::UNWIND_HEADER);
+        EXPECT_EQ(info.eh_frame_addr, object->relocbase + TestElf::Ps5Module::UNWIND_TABLE);
+        EXPECT_EQ(info.eh_frame_size, 0x1cu);
+        EXPECT_EQ(info.seg0_addr, object->mapbase);
+    }
+}
+
 TEST_F(DynlibTest, DataSpansEveryWritableSegment) {
     // With PT_GNU_RELRO, data is the last segment only.
     auto module = Eboot();

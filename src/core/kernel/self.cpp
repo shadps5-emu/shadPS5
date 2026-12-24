@@ -13,9 +13,12 @@
 //   2026-12-22  The images' areas by the kernel's names, and a random address in them when
 //               addresses are randomized. The kernel lets an image it can't fit there go past its
 //               area; here it goes to the area's first free address.
+//   2026-12-23  An unwind table (.eh_frame) in a PS5 module's read-only data segment is found.
+//               Only the text segment was searched, so C++ exceptions were never caught.
 
 #include <algorithm>
 #include <cstring>
+#include <span>
 #include <type_traits>
 
 #include "common/alignment.h"
@@ -166,8 +169,9 @@ static BudgetPtype ClassifyModule(std::string_view path, u64 type, BudgetPtype p
     return BudgetPtype::System;
 }
 
-void Elf64GetEhFrameInfo(VAddr header, u64 header_size, VAddr relocbase, VAddr text_start,
-                         VAddr text_end, VAddr& frame_addr, u32& frame_size) {
+void Elf64GetEhFrameInfo(VAddr header, u64 header_size, VAddr relocbase,
+                         std::span<const elf_program_header> phdrs, VAddr& frame_addr,
+                         u32& frame_size) {
     if (header_size < 8) {
         return;
     }
@@ -185,11 +189,18 @@ void Elf64GetEhFrameInfo(VAddr header, u64 header_size, VAddr relocbase, VAddr t
     default:
         return;
     }
-    if (frame < text_start || frame >= text_end) {
+    // The table is in the text segment, or in a PS5 module's read-only data segment.
+    const auto segment = std::ranges::find_if(phdrs, [&](const elf_program_header& phdr) {
+        const VAddr start = relocbase + phdr.p_vaddr;
+        return phdr.p_type == PT_LOAD && (phdr.p_flags & (PF_READ | PF_EXEC)) != 0 &&
+               frame >= start && frame - start < phdr.p_memsz;
+    });
+    if (segment == phdrs.end()) {
         return;
     }
+    const VAddr segment_end = relocbase + segment->p_vaddr + segment->p_memsz;
     VAddr cursor = frame;
-    while (text_end - cursor >= sizeof(u32)) {
+    while (segment_end - cursor >= sizeof(u32)) {
         u32 length{};
         std::memcpy(&length, reinterpret_cast<const void*>(cursor), sizeof(length));
         if (length == 0) {
@@ -200,13 +211,13 @@ void Elf64GetEhFrameInfo(VAddr header, u64 header_size, VAddr relocbase, VAddr t
         u64 prefix = sizeof(length);
         if (length == ~u32{0}) {
             prefix += sizeof(payload);
-            if (text_end - cursor < prefix) {
+            if (segment_end - cursor < prefix) {
                 return;
             }
             std::memcpy(&payload, reinterpret_cast<const void*>(cursor + sizeof(length)),
                         sizeof(payload));
         }
-        if (payload >= text_end - cursor - prefix) {
+        if (payload >= segment_end - cursor - prefix) {
             break;
         }
         cursor += prefix + payload;
@@ -736,8 +747,7 @@ static KernelError LoadSelfImage(Image& obj, SelfImageKind kind, bool wire = fal
             if constexpr (requires { obj.eh_frame_addr; }) {
                 if (shared) {
                     Elf64GetEhFrameInfo(eh_hdr_start, obj.eh_frame_hdr_size, obj.relocbase,
-                                        obj.mapbase, obj.mapbase + obj.text_size, obj.eh_frame_addr,
-                                        obj.eh_frame_size);
+                                        elf_pheader, obj.eh_frame_addr, obj.eh_frame_size);
                 }
             }
             break;
