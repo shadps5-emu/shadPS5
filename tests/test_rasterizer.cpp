@@ -765,6 +765,18 @@ TEST_F(RasterizerTest, DispatchesIntoTheGamesMemory) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// A dispatch of more threads than 16 bits hold runs them all, as a game clears a whole target.
+TEST_F(RasterizerTest, DispatchesManyThreads) {
+    constexpr u32 Count = 200000;
+    u32* data = At<u32>(TextureOffset);
+    std::fill_n(data, Count + 64, 7u);
+    Fill(MakeBuffer(data, 4, Count, Format32Float), 1000, Count, 0x21);
+    for (u32 i = 0; i < Count + 64; ++i) {
+        ASSERT_EQ(data[i], i < Count ? 1000 + i : 7u) << i;
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // A thread group's waves have 64 lanes or 32, as the dispatch says.
 TEST_F(RasterizerTest, DispatchesWavesOf32Lanes) {
     constexpr u32 Count = 64;
