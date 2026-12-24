@@ -22,6 +22,8 @@
 //   2026-12-21  A user's standard port is the pad of their player, 1 to 4, not only player 1's.
 //   2026-12-23  shadPS4's scePadClose.
 //   2026-12-23  The pads read as intercepted while a dialog is open.
+//   2026-12-24  scePadSetVibration, at the intensity the user set, and scePadSetVibrationMode: the
+//               two motors work in every mode. They stop when the game closes the pad or ends.
 
 #include <algorithm>
 #include <mutex>
@@ -89,6 +91,20 @@ void ResetLightBar(const OpenPad& pad) {
         LOG_ERROR(Lib_Pad, "Invalid user colour value {}", colour_index);
     }
     pad.controller->SetLightBar(colour.r, colour.g, colour.b);
+}
+
+// How strong a motor is at the intensity the user set.
+u8 AtIntensity(u8 motor, s32 intensity) {
+    switch (intensity) {
+    case PROSPERO_USER_SERVICE_INTENSITY_OFF:
+        return 0;
+    case PROSPERO_USER_SERVICE_INTENSITY_MEDIUM:
+        return static_cast<u8>(motor * 2 / 3);
+    case PROSPERO_USER_SERVICE_INTENSITY_WEAK:
+        return static_cast<u8>(motor / 3);
+    default:
+        return motor;
+    }
 }
 
 // The port types libScePad opens: standard, special, 3, 4 and remote control.
@@ -190,9 +206,12 @@ int PS5_SYSV_ABI scePadClose(s32 handle) {
     if (!g_initialized) {
         return PROSPERO_PAD_ERROR_NOT_INITIALIZED;
     }
-    if (g_pads.erase(handle) == 0) {
+    const auto it = g_pads.find(handle);
+    if (it == g_pads.end()) {
         return PROSPERO_PAD_ERROR_INVALID_HANDLE;
     }
+    it->second.controller->SetVibration(0, 0);
+    g_pads.erase(it);
     std::erase_if(g_handles, [&](const auto& open) { return open.second == handle; });
     return PROSPERO_OK;
 }
@@ -292,8 +311,46 @@ int PS5_SYSV_ABI scePadSetMotionSensorState(s32 handle, bool bEnable) {
     return PROSPERO_OK;
 }
 
+int PS5_SYSV_ABI scePadSetVibration(s32 handle, const ProsperoPadVibrationParam* pParam) {
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_PAD_ERROR_NOT_INITIALIZED;
+    }
+    if (pParam == nullptr) {
+        return PROSPERO_PAD_ERROR_INVALID_ARG;
+    }
+    const auto it = g_pads.find(handle);
+    if (it == g_pads.end()) {
+        return PROSPERO_PAD_ERROR_INVALID_HANDLE;
+    }
+    LOG_DEBUG(Lib_Pad, "called handle = {} large motor = {} small motor = {}", handle,
+              pParam->largeMotor, pParam->smallMotor);
+    const auto* u = UserManagement.GetUserByID(it->second.user_id);
+    const s32 intensity =
+        u != nullptr ? u->accessibility.vibration : PROSPERO_USER_SERVICE_INTENSITY_STRONG;
+    it->second.controller->SetVibration(AtIntensity(pParam->largeMotor, intensity),
+                                        AtIntensity(pParam->smallMotor, intensity));
+    return PROSPERO_OK;
+}
+
+int PS5_SYSV_ABI scePadSetVibrationMode(s32 handle, s32 mode) {
+    LOG_DEBUG(Lib_Pad, "called handle = {} mode = {}", handle, mode);
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_PAD_ERROR_NOT_INITIALIZED;
+    }
+    // TODO: haptics, which the audio library's vibration ports give the pad.
+    return g_pads.contains(handle) ? PROSPERO_OK : PROSPERO_PAD_ERROR_INVALID_HANDLE;
+}
+
 void Reset() {
     std::scoped_lock lock{g_mutex};
+    // The pads' controllers may be gone already.
+    for (int player = 1; player <= Input::MaxPlayers; ++player) {
+        if (auto* controller = Input::GetController(player); controller != nullptr) {
+            controller->SetVibration(0, 0);
+        }
+    }
     g_initialized = false;
     g_next_handle = 1;
     g_handles.clear();
@@ -310,6 +367,8 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&scePadResetLightBar>("DscD1i9HX1w");
     lib.Export<&scePadGetControllerInformation>("gjP9-KQzoUk");
     lib.Export<&scePadSetMotionSensorState>("clVvL4ZDntw");
+    lib.Export<&scePadSetVibration>("yFVnOdGxvZY");
+    lib.Export<&scePadSetVibrationMode>("W2G-yoyMF5U");
 }
 
 } // namespace Libraries::Pad

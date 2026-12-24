@@ -8,10 +8,13 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <gtest/gtest.h>
 
 #include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_init.h>
+#include <SDL3/SDL_joystick.h>
 #include <SDL3/SDL_keycode.h>
 
 #include "common/path_util.h"
@@ -321,6 +324,84 @@ TEST_F(PadTest, ClosedPads) {
     const int again = Open()(user, 0, 0, nullptr);
     ASSERT_GT(again, 0);
     EXPECT_EQ(ReadState()(again, &data), PROSPERO_OK);
+}
+
+// Rumble reaches a gamepad's motors, the large one as SDL's low frequency, at the user's intensity.
+// It stops when the pad is closed, when the game ends and when the gamepad leaves its player.
+TEST_F(PadTest, VibrationDrivesTheMotors) {
+    const auto close = Pad<ResetLightBarFn>("6ncge5+l5Qs");
+    const auto vibrate =
+        Pad<int(PS5_SYSV_ABI*)(s32, const ProsperoPadVibrationParam*)>("yFVnOdGxvZY");
+    const auto set_mode = Pad<int(PS5_SYSV_ABI*)(s32, s32)>("W2G-yoyMF5U");
+    ASSERT_NE(vibrate, nullptr);
+    ASSERT_NE(set_mode, nullptr);
+    const ProsperoPadVibrationParam both{255, 90};
+    EXPECT_EQ(vibrate(1, &both), PROSPERO_PAD_ERROR_NOT_INITIALIZED);
+    EXPECT_EQ(set_mode(1, 3), PROSPERO_PAD_ERROR_NOT_INITIALIZED);
+
+    ASSERT_TRUE(SDL_Init(SDL_INIT_GAMEPAD)) << SDL_GetError();
+    std::pair<int, int> motors{-1, -1};
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.userdata = &motors;
+    desc.Rumble = [](void* userdata, Uint16 low, Uint16 high) {
+        *static_cast<std::pair<int, int>*>(userdata) = {low, high};
+        return true;
+    };
+    const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+    ASSERT_NE(id, 0u) << SDL_GetError();
+    SDL_Gamepad* gamepad = SDL_OpenGamepad(id);
+    ASSERT_NE(gamepad, nullptr) << SDL_GetError();
+    auto* controller = Input::GetController(1);
+    controller->Connect(static_cast<int>(id));
+
+    using Motors = std::pair<int, int>;
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    const s32 user = Player1()->user_id;
+    s32 handle = Open()(user, 0, 0, nullptr);
+    ASSERT_GT(handle, 0);
+    EXPECT_EQ(set_mode(handle, 3), PROSPERO_OK);
+    EXPECT_EQ(set_mode(handle + 1, 3), PROSPERO_PAD_ERROR_INVALID_HANDLE);
+    EXPECT_EQ(vibrate(handle, nullptr), PROSPERO_PAD_ERROR_INVALID_ARG);
+    EXPECT_EQ(vibrate(handle + 1, &both), PROSPERO_PAD_ERROR_INVALID_HANDLE);
+    EXPECT_EQ(motors, Motors(-1, -1));
+    EXPECT_EQ(vibrate(handle, &both), PROSPERO_OK);
+    EXPECT_EQ(motors, Motors(0xFFFF, 90 * 0x101));
+
+    Player1()->accessibility.vibration = 2;
+    EXPECT_EQ(vibrate(handle, &both), PROSPERO_OK);
+    EXPECT_EQ(motors, Motors(170 * 0x101, 60 * 0x101));
+    Player1()->accessibility.vibration = 3;
+    EXPECT_EQ(vibrate(handle, &both), PROSPERO_OK);
+    EXPECT_EQ(motors, Motors(85 * 0x101, 30 * 0x101));
+    Player1()->accessibility.vibration = 0;
+    EXPECT_EQ(vibrate(handle, &both), PROSPERO_OK);
+    EXPECT_EQ(motors, Motors(0, 0));
+    Player1()->accessibility.vibration = 1;
+
+    EXPECT_EQ(vibrate(handle, &both), PROSPERO_OK);
+    EXPECT_EQ(close(handle), PROSPERO_OK);
+    EXPECT_EQ(motors, Motors(0, 0));
+
+    handle = Open()(user, 0, 0, nullptr);
+    EXPECT_EQ(vibrate(handle, &both), PROSPERO_OK);
+    EXPECT_EQ(motors, Motors(0xFFFF, 90 * 0x101));
+    controller->Disconnect(static_cast<int>(id));
+    EXPECT_EQ(motors, Motors(0, 0));
+
+    controller->Connect(static_cast<int>(id));
+    EXPECT_EQ(vibrate(handle, &both), PROSPERO_OK);
+    EXPECT_EQ(motors, Motors(0xFFFF, 90 * 0x101));
+    Libraries::Pad::Reset();
+    EXPECT_EQ(motors, Motors(0, 0));
+
+    controller->Disconnect(static_cast<int>(id));
+    SDL_CloseGamepad(gamepad);
+    SDL_DetachVirtualJoystick(id);
+    SDL_Quit();
 }
 
 // A game's release lets go of the handles and the initialisation.

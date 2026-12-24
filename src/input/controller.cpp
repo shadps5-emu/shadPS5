@@ -25,6 +25,8 @@
 //   2026-12-22  A user who logs in without a controller gets the device saved for them, if it is
 //               connected and free to go. The keyboard goes back to player 1 when the player it
 //               was moved to is removed.
+//   2026-12-24  shadPS4's SetVibration, with SDL's low frequency motor as the large one. A gamepad
+//               that leaves its player stops.
 
 #include <algorithm>
 #include <array>
@@ -73,6 +75,13 @@ void SetHostPadLED(SDL_Gamepad* pad, u8 r, u8 g, u8 b) {
     }
 }
 
+// The large motor is the low frequency one. SDL stops them after about a minute at most.
+void SetHostPadRumble(SDL_Gamepad* pad, u8 large_motor, u8 small_motor) {
+    // 255 is SDL's 0xFFFF. A gamepad without motors refuses, which is fine.
+    (void)SDL_RumbleGamepad(pad, static_cast<Uint16>(large_motor * 0x101),
+                            static_cast<Uint16>(small_motor * 0x101), 0xFFFF);
+}
+
 } // namespace
 
 void GameController::Connect(int id) {
@@ -95,6 +104,9 @@ void GameController::Disconnect(int id) {
         return;
     }
     m_connected_ids.erase(it);
+    if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
+        SetHostPadRumble(pad, 0, 0);
+    }
     CheckActive();
 }
 
@@ -153,6 +165,15 @@ void GameController::SetLightBar(u8 r, u8 g, u8 b) {
     for (const auto id : m_connected_ids) {
         if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
             SetHostPadLED(pad, r, g, b);
+        }
+    }
+}
+
+void GameController::SetVibration(u8 large_motor, u8 small_motor) {
+    std::scoped_lock lock{m_mutex};
+    for (const auto id : m_connected_ids) {
+        if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
+            SetHostPadRumble(pad, large_motor, small_motor);
         }
     }
 }

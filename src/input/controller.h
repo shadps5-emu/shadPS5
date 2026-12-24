@@ -18,6 +18,7 @@
 //               controller. The keyboard can be any player's.
 //   2026-12-22  AddUser and SignIn bring the user's saved device to them. RemoveUser gives the
 //               keyboard back to player 1.
+//   2026-12-24  shadPS4's SetVibration.
 
 #pragma once
 
@@ -83,6 +84,8 @@ public:
 
     void SetLightBar(u8 r, u8 g, u8 b);
     Colour GetLightBar();
+    /// The gamepads' two motors, 0 to 255 each, until the next call: 0 stops one.
+    void SetVibration(u8 large_motor, u8 small_motor);
     /// Turns off the SDL gamepads' light bars and closes them.
     void ReleaseHostPads();
 

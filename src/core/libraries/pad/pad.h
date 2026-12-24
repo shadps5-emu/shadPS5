@@ -8,6 +8,7 @@
 //   2026-12-20  shadPS4's scePadGetControllerInformation and scePadSetMotionSensorState, with
 //               the controller information's structs. RegisterLib takes the HLE module.
 //   2026-12-23  scePadClose.
+//   2026-12-24  shadPS4's scePadSetVibration, and scePadSetVibrationMode.
 
 #pragma once
 
@@ -159,6 +160,11 @@ struct ProsperoPadLightBarParam {
     u8 reserve[1];
 };
 
+struct ProsperoPadVibrationParam {
+    u8 largeMotor;
+    u8 smallMotor;
+};
+
 int PS5_SYSV_ABI scePadInit();
 int PS5_SYSV_ABI scePadOpen(UserService::ProsperoUserServiceUserId userId, s32 type, s32 index,
                             const ProsperoPadOpenParam* pParam);
@@ -169,6 +175,8 @@ int PS5_SYSV_ABI scePadResetLightBar(s32 handle);
 int PS5_SYSV_ABI scePadGetControllerInformation(s32 handle,
                                                 ProsperoPadControllerInformation* pInfo);
 int PS5_SYSV_ABI scePadSetMotionSensorState(s32 handle, bool bEnable);
+int PS5_SYSV_ABI scePadSetVibration(s32 handle, const ProsperoPadVibrationParam* pParam);
+int PS5_SYSV_ABI scePadSetVibrationMode(s32 handle, s32 mode);
 
 /// Forgets the open handles and the initialisation, for a game that ends.
 void Reset();
