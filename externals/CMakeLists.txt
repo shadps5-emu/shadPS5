@@ -165,6 +165,14 @@ if (NOT TARGET OpenAL::OpenAL)
     add_subdirectory(openal-soft EXCLUDE_FROM_ALL)
 endif()
 
+# FFmpeg, shadPS4's prebuilt libraries. Its CMake downloads them for the submodule's commit.
+if (NOT TARGET FFmpeg::ffmpeg)
+    # What it calls the PS5's architecture, the only one that shadPS5 runs on.
+    set(ARCHITECTURE "x86_64")
+    add_subdirectory(ffmpeg-core)
+    add_library(FFmpeg::ffmpeg ALIAS ffmpeg)
+endif()
+
 # vulkan-headers
 if (NOT TARGET Vulkan::Headers)
     set(VULKAN_HEADERS_ENABLE_MODULE OFF)

@@ -414,6 +414,11 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/system_service/system_service.cpp
          src/core/libraries/system_service/system_service.h
          src/core/libraries/system_service/system_service_error.h
+         src/core/libraries/videodec/videodec2.cpp
+         src/core/libraries/videodec/videodec2.h
+         src/core/libraries/videodec/videodec2_impl.cpp
+         src/core/libraries/videodec/videodec2_impl.h
+         src/core/libraries/videodec/videodec_error.h
          src/core/libraries/user_service/user_service.cpp
          src/core/libraries/user_service/user_service.h
          src/core/libraries/user_service/user_service_error.h
@@ -819,7 +824,7 @@ target_link_libraries(shadPS5 PRIVATE libdeflate::libdeflate_static)
 target_link_libraries(shadPS5 PRIVATE Boost::headers)
 target_link_libraries(shadPS5 PRIVATE xbyak::xbyak)
 target_link_libraries(shadPS5 PRIVATE Zydis::Zydis magic_enum::magic_enum xxHash::xxhash sirit)
-target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 OpenAL::OpenAL Vulkan::Headers Dear_ImGui)
+target_link_libraries(shadPS5 PRIVATE SDL3::SDL3 OpenAL::OpenAL FFmpeg::ffmpeg Vulkan::Headers Dear_ImGui)
 target_link_libraries(shadPS5 PRIVATE GPUOpen::VulkanMemoryAllocator)
 add_dependencies(shadPS5 ImGui_Resources)
 target_include_directories(shadPS5 PRIVATE ${IMGUI_RESOURCES_INCLUDE})

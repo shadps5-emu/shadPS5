@@ -4,7 +4,8 @@
 include(GoogleTest)
 
 # libSceAudioOut, in GAME_CODE_SOURCES, plays through SDL or OpenAL.
-link_libraries(SDL3::SDL3 OpenAL::OpenAL magic_enum::magic_enum)
+# libSceVideodec2, there too, decodes with FFmpeg.
+link_libraries(SDL3::SDL3 OpenAL::OpenAL FFmpeg::ffmpeg magic_enum::magic_enum)
 
 set(TEST_TARGETS
     shadps5_log_test
@@ -34,6 +35,7 @@ set(TEST_TARGETS
     shadps5_apr_test
     shadps5_equeue_test
     shadps5_audio_test
+    shadps5_videodec2_test
     shadps5_videoout_test
     shadps5_presenter_test
     shadps5_shader_test
@@ -235,6 +237,8 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/message_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/save_data_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/system_service/system_service.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/videodec/videodec2.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/videodec/videodec2_impl.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/user_service/user_service.cpp
     ${CMAKE_SOURCE_DIR}/src/core/user_manager.cpp
     ${CMAKE_SOURCE_DIR}/src/core/user_settings.cpp
@@ -683,6 +687,19 @@ set(AUDIO_TEST_SOURCES
 
 add_executable(shadps5_audio_test ${AUDIO_TEST_SOURCES})
 target_link_libraries(shadps5_audio_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
+
+set(VIDEODEC2_TEST_SOURCES
+    # Under test: libSceVideodec2, with what it needs
+    ${GAME_CODE_SOURCES}
+    ${ADDRESS_SPACE_SOURCES}
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_videodec2.cpp
+)
+
+add_executable(shadps5_videodec2_test ${VIDEODEC2_TEST_SOURCES})
+target_link_libraries(shadps5_videodec2_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 
 set(VIDEOOUT_TEST_SOURCES
     # Under test: libSceVideoOut, with the event queues and what they need

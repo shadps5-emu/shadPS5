@@ -5,6 +5,7 @@
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
 //   2026-12-22  shadPS4's Lib_LibcInternal, for libSceLibcInternal.
 //   2026-12-24  shadPS4's Lib_Net and Lib_NetCtl.
+//   2026-12-24  shadPS4's Lib_Vdec2.
 
 #include "common/logging/classes.h"
 
@@ -82,6 +83,8 @@ std::string_view NameOf(Class log_class) {
         return "Lib.SystemService";
     case Class::Lib_UserService:
         return "Lib.UserService";
+    case Class::Lib_Vdec2:
+        return "Lib.Vdec2";
     case Class::Lib_VideoOut:
         return "Lib.VideoOut";
     case Class::Loader:

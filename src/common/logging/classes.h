@@ -52,6 +52,7 @@ enum class Class {
     Lib_SysModule,     ///< The libSceSysmodule implementation.
     Lib_SystemService, ///< The LibSceSystemService implementation.
     Lib_UserService,   ///< The LibSceUserService implementation.
+    Lib_Vdec2,         ///< The LibSceVideodec2 implementation.
     Lib_VideoOut,      ///< The libSceVideoOut implementation.
     Loader,            ///< ROM loader
     Render,            ///< Video Core

@@ -22,6 +22,7 @@
 //   2026-12-23  libSceSaveDataDialog.native is HLE.
 //   2026-12-23  libSceMsgDialog.native is HLE.
 //   2026-12-24  libSceAppContent, libSceNpEntitlementAccess and libSceNpManager are HLE.
+//   2026-12-24  libSceVideodec2 is HLE.
 
 #include <algorithm>
 #include <array>
@@ -48,6 +49,7 @@
 #include "core/libraries/sysmodule/sysmodule.h"
 #include "core/libraries/system_service/system_service.h"
 #include "core/libraries/user_service/user_service.h"
+#include "core/libraries/videodec/videodec2.h"
 #include "core/libraries/videoout/video_out.h"
 
 namespace Libraries {
@@ -74,6 +76,7 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libSceSysmodule.sprx", Libraries::SysModule::RegisterLib},
     {"libSceSystemService.sprx", Libraries::SystemService::RegisterLib},
     {"libSceUserService.sprx", Libraries::UserService::RegisterLib},
+    {"libSceVideodec2.sprx", Libraries::Videodec2::RegisterLib},
     {"libSceVideoOut.sprx", Libraries::VideoOut::RegisterLib}};
 
 // System modules that load as LLE when the game ships them or the firmware has them, with the HLE
