@@ -711,6 +711,31 @@ TEST_F(ShaderCompileTest, Ps5AluInstructions) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// The fetch is on one side of an if, and the other has overwritten the tables' addresses.
+TEST_F(ShaderCompileTest, VertexShaderFetchesOnOneSide) {
+    alignas(256) static const auto Code = [] {
+        std::array<u32, VsFetch.size() + 4> code{
+            0xBF068002,                                        // s_cmp_eq_u32 s2, 0
+            0xBF840002,                                        // s_cbranch_scc0 2
+            0xBE8E0480,                                        // s_mov_b64 s[14:15], 0
+            0xBF820000 | static_cast<u32>(VsFetch.size() - 1), // s_branch to s_endpgm
+        };
+        std::ranges::copy(VsFetch, code.begin() + 4);
+        return code;
+    }();
+    SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
+    SetVertexTables();
+    SetVertexShader(Code, true);
+    ASSERT_TRUE(Compile());
+    const auto* vs = StageInfo(Shader::SwStage::Vertex);
+    ASSERT_NE(vs, nullptr);
+    EXPECT_TRUE(vs->loads.Get(Shader::IR::Attribute::Param0));
+    EXPECT_FALSE(LoadsFormatted(*vs));
+    EXPECT_EQ(GuestBuffers(*vs), 1u);
+    EXPECT_FALSE(vs->has_flatbuf);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 TEST_F(ShaderCompileTest, VertexShaderFetchesFromItsTables) {
     SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
     SetVertexTables();
@@ -1222,11 +1247,13 @@ TEST_F(ShaderCompileTest, GeometryProgramsAreSkipped) {
     EXPECT_FALSE(Shader::UsesSharedMemory(VsTriangle));
     SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
     SetVertexShader(GsSharedMemory, false);
+    Regs().stage_enable.gs_en = 1;
     for (u32 i = 0; i < 2; i++) {
         EXPECT_FALSE(Compile());
         EXPECT_EQ(StageInfo(Shader::SwStage::Vertex), nullptr);
         EXPECT_EQ(cache->NumModules(), 1u);
     }
+    Regs().stage_enable.gs_en = 0;
     SetVertexShader(VsTriangle, false);
     EXPECT_TRUE(Compile());
     EXPECT_TRUE(NoValidationErrors());

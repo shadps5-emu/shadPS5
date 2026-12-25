@@ -7,6 +7,7 @@
 //               shader.
 //   2026-12-23  Whether the stage's waves have 32 lanes.
 //   2026-12-24  MeshRuntimeInfo, for the PS5's geometry shader.
+//   2026-12-25  Whether a vertex shader culls its primitives.
 
 #pragma once
 
@@ -119,6 +120,9 @@ struct HwVertexRuntimeInfo {
     u32 user_clip_plane_mask{};
     // The PS5's vertex shader, which runs as the geometry stage in NGG mode.
     bool ngg{};
+    // It drops the primitives that can't be seen itself. Vulkan does that after it: each vertex is
+    // a wave of its own, whose only primitive is kept.
+    bool culls{};
     MeshRuntimeInfo mesh{};
 
     bool operator==(const HwVertexRuntimeInfo& other) const noexcept = default;

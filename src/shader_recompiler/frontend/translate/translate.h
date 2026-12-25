@@ -15,6 +15,7 @@
 //   2026-12-25  V_FMAC, V_FMAMK, V_FMA_F16 and DS_ADDTID.
 //   2026-12-25  The rest of DPP, and V_PERMLANE16_B32.
 //   2026-12-25  The instructions Unreal Engine's shaders were missing.
+//   2026-12-25  CullsPrimitives.
 
 #pragma once
 
@@ -441,6 +442,11 @@ private:
     [[nodiscard]] IR::U64 GetMask32(const InstOperand& operand);
     void SetMask(const InstOperand& operand, const IR::U1& lane_bit);
     [[nodiscard]] IR::U1 IsLaneOn(const IR::U32& lane);
+    /// Whether it's a vertex shader that culls its primitives, and each vertex is a wave: it has
+    /// one lane, and what its lanes share only goes to the culling.
+    [[nodiscard]] bool CullsPrimitives() const {
+        return info.sw_stage == SwStage::Vertex && runtime_info.hw.vs.culls;
+    }
     [[nodiscard]] std::pair<IR::U32, IR::U1> DppSource(const DppOperation& dpp);
     [[nodiscard]] IR::U32 ReadDpp(const IR::U32& value, const DppOperation& dpp);
     [[nodiscard]] IR::U1 DppWrites(const DppOperation& dpp);

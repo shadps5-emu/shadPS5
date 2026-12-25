@@ -7,6 +7,7 @@
 //   2026-12-24  DS_MIN_F32 and DS_MAX_F32 return nothing, and wrote v0.
 //   2026-12-25  The PS5's DS_READ_ADDTID_B32 and DS_WRITE_ADDTID_B32.
 //   2026-12-25  Those in a pixel shader, and DS_BPERMUTE_B32.
+//   2026-12-25  A vertex shader that culls its primitives has no shared memory.
 
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/reg.h"
@@ -14,7 +15,37 @@
 
 namespace Shader::Gcn {
 
+// The dwords an instruction reads from shared memory.
+static u32 SharedReadDwords(Opcode opcode) {
+    switch (opcode) {
+    case Opcode::DS_READ_B32:
+    case Opcode::DS_READ_U16:
+    case Opcode::DS_READ_ADDTID_B32:
+        return 1;
+    case Opcode::DS_READ_B64:
+    case Opcode::DS_READ2_B32:
+    case Opcode::DS_READ2ST64_B32:
+        return 2;
+    case Opcode::DS_READ_B96:
+        return 3;
+    case Opcode::DS_READ_B128:
+    case Opcode::DS_READ2_B64:
+    case Opcode::DS_READ2ST64_B64:
+        return 4;
+    default:
+        return 0;
+    }
+}
+
 void Translator::EmitDataShare(const GcnInst& inst) {
+    if (CullsPrimitives() && !inst.control.ds.gds) {
+        // Only the culling reads its shared memory.
+        const bool is_read = inst.dst_count != 0 && inst.dst[0].field == OperandField::VectorGPR;
+        for (u32 i = 0; is_read && i < SharedReadDwords(inst.opcode); i++) {
+            ir.SetVectorReg(IR::VectorReg(inst.dst[0].code + i), ir.Imm32(0u));
+        }
+        return;
+    }
     switch (inst.opcode) {
         // DS
     case Opcode::DS_ADD_U32:
@@ -132,6 +163,9 @@ void Translator::V_READFIRSTLANE_B32(const GcnInst& inst) {
 void Translator::V_READLANE_B32(const GcnInst& inst) {
     ASSERT(inst.src[0].field == OperandField::VectorGPR);
     const IR::U32 value{GetSrc(inst.src[0])};
+    if (CullsPrimitives()) {
+        return SetDst(inst.dst[0], value);
+    }
     const IR::U32 lane{GetSrc(inst.src[1])};
     SetDst(inst.dst[0], ir.ReadLane(value, lane));
 }

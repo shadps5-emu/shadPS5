@@ -174,6 +174,53 @@ alignas(256) constexpr std::array<u32, 14> VsTriangle = {
     0xBF810000,             // s_endpgm
 };
 
+// VsTriangle, culling its primitives as the game's vertex shaders do: the lanes share their
+// positions, count the primitives that can be seen by them, and put the vertices left together if
+// some can't. Without the other vertices' positions there's nothing to see.
+alignas(256) constexpr std::array<u32, 56> VsCulls = {
+    0x8727FF03, 0x000000FF, // s_and_b32 s39, s3, 0xff
+    0x9384FF03, 0x00080008, // s_bfe_u32 s4, s3, 0x80008
+    0xD7650014, 0x000100C1, // v_mbcnt_lo_u32_b32 v20, -1, 0
+    0xD7660014, 0x000228C1, // v_mbcnt_hi_u32_b32 v20, -1, v20
+    0x7DA82827,             // v_cmpx_gt_u32_e32 s39, v20
+    0x34020A81,             // v_lshlrev_b32_e32 v1, 1, v5
+    0x36020282,             // v_and_b32_e32 v1, 2, v1
+    0x36040A82,             // v_and_b32_e32 v2, 2, v5
+    0x7E020D01,             // v_cvt_f32_u32_e32 v1, v1
+    0x7E040D02,             // v_cvt_f32_u32_e32 v2, v2
+    0xD5410001, 0x03CDE901, // v_mad_f32 v1, v1, 2.0, -1.0
+    0xD5410002, 0x03CDE902, // v_mad_f32 v2, v2, 2.0, -1.0
+    0x7E060280,             // v_mov_b32_e32 v3, 0
+    0x7E0802F2,             // v_mov_b32_e32 v4, 1.0
+    0x342A2884,             // v_lshlrev_b32_e32 v21, 4, v20
+    0xDB7C0000, 0x00000115, // ds_write_b128 v21, v[1:4]
+    0xBEFE04C1,             // s_mov_b64 exec, -1
+    0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
+    0xDBFC0000, 0x08000015, // ds_read_b128 v[8:11], v21
+    0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
+    0xD4010000, 0x00021680, // v_cmp_lt_f32_e64 s[0:1], 0, v11
+    0xBE881000,             // s_bcnt1_i32_b64 s8, s[0:1]
+    0xBF060408,             // s_cmp_eq_u32 s8, s4
+    0xBF85000C,             // s_cbranch_scc1 keep
+    0xD5010000, 0x00010280, // v_cndmask_b32_e64 v0, 0, 1, s[0:1]
+    0xD7780006, 0x03058300, // v_permlanex16_b32 v6, v0, -1, -1
+    0x38000D00,             // v_or_b32_e32 v0, v0, v6
+    0xD760006A, 0x00013F00, // v_readlane_b32 vcc_lo, v0, 31
+    0xD760006B, 0x00017F00, // v_readlane_b32 vcc_hi, v0, 63
+    0x886A6B6A,             // s_or_b32 vcc_lo, vcc_lo, vcc_hi
+    0xBEA7036A,             // s_mov_b32 s39, vcc_lo
+    0x7E080280,             // v_mov_b32_e32 v4, 0
+    0x8F6A8C08,             // s_lshl_b32 vcc_lo, s8, 12
+    0x887C6A27,             // s_or_b32 m0, s39, vcc_lo
+    0xBF900009,             // s_sendmsg sendmsg(MSG_GS_ALLOC_REQ)
+    0xF8000941, 0x00000000, // exp prim v0, off, off, off done
+    0xBF070880,             // s_cmp_lg_u32 0, s8
+    0xBF840003,             // s_cbranch_scc0 end
+    0x7DA82827,             // v_cmpx_gt_u32_e32 s39, v20
+    0xF80008CF, 0x04030201, // exp pos0 v1, v2, v3, v4 done
+    0xBF810000,             // s_endpgm
+};
+
 // A compute shader of 64 threads: each stores its index plus s4 in the buffer at s0 to s3, with
 // its thread group's in s5.
 alignas(256) constexpr std::array<u32, 6> CsFill = {

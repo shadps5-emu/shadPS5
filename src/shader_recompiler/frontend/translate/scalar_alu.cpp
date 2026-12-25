@@ -11,6 +11,7 @@
 //   2026-12-24  The PS5's S_LSHL1_ADD_U32, S_LSHL2_ADD_U32 and S_LSHL3_ADD_U32.
 //   2026-12-24  The PS5's S_MUL_HI_U32 and S_MUL_HI_I32.
 //   2026-12-25  S_CMP_EQ_U64, S_CMP_LG_U64, S_NOR_B32 and S_BREV_B64.
+//   2026-12-25  A vertex shader that culls its primitives counts them all.
 
 #include <magic_enum/magic_enum.hpp>
 #include "common/assert.h"
@@ -670,12 +671,24 @@ void Translator::S_BREV_B64(const GcnInst& inst) {
 }
 
 void Translator::S_BCNT1_I32_B32(const GcnInst& inst) {
+    if (CullsPrimitives() && runtime_info.props.wave32) {
+        // How many primitives, or vertices, are left: all of them.
+        SetDst(inst.dst[0], ir.Imm32(1u));
+        ir.SetScc(ir.Imm1(true));
+        return;
+    }
     const IR::U32 result = ir.BitCount(GetSrc(inst.src[0]));
     SetDst(inst.dst[0], result);
     ir.SetScc(ir.INotEqual(result, ir.Imm32(0)));
 }
 
 void Translator::S_BCNT1_I32_B64(const GcnInst& inst) {
+    if (CullsPrimitives() && !runtime_info.props.wave32) {
+        // How many primitives, or vertices, are left: all of them.
+        SetDst(inst.dst[0], ir.Imm32(1u));
+        ir.SetScc(ir.Imm1(true));
+        return;
+    }
     const IR::U32 result = ir.BitCount(GetSrc64(inst.src[0]));
     SetDst(inst.dst[0], result);
     ir.SetScc(ir.INotEqual(result, ir.Imm32(0)));

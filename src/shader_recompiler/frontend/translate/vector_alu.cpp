@@ -879,6 +879,9 @@ void Translator::V_FMA_F16(const GcnInst& inst) {
 // each say which.
 void Translator::V_PERMLANE16_B32(const GcnInst& inst, bool is_other_row) {
     const IR::U32 value{GetSrc(inst.src[0])};
+    if (CullsPrimitives()) {
+        return SetDst(inst.dst[0], value);
+    }
     const IR::U32 low_lanes{GetSrc(inst.src[1])};
     const IR::U32 high_lanes{GetSrc(inst.src[2])};
     const bool reads_lanes_off = inst.src[0].op_sel.op_sel;
@@ -911,6 +914,10 @@ void Translator::V_BCNT_U32_B32(const GcnInst& inst) {
 }
 
 void Translator::V_MBCNT_U32_B32(bool hi, const GcnInst& inst) {
+    if (CullsPrimitives()) {
+        // There are no lanes before it.
+        return SetDst(inst.dst[0], GetSrc(inst.src[1]));
+    }
     const IR::U32 src0{GetSrc(inst.src[0])};
     const IR::U32 src1{GetSrc(inst.src[1])};
     SetDst(inst.dst[0], ir.MaskedBitCount(src0, src1, hi));

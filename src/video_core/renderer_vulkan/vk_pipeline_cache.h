@@ -14,6 +14,7 @@
 //   2026-12-23  shadPS4's compute pipelines: GetComputePipeline.
 //   2026-12-23  IsGeometryProgram, the PS5's geometry shaders, whose draws are skipped.
 //   2026-12-24  Geometry shaders run as mesh shaders; SkipGeometryProgram, for those that can't.
+//   2026-12-25  Whether the vertex shader culls its primitives.
 
 #pragma once
 
@@ -150,6 +151,8 @@ private:
     tsl::robin_set<u64> geometry_programs;
     tsl::robin_set<u64> skipped_geometry_programs;
     Shader::MeshRuntimeInfo mesh_info{};
+    // Whether the vertex shader being looked up drops primitives itself.
+    bool vertices_cull{};
     tsl::robin_map<GraphicsPipelineKey, std::unique_ptr<GraphicsPipeline>> graphics_pipelines;
     tsl::robin_map<ComputePipelineKey, std::unique_ptr<ComputePipeline>> compute_pipelines;
     std::array<Shader::RuntimeInfo, MaxShaderStages> runtime_infos{};

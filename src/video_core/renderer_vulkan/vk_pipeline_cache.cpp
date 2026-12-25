@@ -21,6 +21,8 @@
 //   2026-12-24  A geometry shader runs as a mesh shader, or its draws are skipped if it can't.
 //   2026-12-24  The dumps go to the game's folder.
 //   2026-12-25  A geometry shader of two halves is skipped: the front one jumps to the back one.
+//   2026-12-25  A vertex shader that culls its primitives is no geometry shader: it runs as a
+//               vertex shader that keeps them.
 
 #include <algorithm>
 #include <bit>
@@ -162,6 +164,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         info.props.user_data_sgpr = NggUserDataSgpr;
         info.props.wave32 = regs.stage_enable.gs_w32_en;
         info.hw.vs.ngg = true;
+        info.hw.vs.culls = vertices_cull;
         info.hw.vs.mesh = mesh_info;
         info.hw.vs.user_clip_plane_mask = regs.clipper_control.user_clip_plane_enable;
         info.hw.vs.num_outputs = MapOutputs(info.hw.vs.outputs, regs.vs_output_control);
@@ -560,6 +563,7 @@ bool PipelineCache::RefreshGraphicsStages() {
             return false;
         }
         mesh_info = {};
+        vertices_cull = false;
         if (stage_in == HwStage::Vertex) {
             // TODO: recompile the two as one program.
             if (const auto entry = AmdGpu::ShaderMapFind(address); entry && entry->is_front_half) {
@@ -567,7 +571,10 @@ bool PipelineCache::RefreshGraphicsStages() {
                 return false;
             }
         }
-        if (stage_in == HwStage::Vertex && IsGeometryProgram(*params)) {
+        // A vertex shader only uses shared memory to find the primitives that can't be seen.
+        vertices_cull = stage_in == HwStage::Vertex && !regs.stage_enable.gs_en &&
+                        regs.stage_enable.gs_fast_launch == 0 && IsGeometryProgram(*params);
+        if (stage_in == HwStage::Vertex && !vertices_cull && IsGeometryProgram(*params)) {
             if (draw_indirect_params.is_indirect) {
                 SkipGeometryProgram(*params, "the draw is indirect");
                 return false;

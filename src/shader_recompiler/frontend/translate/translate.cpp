@@ -18,6 +18,8 @@
 //   2026-12-25  All of DPP: the quads' and rows' permutations, and the lanes that don't write.
 //   2026-12-25  The PS5's indirect draws have their first vertex and instance in user data.
 //   2026-12-25  The PS5's null register: zero, and nothing's written to it.
+//   2026-12-25  A vertex shader that culls its primitives keeps them all. ScanVertexFetch knows
+//               what the SGPRs have on both sides of a branch.
 
 #include "common/div_ceil.h"
 #include "common/io_file.h"
@@ -127,9 +129,17 @@ void Translator::EmitPrologue(IR::Block* first_block) {
             // each wave is one NGG subgroup of a full wave of vertices and no primitives. s2 has
             // the subgroup's vertex count in bits 12 to 20, s3 the wave's in bits 0 to 7 and the
             // subgroup's wave count in 28 to 31. v5 has the vertex index and v8 the instance.
-            const u32 wave_size = runtime_info.props.wave32 ? 32 : 64;
-            ir.SetScalarReg(IR::ScalarReg::S2, ir.Imm32(wave_size << 12));
-            ir.SetScalarReg(IR::ScalarReg::S3, ir.Imm32(wave_size | (1u << 28)));
+            if (CullsPrimitives()) {
+                // One vertex, and one primitive made of it.
+                ir.SetScalarReg(IR::ScalarReg::S2, ir.Imm32((1u << 12) | (1u << 22)));
+                ir.SetScalarReg(IR::ScalarReg::S3, ir.Imm32(1u | (1u << 8) | (1u << 28)));
+                ir.SetVectorReg(IR::VectorReg::V0, ir.Imm32(0u));
+                ir.SetVectorReg(IR::VectorReg::V1, ir.Imm32(0u));
+            } else {
+                const u32 wave_size = runtime_info.props.wave32 ? 32 : 64;
+                ir.SetScalarReg(IR::ScalarReg::S2, ir.Imm32(wave_size << 12));
+                ir.SetScalarReg(IR::ScalarReg::S3, ir.Imm32(wave_size | (1u << 28)));
+            }
             IR::U32 vertex_id = ir.GetAttributeU32(IR::Attribute::VertexId);
             IR::U32 instance_id = ir.GetAttributeU32(IR::Attribute::InstanceId);
             if (runtime_info.sw.vs.is_indirect) {
@@ -1624,10 +1634,25 @@ void Translator::ScanVertexFetch(std::span<const GcnInst> inst_list) {
     // What the shader puts away in VGPRs' lanes when it runs out of SGPRs, by VGPR and lane.
     std::map<std::pair<u32, u32>, FetchValue> lanes;
 
+    // What's known where a branch goes on to: the code before it may be the other side of an if.
+    std::map<u32, std::pair<decltype(sgprs), decltype(lanes)>> branches;
+    bool is_after_jump = false;
+
     u32 inst_pc = 0;
     for (const auto& inst : inst_list) {
         const u32 this_pc = inst_pc;
         inst_pc += inst.length;
+        if (is_after_jump) {
+            if (const auto it = branches.find(this_pc); it != branches.end()) {
+                std::tie(sgprs, lanes) = it->second;
+            }
+        }
+        is_after_jump = inst.IsUnconditionalBranch();
+        if (inst.opcode != Opcode::S_SETPC_B64 &&
+            (inst.IsConditionalBranch() || inst.IsUnconditionalBranch())) {
+            branches.try_emplace(inst.BranchTarget(this_pc), sgprs, lanes);
+            continue;
+        }
         if (inst.category == InstCategory::ScalarMemory && inst.control.smrd.count != 0) {
             const auto base = sgprs[inst.src[0].code * 2];
             const u32 count = inst.control.smrd.count;

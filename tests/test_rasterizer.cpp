@@ -441,12 +441,34 @@ TEST_F(RasterizerTest, SkipsGeometryShaders) {
     SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
     Regs().num_interp = 0;
     SetVertexShader(GsSharedMemory, false);
+    Regs().stage_enable.gs_en = 1;
     const u32 pixel = Pixel(30, 20);
     Submit(DrawAuto());
     EXPECT_EQ(Pixel(30, 20), pixel);
     SetVertexShader(VsTriangle, false);
     Submit(DrawAuto());
     EXPECT_NE(Pixel(30, 20), pixel);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A vertex shader that culls its primitives draws them, by an indirect draw too.
+TEST_F(RasterizerTest, DrawsCullingVertexShaders) {
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    SetVertexShader(VsCulls, false);
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Pixel(30, 20))[0], 0xFFu);
+    EXPECT_EQ(Rgba(Pixel(Width - 1, Height - 1))[0], 0xFFu);
+
+    std::fill_n(Target(), Width * Height, 0u);
+    constexpr std::array<u32, 4> Arguments = {3, 1, 0, 0};
+    std::ranges::copy(Arguments, At<u32>(VerticesOffset + 0x800));
+    gpu->SendCommand<true>([this] {
+        rasterizer->DrawIndirect(false, guest + VerticesOffset + 0x800, 0, 16, 1, 0, 0, 0);
+    });
+    Sync();
+    EXPECT_EQ(Rgba(Pixel(30, 20))[0], 0xFFu);
     EXPECT_TRUE(NoValidationErrors());
 }
 
@@ -555,7 +577,6 @@ TEST_F(RasterizerTest, SkipsGeometryShadersTheDeviceCantRun) {
         {"other primitives out",
          [](auto& regs) { regs.vgt_gs_out_prim_type = AmdGpu::GsOutputPrimitiveType::LineStrip; }},
         {"fast launch", [](auto& regs) { regs.stage_enable.gs_fast_launch = 1; }},
-        {"no geometry stage", [](auto& regs) { regs.stage_enable.gs_en = 0; }},
         {"no vertices", [](auto& regs) { regs.vgt_gs_max_vert_out = 0; }},
         {"no primitives", [](auto& regs) { regs.ge_ngg_subgrp_cntl.raw = 0; }},
         {"too many threads", [](auto& regs) { regs.ge_max_output_per_subgroup = 32 * 16; }},
