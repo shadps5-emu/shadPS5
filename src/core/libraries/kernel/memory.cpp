@@ -28,9 +28,14 @@
 //               segment for its heap's traces.
 //   2026-12-24  What the firmware's libSceLibcInternal asks as it starts its heap:
 //               sceKernelMapNamedSystemFlexibleMemory and the sanitizer's internal calls.
+//   2026-12-25  shadPS4's sceKernelBatchMap and sceKernelBatchMap2, with a protection past 0x7F, as
+//               the PS5's GPU bits are, and its PRT apertures. Unreal Engine 5 maps all of its
+//               memory so.
 
+#include <array>
 #include <bit>
 #include <cstring>
+#include <mutex>
 #include <fmt/format.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -603,6 +608,113 @@ s32 PS5_SYSV_ABI sceKernelDirectMemoryQuery(s64 offset, s32 flags, ProsperoQuery
     return ret;
 }
 
+namespace {
+
+// One of a batch map's entries.
+s32 MapEntry(ProsperoKernelBatchMapEntry& entry, s32 flags) {
+    if (entry.length == 0) {
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    void* addr = reinterpret_cast<void*>(entry.start);
+    // A byte of bits, with no sign: 0xC2 is a common one.
+    const s32 prot = static_cast<u8>(entry.protection);
+    s32 result = PROSPERO_KERNEL_ERROR_EINVAL;
+    switch (static_cast<ProsperoKernelMapEntryOperation>(entry.operation)) {
+    case ProsperoKernelMapEntryOperation::MapDirect:
+        result = sceKernelMapDirectMemory(&addr, entry.length, prot, flags, entry.offset, 0);
+        break;
+    case ProsperoKernelMapEntryOperation::Unmap:
+        return sceKernelMunmap(addr, entry.length);
+    case ProsperoKernelMapEntryOperation::Protect:
+        return sceKernelMprotect(addr, entry.length, prot);
+    case ProsperoKernelMapEntryOperation::MapFlexible:
+        result = sceKernelMapFlexibleMemory(&addr, entry.length, prot, flags);
+        break;
+    case ProsperoKernelMapEntryOperation::TypeProtect:
+        return sceKernelMtypeprotect(addr, entry.length, entry.type, prot);
+    default:
+        break;
+    }
+    if (result == PROSPERO_OK) {
+        entry.start = reinterpret_cast<uintptr_t>(addr);
+    }
+    return result;
+}
+
+struct PrtAperture {
+    u64 addr;
+    u64 len;
+};
+
+// Where a game may have its partially resident textures.
+constexpr u64 PRT_AREA_START = 0x1000000000;
+constexpr u64 PRT_AREA_END = 0xfc00000000;
+std::mutex g_prt_mutex;
+std::array<PrtAperture, PROSPERO_KERNEL_MAX_PRT_APERTURE_INDEX + 1> g_prt_apertures{};
+
+} // namespace
+
+s32 PS5_SYSV_ABI sceKernelBatchMap(ProsperoKernelBatchMapEntry* entries, s32 num_entries,
+                                   s32* num_entries_out) {
+    return sceKernelBatchMap2(entries, num_entries, num_entries_out,
+                              static_cast<s32>(MemoryMapFlags::Fixed));
+}
+
+s32 PS5_SYSV_ABI sceKernelBatchMap2(ProsperoKernelBatchMapEntry* entries, s32 num_entries,
+                                    s32* num_entries_out, s32 flags) {
+    s32 result = PROSPERO_OK;
+    s32 done = 0;
+    if (num_entries < 0) {
+        result = PROSPERO_KERNEL_ERROR_EINVAL;
+    } else if (entries == nullptr && num_entries != 0) {
+        result = PROSPERO_KERNEL_ERROR_EFAULT;
+    }
+    while (result == PROSPERO_OK && done < num_entries) {
+        auto& entry = entries[done];
+        result = MapEntry(entry, flags);
+        if (result != PROSPERO_OK) {
+            LOG_ERROR(Kernel_Vmm,
+                      "Entry {} of {}: operation = {}, start = {:#x}, len = {:#x}, offset = {:#x}, "
+                      "prot = {:#x}, type = {}, flags = {:#x}: {:#x}",
+                      done, num_entries, entry.operation, entry.start, entry.length, entry.offset,
+                      static_cast<u8>(entry.protection), entry.type, flags,
+                      static_cast<u32>(result));
+            break;
+        }
+        ++done;
+    }
+    if (num_entries_out != nullptr) {
+        *num_entries_out = done;
+    }
+    return result;
+}
+
+s32 PS5_SYSV_ABI sceKernelSetPrtAperture(s32 index, void* addr, u64 len) {
+    const u64 start = reinterpret_cast<u64>(addr);
+    LOG_INFO(Kernel_Vmm, "index = {}, addr = {:#x}, len = {:#x}", index, start, len);
+    if (index < 0 || index > PROSPERO_KERNEL_MAX_PRT_APERTURE_INDEX ||
+        !Common::Is16KBAligned(start | len) ||
+        (len != 0 &&
+         (start < PRT_AREA_START || start >= PRT_AREA_END || len > PRT_AREA_END - start))) {
+        LOG_ERROR(Kernel_Vmm, "Arguments are invalid!");
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    // TODO: the GPU reads 0 from the pages of an aperture that aren't mapped.
+    std::scoped_lock lock{g_prt_mutex};
+    g_prt_apertures[index] = {start, len};
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceKernelGetPrtAperture(s32 index, void** addr, u64* len) {
+    if (index < 0 || index > PROSPERO_KERNEL_MAX_PRT_APERTURE_INDEX) {
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    std::scoped_lock lock{g_prt_mutex};
+    *addr = reinterpret_cast<void*>(g_prt_apertures[index].addr);
+    *len = g_prt_apertures[index].len;
+    return PROSPERO_OK;
+}
+
 u32 PS5_SYSV_ABI sceKernelIsAddressSanitizerEnabled() {
     return 0;
 }
@@ -681,6 +793,10 @@ void RegisterMemory(HleModuleDefinition& module) {
     lib.Export<&sceKernelMapDirectMemory2>("BQQniolj9tQ");
     lib.Export<&sceKernelMapNamedDirectMemory>("NcaWUxfMNIQ");
     lib.Export<&sceKernelDirectMemoryQuery>("BHouLQzh0X0");
+    lib.Export<&sceKernelBatchMap>("2SKEx6bSq-4");
+    lib.Export<&sceKernelBatchMap2>("kBJzF8x4SyE");
+    lib.Export<&sceKernelSetPrtAperture>("BohYr-F7-is");
+    lib.Export<&sceKernelGetPrtAperture>("L0v2Go5jOuM");
 }
 
 } // namespace Libraries::Kernel

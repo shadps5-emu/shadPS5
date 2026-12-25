@@ -10,6 +10,7 @@
 //   2026-12-13  The libkernel memory functions shadPS5 has.
 //   2026-12-13  RegisterMemory takes the HLE module definition, for the new linker.
 //   2026-12-23  What the games' libc.prx asks as it starts.
+//   2026-12-25  shadPS4's batch map and PRT aperture functions.
 
 #pragma once
 
@@ -207,6 +208,14 @@ s32 PS5_SYSV_ABI sceKernelMapDirectMemory2(void** addr, u64 len, s32 type, s32 p
                                            s64 phys_addr, u64 alignment);
 s32 PS5_SYSV_ABI sceKernelDirectMemoryQuery(s64 offset, s32 flags, ProsperoQueryInfo* query_info,
                                             u64 info_size);
+// Does the entries in order up to one that fails, whose error it returns. num_entries_out, which
+// may be null, is how many were done. sceKernelBatchMap's mappings are fixed.
+s32 PS5_SYSV_ABI sceKernelBatchMap(ProsperoKernelBatchMapEntry* entries, s32 num_entries,
+                                   s32* num_entries_out);
+s32 PS5_SYSV_ABI sceKernelBatchMap2(ProsperoKernelBatchMapEntry* entries, s32 num_entries,
+                                    s32* num_entries_out, s32 flags);
+s32 PS5_SYSV_ABI sceKernelSetPrtAperture(s32 index, void* addr, u64 len);
+s32 PS5_SYSV_ABI sceKernelGetPrtAperture(s32 index, void** addr, u64* len);
 
 void RegisterMemory(HleModuleDefinition& module);
 

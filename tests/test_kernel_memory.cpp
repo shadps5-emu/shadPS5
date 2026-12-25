@@ -850,3 +850,84 @@ TEST_F(KernelMemoryTest, SystemModulesHaveTheirOwnHeap) {
     }
     aslr.SetUp(false, 0);
 }
+
+// As Unreal Engine 5 maps its memory: into a range it reserved, with the GPU's protection bits.
+TEST_F(KernelMemoryTest, BatchMap) {
+    using Op = ProsperoKernelMapEntryOperation;
+    constexpr s8 GPU_RW = static_cast<s8>(0xC2);
+    void* reserved = At(0x1000000000);
+    ASSERT_EQ(sceKernelReserveVirtualRange(&reserved, 0xc000000000, 0, 2_MB), PROSPERO_OK);
+    const uintptr_t base = reinterpret_cast<uintptr_t>(reserved);
+    const s64 phys = Allocate(128_KB, 12);
+    const auto entry = [&](Op op, u64 at, u64 len, s8 prot, s64 offset = 0, s8 type = 0) {
+        return ProsperoKernelBatchMapEntry{
+            .start = base + at,
+            .offset = offset,
+            .length = len,
+            .protection = prot,
+            .type = type,
+            .operation = static_cast<s32>(op),
+        };
+    };
+    ProsperoKernelBatchMapEntry entries[] = {
+        entry(Op::MapDirect, 0, 64_KB, GPU_RW, phys),
+        entry(Op::MapDirect, 1_MB, 64_KB, RW, phys + 64_KB),
+        entry(Op::MapFlexible, 2_MB, 64_KB, RW),
+        entry(Op::Protect, 2_MB, 16_KB, 1),
+        entry(Op::TypeProtect, 1_MB, 16_KB, 1, 0, 11),
+        entry(Op::Unmap, 64_KB - 16_KB, 16_KB, 0),
+    };
+    s32 done = -1;
+    ASSERT_EQ(sceKernelBatchMap(entries, 6, &done), PROSPERO_OK);
+    EXPECT_EQ(done, 6);
+    auto info = Query(reserved);
+    EXPECT_TRUE(info.is_direct);
+    EXPECT_EQ(info.protection, 0xC2);
+    EXPECT_EQ(info.end - info.start, 48_KB);
+    Ptr(reserved)[0] = 0x5A;
+    EXPECT_EQ(memory->GetAddressSpace().BackingBase()[phys], 0x5A);
+    EXPECT_EQ(Query(Ptr(reserved) + 1_MB).protection, 1);
+    EXPECT_EQ(Query(Ptr(reserved) + 1_MB).memory_type, 11);
+    EXPECT_EQ(Query(Ptr(reserved) + 2_MB).protection, 1);
+    EXPECT_TRUE(Query(Ptr(reserved) + 2_MB + 16_KB).is_flexible);
+    EXPECT_EQ(sceKernelBatchMap(entries, 6, nullptr), PROSPERO_OK) << "again, over itself";
+
+    // It stops at the first error, and says how many were done.
+    entries[1] = entry(Op::MapDirect, 4_MB, 64_KB, RW, phys + 128_KB);
+    entries[2] = entry(Op::MapFlexible, 8_MB, 64_KB, RW);
+    EXPECT_EQ(sceKernelBatchMap(entries, 3, &done), PROSPERO_KERNEL_ERROR_EACCES);
+    EXPECT_EQ(done, 1);
+    EXPECT_FALSE(Query(Ptr(reserved) + 8_MB).is_flexible);
+    entries[0] = entry(Op::MapDirect, 0, 0, RW, phys);
+    EXPECT_EQ(sceKernelBatchMap(entries, 1, &done), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(done, 0);
+    entries[0] = entry(static_cast<Op>(5), 0, 64_KB, RW, phys);
+    EXPECT_EQ(sceKernelBatchMap(entries, 1, &done), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sceKernelBatchMap(entries, -1, &done), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sceKernelBatchMap(nullptr, 1, &done), PROSPERO_KERNEL_ERROR_EFAULT);
+    EXPECT_EQ(sceKernelBatchMap(nullptr, 0, &done), PROSPERO_OK);
+
+    // With the caller's flags, the entry gets the address that was found.
+    entries[0] = entry(Op::MapFlexible, 0, 64_KB, RW);
+    entries[0].start = 0;
+    ASSERT_EQ(sceKernelBatchMap2(entries, 1, &done, 0), PROSPERO_OK);
+    ASSERT_NE(entries[0].start, 0u);
+    EXPECT_TRUE(Query(reinterpret_cast<void*>(entries[0].start)).is_flexible);
+}
+
+TEST_F(KernelMemoryTest, PrtApertures) {
+    void* addr = nullptr;
+    u64 len = 0;
+    // A Game About Digging A Hole's.
+    ASSERT_EQ(sceKernelSetPrtAperture(1, At(0x8fc0000000), 0x4000000000), PROSPERO_OK);
+    ASSERT_EQ(sceKernelGetPrtAperture(1, &addr, &len), PROSPERO_OK);
+    EXPECT_EQ(addr, At(0x8fc0000000));
+    EXPECT_EQ(len, 0x4000000000u);
+    for (const s32 index : {-1, 3}) {
+        EXPECT_EQ(sceKernelSetPrtAperture(index, addr, len), PROSPERO_KERNEL_ERROR_EINVAL);
+        EXPECT_EQ(sceKernelGetPrtAperture(index, &addr, &len), PROSPERO_KERNEL_ERROR_EINVAL);
+    }
+    EXPECT_EQ(sceKernelSetPrtAperture(1, At(0x8fc0001000), len), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sceKernelSetPrtAperture(1, addr, 0x8000000000), PROSPERO_KERNEL_ERROR_EINVAL);
+    EXPECT_EQ(sceKernelSetPrtAperture(1, nullptr, 0), PROSPERO_OK) << "none";
+}
