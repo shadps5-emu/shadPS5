@@ -25,6 +25,7 @@
 //   2026-12-24  libSceVideodec2 is HLE.
 //   2026-12-24  libSceAudiodec.native, libSceAudiodecCpu and libSceAudiodecCpuM4aac load as LLE.
 //               libSceAjm.native and libSceAjmi, which the first decodes with, are HLE dummies.
+//   2026-12-25  libSceAjm.native decodes.
 
 #include <algorithm>
 #include <array>

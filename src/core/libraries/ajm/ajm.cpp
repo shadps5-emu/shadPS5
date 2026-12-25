@@ -2,21 +2,33 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
-//   2026-12-24  A dummy, for libSceAudiodec.native as LLE: nothing is decoded. A job is done when
-//               it is put in a batch. AAC's gives silence, as long as the sound would be, for the
-//               game's timing; MP3's and AT9's take their input and give nothing.
+//   2026-12-24  A dummy, for libSceAudiodec.native as LLE: nothing is decoded.
+//   2026-12-25  It decodes AAC, MP3 and ATRAC9. A batch's jobs are run by a thread of the
+//   context's,
+//               one after the other, as shadPS4's are. The functions that shadPS4 has, for games
+//               that fill the batch's buffer by themselves.
 
 #include <algorithm>
 #include <array>
-#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <memory>
 #include <mutex>
 #include <span>
+#include <thread>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "common/logging/log.h"
+#include "common/thread.h"
 #include "core/libraries/ajm/ajm.h"
+#include "core/libraries/ajm/ajm_batch.h"
+#include "core/libraries/ajm/ajm_codec.h"
 #include "core/libraries/ajm/ajm_error.h"
+#include "core/libraries/ajm/ajm_instance.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
 
@@ -27,130 +39,284 @@ namespace {
 // An instance's number has its codec above, which sceAjmInstanceCodecType takes from it.
 constexpr u32 CodecShift = 14;
 constexpr u32 CodecMask = 0x1F;
+constexpr u32 NumberMask = (1u << CodecShift) - 1;
 
-// In a job's flags.
-constexpr u64 ControlInitialize = 1ull << 14;
-constexpr u64 SidebandFormat = 1ull << 46;
-constexpr u64 SidebandStream = 1ull << 47;
+constexpr u32 NumCodecs = 25;
+constexpr u32 WaitInfinite = 0xFFFFFFFF;
 
-constexpr u32 AacFrameSamples = 1024;
-
-struct Instance {
-    AjmCodecType codec_type{};
-    // The most that there may be. How many there are is in the sound.
-    u32 max_channels{};
-    u32 encoding{}; // 0 is 16 bits, 1 is 32, 2 is float
-    u32 frequency{48000};
-    u64 total_samples{};
-};
-
-std::mutex g_mutex;
-std::unordered_map<u32, Instance> g_instances;
-u32 g_next_instance = 1;
-std::atomic<u32> g_next_context{1};
-std::atomic<u32> g_next_batch{1};
-
-bool IsKnown(u32 codec_type) {
+bool IsSupported(u32 codec_type) {
     return codec_type <= static_cast<u32>(AjmCodecType::M4aacDec);
 }
 
-// The channels of AAC without headers, by its first element that isn't filling. More than two are
-// taken for one, as they start as mono does, and what follows is only found by decoding.
-u32 AacChannels(std::span<const u8> input) {
-    u64 position = 0;
-    const auto read = [&](u32 bits) {
-        u32 value = 0;
-        for (; bits != 0; --bits, ++position) {
-            const u8 byte = position / 8 < input.size() ? input[position / 8] : 0xFF;
-            value = value << 1 | (byte >> (7 - position % 8) & 1);
+class Context {
+public:
+    s32 RegisterCodec(u32 type) {
+        if (type >= NumCodecs) {
+            return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
         }
-        return value;
+        if (!IsSupported(type)) {
+            LOG_ERROR(Lib_Ajm, "Unsupported codec {}", type);
+            return PROSPERO_AJM_ERROR_CODEC_NOT_SUPPORTED;
+        }
+        std::scoped_lock lock{mutex};
+        return std::exchange(is_registered[type], true)
+                   ? PROSPERO_AJM_ERROR_CODEC_ALREADY_REGISTERED
+                   : PROSPERO_OK;
+    }
+
+    s32 UnregisterCodec(u32 type) {
+        if (type >= NumCodecs) {
+            return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
+        }
+        std::scoped_lock lock{mutex};
+        return std::exchange(is_registered[type], false) ? PROSPERO_OK
+                                                         : PROSPERO_AJM_ERROR_CODEC_NOT_REGISTERED;
+    }
+
+    s32 CreateInstance(u32 type, u64 flags, u32& out) {
+        if (type >= NumCodecs) {
+            return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
+        }
+        if ((flags >> 7 & 7) > static_cast<u32>(AjmFormatEncoding::Float)) {
+            return PROSPERO_AJM_ERROR_FLAG_NOT_SUPPORTED;
+        }
+        std::scoped_lock lock{mutex};
+        if (!is_registered[type]) {
+            return PROSPERO_AJM_ERROR_CODEC_NOT_REGISTERED;
+        }
+        if (instances.size() >= NumberMask) {
+            return PROSPERO_AJM_ERROR_OUT_OF_RESOURCES;
+        }
+        auto instance = std::make_shared<Instance>(static_cast<AjmCodecType>(type), flags);
+        if (!instance->HasCodec()) {
+            return PROSPERO_AJM_ERROR_CODEC_NOT_SUPPORTED;
+        }
+        do {
+            next_instance = next_instance % NumberMask + 1;
+        } while (instances.contains(next_instance));
+        instances.emplace(next_instance, std::move(instance));
+        out = type << CodecShift | next_instance;
+        return PROSPERO_OK;
+    }
+
+    s32 DestroyInstance(u32 id) {
+        // A batch that is run holds its own.
+        std::scoped_lock lock{mutex};
+        return instances.erase(id & NumberMask) != 0 ? PROSPERO_OK
+                                                     : PROSPERO_AJM_ERROR_INVALID_INSTANCE;
+    }
+
+    s32 StartBatch(std::span<const u8> data, AjmBatchError* error, u32& out) {
+        auto jobs = ReadBatch(data);
+        if (!jobs) {
+            LOG_ERROR(Lib_Ajm, "A batch of {:#x} bytes is malformed", data.size());
+            if (error != nullptr) {
+                *error = {.error_code = PROSPERO_AJM_ERROR_INVALID_OPCODE,
+                          .job_addr = data.data(),
+                          .cmd_offset = 0,
+                          .job_ra = nullptr};
+            }
+            return PROSPERO_AJM_ERROR_MALFORMED_BATCH;
+        }
+        auto batch = std::make_shared<Batch>();
+        std::scoped_lock lock{mutex};
+        for (auto& job : *jobs) {
+            std::shared_ptr<Instance> instance;
+            if (job.instance != StatisticsInstance) {
+                const auto it = instances.find(job.instance & NumberMask);
+                if (it == instances.end()) {
+                    LOG_ERROR(Lib_Ajm, "A job is of instance {:#x}, which isn't there",
+                              job.instance);
+                    if (error != nullptr) {
+                        *error = {.error_code = PROSPERO_AJM_ERROR_INVALID_INSTANCE,
+                                  .job_addr = job.address,
+                                  .cmd_offset = 0,
+                                  .job_ra = job.return_address};
+                    }
+                    return PROSPERO_AJM_ERROR_MALFORMED_BATCH;
+                }
+                instance = it->second;
+            }
+            batch->jobs.emplace_back(std::move(job), std::move(instance));
+        }
+        next_batch = next_batch == WaitInfinite - 1 ? 1 : next_batch + 1;
+        out = next_batch;
+        batches[out] = batch;
+        queue.push_back(std::move(batch));
+        if (!worker.joinable()) {
+            worker = std::jthread{[this](std::stop_token stop) { Work(stop); }};
+        }
+        queued.notify_one();
+        return PROSPERO_OK;
+    }
+
+    s32 WaitBatch(u32 id, u32 timeout) {
+        std::unique_lock lock{mutex};
+        const auto it = batches.find(id);
+        if (it == batches.end()) {
+            return PROSPERO_AJM_ERROR_INVALID_BATCH;
+        }
+        const auto batch = it->second;
+        if (batch->has_waiter) {
+            return PROSPERO_AJM_ERROR_BUSY;
+        }
+        batch->has_waiter = true;
+        const auto is_done = [&batch] { return batch->is_done; };
+        if (timeout == WaitInfinite) {
+            finished.wait(lock, is_done);
+        } else if (!finished.wait_for(lock, std::chrono::milliseconds{timeout}, is_done)) {
+            batch->has_waiter = false;
+            return PROSPERO_AJM_ERROR_IN_PROGRESS;
+        }
+        batches.erase(id);
+        return batch->is_cancelled ? PROSPERO_AJM_ERROR_CANCELLED : PROSPERO_OK;
+    }
+
+    s32 CancelBatch(u32 id) {
+        std::scoped_lock lock{mutex};
+        const auto it = batches.find(id);
+        if (it == batches.end()) {
+            return PROSPERO_AJM_ERROR_INVALID_BATCH;
+        }
+        // One that is being run is finished.
+        if (const auto queued_batch = std::ranges::find(queue, it->second);
+            queued_batch != queue.end()) {
+            it->second->is_cancelled = true;
+            it->second->is_done = true;
+            queue.erase(queued_batch);
+            finished.notify_all();
+        }
+        return PROSPERO_OK;
+    }
+
+private:
+    struct Batch {
+        std::vector<std::pair<Job, std::shared_ptr<Instance>>> jobs;
+        bool has_waiter{};
+        bool is_cancelled{};
+        bool is_done{};
     };
-    constexpr u32 Pair = 1;
-    constexpr u32 Data = 4;
-    constexpr u32 Fill = 6;
-    while (position / 8 < input.size()) {
-        const u32 element = read(3);
-        if (element == Fill) {
-            u32 count = read(4);
-            count += count == 15 ? read(8) - 1 : 0;
-            position += u64{count} * 8;
-        } else if (element == Data) {
-            read(4);
-            const bool is_aligned = read(1) != 0;
-            u32 count = read(8);
-            count += count == 255 ? read(8) : 0;
-            position = is_aligned ? (position + 7) / 8 * 8 : position;
-            position += u64{count} * 8;
-        } else {
-            return element == Pair ? 2 : 1;
+
+    void Work(std::stop_token stop) {
+        Common::SetCurrentThreadName("Ajm");
+        std::unique_lock lock{mutex};
+        while (queued.wait(lock, stop, [this] { return !queue.empty(); })) {
+            const auto batch = std::move(queue.front());
+            queue.pop_front();
+            lock.unlock();
+            for (const auto& [job, instance] : batch->jobs) {
+                if (instance) {
+                    instance->Run(job);
+                } else if (!job.sideband_output.empty()) {
+                    // The decoder is never busy.
+                    std::ranges::fill(job.sideband_output, u8{});
+                }
+            }
+            batch->jobs.clear();
+            lock.lock();
+            batch->is_done = true;
+            finished.notify_all();
         }
     }
-    return 1;
+
+    std::mutex mutex;
+    std::condition_variable_any queued;
+    std::condition_variable_any finished;
+    std::array<bool, NumCodecs> is_registered{};
+    std::unordered_map<u32, std::shared_ptr<Instance>> instances;
+    std::unordered_map<u32, std::shared_ptr<Batch>> batches;
+    std::deque<std::shared_ptr<Batch>> queue;
+    u32 next_instance{};
+    u32 next_batch{};
+    std::jthread worker; // the last, to end first
+};
+
+std::mutex g_mutex;
+std::unordered_map<u32, std::shared_ptr<Context>> g_contexts;
+u32 g_next_context = 1;
+
+std::shared_ptr<Context> FindContext(u32 id) {
+    std::scoped_lock lock{g_mutex};
+    const auto it = g_contexts.find(id);
+    return it != g_contexts.end() ? it->second : nullptr;
 }
 
-// Appends a part to a sideband, if it's asked for and there's room.
-template <typename T>
-void Put(u8*& sideband, u64& size, const T& part) {
-    if (size >= sizeof(T)) {
-        std::memcpy(sideband, &part, sizeof(T));
-        sideband += sizeof(T);
-        size -= sizeof(T);
-    }
+AjmBuffer Buffer(const void* address, u64 size) {
+    return {.address = static_cast<u8*>(const_cast<void*>(address)), .size = size};
+}
+
+bool HasRoom(const AjmBatchInfo& info, u64 size) {
+    return info.buffer != nullptr && info.offset <= info.size && info.size - info.offset >= size;
 }
 
 } // namespace
 
 s32 PS5_SYSV_ABI sceAjmInitialize(s64 reserved, u32* out_context) {
-    LOG_WARNING(Lib_Ajm, "(DUMMY) called");
     if (out_context == nullptr || reserved != 0) {
         return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
     }
+    std::scoped_lock lock{g_mutex};
     *out_context = g_next_context++;
+    g_contexts.emplace(*out_context, std::make_shared<Context>());
+    LOG_INFO(Lib_Ajm, "context = {}", *out_context);
     return PROSPERO_OK;
 }
 
-s32 PS5_SYSV_ABI sceAjmFinalize(u32 context) {
-    LOG_INFO(Lib_Ajm, "(DUMMY) context = {}", context);
+s32 PS5_SYSV_ABI sceAjmFinalize(u32 context_id) {
+    LOG_INFO(Lib_Ajm, "context = {}", context_id);
+    std::shared_ptr<Context> context; // ends outside the lock, with its thread
+    std::scoped_lock lock{g_mutex};
+    const auto it = g_contexts.find(context_id);
+    if (it == g_contexts.end()) {
+        return PROSPERO_AJM_ERROR_INVALID_CONTEXT;
+    }
+    context = std::move(it->second);
+    g_contexts.erase(it);
     return PROSPERO_OK;
 }
 
-s32 PS5_SYSV_ABI sceAjmModuleRegister(u32 context, u32 codec_type, [[maybe_unused]] s64 reserved) {
-    LOG_WARNING(Lib_Ajm, "(DUMMY) context = {}, codec_type = {}", context, codec_type);
-    return IsKnown(codec_type) ? PROSPERO_OK : PROSPERO_AJM_ERROR_CODEC_NOT_SUPPORTED;
+s32 PS5_SYSV_ABI sceAjmModuleRegister(u32 context_id, u32 codec_type, s64 reserved) {
+    LOG_INFO(Lib_Ajm, "context = {}, codec = {}", context_id, codec_type);
+    if (reserved != 0) {
+        return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
+    }
+    const auto context = FindContext(context_id);
+    return context ? context->RegisterCodec(codec_type) : PROSPERO_AJM_ERROR_INVALID_CONTEXT;
 }
 
-s32 PS5_SYSV_ABI sceAjmModuleUnregister(u32 context, u32 codec_type) {
-    LOG_INFO(Lib_Ajm, "(DUMMY) context = {}, codec_type = {}", context, codec_type);
-    return PROSPERO_OK;
+s32 PS5_SYSV_ABI sceAjmModuleUnregister(u32 context_id, u32 codec_type) {
+    LOG_INFO(Lib_Ajm, "context = {}, codec = {}", context_id, codec_type);
+    const auto context = FindContext(context_id);
+    return context ? context->UnregisterCodec(codec_type) : PROSPERO_AJM_ERROR_INVALID_CONTEXT;
 }
 
-s32 PS5_SYSV_ABI sceAjmInstanceCreate(u32 context, u32 codec_type, u64 flags, u32* out_instance) {
-    LOG_WARNING(Lib_Ajm, "(DUMMY) context = {}, codec_type = {}, flags = {:#x}", context,
-                codec_type, flags);
+// The decoder here reads any memory.
+s32 PS5_SYSV_ABI sceAjmMemoryRegister(u32 context_id, void* address, u64 num_pages) {
+    LOG_DEBUG(Lib_Ajm, "context = {}, address = {}, num_pages = {}", context_id, address,
+              num_pages);
+    return FindContext(context_id) ? PROSPERO_OK : PROSPERO_AJM_ERROR_INVALID_CONTEXT;
+}
+
+s32 PS5_SYSV_ABI sceAjmMemoryUnregister(u32 context_id, void* address) {
+    LOG_DEBUG(Lib_Ajm, "context = {}, address = {}", context_id, address);
+    return FindContext(context_id) ? PROSPERO_OK : PROSPERO_AJM_ERROR_INVALID_CONTEXT;
+}
+
+s32 PS5_SYSV_ABI sceAjmInstanceCreate(u32 context_id, u32 codec_type, u64 flags,
+                                      u32* out_instance) {
+    LOG_INFO(Lib_Ajm, "context = {}, codec = {}, flags = {:#x}", context_id, codec_type, flags);
     if (out_instance == nullptr) {
         return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
     }
-    if (!IsKnown(codec_type)) {
-        return PROSPERO_AJM_ERROR_CODEC_NOT_SUPPORTED;
-    }
-    // The channels are the lowest bits, unlike the PS4's, which has a version there.
-    std::scoped_lock lock{g_mutex};
-    const u32 number = g_next_instance++ & ((1u << CodecShift) - 1);
-    const u32 instance = codec_type << CodecShift | number;
-    g_instances[instance] = {
-        .codec_type = static_cast<AjmCodecType>(codec_type),
-        .max_channels = static_cast<u32>(flags & 0xF),
-        .encoding = static_cast<u32>(flags >> 7 & 0x7),
-    };
-    *out_instance = instance;
-    return PROSPERO_OK;
+    const auto context = FindContext(context_id);
+    return context ? context->CreateInstance(codec_type, flags, *out_instance)
+                   : PROSPERO_AJM_ERROR_INVALID_CONTEXT;
 }
 
-s32 PS5_SYSV_ABI sceAjmInstanceDestroy(u32 context, u32 instance) {
-    LOG_INFO(Lib_Ajm, "(DUMMY) context = {}, instance = {:#x}", context, instance);
-    std::scoped_lock lock{g_mutex};
-    return g_instances.erase(instance) != 0 ? PROSPERO_OK : PROSPERO_AJM_ERROR_INVALID_INSTANCE;
+s32 PS5_SYSV_ABI sceAjmInstanceDestroy(u32 context_id, u32 instance) {
+    LOG_INFO(Lib_Ajm, "context = {}, instance = {:#x}", context_id, instance);
+    const auto context = FindContext(context_id);
+    return context ? context->DestroyInstance(instance) : PROSPERO_AJM_ERROR_INVALID_CONTEXT;
 }
 
 u32 PS5_SYSV_ABI sceAjmInstanceCodecType(u32 instance) {
@@ -165,111 +331,202 @@ s32 PS5_SYSV_ABI sceAjmBatchInitialize(void* buffer, u64 size, AjmBatchInfo* inf
     return PROSPERO_OK;
 }
 
-s32 PS5_SYSV_ABI sceAjmBatchJobControl([[maybe_unused]] AjmBatchInfo* info, u32 instance, u64 flags,
+s32 PS5_SYSV_ABI sceAjmBatchJobControl(AjmBatchInfo* info, u32 instance, u64 flags,
                                        const void* sideband_input, u64 sideband_input_size,
                                        void* sideband_output, u64 sideband_output_size) {
-    LOG_TRACE(Lib_Ajm, "(DUMMY) instance = {:#x}, flags = {:#x}", instance, flags);
-    std::scoped_lock lock{g_mutex};
-    const auto it = g_instances.find(instance);
-    if (it == g_instances.end()) {
-        return PROSPERO_AJM_ERROR_INVALID_INSTANCE;
-    }
-    auto& state = it->second;
-    state.total_samples = 0;
-    if ((flags & ControlInitialize) != 0 && state.codec_type == AjmCodecType::M4aacDec &&
-        sideband_input != nullptr && sideband_input_size >= 2 * sizeof(u32)) {
-        // AAC's are its framing and the index of its frequency.
-        static constexpr std::array<u32, 12> Frequencies{96000, 88200, 64000, 48000, 44100, 32000,
-                                                         24000, 22050, 16000, 12000, 11025, 8000};
-        u32 frequency_index;
-        std::memcpy(&frequency_index, static_cast<const u8*>(sideband_input) + sizeof(u32),
-                    sizeof(frequency_index));
-        if (frequency_index < Frequencies.size()) {
-            state.frequency = Frequencies[frequency_index];
-        }
-    }
-    if (sideband_output != nullptr) {
-        std::memset(sideband_output, 0, sideband_output_size);
-    }
-    return PROSPERO_OK;
-}
-
-s32 PS5_SYSV_ABI sceAjmBatchJobRun([[maybe_unused]] AjmBatchInfo* info, u32 instance, u64 flags,
-                                   const void* input, u64 input_size, void* output, u64 output_size,
-                                   void* sideband_output, u64 sideband_output_size) {
-    LOG_TRACE(Lib_Ajm, "(DUMMY) instance = {:#x}, flags = {:#x}, input_size = {:#x}", instance,
-              flags, input_size);
-    std::scoped_lock lock{g_mutex};
-    const auto it = g_instances.find(instance);
-    if (it == g_instances.end()) {
-        return PROSPERO_AJM_ERROR_INVALID_INSTANCE;
-    }
-    auto& state = it->second;
-
-    // TODO: decode. This is where the input becomes the output.
-    u64 written = 0;
-    u32 num_channels = 0;
-    if (state.codec_type == AjmCodecType::M4aacDec && input != nullptr) {
-        num_channels =
-            std::min(AacChannels({static_cast<const u8*>(input), input_size}), state.max_channels);
-        const u32 frame_size = num_channels * (state.encoding == 0 ? 2 : 4);
-        written = u64{AacFrameSamples} * frame_size;
-        if (output == nullptr || written > output_size) {
-            return PROSPERO_AJM_ERROR_JOB_CREATION;
-        }
-        std::memset(output, 0, written);
-        state.total_samples += AacFrameSamples;
-    }
-
-    if (sideband_output != nullptr) {
-        std::memset(sideband_output, 0, sideband_output_size);
-        auto* sideband = static_cast<u8*>(sideband_output);
-        Put(sideband, sideband_output_size, AjmSidebandResult{});
-        if ((flags & SidebandStream) != 0) {
-            Put(sideband, sideband_output_size,
-                AjmSidebandStream{.input_consumed = static_cast<s32>(input_size),
-                                  .output_written = static_cast<s32>(written),
-                                  .total_decoded_samples = state.total_samples});
-        }
-        if ((flags & SidebandFormat) != 0) {
-            Put(sideband, sideband_output_size,
-                AjmSidebandFormat{.num_channels = num_channels,
-                                  .channel_mask = (1u << num_channels) - 1,
-                                  .sampl_freq = state.frequency,
-                                  .sample_encoding = state.encoding,
-                                  .bitrate = 0,
-                                  .reserved = 0});
-        }
-    }
-    return PROSPERO_OK;
-}
-
-s32 PS5_SYSV_ABI sceAjmBatchStart([[maybe_unused]] u32 context, AjmBatchInfo* info,
-                                  [[maybe_unused]] s32 priority, AjmBatchError* error,
-                                  u32* out_batch) {
-    if (info == nullptr || out_batch == nullptr) {
+    LOG_TRACE(Lib_Ajm, "instance = {:#x}, flags = {:#x}", instance, flags);
+    if (info == nullptr) {
         return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
     }
-    if (error != nullptr) {
-        *error = {};
+    const u64 size = ControlJobSize(nullptr);
+    if (!HasRoom(*info, size)) {
+        return PROSPERO_AJM_ERROR_JOB_CREATION;
     }
-    // Its jobs are done.
-    *out_batch = g_next_batch++;
+    WriteControlJob(static_cast<u8*>(info->buffer) + info->offset, instance, flags,
+                    Buffer(sideband_input, sideband_input_size),
+                    Buffer(sideband_output, sideband_output_size), nullptr);
+    info->offset += size;
     return PROSPERO_OK;
 }
 
-s32 PS5_SYSV_ABI sceAjmBatchWait([[maybe_unused]] u32 context, [[maybe_unused]] u32 batch,
-                                 [[maybe_unused]] u32 timeout, AjmBatchError* error) {
-    if (error != nullptr) {
-        *error = {};
+s32 PS5_SYSV_ABI sceAjmBatchJobRun(AjmBatchInfo* info, u32 instance, u64 flags, const void* input,
+                                   u64 input_size, void* output, u64 output_size,
+                                   void* sideband_output, u64 sideband_output_size) {
+    LOG_TRACE(Lib_Ajm, "instance = {:#x}, flags = {:#x}, input_size = {:#x}", instance, flags,
+              input_size);
+    if (info == nullptr) {
+        return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
     }
+    const u64 size = RunJobSize(2, nullptr);
+    if (!HasRoom(*info, size)) {
+        return PROSPERO_AJM_ERROR_JOB_CREATION;
+    }
+    const std::array inputs{Buffer(input, input_size)};
+    const std::array outputs{Buffer(output, output_size)};
+    WriteRunJob(static_cast<u8*>(info->buffer) + info->offset, instance, flags, inputs, outputs,
+                Buffer(sideband_output, sideband_output_size), nullptr);
+    info->offset += size;
     return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceAjmBatchStart(u32 context_id, AjmBatchInfo* info, [[maybe_unused]] s32 priority,
+                                  AjmBatchError* error, u32* out_batch) {
+    LOG_TRACE(Lib_Ajm, "context = {}, priority = {}", context_id, priority);
+    if (info == nullptr || out_batch == nullptr || info->offset > info->size) {
+        return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
+    }
+    const auto context = FindContext(context_id);
+    return context ? context->StartBatch({static_cast<const u8*>(info->buffer), info->offset},
+                                         error, *out_batch)
+                   : PROSPERO_AJM_ERROR_INVALID_CONTEXT;
+}
+
+void* PS5_SYSV_ABI sceAjmBatchJobControlBufferRa(void* buffer, u32 instance, u64 flags,
+                                                 const void* sideband_input,
+                                                 u64 sideband_input_size, void* sideband_output,
+                                                 u64 sideband_output_size,
+                                                 const void* return_address) {
+    return WriteControlJob(static_cast<u8*>(buffer), instance, flags,
+                           Buffer(sideband_input, sideband_input_size),
+                           Buffer(sideband_output, sideband_output_size), return_address);
+}
+
+void* PS5_SYSV_ABI sceAjmBatchJobInlineBuffer(void* buffer, const void* data, u64 size,
+                                              const void** out_address) {
+    return WriteInlineBuffer(static_cast<u8*>(buffer), {static_cast<const u8*>(data), size},
+                             out_address);
+}
+
+void* PS5_SYSV_ABI sceAjmBatchJobRunBufferRa(void* buffer, u32 instance, u64 flags,
+                                             const void* input, u64 input_size, void* output,
+                                             u64 output_size, void* sideband_output,
+                                             u64 sideband_output_size, const void* return_address) {
+    const std::array inputs{Buffer(input, input_size)};
+    const std::array outputs{Buffer(output, output_size)};
+    return WriteRunJob(static_cast<u8*>(buffer), instance, flags, inputs, outputs,
+                       Buffer(sideband_output, sideband_output_size), return_address);
+}
+
+void* PS5_SYSV_ABI sceAjmBatchJobRunSplitBufferRa(void* buffer, u32 instance, u64 flags,
+                                                  const AjmBuffer* inputs, u64 num_inputs,
+                                                  const AjmBuffer* outputs, u64 num_outputs,
+                                                  void* sideband_output, u64 sideband_output_size,
+                                                  const void* return_address) {
+    return WriteRunJob(static_cast<u8*>(buffer), instance, flags, {inputs, num_inputs},
+                       {outputs, num_outputs}, Buffer(sideband_output, sideband_output_size),
+                       return_address);
+}
+
+s32 PS5_SYSV_ABI sceAjmBatchStartBuffer(u32 context_id, u8* batch, u32 batch_size,
+                                        [[maybe_unused]] s32 priority, AjmBatchError* error,
+                                        u32* out_batch) {
+    LOG_TRACE(Lib_Ajm, "context = {}, batch_size = {:#x}, priority = {}", context_id, batch_size,
+              priority);
+    if (out_batch == nullptr) {
+        return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
+    }
+    *out_batch = 0xFFFFFFFF;
+    if (batch == nullptr || batch_size == 0) {
+        return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
+    }
+    const auto context = FindContext(context_id);
+    if (!context) {
+        return PROSPERO_AJM_ERROR_INVALID_CONTEXT;
+    }
+    return batch_size % 8 == 0 ? context->StartBatch({batch, batch_size}, error, *out_batch)
+                               : PROSPERO_AJM_ERROR_MALFORMED_BATCH;
+}
+
+s32 PS5_SYSV_ABI sceAjmBatchWait(u32 context_id, u32 batch, u32 timeout,
+                                 [[maybe_unused]] AjmBatchError* error) {
+    LOG_TRACE(Lib_Ajm, "context = {}, batch = {}, timeout = {}", context_id, batch, timeout);
+    const auto context = FindContext(context_id);
+    return context ? context->WaitBatch(batch, timeout) : PROSPERO_AJM_ERROR_INVALID_CONTEXT;
+}
+
+s32 PS5_SYSV_ABI sceAjmBatchCancel(u32 context_id, u32 batch) {
+    LOG_DEBUG(Lib_Ajm, "context = {}, batch = {}", context_id, batch);
+    const auto context = FindContext(context_id);
+    return context ? context->CancelBatch(batch) : PROSPERO_AJM_ERROR_INVALID_CONTEXT;
+}
+
+s32 PS5_SYSV_ABI sceAjmDecAt9ParseConfigData(const void* config_data, AjmDecAt9ConfigData* out) {
+    if (config_data == nullptr || out == nullptr) {
+        return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
+    }
+    // Superframes of 1 or 4 frames, up to 48000 Hz.
+    const std::span<const u8, 4> data{static_cast<const u8*>(config_data), 4};
+    if ((data[1] & 0x80) != 0 || (data[3] & 0x0F) != 0) {
+        return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
+    }
+    return ParseAt9Config(data, *out);
+}
+
+s32 PS5_SYSV_ABI sceAjmDecMp3ParseFrame(const u8* stream, u32 stream_size, s32 parse_ofl,
+                                        AjmDecMp3ParseFrame* out) {
+    if (stream == nullptr || out == nullptr) {
+        return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
+    }
+    return ParseMp3Frame({stream, stream_size}, parse_ofl != 0, *out);
+}
+
+const char* PS5_SYSV_ABI sceAjmStrError(s32 error) {
+    switch (error) {
+    case PROSPERO_OK:
+        return "ok";
+    case PROSPERO_AJM_ERROR_INVALID_CONTEXT:
+        return "context does not exist";
+    case PROSPERO_AJM_ERROR_INVALID_INSTANCE:
+        return "instance does not exist";
+    case PROSPERO_AJM_ERROR_INVALID_BATCH:
+        return "batch does not exist";
+    case PROSPERO_AJM_ERROR_INVALID_PARAMETER:
+        return "invalid parameter";
+    case PROSPERO_AJM_ERROR_OUT_OF_MEMORY:
+        return "not enough memory";
+    case PROSPERO_AJM_ERROR_OUT_OF_RESOURCES:
+        return "not enough resources";
+    case PROSPERO_AJM_ERROR_CODEC_NOT_SUPPORTED:
+        return "codec is not supported";
+    case PROSPERO_AJM_ERROR_CODEC_ALREADY_REGISTERED:
+        return "codec is already registered in the context";
+    case PROSPERO_AJM_ERROR_CODEC_NOT_REGISTERED:
+        return "codec is not registered in the context";
+    case PROSPERO_AJM_ERROR_WRONG_REVISION_FLAG:
+        return "wrong revision in the flags";
+    case PROSPERO_AJM_ERROR_FLAG_NOT_SUPPORTED:
+        return "flag is not supported";
+    case PROSPERO_AJM_ERROR_BUSY:
+        return "busy";
+    case PROSPERO_AJM_ERROR_BAD_PRIORITY:
+        return "priority is invalid";
+    case PROSPERO_AJM_ERROR_IN_PROGRESS:
+        return "in progress";
+    case PROSPERO_AJM_ERROR_RETRY:
+        return "operation cannot be performed at the moment";
+    case PROSPERO_AJM_ERROR_MALFORMED_BATCH:
+        return "malformed batch";
+    case PROSPERO_AJM_ERROR_JOB_CREATION:
+        return "error at job creation";
+    case PROSPERO_AJM_ERROR_INVALID_OPCODE:
+        return "invalid opcode";
+    case PROSPERO_AJM_ERROR_PRIORITY_VIOLATION:
+        return "priority violation";
+    case PROSPERO_AJM_ERROR_BUFFER_TOO_BIG:
+        return "buffer is too big";
+    case PROSPERO_AJM_ERROR_INVALID_ADDRESS:
+        return "invalid address";
+    case PROSPERO_AJM_ERROR_CANCELLED:
+        return "batch was cancelled";
+    default:
+        return "(unknown)";
+    }
 }
 
 // libSceAjmi, for the codecs that games don't have. Its functions' names aren't known.
-static s32 PS5_SYSV_ABI AjmiModuleRegister(u32 context, u32 codec_type,
+static s32 PS5_SYSV_ABI AjmiModuleRegister(u32 context_id, u32 codec_type,
                                            [[maybe_unused]] s64 reserved) {
-    LOG_ERROR(Lib_Ajm, "(DUMMY) context = {}, unsupported codec_type = {}", context, codec_type);
+    LOG_ERROR(Lib_Ajm, "context = {}, unsupported codec = {}", context_id, codec_type);
     return PROSPERO_AJM_ERROR_CODEC_NOT_SUPPORTED;
 }
 
@@ -284,6 +541,8 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAjmFinalize>("MHur6qCsUus");
     lib.Export<&sceAjmModuleRegister>("Q3dyFuwGn64");
     lib.Export<&sceAjmModuleUnregister>("Wi7DtlLV+KI");
+    lib.Export<&sceAjmMemoryRegister>("bkRHEYG6lEM");
+    lib.Export<&sceAjmMemoryUnregister>("pIpGiaYkHkM");
     lib.Export<&sceAjmInstanceCreate>("AxoDrINp4J8");
     lib.Export<&sceAjmInstanceDestroy>("RbLbuKv8zho");
     lib.Export<&sceAjmInstanceCodecType>("diXjQNiMu-s");
@@ -291,7 +550,16 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAjmBatchJobControl>("7FZsbyVRM4U");
     lib.Export<&sceAjmBatchJobRun>("jVCWcthifr8");
     lib.Export<&sceAjmBatchStart>("5tOfnaClcqM");
+    lib.Export<&sceAjmBatchJobControlBufferRa>("dmDybN--Fn8");
+    lib.Export<&sceAjmBatchJobInlineBuffer>("stlghnic3Jc");
+    lib.Export<&sceAjmBatchJobRunBufferRa>("ElslOCpOIns");
+    lib.Export<&sceAjmBatchJobRunSplitBufferRa>("7jdAXK+2fMo");
+    lib.Export<&sceAjmBatchStartBuffer>("fFFkk0xfGWs");
     lib.Export<&sceAjmBatchWait>("-qLsfDAywIY");
+    lib.Export<&sceAjmBatchCancel>("NVDXiUesSbA");
+    lib.Export<&sceAjmDecAt9ParseConfigData>("1t3ixYNXyuc");
+    lib.Export<&sceAjmDecMp3ParseFrame>("eDFeTyi+G3Y");
+    lib.Export<&sceAjmStrError>("AxhcqVv5AYU");
 }
 
 void RegisterInternalLib(HleModuleDefinition& module) {

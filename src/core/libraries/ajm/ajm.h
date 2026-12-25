@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-24  A dummy libSceAjm, for libSceAudiodec.native as LLE. The structures are shadPS4's.
+//   2026-12-25  The whole library: the functions that fill a batch by themselves, and the ones that
+//               look into the sound.
 
 #pragma once
 
@@ -33,6 +35,17 @@ struct AjmBatchError {
     const void* job_ra;
 };
 
+struct AjmBuffer {
+    u8* address;
+    u64 size;
+};
+
+enum class AjmFormatEncoding : u32 {
+    S16 = 0,
+    S32 = 1,
+    Float = 2,
+};
+
 struct AjmSidebandResult {
     s32 result;
     s32 internal_result;
@@ -48,18 +61,60 @@ struct AjmSidebandFormat {
     u32 num_channels;
     u32 channel_mask;
     u32 sampl_freq;
-    u32 sample_encoding;
+    AjmFormatEncoding sample_encoding;
     u32 bitrate;
     u32 reserved;
 };
 
+struct AjmSidebandGaplessDecode {
+    u32 total_samples;
+    u16 skip_samples;
+    u16 skipped_samples;
+};
+
+struct AjmSidebandMFrame {
+    u32 num_frames;
+    u32 reserved;
+};
+
+struct AjmDecAt9ConfigData {
+    u32 channels;
+    u32 sample_rate;
+    u32 frame_samples;
+    u32 superframe_samples;
+    u32 superframe_bytes;
+};
+
+enum class AjmDecMp3OflType : u32 {
+    None = 0,
+    Lame = 1,
+    Vbri = 2,
+    Fgh = 3,
+    VbriAndFgh = 4,
+};
+
+struct AjmDecMp3ParseFrame {
+    u64 frame_size;
+    u32 num_channels;
+    u32 samples_per_channel;
+    u32 bitrate;
+    u32 sample_rate;
+    u32 encoder_delay;
+    u32 num_frames;
+    u32 total_samples;
+    AjmDecMp3OflType ofl_type;
+};
+
 s32 PS5_SYSV_ABI sceAjmInitialize(s64 reserved, u32* out_context);
-s32 PS5_SYSV_ABI sceAjmFinalize(u32 context);
-s32 PS5_SYSV_ABI sceAjmModuleRegister(u32 context, u32 codec_type, s64 reserved);
-s32 PS5_SYSV_ABI sceAjmModuleUnregister(u32 context, u32 codec_type);
-s32 PS5_SYSV_ABI sceAjmInstanceCreate(u32 context, u32 codec_type, u64 flags, u32* out_instance);
-s32 PS5_SYSV_ABI sceAjmInstanceDestroy(u32 context, u32 instance);
+s32 PS5_SYSV_ABI sceAjmFinalize(u32 context_id);
+s32 PS5_SYSV_ABI sceAjmModuleRegister(u32 context_id, u32 codec_type, s64 reserved);
+s32 PS5_SYSV_ABI sceAjmModuleUnregister(u32 context_id, u32 codec_type);
+s32 PS5_SYSV_ABI sceAjmMemoryRegister(u32 context_id, void* address, u64 num_pages);
+s32 PS5_SYSV_ABI sceAjmMemoryUnregister(u32 context_id, void* address);
+s32 PS5_SYSV_ABI sceAjmInstanceCreate(u32 context_id, u32 codec_type, u64 flags, u32* out_instance);
+s32 PS5_SYSV_ABI sceAjmInstanceDestroy(u32 context_id, u32 instance);
 u32 PS5_SYSV_ABI sceAjmInstanceCodecType(u32 instance);
+
 s32 PS5_SYSV_ABI sceAjmBatchInitialize(void* buffer, u64 size, AjmBatchInfo* info);
 s32 PS5_SYSV_ABI sceAjmBatchJobControl(AjmBatchInfo* info, u32 instance, u64 flags,
                                        const void* sideband_input, u64 sideband_input_size,
@@ -67,9 +122,36 @@ s32 PS5_SYSV_ABI sceAjmBatchJobControl(AjmBatchInfo* info, u32 instance, u64 fla
 s32 PS5_SYSV_ABI sceAjmBatchJobRun(AjmBatchInfo* info, u32 instance, u64 flags, const void* input,
                                    u64 input_size, void* output, u64 output_size,
                                    void* sideband_output, u64 sideband_output_size);
-s32 PS5_SYSV_ABI sceAjmBatchStart(u32 context, AjmBatchInfo* info, s32 priority,
+s32 PS5_SYSV_ABI sceAjmBatchStart(u32 context_id, AjmBatchInfo* info, s32 priority,
                                   AjmBatchError* error, u32* out_batch);
-s32 PS5_SYSV_ABI sceAjmBatchWait(u32 context, u32 batch, u32 timeout, AjmBatchError* error);
+
+// The PS4's way: the game has the batch's buffer, and each returns where the next job goes.
+void* PS5_SYSV_ABI sceAjmBatchJobControlBufferRa(void* buffer, u32 instance, u64 flags,
+                                                 const void* sideband_input,
+                                                 u64 sideband_input_size, void* sideband_output,
+                                                 u64 sideband_output_size,
+                                                 const void* return_address);
+void* PS5_SYSV_ABI sceAjmBatchJobInlineBuffer(void* buffer, const void* data, u64 size,
+                                              const void** out_address);
+void* PS5_SYSV_ABI sceAjmBatchJobRunBufferRa(void* buffer, u32 instance, u64 flags,
+                                             const void* input, u64 input_size, void* output,
+                                             u64 output_size, void* sideband_output,
+                                             u64 sideband_output_size, const void* return_address);
+void* PS5_SYSV_ABI sceAjmBatchJobRunSplitBufferRa(void* buffer, u32 instance, u64 flags,
+                                                  const AjmBuffer* inputs, u64 num_inputs,
+                                                  const AjmBuffer* outputs, u64 num_outputs,
+                                                  void* sideband_output, u64 sideband_output_size,
+                                                  const void* return_address);
+s32 PS5_SYSV_ABI sceAjmBatchStartBuffer(u32 context_id, u8* batch, u32 batch_size, s32 priority,
+                                        AjmBatchError* error, u32* out_batch);
+
+s32 PS5_SYSV_ABI sceAjmBatchWait(u32 context_id, u32 batch, u32 timeout, AjmBatchError* error);
+s32 PS5_SYSV_ABI sceAjmBatchCancel(u32 context_id, u32 batch);
+
+s32 PS5_SYSV_ABI sceAjmDecAt9ParseConfigData(const void* config_data, AjmDecAt9ConfigData* out);
+s32 PS5_SYSV_ABI sceAjmDecMp3ParseFrame(const u8* stream, u32 stream_size, s32 parse_ofl,
+                                        AjmDecMp3ParseFrame* out);
+const char* PS5_SYSV_ABI sceAjmStrError(s32 error);
 
 void RegisterLib(HleModuleDefinition& module);
 // libSceAjmi, a module of its own.

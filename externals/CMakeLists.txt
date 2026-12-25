@@ -173,6 +173,13 @@ if (NOT TARGET FFmpeg::ffmpeg)
     add_library(FFmpeg::ffmpeg ALIAS ffmpeg)
 endif()
 
+# LibAtrac9, which decodes as Sony's does. FFmpeg's ATRAC9 has other signs, and another sound for the LFE.
+if (NOT TARGET LibAtrac9)
+    file(GLOB LIBATRAC9_SOURCES CONFIGURE_DEPENDS LibAtrac9/C/src/*.c)
+    add_library(LibAtrac9 STATIC ${LIBATRAC9_SOURCES})
+    target_include_directories(LibAtrac9 SYSTEM INTERFACE LibAtrac9/C/src)
+endif()
+
 # vulkan-headers
 if (NOT TARGET Vulkan::Headers)
     set(VULKAN_HEADERS_ENABLE_MODULE OFF)
