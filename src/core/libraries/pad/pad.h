@@ -10,6 +10,7 @@
 //   2026-12-23  scePadClose.
 //   2026-12-24  shadPS4's scePadSetVibration, and scePadSetVibrationMode.
 //   2026-12-25  shadPS4's scePadGetHandle.
+//   2026-12-25  scePadSetTriggerEffect.
 
 #pragma once
 
@@ -166,6 +167,33 @@ struct ProsperoPadVibrationParam {
     u8 smallMotor;
 };
 
+enum class ProsperoPadTriggerEffectMode : u32 {
+    Off = 0,
+    Feedback = 1,                 // position, strength
+    Weapon = 2,                   // start, end, strength
+    Vibration = 3,                // position, amplitude, frequency
+    MultiplePositionFeedback = 4, // strength[10]
+    SlopeFeedback = 5,            // start, end, start strength, end strength
+    MultiplePositionVibration = 6 // frequency, amplitude[10]
+};
+
+struct ProsperoPadTriggerEffectCommand {
+    ProsperoPadTriggerEffectMode mode;
+    u8 reserve[4];
+    u8 data[48];
+};
+static_assert(sizeof(ProsperoPadTriggerEffectCommand) == 56);
+
+constexpr u8 PROSPERO_PAD_TRIGGER_EFFECT_MASK_L2 = 1;
+constexpr u8 PROSPERO_PAD_TRIGGER_EFFECT_MASK_R2 = 2;
+
+struct ProsperoPadTriggerEffectParam {
+    u8 triggerMask;
+    u8 reserve[7];
+    ProsperoPadTriggerEffectCommand command[2]; // L2, R2
+};
+static_assert(sizeof(ProsperoPadTriggerEffectParam) == 120);
+
 int PS5_SYSV_ABI scePadInit();
 int PS5_SYSV_ABI scePadOpen(UserService::ProsperoUserServiceUserId userId, s32 type, s32 index,
                             const ProsperoPadOpenParam* pParam);
@@ -180,6 +208,7 @@ int PS5_SYSV_ABI scePadGetControllerInformation(s32 handle,
 int PS5_SYSV_ABI scePadSetMotionSensorState(s32 handle, bool bEnable);
 int PS5_SYSV_ABI scePadSetVibration(s32 handle, const ProsperoPadVibrationParam* pParam);
 int PS5_SYSV_ABI scePadSetVibrationMode(s32 handle, s32 mode);
+int PS5_SYSV_ABI scePadSetTriggerEffect(s32 handle, const ProsperoPadTriggerEffectParam* pParam);
 
 /// Forgets the open handles and the initialisation, for a game that ends.
 void Reset();

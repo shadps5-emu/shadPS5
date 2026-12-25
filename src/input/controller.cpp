@@ -27,13 +27,19 @@
 //               was moved to is removed.
 //   2026-12-24  shadPS4's SetVibration, with SDL's low frequency motor as the large one. A gamepad
 //               that leaves its player stops.
+//   2026-12-25  trigger effects, for a DualSense. One that leaves its player lets go of
+//               its triggers.
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_stdinc.h>
@@ -82,6 +88,44 @@ void SetHostPadRumble(SDL_Gamepad* pad, u8 large_motor, u8 small_motor) {
                             static_cast<Uint16>(small_motor * 0x101), 0xFFFF);
 }
 
+// A DualSense's effects, as SDL sends them on. The enable bits say what it takes from them.
+struct DualSenseEffects {
+    static constexpr u8 EnableR2 = 0x04;
+    static constexpr u8 EnableL2 = 0x08;
+
+    u8 enable_bits;
+    u8 others[9];
+    TriggerEffect r2;
+    TriggerEffect l2;
+    u8 lights[15];
+};
+static_assert(offsetof(DualSenseEffects, r2) == 10 && offsetof(DualSenseEffects, l2) == 21);
+static_assert(sizeof(DualSenseEffects) == 47);
+
+void SetHostPadTriggers(SDL_Gamepad* pad, const std::optional<TriggerEffect>& l2,
+                        const std::optional<TriggerEffect>& r2) {
+    if (SDL_GetGamepadType(pad) != SDL_GAMEPAD_TYPE_PS5) {
+        return;
+    }
+    DualSenseEffects effects{};
+    if (l2) {
+        effects.enable_bits |= DualSenseEffects::EnableL2;
+        effects.l2 = *l2;
+    }
+    if (r2) {
+        effects.enable_bits |= DualSenseEffects::EnableR2;
+        effects.r2 = *r2;
+    }
+    if (!SDL_SendGamepadEffect(pad, &effects, sizeof(effects))) {
+        LOG_WARNING(Input, "No trigger effects: {}", SDL_GetError());
+    }
+}
+
+void ReleaseHostPadTriggers(SDL_Gamepad* pad) {
+    constexpr TriggerEffect off{0x05};
+    SetHostPadTriggers(pad, off, off);
+}
+
 } // namespace
 
 void GameController::Connect(int id) {
@@ -106,6 +150,9 @@ void GameController::Disconnect(int id) {
     m_connected_ids.erase(it);
     if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
         SetHostPadRumble(pad, 0, 0);
+        if (m_has_trigger_effect) {
+            ReleaseHostPadTriggers(pad);
+        }
     }
     CheckActive();
 }
@@ -152,9 +199,13 @@ void GameController::ReleaseHostPads() {
     for (const auto id : m_connected_ids) {
         if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
             SetHostPadLED(pad, 0, 0, 0);
+            if (m_has_trigger_effect) {
+                ReleaseHostPadTriggers(pad);
+            }
             SDL_CloseGamepad(pad);
         }
     }
+    m_has_trigger_effect = false;
     m_connected_ids.clear();
     CheckActive();
 }
@@ -174,6 +225,32 @@ void GameController::SetVibration(u8 large_motor, u8 small_motor) {
     for (const auto id : m_connected_ids) {
         if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
             SetHostPadRumble(pad, large_motor, small_motor);
+        }
+    }
+}
+
+void GameController::SetTriggerEffect(const std::optional<TriggerEffect>& l2,
+                                      const std::optional<TriggerEffect>& r2) {
+    if (!l2 && !r2) {
+        return;
+    }
+    std::scoped_lock lock{m_mutex};
+    m_has_trigger_effect = true;
+    for (const auto id : m_connected_ids) {
+        if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
+            SetHostPadTriggers(pad, l2, r2);
+        }
+    }
+}
+
+void GameController::ReleaseTriggers() {
+    std::scoped_lock lock{m_mutex};
+    if (!std::exchange(m_has_trigger_effect, false)) {
+        return;
+    }
+    for (const auto id : m_connected_ids) {
+        if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
+            ReleaseHostPadTriggers(pad);
         }
     }
 }

@@ -426,6 +426,129 @@ TEST_F(PadTest, VibrationDrivesTheMotors) {
     SDL_Quit();
 }
 
+// The effects a DualSense gets, through SDL's virtual one.
+TEST_F(PadTest, TriggerEffectsReachADualSense) {
+    using Libraries::Pad::ProsperoPadTriggerEffectParam;
+    using Mode = Libraries::Pad::ProsperoPadTriggerEffectMode;
+    const auto close = Pad<ResetLightBarFn>("6ncge5+l5Qs");
+    const auto set =
+        Pad<int(PS5_SYSV_ABI*)(s32, const ProsperoPadTriggerEffectParam*)>("2JgFB2n9oUM");
+    ASSERT_NE(set, nullptr);
+    ProsperoPadTriggerEffectParam param{};
+    EXPECT_EQ(set(1, &param), PROSPERO_PAD_ERROR_NOT_INITIALIZED);
+
+    ASSERT_TRUE(SDL_Init(SDL_INIT_GAMEPAD)) << SDL_GetError();
+    using Bytes = std::vector<u8>;
+    std::vector<Bytes> sent;
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.vendor_id = 0x054C;
+    desc.product_id = 0x0CE6;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.userdata = &sent;
+    desc.SendEffect = [](void* userdata, const void* data, int size) {
+        const auto* bytes = static_cast<const u8*>(data);
+        static_cast<std::vector<Bytes>*>(userdata)->emplace_back(bytes, bytes + size);
+        return true;
+    };
+    const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+    ASSERT_NE(id, 0u) << SDL_GetError();
+    SDL_Gamepad* gamepad = SDL_OpenGamepad(id);
+    ASSERT_NE(gamepad, nullptr) << SDL_GetError();
+    ASSERT_EQ(SDL_GetGamepadType(gamepad), SDL_GAMEPAD_TYPE_PS5);
+    auto* controller = Input::GetController(1);
+    controller->Connect(static_cast<int>(id));
+
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    const s32 handle = Open()(Player1()->user_id, 0, 0, nullptr);
+    ASSERT_GT(handle, 0);
+    EXPECT_EQ(set(handle, nullptr), PROSPERO_PAD_ERROR_INVALID_ARG);
+    EXPECT_EQ(set(handle + 1, &param), PROSPERO_PAD_ERROR_INVALID_HANDLE);
+    // No trigger is asked for.
+    EXPECT_EQ(set(handle, &param), PROSPERO_OK);
+    EXPECT_TRUE(sent.empty());
+
+    // The R2 effect that comes of a mode and its values.
+    const auto r2 = [&](Mode mode, const Bytes& data) {
+        sent.clear();
+        param = {.triggerMask = 2};
+        param.command[1].mode = mode;
+        std::ranges::copy(data, param.command[1].data);
+        EXPECT_EQ(set(handle, &param), PROSPERO_OK);
+        if (sent.size() != 1 || sent[0].size() != 47) {
+            ADD_FAILURE() << sent.size() << " effects";
+            return Bytes{};
+        }
+        EXPECT_EQ(sent[0][0], 0x04);
+        EXPECT_EQ(sent[0][21], 0) << "L2 is left as it is";
+        return Bytes(sent[0].begin() + 10, sent[0].begin() + 21);
+    };
+    const Bytes off{0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    EXPECT_EQ(r2(Mode::Off, {}), off);
+    // Zones 8 and 9 at 3: 2 in each one's three bits.
+    EXPECT_EQ(r2(Mode::Feedback, {8, 3}), Bytes({0x21, 0, 3, 0, 0, 0, 0x12, 0, 0, 0, 0}));
+    EXPECT_EQ(r2(Mode::Feedback, {8, 0}), off);
+    EXPECT_EQ(r2(Mode::Weapon, {2, 8, 5}), Bytes({0x25, 4, 1, 4, 0, 0, 0, 0, 0, 0, 0}));
+    EXPECT_EQ(r2(Mode::Vibration, {9, 8, 40}), Bytes({0x26, 0, 2, 0, 0, 0, 0x38, 0, 0, 40, 0}));
+    EXPECT_EQ(r2(Mode::Vibration, {9, 8, 0}), off);
+    EXPECT_EQ(r2(Mode::MultiplePositionFeedback, {1, 2, 0, 8}),
+              Bytes({0x21, 0x0B, 0, 0x08, 0x0E, 0, 0, 0, 0, 0, 0}));
+    // 1 to 3 over zones 7 to 9, as if each were given.
+    EXPECT_EQ(r2(Mode::SlopeFeedback, {7, 9, 1, 3}),
+              r2(Mode::MultiplePositionFeedback, {0, 0, 0, 0, 0, 0, 0, 1, 2, 3}));
+    EXPECT_EQ(r2(Mode::MultiplePositionVibration, {30, 1}),
+              Bytes({0x26, 1, 0, 0, 0, 0, 0, 0, 0, 30, 0}));
+
+    // Values out of range change nothing.
+    sent.clear();
+    const auto refuses = [&](u8 mask, Mode mode, const Bytes& data) {
+        param = {.triggerMask = mask};
+        param.command[0].mode = mode;
+        std::ranges::copy(data, param.command[0].data);
+        return set(handle, &param) == PROSPERO_PAD_ERROR_INVALID_ARG;
+    };
+    EXPECT_TRUE(refuses(4, Mode::Off, {}));
+    EXPECT_TRUE(refuses(1, static_cast<Mode>(7), {}));
+    EXPECT_TRUE(refuses(1, Mode::Feedback, {10, 1}));
+    EXPECT_TRUE(refuses(1, Mode::Feedback, {0, 9}));
+    EXPECT_TRUE(refuses(1, Mode::Weapon, {1, 5, 1}));
+    EXPECT_TRUE(refuses(1, Mode::Weapon, {5, 5, 1}));
+    EXPECT_TRUE(refuses(3, Mode::SlopeFeedback, {3, 10, 1, 1}));
+    EXPECT_TRUE(sent.empty());
+
+    // Both, then with the user's trigger effects off.
+    param = {.triggerMask = 3};
+    param.command[0] = {.mode = Mode::Weapon, .data = {2, 8, 5}};
+    EXPECT_EQ(set(handle, &param), PROSPERO_OK);
+    ASSERT_EQ(sent.size(), 1u);
+    EXPECT_EQ(sent[0][0], 0x0C);
+    EXPECT_EQ(sent[0][21], 0x25);
+    EXPECT_EQ(sent[0][10], 0x05);
+    Player1()->accessibility.trigger_effect = 0;
+    EXPECT_EQ(set(handle, &param), PROSPERO_OK);
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_EQ(sent[1][21], 0x05);
+    Player1()->accessibility.trigger_effect = 1;
+
+    // A closed pad's triggers are let go, once.
+    EXPECT_EQ(set(handle, &param), PROSPERO_OK);
+    sent.clear();
+    EXPECT_EQ(close(handle), PROSPERO_OK);
+    ASSERT_EQ(sent.size(), 1u);
+    EXPECT_EQ(sent[0][0], 0x0C);
+    EXPECT_EQ(sent[0][10], 0x05);
+    EXPECT_EQ(sent[0][21], 0x05);
+    Libraries::Pad::Reset();
+    EXPECT_EQ(sent.size(), 1u);
+
+    controller->Disconnect(static_cast<int>(id));
+    SDL_CloseGamepad(gamepad);
+    SDL_DetachVirtualJoystick(id);
+    SDL_Quit();
+}
+
 // A game's release lets go of the handles and the initialisation.
 TEST_F(PadTest, ResetForgetsTheHandles) {
     ASSERT_EQ(Init()(), PROSPERO_OK);

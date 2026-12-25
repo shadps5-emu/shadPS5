@@ -19,11 +19,13 @@
 //   2026-12-22  AddUser and SignIn bring the user's saved device to them. RemoveUser gives the
 //               keyboard back to player 1.
 //   2026-12-24  shadPS4's SetVibration.
+//   2026-12-25  SetTriggerEffect and ReleaseTriggers, for a DualSense.
 
 #pragma once
 
 #include <array>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -70,6 +72,9 @@ struct PadInputState {
     int axes[std::to_underlying(Axis::AxisMax)] = {128, 128, 128, 128, 0, 0};
 };
 
+/// What a DualSense's trigger does, as its reports have it: the effect, then its values.
+using TriggerEffect = std::array<u8, 11>;
+
 class GameController {
 public:
     GameController() = default;
@@ -86,6 +91,12 @@ public:
     Colour GetLightBar();
     /// The gamepads' two motors, 0 to 255 each, until the next call: 0 stops one.
     void SetVibration(u8 large_motor, u8 small_motor);
+    /// The DualSenses' adaptive triggers, until the next call. None leaves a trigger as it is;
+    /// other gamepads have no such triggers.
+    void SetTriggerEffect(const std::optional<TriggerEffect>& l2,
+                          const std::optional<TriggerEffect>& r2);
+    /// Lets go of the triggers, if they have an effect.
+    void ReleaseTriggers();
     /// Turns off the SDL gamepads' light bars and closes them.
     void ReleaseHostPads();
 
@@ -100,6 +111,7 @@ private:
     bool m_connected = false;
     int m_connected_count = 0;
     Colour m_light_bar = g_user_colours[0];
+    bool m_has_trigger_effect = false;
     ControllerState m_state;
 };
 

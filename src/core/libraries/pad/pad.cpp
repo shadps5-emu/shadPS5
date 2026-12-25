@@ -27,11 +27,19 @@
 //   2026-12-24  scePadOpen logs why it refuses.
 //   2026-12-25  shadPS4's scePadGetHandle, for games that open a pad again and take the handle
 //               that it has.
+//   2026-12-25  scePadSetTriggerEffect, for a DualSense's triggers. They're let go when the
+//               game closes the pad or ends. scePadOpen logs a pad that's open already as Debug:
+//               Dead Cells opens it again every frame.
 
 #include <algorithm>
+#include <array>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <unordered_map>
 #include <utility>
+
+#include <fmt/ranges.h>
 
 #include "common/logging/log.h"
 #include "core/libraries/dialogs/common_dialog.h"
@@ -110,6 +118,106 @@ u8 AtIntensity(u8 motor, s32 intensity) {
     }
 }
 
+// The DualSense's own effects, as its reports have them.
+constexpr u8 TriggerOff = 0x05;
+constexpr u8 TriggerFeedback = 0x21;
+constexpr u8 TriggerWeapon = 0x25;
+constexpr u8 TriggerVibration = 0x26;
+
+// How far a trigger is pressed is in ten zones, each with a strength of 0, none, to 8.
+constexpr std::size_t TriggerZones = 10;
+constexpr u8 MaxTriggerStrength = 8;
+
+// Kyty's: an effect with a strength for each zone.
+std::optional<Input::TriggerEffect> ZonesEffect(u8 type, std::span<const u8, TriggerZones> zones,
+                                                u8 frequency = 0) {
+    u16 active = 0;
+    u32 strengths = 0;
+    for (u32 i = 0; i < TriggerZones; ++i) {
+        if (zones[i] > MaxTriggerStrength) {
+            return std::nullopt;
+        }
+        if (zones[i] != 0) {
+            active |= static_cast<u16>(1u << i);
+            strengths |= (zones[i] - 1u) << (3 * i);
+        }
+    }
+    if (active == 0 || (type == TriggerVibration && frequency == 0)) {
+        return Input::TriggerEffect{TriggerOff};
+    }
+    return Input::TriggerEffect{type,
+                                static_cast<u8>(active),
+                                static_cast<u8>(active >> 8),
+                                static_cast<u8>(strengths),
+                                static_cast<u8>(strengths >> 8),
+                                static_cast<u8>(strengths >> 16),
+                                static_cast<u8>(strengths >> 24),
+                                0,
+                                0,
+                                frequency};
+}
+
+// Kyty's: the DualSense's effect for the game's, or none if its values are out of range.
+std::optional<Input::TriggerEffect> ToTriggerEffect(
+    const ProsperoPadTriggerEffectCommand& command) {
+    const u8* data = command.data;
+    std::array<u8, TriggerZones> zones{};
+    switch (command.mode) {
+    case ProsperoPadTriggerEffectMode::Off:
+        return Input::TriggerEffect{TriggerOff};
+    case ProsperoPadTriggerEffectMode::Feedback:
+    case ProsperoPadTriggerEffectMode::Vibration: {
+        const u8 position = data[0];
+        if (position >= TriggerZones) {
+            return std::nullopt;
+        }
+        std::fill(zones.begin() + position, zones.end(), data[1]);
+        return command.mode == ProsperoPadTriggerEffectMode::Feedback
+                   ? ZonesEffect(TriggerFeedback, zones)
+                   : ZonesEffect(TriggerVibration, zones, data[2]);
+    }
+    case ProsperoPadTriggerEffectMode::Weapon: {
+        const u8 start = data[0];
+        const u8 end = data[1];
+        const u8 strength = data[2];
+        if (start < 2 || start > 7 || end <= start || end > 8 || strength > MaxTriggerStrength) {
+            return std::nullopt;
+        }
+        if (strength == 0) {
+            return Input::TriggerEffect{TriggerOff};
+        }
+        const u32 active = (1u << start) | (1u << end);
+        return Input::TriggerEffect{TriggerWeapon, static_cast<u8>(active),
+                                    static_cast<u8>(active >> 8), static_cast<u8>(strength - 1)};
+    }
+    case ProsperoPadTriggerEffectMode::MultiplePositionFeedback:
+        return ZonesEffect(TriggerFeedback, std::span<const u8, TriggerZones>{data, TriggerZones});
+    case ProsperoPadTriggerEffectMode::SlopeFeedback: {
+        const s32 start = data[0];
+        const s32 end = data[1];
+        const s32 from = data[2];
+        const s32 to = data[3];
+        if (end <= start || end >= static_cast<s32>(TriggerZones) || from < 1 ||
+            from > MaxTriggerStrength || to < 1 || to > MaxTriggerStrength) {
+            return std::nullopt;
+        }
+        // From one strength to the other, rounded, and the last one after the end.
+        const s32 length = end - start;
+        for (s32 i = start; i < static_cast<s32>(TriggerZones); ++i) {
+            const s32 delta = (to - from) * (std::min(i, end) - start);
+            zones[i] =
+                static_cast<u8>(from + (delta + (delta < 0 ? -length : length) / 2) / length);
+        }
+        return ZonesEffect(TriggerFeedback, zones);
+    }
+    case ProsperoPadTriggerEffectMode::MultiplePositionVibration:
+        return ZonesEffect(TriggerVibration,
+                           std::span<const u8, TriggerZones>{data + 1, TriggerZones}, data[0]);
+    default:
+        return std::nullopt;
+    }
+}
+
 // The port types libScePad opens: standard, special, 3, 4 and remote control.
 bool IsPortType(s32 type) {
     return type == PROSPERO_PAD_PORT_TYPE_STANDARD || type == PROSPERO_PAD_PORT_TYPE_SPECIAL ||
@@ -173,9 +281,13 @@ int PS5_SYSV_ABI scePadOpen(ProsperoUserServiceUserId userId, s32 type, s32 inde
                   index);
         return PROSPERO_PAD_ERROR_INVALID_ARG;
     }
-    if (g_handles.contains({userId, type, index}) || g_handles.size() >= MaxHandles) {
-        LOG_ERROR(Lib_Pad, "Opened already, or no room: user_id = {}, type = {}, index = {}",
-                  userId, type, index);
+    if (g_handles.contains({userId, type, index})) {
+        LOG_DEBUG(Lib_Pad, "Opened already: user_id = {}, type = {}, index = {}", userId, type,
+                  index);
+        return PROSPERO_PAD_ERROR_ALREADY_OPENED;
+    }
+    if (g_handles.size() >= MaxHandles) {
+        LOG_ERROR(Lib_Pad, "No room: user_id = {}, type = {}, index = {}", userId, type, index);
         return PROSPERO_PAD_ERROR_ALREADY_OPENED;
     }
 
@@ -221,6 +333,7 @@ int PS5_SYSV_ABI scePadClose(s32 handle) {
         return PROSPERO_PAD_ERROR_INVALID_HANDLE;
     }
     it->second.controller->SetVibration(0, 0);
+    it->second.controller->ReleaseTriggers();
     g_pads.erase(it);
     std::erase_if(g_handles, [&](const auto& open) { return open.second == handle; });
     return PROSPERO_OK;
@@ -368,12 +481,58 @@ int PS5_SYSV_ABI scePadSetVibrationMode(s32 handle, s32 mode) {
     return g_pads.contains(handle) ? PROSPERO_OK : PROSPERO_PAD_ERROR_INVALID_HANDLE;
 }
 
+int PS5_SYSV_ABI scePadSetTriggerEffect(s32 handle, const ProsperoPadTriggerEffectParam* pParam) {
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_PAD_ERROR_NOT_INITIALIZED;
+    }
+    if (pParam == nullptr) {
+        return PROSPERO_PAD_ERROR_INVALID_ARG;
+    }
+    const auto it = g_pads.find(handle);
+    if (it == g_pads.end()) {
+        return PROSPERO_PAD_ERROR_INVALID_HANDLE;
+    }
+    const u32 mask = pParam->triggerMask;
+    LOG_DEBUG(Lib_Pad, "called handle = {} mask = {} L2 mode = {} R2 mode = {}", handle, mask,
+              static_cast<u32>(pParam->command[0].mode), static_cast<u32>(pParam->command[1].mode));
+    if ((mask & ~(PROSPERO_PAD_TRIGGER_EFFECT_MASK_L2 | PROSPERO_PAD_TRIGGER_EFFECT_MASK_R2)) !=
+        0) {
+        LOG_ERROR(Lib_Pad, "Unknown trigger mask {:#x}", mask);
+        return PROSPERO_PAD_ERROR_INVALID_ARG;
+    }
+    // TODO: the medium and weak intensities, which are played as strong.
+    const auto* u = UserManagement.GetUserByID(it->second.user_id);
+    const bool is_off =
+        u != nullptr && u->accessibility.trigger_effect == PROSPERO_USER_SERVICE_INTENSITY_OFF;
+    // L2, then R2: none for one the mask leaves as it is.
+    std::array<std::optional<Input::TriggerEffect>, 2> effects;
+    for (u32 i = 0; i < effects.size(); ++i) {
+        if ((mask & (1u << i)) == 0) {
+            continue;
+        }
+        effects[i] = ToTriggerEffect(pParam->command[i]);
+        if (!effects[i]) {
+            LOG_ERROR(Lib_Pad, "Invalid effect for {}: mode {}, {}", i == 0 ? "L2" : "R2",
+                      static_cast<u32>(pParam->command[i].mode),
+                      fmt::join(std::span{pParam->command[i].data, 11}, " "));
+            return PROSPERO_PAD_ERROR_INVALID_ARG;
+        }
+        if (is_off) {
+            effects[i] = Input::TriggerEffect{TriggerOff};
+        }
+    }
+    it->second.controller->SetTriggerEffect(effects[0], effects[1]);
+    return PROSPERO_OK;
+}
+
 void Reset() {
     std::scoped_lock lock{g_mutex};
     // The pads' controllers may be gone already.
     for (int player = 1; player <= Input::MaxPlayers; ++player) {
         if (auto* controller = Input::GetController(player); controller != nullptr) {
             controller->SetVibration(0, 0);
+            controller->ReleaseTriggers();
         }
     }
     g_initialized = false;
@@ -395,6 +554,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&scePadSetMotionSensorState>("clVvL4ZDntw");
     lib.Export<&scePadSetVibration>("yFVnOdGxvZY");
     lib.Export<&scePadSetVibrationMode>("W2G-yoyMF5U");
+    lib.Export<&scePadSetTriggerEffect>("2JgFB2n9oUM");
 }
 
 } // namespace Libraries::Pad
