@@ -42,6 +42,8 @@
 //   2026-12-23  AgcDcbWriteData, to memory.
 //   2026-12-23  AgcCbSetShRegistersDirect and AgcCbDispatch.
 //   2026-12-24  AgcCbBranch and AgcDcbSetIndexCount, with their sizes, and AgcDcbSetMarker.
+//   2026-12-25  AgcDcbSetIndexSize_0600. The driver's resource registration, which names resources
+//               for debugging, is an error, so that games leave it out.
 
 #include <algorithm>
 #include <array>
@@ -888,6 +890,24 @@ u32* PS5_SYSV_ABI sceAgcDcbSetIndexSize(CommandBuffer* buf, u8 index_size, u8 ca
     return cmd;
 }
 
+// SDK 6.00's, with one more bit of VGT_INDEX_TYPE.
+u32* PS5_SYSV_ABI sceAgcDcbSetIndexSize_0600(CommandBuffer* buf, u32 index_size, u32 cache_policy,
+                                             u32 flag) {
+    LOG_TRACE(Lib_Agc, "index_size = {:#x}, cache_policy = {:#x}, flag = {:#x}", index_size,
+              cache_policy, flag);
+    if (buf == nullptr) {
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, 3);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    cmd[0] = Pm4Header(3, Pm4::IT_SET_UCONFIG_REG_INDEX, 0);
+    cmd[1] = 0x20000000u | Pm4::VGT_INDEX_TYPE;
+    cmd[2] = 0x400u | (index_size & 0x3u) | ((cache_policy & 0x3u) << 6) | ((flag & 0x1u) << 14);
+    return cmd;
+}
+
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexBuffer(CommandBuffer* buf, u64 index_addr) {
     LOG_TRACE(Lib_Agc, "index_addr = {:#x}", index_addr);
     ASSERT_MSG(buf != nullptr, "No command buffer");
@@ -1714,6 +1734,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDcbContextStateOp_0100>("qj7QZpgr9Uw");
     lib.Export<&sceAgcDcbContextStateOpGetSize>("H6vHS5cidSA");
     lib.Export<&sceAgcDcbSetIndexSize>("GIIW2J37e70");
+    lib.Export<&sceAgcDcbSetIndexSize_0600>("-KRzWekV120");
     lib.Export<&sceAgcDcbSetIndexBuffer>("l4fM9K-Lyks");
     lib.Export<&sceAgcDcbSetIndexCount>("8N2tmT3jmC8");
     lib.Export<&sceAgcDcbSetIndexCountGetSize>("mljzuGDZRQ4");
@@ -1747,6 +1768,20 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcQueueEndOfPipeActionPatchAddress>("0fWWK5uG9rQ");
 }
 
+s32 PS5_SYSV_ABI sceAgcDriverQueryResourceRegistrationUserMemoryRequirements(u64* size) {
+    LOG_DEBUG(Lib_Agc, "No resource registration");
+    if (size != nullptr) {
+        *size = 0;
+    }
+    return PROSPERO_AGC_DRIVER_ERROR_NO_RESOURCE_REGISTRATION;
+}
+
+// The rest of the resource registration. Games call these for every resource.
+static s32 PS5_SYSV_ABI NoResourceRegistration() {
+    LOG_TRACE(Lib_Agc, "No resource registration");
+    return PROSPERO_AGC_DRIVER_ERROR_NO_RESOURCE_REGISTRATION;
+}
+
 void RegisterDriverLib(HleModuleDefinition& module) {
     auto& lib = module.AddLibrary("libSceAgcDriver", 1, "libSceAgcDriver");
     lib.Export<&sceAgcDriverSubmitDcb>("UglJIZjGssM");
@@ -1754,6 +1789,15 @@ void RegisterDriverLib(HleModuleDefinition& module) {
     // sceAgcDriverAgrSubmitDcb and sceAgcDriverAgrSubmitMultiDcbs.
     lib.Export<&sceAgcDriverSubmitDcb>("AhGvpITrf4M");
     lib.Export<&sceAgcDriverSubmitMultiDcbs>("+T8Xo6LtFJI");
+    lib.Export<&sceAgcDriverQueryResourceRegistrationUserMemoryRequirements>("AOLcoIkQDgM");
+    lib.Export<&NoResourceRegistration>("F0Y42t-3e18"); // InitResourceRegistration
+    lib.Export<&NoResourceRegistration>("uJziRsODk1c"); // GetResourceRegistrationMaxNameLength
+    lib.Export<&NoResourceRegistration>("U9ueyEhSkF4"); // RegisterDefaultOwner
+    lib.Export<&NoResourceRegistration>("F0ZXt5q0ZTA"); // GetDefaultOwner
+    lib.Export<&NoResourceRegistration>("X-Nm5KLREeg"); // RegisterOwner
+    lib.Export<&NoResourceRegistration>("ZLJk9r2+2Aw"); // UnregisterOwnerAndResources
+    lib.Export<&NoResourceRegistration>("W5z4eZrjEas"); // RegisterResource
+    lib.Export<&NoResourceRegistration>("pWLG7WOpVcw"); // UnregisterResource
 }
 
 } // namespace Libraries::Agc

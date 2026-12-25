@@ -17,6 +17,7 @@
 //               packets, and their writers and patch functions, as libSceAgc has them.
 //   2026-12-18  sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate.
 //   2026-12-24  sceAgcCbBranch, sceAgcDcbSetIndexCount and sceAgcDcbSetMarker.
+//   2026-12-25  sceAgcDcbSetIndexSize_0600, and the driver's resource registration.
 
 #pragma once
 
@@ -146,6 +147,8 @@ constexpr u32 COMPUTE_PGM_LO = 0x20C;
 
 constexpr s32 PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM = static_cast<s32>(0x8A6C0005);
 constexpr s32 PROSPERO_AGC_ERROR_INVALID_PACKET = static_cast<s32>(0x8A6C000C);
+// What the resource registration, which is for debugging, gives on a console without it.
+constexpr s32 PROSPERO_AGC_DRIVER_ERROR_NO_RESOURCE_REGISTRATION = static_cast<s32>(0x8A6C9018);
 
 // A command buffer the game fills: packets go up from the bottom. When there's no room, the
 // game's callback is asked for at least the given number of dwords.
@@ -276,6 +279,8 @@ s32 PS5_SYSV_ABI sceAgcSuspendPoint();
 u32* PS5_SYSV_ABI sceAgcDcbContextStateOp_0100(CommandBuffer* buf, u32 op);
 u64 PS5_SYSV_ABI sceAgcDcbContextStateOpGetSize(u32 op);
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexSize(CommandBuffer* buf, u8 index_size, u8 cache_policy);
+u32* PS5_SYSV_ABI sceAgcDcbSetIndexSize_0600(CommandBuffer* buf, u32 index_size, u32 cache_policy,
+                                             u32 flag);
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexBuffer(CommandBuffer* buf, u64 index_addr);
 u32* PS5_SYSV_ABI sceAgcDcbSetIndexCount(CommandBuffer* buf, u32 index_count);
 u64 PS5_SYSV_ABI sceAgcDcbSetIndexCountGetSize();
@@ -342,6 +347,7 @@ static_assert(sizeof(Packet) == 0x10);
 
 s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet);
 s32 PS5_SYSV_ABI sceAgcDriverSubmitMultiDcbs(u32* const* dcbs, const u32* sizes_dw, u32 count);
+s32 PS5_SYSV_ABI sceAgcDriverQueryResourceRegistrationUserMemoryRequirements(u64* size);
 
 void RegisterLib(HleModuleDefinition& module);
 void RegisterDriverLib(HleModuleDefinition& module);

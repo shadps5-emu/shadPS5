@@ -107,7 +107,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 62u);
+    EXPECT_EQ(lib.exports.size(), 63u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -124,7 +124,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(driver.libraries.front().name, "libSceAgcDriver");
     EXPECT_EQ(driver.libraries.front().module, "libSceAgcDriver");
     const auto& exports = driver.libraries.front().exports;
-    ASSERT_EQ(exports.size(), 4u);
+    ASSERT_EQ(exports.size(), 13u);
     EXPECT_STREQ(exports[0].nid, "UglJIZjGssM");
     EXPECT_STREQ(exports[1].nid, "6UzEidRZwkg");
     EXPECT_STREQ(exports[2].nid, "AhGvpITrf4M");
@@ -938,6 +938,44 @@ TEST(AgcTest, SetIndexCount) {
     EXPECT_EQ(Agc<SizeFn>("mljzuGDZRQ4")(), 8u);
     EXPECT_DEATH(set_count(&cb.buf, 1), "") << "no room";
     EXPECT_DEATH(set_count(nullptr, 1), "");
+}
+
+TEST(AgcTest, SetIndexSize0600) {
+    using IndexSize0600Fn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, u32, u32);
+    const auto set_size = Agc<IndexSize0600Fn>("-KRzWekV120");
+    ASSERT_NE(set_size, nullptr);
+    TestCommandBuffer cb{8};
+    u32* cmd = set_size(&cb.buf, 1, 0, 0);
+    ASSERT_EQ(cmd, cb.memory.data());
+    EXPECT_EQ(cmd[0], Header(3, 0x7A));
+    EXPECT_EQ(cmd[1], 0x20000243u);
+    EXPECT_EQ(cmd[2], 0x401u) << "32 bits, as sceAgcDcbSetIndexSize writes them";
+    cmd = set_size(&cb.buf, 0xFE, 0xFF, 0xFF);
+    EXPECT_EQ(cmd[2], 0x4000u | 0x400u | 2 | (3 << 6)) << "the bits of each";
+    EXPECT_EQ(cb.Used(), 6u);
+    EXPECT_EQ(set_size(&cb.buf, 0, 0, 0), nullptr) << "no room";
+    EXPECT_EQ(set_size(nullptr, 0, 0, 0), nullptr);
+}
+
+TEST(AgcTest, NoResourceRegistration) {
+    Libraries::HleModuleDefinition driver{"libSceAgcDriver"};
+    Libraries::Agc::RegisterDriverLib(driver);
+    u32 found = 0;
+    for (const auto& entry : driver.libraries.front().exports) {
+        const std::string_view nid = entry.nid;
+        if (nid == "AOLcoIkQDgM") {
+            u64 size = 1;
+            EXPECT_EQ(reinterpret_cast<s32(PS5_SYSV_ABI*)(u64*)>(entry.address)(&size),
+                      static_cast<s32>(0x8A6C9018));
+            EXPECT_EQ(size, 0u);
+            ++found;
+        } else if (nid == "uJziRsODk1c" || nid == "F0ZXt5q0ZTA" || nid == "W5z4eZrjEas") {
+            EXPECT_EQ(reinterpret_cast<s32(PS5_SYSV_ABI*)()>(entry.address)(),
+                      static_cast<s32>(0x8A6C9018));
+            ++found;
+        }
+    }
+    EXPECT_EQ(found, 4u);
 }
 
 TEST(AgcTest, NopsAndMarkers) {
