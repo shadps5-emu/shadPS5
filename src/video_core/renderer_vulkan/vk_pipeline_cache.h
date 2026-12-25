@@ -15,6 +15,7 @@
 //   2026-12-23  IsGeometryProgram, the PS5's geometry shaders, whose draws are skipped.
 //   2026-12-24  Geometry shaders run as mesh shaders; SkipGeometryProgram, for those that can't.
 //   2026-12-25  Whether the vertex shader culls its primitives.
+//   2026-12-26  JoinHalves.
 
 #pragma once
 
@@ -23,6 +24,8 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_map>
+#include <vector>
 #include <tsl/robin_map.h>
 #include <tsl/robin_set.h>
 
@@ -126,6 +129,9 @@ public:
 private:
     bool RefreshGraphicsStages();
 
+    /// Makes one program of the front half of a shader and the back one. Returns false if it can't.
+    bool JoinHalves(Shader::ShaderParams& params);
+
     /// Whether the vertex stage's program is a geometry shader, which runs as a mesh shader.
     bool IsGeometryProgram(const Shader::ShaderParams& params);
 
@@ -149,6 +155,8 @@ private:
     DrawIndirectParams draw_indirect_params{};
     tsl::robin_map<size_t, std::unique_ptr<Program>> program_cache;
     tsl::robin_set<u64> geometry_programs;
+    // The programs of shaders in two halves, by both halves' hashes.
+    std::unordered_map<u64, std::vector<u32>> joined_programs;
     tsl::robin_set<u64> skipped_geometry_programs;
     Shader::MeshRuntimeInfo mesh_info{};
     // Whether the vertex shader being looked up drops primitives itself.

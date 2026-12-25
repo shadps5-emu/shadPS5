@@ -9,10 +9,12 @@
 //   2026-12-18  The PS4's first instruction missing is logged at Debug: the PS5's shaders don't
 //               start with it.
 //   2026-12-23  UsesSharedMemory.
+//   2026-12-26  JoinShaderHalves, and a mesh shader's lanes without subgroups.
 //   2026-12-24  A vertex shader with the PS5's vertex fetch keeps the values its branches change.
 
 #include <unordered_map>
 
+#include <optional>
 #include "common/logging/classes.h"
 #include "shader_recompiler/frontend/control_flow_graph.h"
 #include "shader_recompiler/frontend/decode.h"
@@ -252,6 +254,7 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::Optimization::DeadCodeEliminationPass(program);
     Shader::Optimization::LowerWave64Pass(program, runtime_info, profile);
     Shader::Optimization::LowerHardwareIntrinsics(program);
+    Shader::Optimization::LowerMeshLanesPass(program, runtime_info);
     Shader::Optimization::ConstantPropagationPass(program.post_order_blocks);
     Shader::Optimization::DeadCodeEliminationPass(program);
     Shader::Optimization::CollectShaderInfoPass(program, profile);
@@ -274,6 +277,31 @@ bool UsesSharedMemory(std::span<const u32> code) {
         }
     }
     return false;
+}
+
+std::vector<u32> JoinShaderHalves(std::span<const u32> front, std::span<const u32> back) {
+    // Where the half's first instruction of the opcode is, in dwords.
+    const auto find = [](std::span<const u32> code, Gcn::Opcode opcode) -> std::optional<size_t> {
+        Gcn::GcnCodeSlice slice(code.data(), code.data() + code.size());
+        Gcn::GcnDecodeContext decoder;
+        size_t position = 0;
+        while (!slice.atEnd()) {
+            const auto inst = decoder.decodeInstruction(slice);
+            if (inst.opcode == opcode) {
+                return position;
+            }
+            position += inst.length / sizeof(u32);
+        }
+        return std::nullopt;
+    };
+    const auto end = find(front, Gcn::Opcode::S_SETPC_B64);
+    if (!end || find(back, Gcn::Opcode::S_GETPC_B64)) {
+        return {};
+    }
+    // The front half's branches past its end lead to the back half's start.
+    std::vector<u32> joined(front.begin(), front.begin() + *end);
+    joined.insert(joined.end(), back.begin(), back.end());
+    return joined;
 }
 
 } // namespace Shader

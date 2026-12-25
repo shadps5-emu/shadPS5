@@ -236,7 +236,7 @@ using FMaskResourceList = boost::container::static_vector<FMaskResource, NUM_FMA
 
 // What a mesh shader needs to know of its draw.
 enum class MeshDrawParameter : u32 {
-    VertexCount,
+    PrimitiveCount,
     VertexOffset,
     InstanceOffset,
     IndexSize,   // in bytes, none for a draw without indices

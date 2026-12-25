@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later AND MIT
 // History:
 //   2026-12-24  A mesh shader's outputs, for the PS5's geometry shader.
+//   2026-12-26  Its primitives' layers and viewports.
 
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
@@ -47,6 +48,10 @@ Id DefineMeshMain(EmitContext& ctx, Id guest_main) {
     const auto element = [&](Id type, Id array, Id index) {
         return ctx.OpAccessChain(ctx.TypePointer(spv::StorageClass::Output, type), array, index);
     };
+    const auto shared_element = [&](Id array, Id index) {
+        return ctx.OpAccessChain(ctx.TypePointer(spv::StorageClass::Workgroup, ctx.U32[1]), array,
+                                 index);
+    };
     const auto field = [&](Id value, u32 offset, u32 count) {
         return ctx.OpBitFieldUExtract(ctx.U32[1], value, ctx.ConstU32(offset), ctx.ConstU32(count));
     };
@@ -71,7 +76,14 @@ Id DefineMeshMain(EmitContext& ctx, Id guest_main) {
             ctx.OpStore(element(output.type, output.group, thread),
                         ctx.OpLoad(output.type, output.thread));
         }
+        for (const auto& output : ctx.mesh_primitive_outputs) {
+            ctx.OpStore(shared_element(output.shared, thread),
+                        ctx.OpLoad(ctx.U32[1], output.thread));
+        }
     });
+    if (!ctx.mesh_primitive_outputs.empty()) {
+        EmitBarrier(ctx);
+    }
     EmitIf(ctx, ctx.OpULessThan(ctx.U1[1], thread, primitives), [&] {
         // Three vertices of 9 bits, each with an edge flag above it, and the null primitive's bit.
         const Id exported{ctx.OpLoad(ctx.U32[1], ctx.mesh_primitive)};
@@ -81,6 +93,12 @@ Id DefineMeshMain(EmitContext& ctx, Id guest_main) {
         const Id indices{ctx.OpCompositeConstruct(ctx.U32[3], field(packed, 0, 9),
                                                   field(packed, 10, 9), field(packed, 20, 9))};
         ctx.OpStore(element(ctx.U32[3], ctx.mesh_indices, thread), indices);
+        const Id first{
+            ctx.OpUMin(ctx.U32[1], field(packed, 0, 9), ctx.ConstU32(mesh.max_vertices - 1))};
+        for (const auto& output : ctx.mesh_primitive_outputs) {
+            ctx.OpStore(element(ctx.U32[1], output.group, thread),
+                        ctx.OpLoad(ctx.U32[1], shared_element(output.shared, first)));
+        }
     });
     ctx.OpReturn();
     ctx.OpFunctionEnd();

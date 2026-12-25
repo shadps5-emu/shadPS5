@@ -252,7 +252,8 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
     const auto& fetch_shader = pipeline->GetFetchShader();
     const auto [vertex_offset, instance_offset] = GetDrawOffsets(regs, vs_info, fetch_shader);
-    push_data.SetMeshDraw(Shader::MeshDrawParameter::VertexCount, regs.num_indices);
+    push_data.SetMeshDraw(Shader::MeshDrawParameter::PrimitiveCount,
+                          pipeline->GetMeshInfo().NumInputPrimitives(regs.num_indices));
     push_data.SetMeshDraw(Shader::MeshDrawParameter::VertexOffset, vertex_offset);
     push_data.SetMeshDraw(Shader::MeshDrawParameter::InstanceOffset, instance_offset);
 
@@ -279,7 +280,9 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
 void Rasterizer::DrawMesh(const GraphicsPipeline* pipeline) {
     const auto& regs = oberon->regs;
     const auto& limits = instance.GetMeshShaderProperties();
-    const u32 groups = Common::DivCeil(regs.num_indices, pipeline->GetMeshPoints());
+    const auto& mesh = pipeline->GetMeshInfo();
+    const u32 groups =
+        Common::DivCeil(mesh.NumInputPrimitives(regs.num_indices), mesh.input_primitives);
     const u32 instances = regs.num_instances.NumInstances();
     if (groups > limits.maxMeshWorkGroupCount[0] || instances > limits.maxMeshWorkGroupCount[1] ||
         u64(groups) * instances > limits.maxMeshWorkGroupTotalCount) {

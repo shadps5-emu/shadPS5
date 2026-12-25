@@ -30,6 +30,7 @@ void SsaRepairPass(IR::Program& program);
 void PhiSimplificationPass(IR::Program& program);
 void InverseBallotEliminationPass(IR::Program& program);
 void LowerWave64Pass(IR::Program& program, const RuntimeInfo& runtime_info, const Profile& profile);
+void LowerMeshLanesPass(IR::Program& program, const RuntimeInfo& runtime_info);
 void LowerHardwareIntrinsics(IR::Program& program);
 void LowerPhisToRegsPass(IR::Program& program);
 void DeadCodeEliminationPass(IR::Program& program);

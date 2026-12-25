@@ -8,6 +8,7 @@
 //   2026-12-23  Whether the stage's waves have 32 lanes.
 //   2026-12-24  MeshRuntimeInfo, for the PS5's geometry shader.
 //   2026-12-25  Whether a vertex shader culls its primitives.
+//   2026-12-26  A mesh shader's triangles, and its threads as its waves' lanes.
 
 #pragma once
 
@@ -101,13 +102,44 @@ struct HwExportRuntimeInfo {
 
 // The PS5's geometry shader, which makes its primitives itself and runs as a mesh shader. A group
 // of its threads takes some of the draw's points and makes up to so many vertices and triangles.
+enum class MeshInput : u32 {
+    Points,
+    TriangleList,
+    TriangleStrip,
+};
+
 struct MeshRuntimeInfo {
     u32 threads; // none for a vertex shader
-    u32 points;
+    MeshInput input;
+    u32 input_primitives; // of a group
+    // Its waves' lanes are its threads, whatever Vulkan's subgroups are.
+    bool threads_are_lanes;
     u32 max_vertices;
     u32 max_primitives;
-    u32 shared_memory_size;
-    u32 item_size; // of a vertex in the ES to GS ring, in dwords
+    u32 shared_memory_size; // with LaneMemorySize
+    u32 item_size;          // of a vertex in the ES to GS ring, in dwords
+
+    /// The end of the shared memory, which the lanes use to tell each other things.
+    [[nodiscard]] u32 LaneMemorySize() const noexcept {
+        return threads_are_lanes ? threads * static_cast<u32>(sizeof(u32)) : 0;
+    }
+
+    /// The vertices each primitive has of its own.
+    [[nodiscard]] u32 VerticesPerPrimitive() const noexcept {
+        return input == MeshInput::Points ? 1 : 3;
+    }
+
+    /// The primitives a draw's vertices make.
+    [[nodiscard]] u32 NumInputPrimitives(u32 num_vertices) const noexcept {
+        switch (input) {
+        case MeshInput::TriangleList:
+            return num_vertices / 3;
+        case MeshInput::TriangleStrip:
+            return num_vertices < 3 ? 0 : num_vertices - 2;
+        default:
+            return num_vertices;
+        }
+    }
 
     bool operator==(const MeshRuntimeInfo& other) const noexcept = default;
 };

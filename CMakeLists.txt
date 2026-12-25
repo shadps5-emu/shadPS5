@@ -538,6 +538,7 @@ set(SHADER_RECOMPILER src/shader_recompiler/backend/bindings.h
                       src/shader_recompiler/ir/passes/lower_buffer_format_to_raw.cpp
                       src/shader_recompiler/ir/passes/lower_fp64_to_fp32.cpp
                       src/shader_recompiler/ir/passes/lower_hardware_intrinsics.cpp
+                      src/shader_recompiler/ir/passes/lower_mesh_lanes_pass.cpp
                       src/shader_recompiler/ir/passes/lower_movrel_pass.cpp
                       src/shader_recompiler/ir/passes/lower_phis_to_regs_pass.cpp
                       src/shader_recompiler/ir/passes/lower_user_clip_planes.cpp

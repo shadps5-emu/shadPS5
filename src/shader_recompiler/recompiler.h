@@ -4,9 +4,12 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-23  UsesSharedMemory.
+//   2026-12-26  JoinShaderHalves.
 
 #pragma once
 
+#include <span>
+#include <vector>
 #include "common/object_pool.h"
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/program.h"
@@ -38,5 +41,11 @@ struct Pools {
 /// Whether the program reads or writes the memory its workgroup shares. A vertex shader that does
 /// is the PS5's geometry shader, which makes primitives of its own from its vertices.
 [[nodiscard]] bool UsesSharedMemory(std::span<const u32> code);
+
+/// The program of a shader's two halves: the front one, which jumps to the back one at its end,
+/// goes on in it instead. Empty if the front half doesn't end so, or the back half needs its
+/// address.
+[[nodiscard]] std::vector<u32> JoinShaderHalves(std::span<const u32> front,
+                                                std::span<const u32> back);
 
 } // namespace Shader

@@ -622,4 +622,92 @@ alignas(256) constexpr std::array<u32, 117> GsSquares = {
     0xBF810000,             // s_endpgm
 };
 
+// A geometry shader in two halves, in waves of 64 lanes. The front one gives the back one its
+// vertices in the memory they share: VsTriangle's position and the instance's number.
+alignas(256) constexpr std::array<u32, 23> GsFrontHalf = {
+    0x8F6A9003,             // s_lshl_b32 vcc_lo, s3, 16
+    0x94FE6AC1,             // s_bfe_u64 exec, -1, vcc_lo
+    0xBF880012,             // s_cbranch_execz done
+    0xD7650009, 0x000100C1, // v_mbcnt_lo_u32_b32 v9, -1, 0
+    0xD7660009, 0x000212C1, // v_mbcnt_hi_u32_b32 v9, -1, v9
+    0x34140A81,             // v_lshlrev_b32_e32 v10, 1, v5
+    0x36141482,             // v_and_b32_e32 v10, 2, v10
+    0x36160A82,             // v_and_b32_e32 v11, 2, v5
+    0x7E140D0A,             // v_cvt_f32_u32_e32 v10, v10
+    0x7E160D0B,             // v_cvt_f32_u32_e32 v11, v11
+    0xD541000A, 0x03CDE90A, // v_mad_f32 v10, v10, 2.0, -1.0
+    0xD541000B, 0x03CDE90B, // v_mad_f32 v11, v11, 2.0, -1.0
+    0x34121284,             // v_lshlrev_b32_e32 v9, 4, v9
+    0xD9340000, 0x00000A09, // ds_write_b64 v9, v[10:11]
+    0xD8340008, 0x00000809, // ds_write_b32 v9, v8 offset:8
+    0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
+    0xBE802006,             // s_setpc_b64 s[6:7]
+};
+
+// The back half makes the same triangles, on the layer with the instance's number. The lanes tell
+// each other how many there are, and lane 37 its row's lane two before it: that's the parameter's x
+// of 255ths, and the layer its y.
+alignas(256) constexpr std::array<u32, 85> GsBackHalf = {
+    0xBEFE04C1,             // s_mov_b64 exec, -1
+    0xBF8A0000,             // s_barrier
+    0xD7650014, 0x000100C1, // v_mbcnt_lo_u32_b32 v20, -1, 0
+    0xD7660014, 0x000228C1, // v_mbcnt_hi_u32_b32 v20, -1, v20
+    0x9384FF03, 0x00080008, // s_bfe_u32 s4, s3, 0x80008
+    0xD4C40008, 0x00022804, // v_cmp_gt_u32_e64 s[8:9], s4, v20
+    0xBEFE0408,             // s_mov_b64 exec, s[8:9]
+    0x162A28B0,             // v_mul_u32_u24_e32 v21, 48, v20
+    0xD5480016, 0x02390500, // v_bfe_u32 v22, v0, 2, 14
+    0x2C2E0092,             // v_lshrrev_b32_e32 v23, 18, v0
+    0xD5480018, 0x02390501, // v_bfe_u32 v24, v1, 2, 14
+    0x342C2C84,             // v_lshlrev_b32_e32 v22, 4, v22
+    0x342E2E84,             // v_lshlrev_b32_e32 v23, 4, v23
+    0x34303084,             // v_lshlrev_b32_e32 v24, 4, v24
+    0xDBF80000, 0x19000016, // ds_read_b96 v[25:27], v22
+    0xDBF80000, 0x1C000017, // ds_read_b96 v[28:30], v23
+    0xDBF80000, 0x1F000018, // ds_read_b96 v[31:33], v24
+    0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
+    0xDB780400, 0x00001915, // ds_write_b96 v21, v[25:27] offset:1024
+    0xDB780410, 0x00001C15, // ds_write_b96 v21, v[28:30] offset:1040
+    0xDB780420, 0x00001F15, // ds_write_b96 v21, v[31:33] offset:1056
+    0xBEFE04C1,             // s_mov_b64 exec, -1
+    0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
+    0xBF8A0000,             // s_barrier
+    0xBE8A1008,             // s_bcnt1_i32_b64 s10, s[8:9]
+    0x8F0F900A,             // s_lshl_b32 s15, s10, 16
+    0xB70FFFFF,             // s_cmpk_le_u32 s15, 0xffff
+    0x850A0A80,             // s_cselect_b32 s10, 0, s10
+    0xD7650006, 0x00010008, // v_mbcnt_lo_u32_b32 v6, s8, 0
+    0xD7660006, 0x00020C09, // v_mbcnt_hi_u32_b32 v6, s9, v6
+    0xD760000B, 0x00017F06, // v_readlane_b32 s11, v6, 63
+    0x7E0E02FA, 0xFF011214, // v_mov_b32_dpp v7, v20 row_shr:2 row_mask:0xf bank_mask:0xf
+    0xD760000C, 0x00014B07, // v_readlane_b32 s12, v7, 37
+    0x930D830B,             // s_mul_i32 s13, s11, 3
+    0x8F0E8C0A,             // s_lshl_b32 s14, s10, 12
+    0x887C0E0D,             // s_or_b32 m0, s13, s14
+    0xBF900009,             // s_sendmsg sendmsg(MSG_GS_ALLOC_REQ)
+    0x7DA8280A,             // v_cmpx_gt_u32_e32 s10, v20
+    0x16042883,             // v_mul_u32_u24_e32 v2, 3, v20
+    0x4A060481,             // v_add_nc_u32_e32 v3, 1, v2
+    0x4A080482,             // v_add_nc_u32_e32 v4, 2, v2
+    0x3406068A,             // v_lshlrev_b32_e32 v3, 10, v3
+    0x34080894,             // v_lshlrev_b32_e32 v4, 20, v4
+    0xD7720002, 0x04120702, // v_or3_b32 v2, v2, v3, v4
+    0xF8000941, 0x00000002, // exp prim v2, off, off, off done
+    0xBEFE04C1,             // s_mov_b64 exec, -1
+    0x7DA8280D,             // v_cmpx_gt_u32_e32 s13, v20
+    0x34042884,             // v_lshlrev_b32_e32 v2, 4, v20
+    0xDBF80400, 0x0A000002, // ds_read_b96 v[10:12], v2 offset:1024
+    0x7E1A0280,             // v_mov_b32_e32 v13, 0
+    0x7E1C02F2,             // v_mov_b32_e32 v14, 1.0
+    0xBF8CC07F,             // s_waitcnt lgkmcnt(0)
+    0xF80000CF, 0x0E0D0B0A, // exp pos0 v10, v11, v13, v14
+    0xF80008D4, 0x000C0000, // exp pos1 off, off, v12, off done
+    0x7E1E0C0C,             // v_cvt_f32_u32_e32 v15, s12
+    0x101E1EFF, 0x3B808081, // v_mul_f32_e32 v15, 0x3b808081, v15
+    0x7E200D0C,             // v_cvt_f32_u32_e32 v16, v12
+    0x102020FF, 0x3B808081, // v_mul_f32_e32 v16, 0x3b808081, v16
+    0xF800020F, 0x0E0D100F, // exp param0 v15, v16, v13, v14
+    0xBF810000,             // s_endpgm
+};
+
 } // namespace TestPrograms

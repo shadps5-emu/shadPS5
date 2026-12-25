@@ -272,6 +272,13 @@ public:
     Id mesh_allocation{};
     Id mesh_primitive{};
     Id mesh_indices{};
+    // A primitive's layer or viewport: its first vertex's, which the group shares.
+    struct MeshPrimitiveOutput {
+        Id thread;
+        Id shared;
+        Id group;
+    };
+    boost::container::small_vector<MeshPrimitiveOutput, 2> mesh_primitive_outputs;
 
     Id patch_vertices{};
     Id output_tess_level_outer{};
@@ -466,6 +473,7 @@ private:
     void DefineInterfaces();
     void DefineInputs();
     void DefineMeshOutputs();
+    Id DefinePrimitiveOutput(spv::BuiltIn builtin);
     void DefineVertexBlock();
     void DefineOutputs();
     void DefinePrivateVars();

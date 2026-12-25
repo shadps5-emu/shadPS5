@@ -23,6 +23,7 @@
 //   2026-12-25  A geometry shader of two halves is skipped: the front one jumps to the back one.
 //   2026-12-25  A vertex shader that culls its primitives is no geometry shader: it runs as a
 //               vertex shader that keeps them.
+//   2026-12-26  A shader's two halves are joined into one program.
 
 #include <algorithm>
 #include <bit>
@@ -555,7 +556,7 @@ bool PipelineCache::RefreshGraphicsStages() {
             infos[stage_out_idx] = nullptr;
             return false;
         }
-        const auto params = GetParams(address, user_data);
+        auto params = GetParams(address, user_data);
         if (!params) {
             LOG_ERROR(Render_Vulkan, "The game made no {} shader at {:#x}", stage_in, address);
             key.stage_hashes[stage_out_idx] = 0;
@@ -565,9 +566,9 @@ bool PipelineCache::RefreshGraphicsStages() {
         mesh_info = {};
         vertices_cull = false;
         if (stage_in == HwStage::Vertex) {
-            // TODO: recompile the two as one program.
-            if (const auto entry = AmdGpu::ShaderMapFind(address); entry && entry->is_front_half) {
-                SkipGeometryProgram(*params, "it's in two halves");
+            if (const auto entry = AmdGpu::ShaderMapFind(address);
+                entry && entry->is_front_half && !JoinHalves(*params)) {
+                SkipGeometryProgram(*params, "its two halves can't be joined");
                 return false;
             }
         }
@@ -635,6 +636,27 @@ bool PipelineCache::RefreshGraphicsStages() {
         }
     }
 
+    return true;
+}
+
+bool PipelineCache::JoinHalves(Shader::ShaderParams& params) {
+    const auto& regs = oberon->regs;
+    const auto address = regs.gs_program.Address<VAddr>();
+    const auto back = AmdGpu::ShaderMapFind(address);
+    if (!back || !regs.stage_enable.gs_en) {
+        return false;
+    }
+    const u64 hash = HashCombine(params.hash, back->hash);
+    const auto [it, is_new] = joined_programs.try_emplace(hash);
+    if (is_new) {
+        it->second = Shader::JoinShaderHalves(
+            params.code, {reinterpret_cast<const u32*>(address), back->code_size_bytes / 4});
+    }
+    if (it->second.empty()) {
+        return false;
+    }
+    params.code = it->second;
+    params.hash = hash;
     return true;
 }
 

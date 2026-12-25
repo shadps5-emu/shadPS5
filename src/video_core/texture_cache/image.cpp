@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project; the image's name has its PS5 swizzle mode.
+//   2026-12-26  The barriers of a volume's slices.
 
 #include <memory>
 #include "common/alignment.h"
@@ -266,6 +267,11 @@ ImageView& Image::FindView(const ImageViewInfo& view_info, BackingImage& view_ba
 void Image::GetBarriers(Barriers& barriers, BackingImage& image_backing, vk::ImageLayout dst_layout,
                         vk::AccessFlags2 dst_mask, vk::PipelineStageFlags2 dst_stage,
                         std::optional<SubresourceRange> subres_range) {
+    if (subres_range && info.props.is_volume) {
+        // A view's layers are slices of the volume, which has one layer.
+        subres_range->base.layer = 0;
+        subres_range->extent.layers = 1;
+    }
     auto& last_state = image_backing.state;
     auto& subresource_states = image_backing.subresource_states;
 

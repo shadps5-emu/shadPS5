@@ -640,6 +640,23 @@ Id EmitContext::DefineVertexOutput(Id type, std::optional<u32> location,
     return result;
 }
 
+// What a vertex says about its primitive. A mesh shader's primitives say it themselves.
+Id EmitContext::DefinePrimitiveOutput(spv::BuiltIn builtin) {
+    if (!runtime_info.IsMesh()) {
+        return DefineVariable(U32[1], builtin, spv::StorageClass::Output);
+    }
+    const auto& mesh = runtime_info.hw.vs.mesh;
+    const Id thread{
+        DefineVariable(U32[1], std::nullopt, spv::StorageClass::Private, u32_zero_value)};
+    const Id shared{DefineVariable(TypeArray(U32[1], ConstU32(mesh.max_vertices)), std::nullopt,
+                                   spv::StorageClass::Workgroup)};
+    const Id group{DefineVariable(TypeArray(U32[1], ConstU32(mesh.max_primitives)), builtin,
+                                  spv::StorageClass::Output)};
+    Decorate(group, spv::Decoration::PerPrimitiveEXT);
+    mesh_primitive_outputs.push_back({thread, shared, group});
+    return thread;
+}
+
 void EmitContext::DefineVertexBlock() {
     const std::array<Id, 8> zero{f32_zero_value, f32_zero_value, f32_zero_value, f32_zero_value,
                                  f32_zero_value, f32_zero_value, f32_zero_value, f32_zero_value};
@@ -664,11 +681,10 @@ void EmitContext::DefineVertexBlock() {
         output_point_size = DefineVertexOutput(F32[1], std::nullopt, spv::BuiltIn::PointSize);
     }
     if (info.stores.GetAny(IR::Attribute::RenderTargetIndex)) {
-        output_layer = DefineVariable(U32[1], spv::BuiltIn::Layer, spv::StorageClass::Output);
+        output_layer = DefinePrimitiveOutput(spv::BuiltIn::Layer);
     }
     if (info.stores.GetAny(IR::Attribute::ViewportIndex)) {
-        output_viewport_index =
-            DefineVariable(U32[1], spv::BuiltIn::ViewportIndex, spv::StorageClass::Output);
+        output_viewport_index = DefinePrimitiveOutput(spv::BuiltIn::ViewportIndex);
     }
 }
 

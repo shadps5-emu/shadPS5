@@ -266,6 +266,35 @@ protected:
         SetPixelShader(PsParameter, 0, AmdGpu::ShaderExportFormat::ABGR_32);
     }
 
+    // A geometry shader of two halves, with a group's size and shared memory for 64 vertices.
+    void SetHalves(std::span<const u32> front, std::span<const u32> back) {
+        const auto front_address = reinterpret_cast<VAddr>(front.data());
+        const auto back_address = reinterpret_cast<VAddr>(back.data());
+        AmdGpu::ShaderMapAdd(front_address,
+                             {.code_size_bytes = static_cast<u32>(front.size_bytes()),
+                              .hash = 0x8000 + front_address % 0x1000,
+                              .is_front_half = true});
+        AmdGpu::ShaderMapAdd(back_address, {.code_size_bytes = static_cast<u32>(back.size_bytes()),
+                                            .hash = 0x9000 + back_address % 0x1000});
+        auto& regs = Regs();
+        regs.stage_enable.raw = static_cast<AmdGpu::ShaderStageEnable::VgtStages>(0x00002030);
+        regs.es_program_address = front_address >> 8;
+        regs.gs_program.address = back_address >> 8;
+        regs.gs_program.settings.num_vgprs = 8;
+        regs.gs_program.settings.num_user_regs = 0;
+        regs.gs_program.settings.gs_lds_size = 8;
+        regs.ge_cntl.primitive_group_size = 64;
+        regs.ge_cntl.vertex_group_size = 64;
+        regs.ge_max_output_per_subgroup = 192;
+        regs.vgt_gs_max_vert_out = 3;
+        regs.ge_ngg_subgrp_cntl.primitive_amplification = 1;
+        regs.vgt_gs_out_prim_type = AmdGpu::GsOutputPrimitiveType::TriangleStrip;
+        regs.vgt_esgs_ring_itemsize = 4;
+        regs.vs_output_control.vs_out_misc_enable = 1;
+        regs.vs_output_control.use_vtx_render_target_idx = 1;
+        SetPixelShader(PsParameter, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    }
+
     // A row of 8 squares of 4 pixels, 8 apart, for each 8 points, from the target's corner.
     static std::vector<std::array<float, 3>> SquareGrid(u32 count) {
         std::vector<std::array<float, 3>> points;
@@ -451,6 +480,39 @@ TEST_F(RasterizerTest, SkipsGeometryShaders) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// A geometry shader in two halves that draws a triangle to each of the target's layers, or of a
+// volume's slices.
+TEST_F(RasterizerTest, DrawsGeometryShadersInTwoHalves) {
+    if (!instance->IsMeshShaderSupported()) {
+        GTEST_SKIP() << "no mesh shaders";
+    }
+    constexpr u32 NumLayers = 4;
+    for (const bool is_volume : {false, true}) {
+        for (const auto primitive :
+             {AmdGpu::PrimitiveType::TriangleList, AmdGpu::PrimitiveType::TriangleStrip}) {
+            SCOPED_TRACE(testing::Message() << (is_volume ? "volume" : "layers") << ", primitive "
+                                            << static_cast<u32>(primitive));
+            SetTarget();
+            SetHalves(GsFrontHalf, GsBackHalf);
+            auto& regs = Regs();
+            regs.primitive_type = primitive;
+            regs.num_instances.num_instances = NumLayers;
+            regs.color_buffers[0].view.slice_max = NumLayers - 1;
+            regs.color_attrib3[0].mip0_depth = NumLayers - 1;
+            regs.color_attrib3[0].resource_type = is_volume ? 2 : 1;
+            std::fill_n(Target(), Width * Height * NumLayers, 0u);
+            Submit(DrawAuto());
+            for (u32 layer = 0; layer < NumLayers; layer++) {
+                const auto rgba = Rgba(Target()[Width * (Height * layer + 20) + 30]);
+                EXPECT_EQ(rgba[0], 35u) << "layer " << layer;
+                EXPECT_EQ(rgba[1], layer);
+                EXPECT_EQ(rgba[3], 0xFFu);
+            }
+        }
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // A vertex shader that culls its primitives draws them, by an indirect draw too.
 TEST_F(RasterizerTest, DrawsCullingVertexShaders) {
     SetTarget();
@@ -603,7 +665,7 @@ TEST_F(RasterizerTest, SkipsGeometryShadersTheDeviceCantRun) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
-// A geometry shader that asks for its threads' lanes needs waves of the PS5's size.
+// A geometry shader that asks for its threads' lanes, whatever the device's waves are.
 TEST_F(RasterizerTest, DrawsGeometryShadersWithLanes) {
     // GsSquares, with a thread's place in its wave from v_mbcnt_lo_u32_b32 v21, -1, 0 and not
     // v_and_b32 v21, 31, v20.
@@ -615,8 +677,7 @@ TEST_F(RasterizerTest, DrawsGeometryShadersWithLanes) {
     SetTarget();
     constexpr std::array<u32, 1> Colors = {0xFF0000FF};
     SetGeometryShader(SquareGrid(20), Colors, Code);
-    const bool can_draw =
-        instance->IsMeshShaderSupported() && instance->IsMeshSubgroupSizeSupported(32);
+    const bool can_draw = instance->IsMeshShaderSupported();
     for (u32 i = 0; i < 2; i++) {
         Submit(DrawAuto(20));
         EXPECT_EQ(Square(0), can_draw ? Colors[0] : Cleared);

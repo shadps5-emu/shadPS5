@@ -12,6 +12,7 @@
 //   2026-12-24  The PS5's S_MUL_HI_U32 and S_MUL_HI_I32.
 //   2026-12-25  S_CMP_EQ_U64, S_CMP_LG_U64, S_NOR_B32 and S_BREV_B64.
 //   2026-12-25  A vertex shader that culls its primitives counts them all.
+//   2026-12-26  The unsigned S_CMPKs' constants from 0x8000 on had their sign extended.
 
 #include <magic_enum/magic_enum.hpp>
 #include "common/assert.h"
@@ -601,7 +602,8 @@ void Translator::S_MOVK(const GcnInst& inst, bool is_conditional) {
 void Translator::S_CMPK(ConditionOp cond, bool is_signed, const GcnInst& inst) {
     const s32 simm16 = inst.control.sopk.simm;
     const IR::U32 lhs = GetSrc(inst.dst[0]);
-    const IR::U32 rhs = ir.Imm32(simm16);
+    // The unsigned compares' constant has no sign.
+    const IR::U32 rhs = is_signed ? ir.Imm32(simm16) : ir.Imm32(static_cast<u32>(simm16) & 0xFFFF);
     const IR::U1 result = [&] {
         switch (cond) {
         case ConditionOp::EQ:

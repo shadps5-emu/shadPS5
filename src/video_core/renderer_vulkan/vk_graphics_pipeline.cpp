@@ -54,7 +54,7 @@ GraphicsPipeline::GraphicsPipeline(
     const auto& vertex_runtime_info = runtime_infos[u32(Shader::SwStage::Vertex)];
     is_mesh = infos[u32(Shader::SwStage::Vertex)] && vertex_runtime_info.IsMesh();
     if (is_mesh) {
-        mesh_points = vertex_runtime_info.hw.vs.mesh.points;
+        mesh_info = vertex_runtime_info.hw.vs.mesh;
     }
     BuildDescSetLayout(preloading);
     const auto debug_str = GetDebugString();

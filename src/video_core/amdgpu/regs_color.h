@@ -279,6 +279,15 @@ struct ColorBuffer : ColorBufferRegs {
         return SwizzleMode() != 0;
     }
 
+    // A volume: its slices are the target's layers.
+    bool IsVolume() const {
+        return attrib3.resource_type == 2;
+    }
+
+    u32 Depth() const {
+        return attrib3.mip0_depth + 1;
+    }
+
     DataFormat GetDataFmt() const {
         return RemapDataFormat(DataFormat(info.format));
     }

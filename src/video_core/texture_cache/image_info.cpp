@@ -8,6 +8,7 @@
 //               follow. A display buffer is a render target, with the PS5's video out formats. No
 //               PS4 tile modes, bank swizzle, alternate tiling or Neo mode.
 //   2026-12-18  A display buffer whose tiling mode is linear is linear: it was read as tiled.
+//   2026-12-26  A color target can be a volume, as the textures at its address are.
 
 #include "common/assert.h"
 #include "core/libraries/videoout/video_out.h"
@@ -74,24 +75,28 @@ ImageInfo::ImageInfo(const Libraries::VideoOut::BufferAttribute2& attribute,
 
 ImageInfo::ImageInfo(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint) noexcept {
     props = ImageProperties{
+        .is_volume = buffer.IsVolume(),
         .is_tiled = buffer.IsTiled(),
     };
     swizzle_mode = AmdGpu::SwizzleMode(buffer.SwizzleMode());
     pixel_format = OberonToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
     num_samples = buffer.NumSamples();
     num_bits = NumBitsPerBlock(buffer.GetDataFmt());
-    type = AmdGpu::ImageType::Color2D;
+    type = props.is_volume ? AmdGpu::ImageType::Color3D : AmdGpu::ImageType::Color2D;
     size.width = hint.Valid() ? hint.width : buffer.Width();
     size.height = hint.Valid() ? hint.height : buffer.Height();
-    size.depth = 1;
-    resources.layers = buffer.NumSlices();
+    size.depth = props.is_volume ? buffer.Depth() : 1;
+    resources.layers = props.is_volume ? 1 : buffer.NumSlices();
     meta_info.cmask_addr = buffer.info.fast_clear ? buffer.CmaskAddress() : 0;
     meta_info.fmask_addr = buffer.info.compression ? buffer.FmaskAddress() : 0;
 
     guest_address = buffer.Address();
     const u32 bytes = num_bits / 8;
     const u32 fragments_log2 = std::countr_zero(num_samples);
-    if (props.is_tiled) {
+    if (props.is_volume) {
+        pitch = buffer.Width();
+        UpdateSize();
+    } else if (props.is_tiled) {
         pitch = AmdGpu::GetRenderTargetPitch(buffer.Width(), bytes, fragments_log2);
         layer_stride = static_cast<u32>(
             AmdGpu::GetRenderTargetSize(buffer.Width(), buffer.Height(), bytes, fragments_log2));
