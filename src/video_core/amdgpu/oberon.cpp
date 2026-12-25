@@ -34,6 +34,7 @@
 //   2026-12-25  The compute queues, as shadPS4 has them: a queue that waits lets the others run.
 //               What was drawn goes to the host GPU when all of them wait. An end-of-pipe
 //               interrupt triggers the game's events.
+//   2026-12-25  shadPS4's indirect draws and dispatches.
 
 #include <algorithm>
 #include <cstring>
@@ -337,6 +338,37 @@ void Oberon::Draw(bool is_indexed, u32 index_offset) {
     }
 }
 
+void Oberon::DrawIndirect(bool is_indexed, const PM4CmdDrawIndirect* draw) {
+    const u32 stride = is_indexed ? sizeof(DrawIndexedIndirectArgs) : sizeof(DrawIndirectArgs);
+    regs.max_index_size = index_buffer_num_indices;
+    regs.draw_initiator = draw->draw_initiator;
+    LOG_DEBUG(Render, "Draw{}Indirect: arguments at {:#x}, initiator {:#x}",
+              is_indexed ? "Index" : "", indirect_args_addr + draw->data_offset,
+              regs.draw_initiator);
+    // The vertex shader's user data, of the geometry stage. Any other register isn't there.
+    constexpr u32 UserData = 0x8C;
+    constexpr u32 NumUserData = 32;
+    const auto location = [](u32 reg) -> u16 {
+        return reg >= UserData && reg < UserData + NumUserData ? static_cast<u16>(reg) : 0;
+    };
+    DebugState.IncDrawCall();
+    std::scoped_lock lock{rasterizer_mutex};
+    if (rasterizer) {
+        rasterizer->DrawIndirect(is_indexed, indirect_args_addr, draw->data_offset, stride, 1, 0,
+                                 location(draw->base_vtx_loc), location(draw->start_inst_loc));
+    }
+}
+
+void Oberon::DispatchIndirect(VAddr args_address, u32 dispatch_initiator) {
+    regs.cs_program.dispatch_initiator = dispatch_initiator;
+    LOG_DEBUG(Render, "DispatchIndirect: arguments at {:#x}, initiator {:#x}", args_address,
+              dispatch_initiator);
+    std::scoped_lock lock{rasterizer_mutex};
+    if (rasterizer && (dispatch_initiator & 1) != 0) {
+        rasterizer->DispatchIndirect(args_address);
+    }
+}
+
 void Oberon::DmaData(const PM4DmaData* dma_data) {
     // shadPS4's: a DMA to this register is skipped.
     if (dma_data->dst_addr_lo == 0x3022C) {
@@ -543,6 +575,26 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 std::scoped_lock lock{rasterizer_mutex};
                 if (rasterizer && (cs_program.dispatch_initiator & 1) != 0) {
                     rasterizer->DispatchDirect();
+                }
+                break;
+            }
+            case PM4ItOpcode::DrawIndirect: {
+                DrawIndirect(false, reinterpret_cast<const PM4CmdDrawIndirect*>(header));
+                break;
+            }
+            case PM4ItOpcode::DrawIndexIndirect: {
+                DrawIndirect(true, reinterpret_cast<const PM4CmdDrawIndirect*>(header));
+                break;
+            }
+            case PM4ItOpcode::DispatchIndirect: {
+                if (count + 1 == sizeof(PM4CmdDispatchIndirectMec) / sizeof(u32)) {
+                    const auto* dispatch =
+                        reinterpret_cast<const PM4CmdDispatchIndirectMec*>(header);
+                    DispatchIndirect(dispatch->Address(), dispatch->dispatch_initiator);
+                } else {
+                    const auto* dispatch = reinterpret_cast<const PM4CmdDispatchIndirect*>(header);
+                    DispatchIndirect(dispatch_indirect_args_addr + dispatch->data_offset,
+                                     dispatch->dispatch_initiator);
                 }
                 break;
             }

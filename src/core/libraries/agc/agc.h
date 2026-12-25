@@ -22,6 +22,7 @@
 //               SignalInterrupt, which triggers them, and sceAgcGetIsTrinityMode.
 //   2026-12-25  sceAgcWriteDataPatchSetAddressOrOffset and sceAgcBranchPatchSetThenTarget.
 //   2026-12-25  sceAgcCreateInterpolantMapping2.
+//   2026-12-25  The indirect draws and dispatches.
 
 #pragma once
 
@@ -189,6 +190,9 @@ constexpr u32 IT_NOP = 0x10;
 constexpr u32 IT_SET_BASE = 0x11;
 constexpr u32 IT_INDEX_BUFFER_SIZE = 0x13;
 constexpr u32 IT_DISPATCH_DIRECT = 0x15;
+constexpr u32 IT_DISPATCH_INDIRECT = 0x16;
+constexpr u32 IT_DRAW_INDIRECT = 0x24;
+constexpr u32 IT_DRAW_INDEX_INDIRECT = 0x25;
 constexpr u32 IT_INDEX_BASE = 0x26;
 constexpr u32 IT_DRAW_INDEX_2 = 0x27;
 constexpr u32 IT_DRAW_INDEX_AUTO = 0x2D;
@@ -347,6 +351,18 @@ s32 PS5_SYSV_ABI sceAgcBranchPatchSetThenTarget(u32* cmd, u8 cache_policy,
                                                 const volatile u32* target, u32 size_dw);
 s32 PS5_SYSV_ABI sceAgcWaitRegMemPatchAddress(u32* cmd, const volatile void* address);
 s32 PS5_SYSV_ABI sceAgcQueueEndOfPipeActionPatchAddress(u32* cmd, const volatile u64* address);
+
+// Draws and dispatches with arguments in memory, at an offset from an address set before:
+// shader_type is 0 for the draws' and 1 for the dispatches'.
+u32* PS5_SYSV_ABI sceAgcDcbSetBaseIndirectArgs(CommandBuffer* buf, u32 shader_type,
+                                               const volatile void* address);
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndirect(CommandBuffer* buf, u32 offset, u64 modifier);
+u64 PS5_SYSV_ABI sceAgcDcbDrawIndirectGetSize();
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndexIndirect(CommandBuffer* buf, u32 offset, u64 modifier);
+u32* PS5_SYSV_ABI sceAgcDcbDispatchIndirect(CommandBuffer* buf, u32 offset, u32 modifier);
+u64 PS5_SYSV_ABI sceAgcDcbDispatchIndirectGetSize();
+u32* PS5_SYSV_ABI sceAgcAcbDispatchIndirect(CommandBuffer* buf, const volatile void* address,
+                                            u32 modifier);
 
 // The compute command buffers' own writers of the same packets.
 u32* PS5_SYSV_ABI sceAgcAcbAcquireMem(CommandBuffer* buf, u32 gcr_cntl, const volatile void* base,

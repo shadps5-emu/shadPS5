@@ -383,6 +383,59 @@ struct PM4CmdDispatchDirect {
     u32 dispatch_initiator; ///< Dispatch Initiator Register
 };
 
+// A draw with its arguments in memory. The SH registers its first vertex and instance go to, and
+// what's in the first index's, are numbers in the low bits of their halves.
+struct PM4CmdDrawIndirect {
+    PM4Type3Header header;
+    u32 data_offset; ///< From the address SET_BASE set
+    union {
+        BitField<0, 16, u32> base_vtx_loc;
+        BitField<16, 16, u32> start_index_loc;
+        u32 dw2;
+    };
+    union {
+        BitField<0, 16, u32> start_inst_loc;
+        u32 dw3;
+    };
+    u32 draw_initiator;
+};
+static_assert(sizeof(PM4CmdDrawIndirect) == 0x14);
+
+struct DrawIndirectArgs {
+    u32 vertex_count_per_instance;
+    u32 instance_count;
+    u32 start_vertex_location;
+    u32 start_instance_location;
+};
+static_assert(sizeof(DrawIndirectArgs) == 0x10);
+
+struct DrawIndexedIndirectArgs {
+    u32 index_count_per_instance;
+    u32 instance_count;
+    u32 start_index_location;
+    u32 base_vertex_location;
+    u32 start_instance_location;
+};
+static_assert(sizeof(DrawIndexedIndirectArgs) == 0x14);
+
+struct PM4CmdDispatchIndirect {
+    PM4Type3Header header;
+    u32 data_offset; ///< From the address SET_BASE set
+    u32 dispatch_initiator;
+};
+
+// A compute queue's, with the arguments' address.
+struct PM4CmdDispatchIndirectMec {
+    PM4Type3Header header;
+    u32 address0;
+    u32 address1;
+    u32 dispatch_initiator;
+
+    VAddr Address() const {
+        return address0 | (u64(address1 & 0xffff) << 32u);
+    }
+};
+
 struct PM4CmdWriteData {
     PM4Type3Header header;
     union {

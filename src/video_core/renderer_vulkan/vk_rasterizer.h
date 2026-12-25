@@ -11,6 +11,7 @@
 //               yet. The mapped ranges are a RangeSet, without Boost.
 //   2026-12-18  Boost's interval set for the mapped ranges and static vectors, as in shadPS4.
 //   2026-12-23  shadPS4's DispatchDirect and IsComputeMetaClear.
+//   2026-12-25  shadPS4's DispatchIndirect.
 //   2026-12-24  DrawMesh, for the PS5's geometry shaders, and their index buffer.
 
 #pragma once
@@ -62,6 +63,8 @@ public:
 
     /// Runs the thread groups in the compute program's registers.
     void DispatchDirect();
+    /// Runs as many thread groups as the three dwords at the address say.
+    void DispatchIndirect(VAddr address);
     void DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u32 size, u32 max_count,
                       VAddr count_address, u16 vertex_sgpr_offset, u16 instance_sgpr_offset);
 

@@ -894,6 +894,128 @@ TEST_F(RasterizerTest, DispatchesLanesThatReadOthers) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// Dispatches with their size in memory, which another dispatch may have written: the graphics
+// queue's, at an offset from an address set before, and the compute queues', at an address.
+TEST_F(RasterizerTest, DispatchesIndirectly) {
+    using namespace Libraries::Agc;
+    constexpr u32 Count = 256;
+    u32* data = At<u32>(VerticesOffset);
+    u32* args = At<u32>(VerticesOffset + 0x1000);
+    const auto buffer = MakeBuffer(data, 4, Count, Format32Float);
+    // The program's registers.
+    std::fill_n(data, Count, 0u);
+    Fill(buffer, 1000, 1, 0x1);
+    std::array<u32, 32> dcb{};
+    const auto run = [&](u32 modifier, bool is_compute) {
+        std::fill_n(data, Count, 7u);
+        CommandBuffer cb{};
+        cb.bottom = cb.cursor_up = dcb.data();
+        cb.top = cb.cursor_down = dcb.data() + dcb.size();
+        if (is_compute) {
+            ASSERT_NE(sceAgcAcbDispatchIndirect(&cb, args + 2, modifier), nullptr);
+        } else {
+            ASSERT_NE(sceAgcDcbSetBaseIndirectArgs(&cb, 0, data), nullptr);
+            ASSERT_NE(sceAgcDcbSetBaseIndirectArgs(&cb, 1, args), nullptr);
+            ASSERT_NE(sceAgcDcbDispatchIndirect(&cb, 8, modifier), nullptr);
+        }
+        Submit({dcb.data(), static_cast<size_t>(cb.cursor_up - cb.bottom)});
+        rasterizer->ReadMemory(buffer.base_address, buffer.GetSize());
+    };
+    std::ranges::copy(std::array<u32, 5>{9, 9, 2, 1, 1}, args);
+    for (const bool is_compute : {false, true}) {
+        SCOPED_TRACE(is_compute);
+        run(0x1, is_compute);
+        for (u32 i = 0; i < Count; ++i) {
+            ASSERT_EQ(data[i], i < 128 ? 1000 + i : 7u) << i;
+        }
+    }
+    // 130 threads are three groups.
+    args[2] = 130;
+    run(0x20, false);
+    for (u32 i = 0; i < Count; ++i) {
+        ASSERT_EQ(data[i], i < 192 ? 1000 + i : 7u) << i;
+    }
+    // No groups.
+    args[2] = 0;
+    run(0x1, false);
+    EXPECT_EQ(data[0], 7u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// Draws with their arguments in memory. The vertex shader gets the vertex without the first one,
+// which goes to the user data the game says.
+TEST_F(RasterizerTest, DrawsIndirectly) {
+    using namespace Libraries::Agc;
+    // VsTriangle, from the vertex plus user data 3, less 101, and the instance plus user data 4,
+    // less 50.
+    alignas(256) static constexpr std::array<u32, 21> Program = {
+        0x4A0A0A0B,             // v_add_nc_u32 v5, s11, v5
+        0x4A0A0AFF, 0xFFFFFF9B, // v_add_nc_u32 v5, -101, v5
+        0x4A10100C,             // v_add_nc_u32 v8, s12, v8
+        0x4A0A0B08,             // v_add_nc_u32 v5, v8, v5
+        0x4A0A0AFF, 0xFFFFFFCE, // v_add_nc_u32 v5, -50, v5
+        0x34020A81,             // v_lshlrev_b32 v1, 1, v5
+        0x36020282,             // v_and_b32 v1, 2, v1
+        0x36040A82,             // v_and_b32 v2, 2, v5
+        0x7E020D01,             // v_cvt_f32_u32 v1, v1
+        0x7E040D02,             // v_cvt_f32_u32 v2, v2
+        0xD5410001, 0x03CDE901, // v_mad_f32 v1, v1, 2.0, -1.0
+        0xD5410002, 0x03CDE902, // v_mad_f32 v2, v2, 2.0, -1.0
+        0x7E060280,             // v_mov_b32 v3, 0
+        0x7E0802F2,             // v_mov_b32 v4, 1.0
+        0xF80008CF, 0x04030201, // exp pos0 v1, v2, v3, v4 done
+        0xBF810000,             // s_endpgm
+    };
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    SetVertexShader(Program, false);
+    Regs().gs_program.settings.num_user_regs = 8;
+    u32* args = At<u32>(VerticesOffset + 0x1000);
+    u16* indices = At<u16>(VerticesOffset + 0x1800);
+    std::ranges::copy(std::array<u32, 6>{9, 9, 3, 1, 101, 50}, args);
+    // Three indices from the second on, and 91 added to them.
+    std::ranges::copy(std::array<u32, 7>{9, 9, 3, 1, 1, 91, 50}, args + 6);
+    std::ranges::copy(std::array<u16, 5>{77, 10, 11, 12, 77}, indices);
+    const auto index_address = reinterpret_cast<u64>(indices);
+    const u64 modifier = 0x1 | (3u << 9) | 0x4 | (4u << 19);
+    for (const bool is_indexed : {false, true}) {
+        SCOPED_TRACE(is_indexed);
+        std::fill_n(Target(), Width * Height, Cleared);
+        std::array<u32, 32> dcb = {
+            Pm4Header(3, 0x26, 0),
+            static_cast<u32>(index_address),
+            static_cast<u32>(index_address >> 32),
+            Pm4Header(2, 0x13, 0),
+            5,
+        };
+        CommandBuffer cb{};
+        cb.bottom = dcb.data();
+        cb.cursor_up = dcb.data() + 5;
+        cb.top = cb.cursor_down = dcb.data() + dcb.size();
+        ASSERT_NE(sceAgcDcbSetBaseIndirectArgs(&cb, 0, args), nullptr);
+        ASSERT_NE(is_indexed ? sceAgcDcbDrawIndexIndirect(&cb, 32, modifier)
+                             : sceAgcDcbDrawIndirect(&cb, 8, modifier),
+                  nullptr);
+        Submit({dcb.data(), static_cast<size_t>(cb.cursor_up - cb.bottom)});
+        EXPECT_NE(Pixel(0, 0), Cleared);
+        EXPECT_NE(Pixel(Width - 1, 0), Cleared);
+        EXPECT_NE(Pixel(0, Height - 1), Cleared);
+        EXPECT_NE(Pixel(Width - 1, Height - 1), Cleared);
+    }
+    // No vertices.
+    std::fill_n(Target(), Width * Height, Cleared);
+    args[2] = 0;
+    std::array<u32, 5> draw{};
+    CommandBuffer cb{};
+    cb.bottom = cb.cursor_up = draw.data();
+    cb.top = cb.cursor_down = draw.data() + draw.size();
+    ASSERT_NE(sceAgcDcbDrawIndirect(&cb, 8, modifier), nullptr);
+    Submit(draw);
+    EXPECT_EQ(Pixel(0, 0), Cleared);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // The PS5's scalar loads may add an immediate to an SGPR's offset.
 TEST_F(RasterizerTest, LoadsAtTwoOffsets) {
     constexpr u32 Count = 128;

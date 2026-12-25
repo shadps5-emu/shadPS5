@@ -17,6 +17,7 @@
 //   2026-12-23  shadPS4's DispatchDirect and IsComputeMetaClear. A PS5 dispatch can be sized in
 //               threads. No image copy or clear detection yet.
 //   2026-12-24  Geometry shaders are drawn as mesh shaders.
+//   2026-12-25  shadPS4's DispatchIndirect. One sized in threads has its size read by the CPU.
 
 #include "common/div_ceil.h"
 #include "core/debug_state.h"
@@ -294,6 +295,11 @@ void Rasterizer::DrawMesh(const GraphicsPipeline* pipeline) {
 void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u32 stride,
                               u32 max_count, VAddr count_address, u16 vertex_sgpr_offset,
                               u16 instance_sgpr_offset) {
+    if (!IsMapped(arg_address + offset, u64{stride} * max_count)) {
+        LOG_ERROR(Render_Vulkan, "A draw's arguments at {:#x} aren't mapped for the GPU",
+                  arg_address + offset);
+        return;
+    }
     FlushPeriodically();
     scheduler.PopPendingOperations();
 
@@ -438,6 +444,51 @@ void Rasterizer::DispatchDirect() {
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->Handle());
     cmdbuf.dispatch(groups[0], groups[1], groups[2]);
+
+    ResetBindings(true);
+}
+
+void Rasterizer::DispatchIndirect(VAddr address) {
+    auto& cs_program = oberon->regs.cs_program;
+    std::array<u32, 3> dimensions{};
+    if (!IsMapped(address, sizeof(dimensions))) {
+        LOG_ERROR(Render_Vulkan, "A dispatch's arguments at {:#x} aren't mapped for the GPU",
+                  address);
+        return;
+    }
+    if (cs_program.IsSizedInThreads()) {
+        // Vulkan has no such dispatch: the CPU reads the threads, and works out the groups.
+        // This is the GPU's thread, which can't wait for itself to run the read.
+        ReadMemory(address, sizeof(dimensions), true);
+        std::memcpy(dimensions.data(), std::bit_cast<const void*>(address), sizeof(dimensions));
+        cs_program.dim_x = dimensions[0];
+        cs_program.dim_y = dimensions[1];
+        cs_program.dim_z = dimensions[2];
+        return DispatchDirect();
+    }
+
+    FlushPeriodically();
+    scheduler.PopPendingOperations();
+
+    const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline();
+    if (!pipeline || !BindResources(pipeline)) {
+        return;
+    }
+
+    const auto [buffer, base] = buffer_cache.ObtainBuffer(address, sizeof(dimensions));
+    needs_barrier |= runtime.IsBufferAccessed(buffer, base, sizeof(dimensions));
+    bound_buffers.emplace_back(buffer, base, sizeof(dimensions),
+                               vk::AccessFlagBits2::eIndirectCommandRead);
+    if (needs_barrier) {
+        runtime.FlushBarriers();
+    }
+
+    scheduler.EndRendering();
+    pipeline->BindResources(set_writes, push_data);
+
+    const auto cmdbuf = scheduler.CommandBuffer();
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->Handle());
+    cmdbuf.dispatchIndirect(buffer->Handle(), base);
 
     ResetBindings(true);
 }

@@ -15,6 +15,7 @@
 //   2026-12-18  DmaData, shadPS4's DMA_DATA.
 //   2026-12-25  The compute queues, which take turns with the graphics queue. Each keeps its own
 //               compute registers.
+//   2026-12-25  DrawIndirect and DispatchIndirect.
 
 #pragma once
 
@@ -162,6 +163,8 @@ private:
 
     // A draw, which the rasterizer draws if there's one.
     void Draw(bool is_indexed, u32 index_offset = 0);
+    void DrawIndirect(bool is_indexed, const PM4CmdDrawIndirect* draw);
+    void DispatchIndirect(VAddr args_address, u32 dispatch_initiator);
 
     // The PS5's: a SET_UCONFIG_REG of USERDATA_2 that resets the queue clears the state it names.
     void ResetQueue(u32 op);

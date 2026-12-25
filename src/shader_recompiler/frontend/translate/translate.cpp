@@ -16,6 +16,7 @@
 //   2026-12-24  A fetch shader's dump goes to the game's folder.
 //   2026-12-25  A 16-bit float instruction's literal is a 16-bit float.
 //   2026-12-25  All of DPP: the quads' and rows' permutations, and the lanes that don't write.
+//   2026-12-25  The PS5's indirect draws have their first vertex and instance in user data.
 
 #include "common/div_ceil.h"
 #include "common/io_file.h"
@@ -128,8 +129,28 @@ void Translator::EmitPrologue(IR::Block* first_block) {
             const u32 wave_size = runtime_info.props.wave32 ? 32 : 64;
             ir.SetScalarReg(IR::ScalarReg::S2, ir.Imm32(wave_size << 12));
             ir.SetScalarReg(IR::ScalarReg::S3, ir.Imm32(wave_size | (1u << 28)));
-            ir.SetVectorReg(IR::VectorReg::V5, ir.GetAttributeU32(IR::Attribute::VertexId));
-            ir.SetVectorReg(IR::VectorReg::V8, ir.GetAttributeU32(IR::Attribute::InstanceId));
+            IR::U32 vertex_id = ir.GetAttributeU32(IR::Attribute::VertexId);
+            IR::U32 instance_id = ir.GetAttributeU32(IR::Attribute::InstanceId);
+            if (runtime_info.sw.vs.is_indirect) {
+                // An indirect draw's first vertex and instance go to user data, if the game says
+                // so, and the shader adds them.
+                const IR::U32 base_vertex = ir.GetAttributeU32(IR::Attribute::BaseVertex);
+                const IR::U32 base_instance = ir.GetAttributeU32(IR::Attribute::BaseInstance);
+                const auto set_user_data = [&](u32 reg, const IR::U32& value) {
+                    constexpr u32 FirstRegister = 0x8C;
+                    if (reg != 0) {
+                        ir.SetScalarReg(IR::ScalarReg(runtime_info.props.user_data_sgpr) +
+                                            static_cast<int>(reg - FirstRegister),
+                                        value);
+                    }
+                };
+                set_user_data(runtime_info.sw.vs.vertex_sgpr_offset, base_vertex);
+                set_user_data(runtime_info.sw.vs.instance_sgpr_offset, base_instance);
+                vertex_id = ir.ISub(vertex_id, base_vertex);
+                instance_id = ir.ISub(instance_id, base_instance);
+            }
+            ir.SetVectorReg(IR::VectorReg::V5, vertex_id);
+            ir.SetVectorReg(IR::VectorReg::V8, instance_id);
             break;
         }
         const s8 base_vertex_sgpr =
