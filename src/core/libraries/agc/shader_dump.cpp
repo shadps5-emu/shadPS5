@@ -9,6 +9,7 @@
 //               its attributes from, and the program's code size apart from its literals, which the
 //               shader map gives the recompiler, as it would decode the literals as instructions.
 //   2026-12-24  ShaderDumpDir is in path_util, for the recompiler's dumps too.
+//   2026-12-25  The shader map says which programs are front halves.
 
 #include <cstring>
 #include <iterator>
@@ -206,6 +207,8 @@ static void AddToShaderMap(const Shader& shader) {
         .hash = ShaderProgramHash(binary),
         .attrib_table_ud = DirectResourceUserData(shader, PtrVertexAttribDescTable),
         .buffer_table_ud = DirectResourceUserData(shader, PtrVertexBufferTable),
+        .is_front_half = shader.type == static_cast<u8>(ShaderType::GsFront) ||
+                         shader.type == static_cast<u8>(ShaderType::HsFront),
     };
     if (shader.input_semantics != nullptr) {
         entry.input_semantics = {reinterpret_cast<const u32*>(shader.input_semantics),

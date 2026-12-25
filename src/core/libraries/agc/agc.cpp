@@ -52,6 +52,8 @@
 //               registers' packet.
 //   2026-12-25  AgcCreateInterpolantMapping2, which differs in 16-bit inputs in a high half.
 //   2026-12-25  The indirect draws and dispatches.
+//   2026-12-25  AgcGetFusedShaderSize and AgcFuseShaderHalves. A game drew with the registers of a
+//               shader these hadn't filled in.
 
 #include <algorithm>
 #include <array>
@@ -477,6 +479,135 @@ s32 PS5_SYSV_ABI sceAgcCreateShader(Shader** dst, void* header, const volatile v
     }
     OnShaderCreated(*h);
     *dst = h;
+    return PROSPERO_OK;
+}
+
+namespace {
+
+// Whether they're the two halves of one shader.
+bool AreShaderHalves(const Shader* front, const Shader* back) {
+    if (front == nullptr || back == nullptr) {
+        return false;
+    }
+    const auto front_type = static_cast<ShaderType>(front->type);
+    const auto back_type = static_cast<ShaderType>(back->type);
+    return (front_type == ShaderType::GsFront && back_type == ShaderType::GsBack) ||
+           (front_type == ShaderType::HsFront && back_type == ShaderType::HsBack);
+}
+
+// The register at the offset, skipping as many others there as said.
+template <typename Register>
+Register* FindRegister(Register* regs, u32 num_regs, u32 offset, u32 skip = 0) {
+    for (u32 i = 0; regs != nullptr && i < num_regs; i++) {
+        if (regs[i].offset == offset && skip-- == 0) {
+            return &regs[i];
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+s32 PS5_SYSV_ABI sceAgcGetFusedShaderSize(SizeAlign* size, const Shader* front,
+                                          const Shader* back) {
+    LOG_DEBUG(Lib_Agc, "front = {}, back = {}", fmt::ptr(front), fmt::ptr(back));
+    if (size == nullptr || !AreShaderHalves(front, back)) {
+        LOG_ERROR(Lib_Agc, "Not a shader's halves: front = {}, back = {}", fmt::ptr(front),
+                  fmt::ptr(back));
+        return PROSPERO_AGC_ERROR_INVALID_SHADER_HALVES;
+    }
+    size->size = u64{back->num_sh_registers} * sizeof(ShaderRegister);
+    size->align = alignof(ShaderRegister);
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceAgcFuseShaderHalves(Shader* fused, const Shader* front, const Shader* back,
+                                        void* memory) {
+    LOG_INFO(Lib_Agc, "fused = {}, front = {}, back = {}, memory = {}", fmt::ptr(fused),
+             fmt::ptr(front), fmt::ptr(back), fmt::ptr(memory));
+    if (fused == nullptr || !AreShaderHalves(front, back) || front->specials == nullptr ||
+        back->specials == nullptr) {
+        LOG_ERROR(Lib_Agc, "Not a shader's halves: front = {}, back = {}", fmt::ptr(front),
+                  fmt::ptr(back));
+        return PROSPERO_AGC_ERROR_INVALID_SHADER_HALVES;
+    }
+    const bool is_gs = static_cast<ShaderType>(front->type) == ShaderType::GsFront;
+    // Both have waves of as many lanes.
+    const u32 wave_bit = is_gs ? 1u << 22 : 1u << 21;
+    if (((front->specials->vgt_shader_stages_en.value ^
+          back->specials->vgt_shader_stages_en.value) &
+         wave_bit) != 0) {
+        LOG_ERROR(Lib_Agc, "The halves' waves have different sizes");
+        return PROSPERO_AGC_ERROR_INVALID_SHADER_HALVES;
+    }
+
+    // The back half, with what the front one needs.
+    Shader result = *back;
+    result.type = static_cast<u8>(is_gs ? ShaderType::Gs : ShaderType::Hs);
+    if (memory != nullptr) {
+        result.sh_registers = static_cast<ShaderRegister*>(memory);
+        std::memcpy(memory, back->sh_registers,
+                    size_t{back->num_sh_registers} * sizeof(ShaderRegister));
+    }
+    const auto find = [](const Shader& shader, u32 offset, u32 skip = 0) {
+        return FindRegister(shader.sh_registers, shader.num_sh_registers, offset, skip);
+    };
+    const u32 rsrc1 = is_gs ? SPI_SHADER_PGM_RSRC1_GS : SPI_SHADER_PGM_RSRC1_HS;
+    const u32 rsrc2 = is_gs ? SPI_SHADER_PGM_RSRC2_GS : SPI_SHADER_PGM_RSRC2_HS;
+    const u32 address = is_gs ? SPI_SHADER_PGM_LO_ES : SPI_SHADER_PGM_LO_LS;
+    const auto* front1 = find(*front, rsrc1);
+    const auto* front2 = find(*front, rsrc2);
+    auto* fused1 = find(result, rsrc1);
+    auto* fused2 = find(result, rsrc2);
+    auto* address_lo = find(result, address);
+    auto* address_hi = find(result, address + 1);
+    if (!front1 || !front2 || !fused1 || !fused2 || !address_lo || !address_hi) {
+        LOG_ERROR(Lib_Agc, "The halves' registers aren't the ones expected");
+        return PROSPERO_AGC_ERROR_INVALID_SHADER_HALVES;
+    }
+
+    const u32 checksum = is_gs ? SPI_SHADER_PGM_CHKSUM_GS : SPI_SHADER_PGM_CHKSUM_HS;
+    for (u32 i = 0; i < 2; i++) {
+        const auto* from = find(*front, checksum, i);
+        auto* to = find(result, checksum, i);
+        if (from != nullptr && to != nullptr) {
+            to->value = from->value;
+        }
+    }
+
+    // The VGPRs the lanes of two waves share: as many as the half that has more of them needs past
+    // the other's.
+    const auto num_vgprs = [](u32 value) { return ((value & 0x3F) + 1) * 4; };
+    const u32 front_vgprs = num_vgprs(front1->value);
+    const u32 back_vgprs = num_vgprs(fused1->value);
+    const u32 front_total = front_vgprs + (front2->value >> 28) * 8;
+    const u32 back_total = back_vgprs + (fused2->value >> 28) * 8;
+    const auto [fewest, most] = std::minmax({front_total, back_total});
+    const u32 shared = std::max(front_vgprs, back_vgprs) >= most ? 0 : (most - fewest + 7) / 64;
+
+    // A field of both: the larger one.
+    const auto merge = [](ShaderRegister* to, const ShaderRegister* from, u32 shift, u32 mask) {
+        const u32 value = std::max((to->value >> shift) & mask, (from->value >> shift) & mask);
+        to->value = (to->value & ~(mask << shift)) | (value << shift);
+    };
+    fused2->value = (fused2->value & 0x0FFFFFFF) | (shared << 28);
+    merge(fused1, front1, 0, 0x3F);
+    if (is_gs) {
+        merge(fused1, front1, 29, 0x3);
+        merge(fused2, front2, 16, 0x3);
+    } else {
+        merge(fused1, front1, 28, 0x3);
+    }
+    // The user data are the front half's.
+    const u32 front_bits = is_gs ? 0x0804003Eu : 0x0800003Eu;
+    fused2->value = (fused2->value & ~front_bits) | (front2->value & front_bits);
+
+    // It starts with the front half, which goes on in the back one.
+    const auto code = reinterpret_cast<u64>(front->code);
+    address_lo->value = static_cast<u32>(code >> 8);
+    address_hi->value = (address_hi->value & 0xFFFFFF00) | static_cast<u32>((code >> 40) & 0xFF);
+    result.user_data = nullptr;
+    *fused = result;
     return PROSPERO_OK;
 }
 
@@ -2004,6 +2135,8 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcCreatePrimState>("D9sr1xGUriE");
     lib.Export<&sceAgcCreateInterpolantMapping>("HV4j+E0MBHE");
     lib.Export<&sceAgcCreateInterpolantMapping2>("dbOlWdppb4o");
+    lib.Export<&sceAgcGetFusedShaderSize>("dolOmWH+huQ");
+    lib.Export<&sceAgcFuseShaderHalves>("fd5Bp5tGTgo");
     lib.Export<&sceAgcGetDataPacketPayloadAddress>("V++UgBtQhn0");
     lib.Export<&sceAgcCbSetShRegisterRangeDirect>("n2fD4A+pb+g");
     lib.Export<&sceAgcCbSetShRegisterRangeDirectGetSize>("bxGoVxpdSPQ");

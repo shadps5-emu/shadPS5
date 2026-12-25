@@ -20,6 +20,7 @@
 //               primitives of its own, has its draws skipped: it needs a mesh shader.
 //   2026-12-24  A geometry shader runs as a mesh shader, or its draws are skipped if it can't.
 //   2026-12-24  The dumps go to the game's folder.
+//   2026-12-25  A geometry shader of two halves is skipped: the front one jumps to the back one.
 
 #include <algorithm>
 #include <bit>
@@ -559,6 +560,13 @@ bool PipelineCache::RefreshGraphicsStages() {
             return false;
         }
         mesh_info = {};
+        if (stage_in == HwStage::Vertex) {
+            // TODO: recompile the two as one program.
+            if (const auto entry = AmdGpu::ShaderMapFind(address); entry && entry->is_front_half) {
+                SkipGeometryProgram(*params, "it's in two halves");
+                return false;
+            }
+        }
         if (stage_in == HwStage::Vertex && IsGeometryProgram(*params)) {
             if (draw_indirect_params.is_indirect) {
                 SkipGeometryProgram(*params, "the draw is indirect");

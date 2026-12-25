@@ -4,6 +4,7 @@
 //   2026-12-18  The shaders the game made, by their program's address, as the PS5 keeps them: a
 //               draw has only the address, and a PS5 program has no header the PS4's
 //               SearchBinaryInfo could find its size and hash in.
+//   2026-12-25  Whether a program is a shader's front half.
 
 #pragma once
 
@@ -23,6 +24,8 @@ struct ShaderMapEntry {
     s8 attrib_table_ud = -1;
     s8 buffer_table_ud = -1;
     std::span<const u32> input_semantics{};
+    // The front half of a shader, which jumps to the back one: a program of its own.
+    bool is_front_half{};
 };
 
 // Adds a program, or replaces the one at its address.

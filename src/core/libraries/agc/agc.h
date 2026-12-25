@@ -23,6 +23,7 @@
 //   2026-12-25  sceAgcWriteDataPatchSetAddressOrOffset and sceAgcBranchPatchSetThenTarget.
 //   2026-12-25  sceAgcCreateInterpolantMapping2.
 //   2026-12-25  The indirect draws and dispatches.
+//   2026-12-25  sceAgcGetFusedShaderSize and sceAgcFuseShaderHalves.
 
 #pragma once
 
@@ -149,8 +150,16 @@ constexpr u32 SPI_SHADER_PGM_LO_ES = 0xC8;
 constexpr u32 SPI_SHADER_PGM_LO_HS = 0x108;
 constexpr u32 SPI_SHADER_PGM_LO_LS = 0x148;
 constexpr u32 COMPUTE_PGM_LO = 0x20C;
+// The rest of the registers that a shader's two halves share: its checksum, and its resources.
+constexpr u32 SPI_SHADER_PGM_CHKSUM_GS = 0x80;
+constexpr u32 SPI_SHADER_PGM_RSRC1_GS = 0x8A;
+constexpr u32 SPI_SHADER_PGM_RSRC2_GS = 0x8B;
+constexpr u32 SPI_SHADER_PGM_CHKSUM_HS = 0x100;
+constexpr u32 SPI_SHADER_PGM_RSRC1_HS = 0x10A;
+constexpr u32 SPI_SHADER_PGM_RSRC2_HS = 0x10B;
 
 constexpr s32 PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM = static_cast<s32>(0x8A6C0005);
+constexpr s32 PROSPERO_AGC_ERROR_INVALID_SHADER_HALVES = static_cast<s32>(0x8A6C0008);
 constexpr s32 PROSPERO_AGC_ERROR_INVALID_PACKET = static_cast<s32>(0x8A6C000C);
 // What the resource registration, which is for debugging, gives on a console without it.
 constexpr s32 PROSPERO_AGC_DRIVER_ERROR_NO_RESOURCE_REGISTRATION = static_cast<s32>(0x8A6C9018);
@@ -280,6 +289,15 @@ RegisterDefaults* PS5_SYSV_ABI sceAgcGetRegisterDefaults2Internal(u32 version);
 s32 PS5_SYSV_ABI sceAgcCreateShader(Shader** dst, void* header, const volatile void* code);
 s32 PS5_SYSV_ABI sceAgcCreatePrimState(ShaderRegister* cx_regs, ShaderRegister* uc_regs,
                                        const Shader* hs, const Shader* gs, u32 prim_type);
+// A geometry or hull shader made of two halves, a front and a back one: the memory it takes, and
+// the shader itself, whose registers go to that memory.
+struct SizeAlign {
+    u64 size;
+    u64 align;
+};
+s32 PS5_SYSV_ABI sceAgcGetFusedShaderSize(SizeAlign* size, const Shader* front, const Shader* back);
+s32 PS5_SYSV_ABI sceAgcFuseShaderHalves(Shader* fused, const Shader* front, const Shader* back,
+                                        void* memory);
 s32 PS5_SYSV_ABI sceAgcCreateInterpolantMapping2(ShaderRegister* regs, const Shader* gs,
                                                  const Shader* ps);
 s32 PS5_SYSV_ABI sceAgcCreateInterpolantMapping(ShaderRegister* regs, const Shader* gs,

@@ -107,7 +107,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 83u);
+    EXPECT_EQ(lib.exports.size(), 85u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -654,6 +654,68 @@ TEST(AgcTest, PrimState) {
     hs_regs.vgt_gs_out_prim_type.offset = 0;
     fails(&hs, &gs, "a wrong HS cx register");
     EXPECT_EQ(create(nullptr, uc, &hs, &gs, 4), PROSPERO_OK) << "cx registers aren't needed";
+}
+
+// A geometry shader made of two halves, with the registers a game's have.
+TEST(AgcTest, FuseShaderHalves) {
+    ShaderSpecialRegs specials[2]{};
+    ShaderRegister front_regs[] = {
+        {0x8A, 0x60000003}, {0x8B, 0x00030010}, {0xCA, 0x03000003}, {0x80, 0x11}, {0x80, 0x12}};
+    const ShaderRegister back_regs_before[] = {
+        {0xC8, 0},          {0xC9, 0xAB00},     {0x80, 0}, {0x80, 0},    {0x8A, 0x422C0047},
+        {0x8B, 0x108B0002}, {0x88, 0x17C01675}, {0x89, 0}, {0x80, 0x36}, {0x80, 0x37}};
+    ShaderRegister back_regs[10];
+    std::ranges::copy(back_regs_before, back_regs);
+    Shader front{};
+    front.type = static_cast<u8>(ShaderType::GsFront);
+    front.code = reinterpret_cast<const void*>(0x12'3456'7800ull);
+    front.specials = &specials[0];
+    front.sh_registers = front_regs;
+    front.num_sh_registers = 5;
+    Shader back{};
+    back.type = static_cast<u8>(ShaderType::GsBack);
+    back.code = reinterpret_cast<const void*>(0x17C0167500ull);
+    back.specials = &specials[1];
+    back.sh_registers = back_regs;
+    back.num_sh_registers = 10;
+    back.num_output_semantics = 3;
+
+    SizeAlign size{};
+    ASSERT_EQ(sceAgcGetFusedShaderSize(&size, &front, &back), PROSPERO_OK);
+    EXPECT_EQ(size.size, sizeof(back_regs));
+    EXPECT_EQ(size.align, 4u);
+    ShaderRegister memory[10]{};
+    Shader fused{};
+    ASSERT_EQ(sceAgcFuseShaderHalves(&fused, &front, &back, memory), PROSPERO_OK);
+    EXPECT_EQ(fused.type, static_cast<u8>(ShaderType::Gs));
+    EXPECT_EQ(fused.num_output_semantics, 3);
+    EXPECT_EQ(fused.specials, back.specials);
+    ASSERT_EQ(fused.sh_registers, memory);
+    ASSERT_EQ(fused.num_sh_registers, 10);
+    EXPECT_EQ(memory[0].value, 0x12345678u) << "the front half's code";
+    EXPECT_EQ(memory[1].value, 0xAB00u);
+    EXPECT_EQ(memory[2].value, 0x11u);
+    EXPECT_EQ(memory[3].value, 0x12u);
+    EXPECT_EQ(memory[4].value, 0x622C0047u) << "the larger fields";
+    EXPECT_EQ(memory[5].value, 0x008B0010u) << "the front half's user data";
+    EXPECT_EQ(memory[6].value, 0x17C01675u) << "the back half's code";
+    EXPECT_EQ(memory[8].value, 0x36u);
+    for (u32 i = 0; i < 10; i++) {
+        EXPECT_EQ(back_regs[i].value, back_regs_before[i].value) << "the back half is as it was";
+    }
+
+    // Other shaders, halves of different ones, and different waves.
+    EXPECT_EQ(sceAgcGetFusedShaderSize(&size, &back, &front),
+              PROSPERO_AGC_ERROR_INVALID_SHADER_HALVES);
+    EXPECT_EQ(sceAgcFuseShaderHalves(&fused, &front, nullptr, memory),
+              PROSPERO_AGC_ERROR_INVALID_SHADER_HALVES);
+    back.type = static_cast<u8>(ShaderType::HsBack);
+    EXPECT_EQ(sceAgcFuseShaderHalves(&fused, &front, &back, memory),
+              PROSPERO_AGC_ERROR_INVALID_SHADER_HALVES);
+    back.type = static_cast<u8>(ShaderType::GsBack);
+    specials[1].vgt_shader_stages_en.value = 1u << 22;
+    EXPECT_EQ(sceAgcFuseShaderHalves(&fused, &front, &back, memory),
+              PROSPERO_AGC_ERROR_INVALID_SHADER_HALVES);
 }
 
 TEST(AgcTest, InterpolantMapping) {
