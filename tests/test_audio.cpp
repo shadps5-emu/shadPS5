@@ -737,6 +737,18 @@ TEST_F(AudioOutTest, AudioOut2MixesItsPorts) {
     u64 no_port = ~0ull;
     EXPECT_LT(sceAudioOut2PortCreate(context, &unknown_type, &no_port), 0);
 
+    ProsperoAudioOut2PortState state;
+    std::memset(&state, 0xCC, sizeof(state));
+    ASSERT_EQ(sceAudioOut2PortGetState(bed, &state), PROSPERO_OK);
+    EXPECT_EQ(state.output, 1);
+    EXPECT_EQ(state.num_channels, 8);
+    EXPECT_EQ(state.volume, 127);
+    EXPECT_EQ(state.flags, 0u);
+    ASSERT_EQ(sceAudioOut2PortGetState(object, &state), PROSPERO_OK);
+    EXPECT_EQ(state.num_channels, 1);
+    EXPECT_LT(sceAudioOut2PortGetState(bed, nullptr), 0);
+    EXPECT_LT(sceAudioOut2PortGetState(~0ull, &state), 0);
+
     // Each channel plays its own index, plus one, in sixteenths.
     std::vector<float> bed_samples(256 * 8);
     for (size_t i = 0; i < bed_samples.size(); i++) {

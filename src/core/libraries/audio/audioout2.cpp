@@ -8,6 +8,7 @@
 //   2026-12-24  Ports of 16 bit samples. The controller speaker is mixed with the rest, at the
 //               level of libSceAudioOut's when the speaker has no device of its own.
 //   2026-12-24  sceAudioOut2ContextGetQueueLevel: the pushes the output has not taken yet.
+//   2026-12-25  sceAudioOut2PortGetState: every port goes to the main output at full volume.
 
 #include <algorithm>
 #include <array>
@@ -334,6 +335,24 @@ s32 PS5_SYSV_ABI sceAudioOut2PortDestroy(ProsperoAudioOut2PortHandle port) {
     return ports.erase(port) != 0 ? PROSPERO_OK : PROSPERO_AUDIO_OUT_ERROR_INVALID_PORT;
 }
 
+s32 PS5_SYSV_ABI sceAudioOut2PortGetState(ProsperoAudioOut2PortHandle port,
+                                          ProsperoAudioOut2PortState* state) {
+    LOG_TRACE(Lib_AudioOut, "port = {:#x}", port);
+    if (!state) {
+        return PROSPERO_AUDIO_OUT_ERROR_INVALID_POINTER;
+    }
+    std::scoped_lock lock{mutex};
+    const auto it = ports.find(port);
+    if (it == ports.end()) {
+        return PROSPERO_AUDIO_OUT_ERROR_INVALID_PORT;
+    }
+    *state = {};
+    state->output = 1;
+    state->num_channels = static_cast<u8>(it->second.num_channels);
+    state->volume = 127;
+    return PROSPERO_OK;
+}
+
 s32 PS5_SYSV_ABI sceAudioOut2PortSetAttributes(ProsperoAudioOut2PortHandle port,
                                                const ProsperoAudioOut2Attribute* attributes,
                                                u32 num) {
@@ -396,6 +415,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAudioOut2PortCreate>("JK2wamZPzwM");
     lib.Export<&sceAudioOut2PortDestroy>("cd+Rtw+D1x8");
     lib.Export<&sceAudioOut2PortSetAttributes>("8XTArSPyWHk");
+    lib.Export<&sceAudioOut2PortGetState>("gatEUKG+Ea4");
 }
 
 } // namespace Libraries::AudioOut2

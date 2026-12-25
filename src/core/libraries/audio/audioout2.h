@@ -72,6 +72,18 @@ struct ProsperoAudioOut2Attribute {
 };
 static_assert(sizeof(ProsperoAudioOut2Attribute) == 0x18);
 
+struct ProsperoAudioOut2PortState {
+    u16 output; // bit 0: the main output
+    u8 num_channels;
+    u8 reserved0;
+    s16 volume; // up to 127
+    u16 reroute_counter;
+    u32 flags;
+    u32 reserved1;
+    u64 reserved2[6];
+};
+static_assert(sizeof(ProsperoAudioOut2PortState) == 0x40);
+
 s32 PS5_SYSV_ABI sceAudioOut2Initialize();
 s32 PS5_SYSV_ABI sceAudioOut2ContextResetParam(ProsperoAudioOut2ContextParam* param);
 s32 PS5_SYSV_ABI sceAudioOut2ContextQueryMemory(const ProsperoAudioOut2ContextParam* param,
@@ -93,6 +105,8 @@ s32 PS5_SYSV_ABI sceAudioOut2PortDestroy(ProsperoAudioOut2PortHandle port);
 s32 PS5_SYSV_ABI sceAudioOut2PortSetAttributes(ProsperoAudioOut2PortHandle port,
                                                const ProsperoAudioOut2Attribute* attributes,
                                                u32 num);
+s32 PS5_SYSV_ABI sceAudioOut2PortGetState(ProsperoAudioOut2PortHandle port,
+                                          ProsperoAudioOut2PortState* state);
 
 // Forgets every context, port and user. AudioOut::Reset, which calls it, closes the outputs.
 void Reset();

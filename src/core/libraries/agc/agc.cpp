@@ -50,6 +50,7 @@
 //   2026-12-25  AgcWriteDataPatchSetAddressOrOffset and AgcBranchPatchSetThenTarget, for games that
 //               write the packet first and its address later, and the size of the indirect UC
 //               registers' packet.
+//   2026-12-25  AgcCreateInterpolantMapping2, which differs in 16-bit inputs in a high half.
 
 #include <algorithm>
 #include <array>
@@ -395,6 +396,17 @@ u32 InterpolantF16Value(u32 ps_word, const ShaderSemantic* gs_semantic) {
 
 u32 InterpolantNonF16Value(u32 ps_word, const ShaderSemantic* gs_semantic) {
     return (ps_word & 0x01000000) != 0 || gs_semantic == nullptr ? 0x20 : 0;
+}
+
+// A 16-bit input that only a slot's high half has: it's the one that may be missing, and it has the
+// high half's default value.
+u32 InterpolantHighHalfValue(u32 value, u32 ps_word, const ShaderSemantic* gs_semantic) {
+    const bool is_mapped =
+        gs_semantic != nullptr && (ps_word & gs_semantic->word & 0x00200000) != 0;
+    value &= ~0x00100320u;
+    value |= is_mapped ? 0 : 0x20;
+    value |= ((ps_word >> 30) & 0x3) << 8;
+    return value;
 }
 
 const ShaderSemantic* FindOutputSemantic(const Shader* gs, u32 semantic) {
@@ -806,8 +818,8 @@ s32 PS5_SYSV_ABI sceAgcCreatePrimState(ShaderRegister* cx_regs, ShaderRegister* 
     return PROSPERO_OK;
 }
 
-s32 PS5_SYSV_ABI sceAgcCreateInterpolantMapping(ShaderRegister* regs, const Shader* gs,
-                                                const Shader* ps) {
+static s32 CreateInterpolantMapping(ShaderRegister* regs, const Shader* gs, const Shader* ps,
+                                    bool has_high_halves) {
     LOG_DEBUG(Lib_Agc, "gs = {}, ps = {}", fmt::ptr(gs), fmt::ptr(ps));
     if (regs == nullptr) {
         LOG_ERROR(Lib_Agc, "No registers to fill");
@@ -830,10 +842,23 @@ s32 PS5_SYSV_ABI sceAgcCreateInterpolantMapping(ShaderRegister* regs, const Shad
                                                 : InterpolantNonF16Value(ps_word, gs_semantic);
         value = gs_semantic == nullptr ? InterpolantUnmappedValue(value, ps_word)
                                        : InterpolantMappingValue(value, ps_word, gs_semantic->word);
+        if (has_high_halves && (ps_word & 0x00300000) == 0x00200000) {
+            value = InterpolantHighHalfValue(value, ps_word, gs_semantic);
+        }
         SetInterpolantRegister(regs, i, value);
     }
     SetIdentityInterpolantRegisters(regs, ps->num_input_semantics);
     return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceAgcCreateInterpolantMapping(ShaderRegister* regs, const Shader* gs,
+                                                const Shader* ps) {
+    return CreateInterpolantMapping(regs, gs, ps, false);
+}
+
+s32 PS5_SYSV_ABI sceAgcCreateInterpolantMapping2(ShaderRegister* regs, const Shader* gs,
+                                                 const Shader* ps) {
+    return CreateInterpolantMapping(regs, gs, ps, true);
 }
 
 u32* PS5_SYSV_ABI sceAgcDcbSetFlip(CommandBuffer* buf, u32 video_out_handle,
@@ -1846,6 +1871,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcSetUcRegIndirectPatchAddRegisters>("vRoArM9zaIk");
     lib.Export<&sceAgcCreatePrimState>("D9sr1xGUriE");
     lib.Export<&sceAgcCreateInterpolantMapping>("HV4j+E0MBHE");
+    lib.Export<&sceAgcCreateInterpolantMapping2>("dbOlWdppb4o");
     lib.Export<&sceAgcGetDataPacketPayloadAddress>("V++UgBtQhn0");
     lib.Export<&sceAgcCbSetShRegisterRangeDirect>("n2fD4A+pb+g");
     lib.Export<&sceAgcCbSetShRegisterRangeDirectGetSize>("bxGoVxpdSPQ");

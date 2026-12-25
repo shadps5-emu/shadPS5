@@ -107,7 +107,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 75u);
+    EXPECT_EQ(lib.exports.size(), 76u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -709,6 +709,31 @@ TEST(AgcTest, InterpolantMapping) {
     gs.num_output_semantics = 0;
     EXPECT_EQ(create(regs, &gs, &ps), PROSPERO_OK) << "a GS without outputs";
     EXPECT_EQ(regs[0].value, 0x00000220u) << "unmapped, default 2";
+
+    // The second version: the same, but for a 16-bit input in a slot's high half alone.
+    const auto create2 = Agc<InterpolantsFn>("dbOlWdppb4o");
+    ShaderSemantic halves[] = {{0x00300705}, {0x00100306}};
+    gs.output_semantics = halves;
+    gs.num_output_semantics = 2;
+    ShaderSemantic high_inputs[] = {
+        {0x01000005}, // semantic 5, custom
+        {0x00300005}, // semantic 5, both halves
+        {0x80200005}, // semantic 5, the high half, default value 2
+        {0x40200006}, // semantic 6, the high half, which isn't put out, default value 1
+        {0xC0200009}, // semantic 9, the high half, not put out, default value 3
+    };
+    ps.input_semantics = high_inputs;
+    ShaderRegister first[32]{};
+    ASSERT_EQ(create(first, &gs, &ps), PROSPERO_OK);
+    ASSERT_EQ(create2(regs, &gs, &ps), PROSPERO_OK);
+    EXPECT_EQ(regs[0].value, first[0].value);
+    EXPECT_EQ(regs[1].value, first[1].value);
+    EXPECT_EQ(regs[2].value, 0x02480207u);
+    EXPECT_EQ(regs[3].value, 0x02280123u);
+    EXPECT_EQ(regs[4].value, 0x02680320u);
+    EXPECT_EQ(regs[4].offset, Pm4::SPI_PS_INPUT_CNTL_0 + 4);
+    EXPECT_EQ(regs[31].value, 31u);
+    EXPECT_EQ(create2(nullptr, &gs, &ps), PROSPERO_AGC_ERROR_INVALID_SHADER_PROGRAM);
 }
 
 namespace {

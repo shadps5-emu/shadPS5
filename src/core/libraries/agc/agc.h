@@ -21,6 +21,7 @@
 //   2026-12-25  The compute command buffers' packet writers and submit, the driver's events with
 //               SignalInterrupt, which triggers them, and sceAgcGetIsTrinityMode.
 //   2026-12-25  sceAgcWriteDataPatchSetAddressOrOffset and sceAgcBranchPatchSetThenTarget.
+//   2026-12-25  sceAgcCreateInterpolantMapping2.
 
 #pragma once
 
@@ -275,6 +276,8 @@ RegisterDefaults* PS5_SYSV_ABI sceAgcGetRegisterDefaults2Internal(u32 version);
 s32 PS5_SYSV_ABI sceAgcCreateShader(Shader** dst, void* header, const volatile void* code);
 s32 PS5_SYSV_ABI sceAgcCreatePrimState(ShaderRegister* cx_regs, ShaderRegister* uc_regs,
                                        const Shader* hs, const Shader* gs, u32 prim_type);
+s32 PS5_SYSV_ABI sceAgcCreateInterpolantMapping2(ShaderRegister* regs, const Shader* gs,
+                                                 const Shader* ps);
 s32 PS5_SYSV_ABI sceAgcCreateInterpolantMapping(ShaderRegister* regs, const Shader* gs,
                                                 const Shader* ps);
 s32 PS5_SYSV_ABI sceAgcGetDataPacketPayloadAddress(u32** addr, u32* cmd, s32 type);
