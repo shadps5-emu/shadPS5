@@ -545,6 +545,57 @@ TEST(OberonTest, AWaitingGpuStops) {
 
 // The game's: packets written in a scratch buffer, copied into the command buffer, and patched
 // there. The DMA clears the label, the end of pipe writes 1 to it, and the wait waits for that.
+// Dead Cells writes a label, waits for it and resets it from the CPU as it builds the next frame,
+// which can land between the two: the wait goes by what was written.
+TEST(OberonTest, AWaitAfterItsWritePasses) {
+    alignas(8) u64 label = 0;
+    alignas(8) u64 other = 0;
+    const Dcb both =
+        Dcb{}
+            .Put({Pm4Header(6, 0x37, 0), 5u << 8, Lo(&label), Hi(&label), 1, 0})
+            .Tag(0xC8000000)
+            .Put({Pm4Header(9, 0x93, 0), 0x113, Lo(&label), Hi(&label), 1, 0, ~0u, ~0u, 0x19})
+            .Tag(0xC8000000)
+            .Put({Pm4Header(7, 0x3C, 0), 0x13, Lo(&label), Hi(&label), 1, ~0u, 0x19});
+    Dcb dcb;
+    for (int i = 0; i < 20000; ++i) {
+        dcb.dwords.insert(dcb.dwords.end(), both.dwords.begin(), both.dwords.end());
+    }
+    {
+        Oberon gpu;
+        std::atomic<bool> stop{};
+        std::thread game{[&] {
+            while (!stop) {
+                std::atomic_ref<u64>{label}.store(0);
+            }
+        }};
+        gpu.SubmitGfx(dcb.dwords);
+        for (int i = 0; i < 100 && !gpu.IsGpuIdle(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        EXPECT_TRUE(gpu.IsGpuIdle());
+        stop = true;
+        game.join();
+    }
+    // Another address or another value still waits.
+    const auto write = [&](u64* to, u32 value) {
+        return Dcb{}.Put({Pm4Header(6, 0x37, 0), 5u << 8, Lo(to), Hi(to), value, 0});
+    };
+    const auto waits = [&](Dcb commands) {
+        commands.Put({Pm4Header(9, 0x93, 0), 0x113, Lo(&label), Hi(&label), 1, 0, ~0u, ~0u, 1});
+        label = 0;
+        Oberon gpu;
+        gpu.SubmitGfx(commands.dwords);
+        return StillBusy(gpu);
+    };
+    EXPECT_TRUE(waits(write(&other, 1)));
+    EXPECT_TRUE(waits(write(&label, 2)));
+    EXPECT_FALSE(waits(write(&label, 1)));
+    // Only the last write counts.
+    EXPECT_TRUE(waits(
+        write(&label, 1).Put({Pm4Header(6, 0x37, 0), 5u << 8, Lo(&label), Hi(&label), 2, 0})));
+}
+
 TEST(OberonTest, AgcSyncBlockAsTheGameBuildsIt) {
     using namespace Libraries::Agc;
     std::vector<u32> scratch(64, 0xDEADBEEF);

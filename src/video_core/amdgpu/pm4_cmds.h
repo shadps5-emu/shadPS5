@@ -11,6 +11,7 @@
 //               told of an interrupt. One with the context id only writes nothing.
 //   2026-12-19  The waits read their memory through a non-const atomic_ref, which libc++ has.
 //   2026-12-24  The PS5's branch, an INDIRECT_BUFFER of 14 dwords.
+//   2026-12-25  The waits test a value of the caller's too.
 
 #pragma once
 
@@ -480,6 +481,10 @@ struct PM4CmdWaitRegMem {
         const u32 value = mem_space.Value() == MemSpace::Memory
                               ? std::atomic_ref<u32>{*Address()}.load()
                               : regs[Reg()];
+        return Test(value);
+    }
+
+    bool Test(u32 value) const {
         return WaitTest<u32>(function.Value(), value, mask, ref);
     }
 };
@@ -506,7 +511,10 @@ struct PM4CmdWaitRegMem64 {
     }
 
     bool Test() const {
-        const u64 value = std::atomic_ref<u64>{*Address()}.load();
+        return Test(std::atomic_ref<u64>{*Address()}.load());
+    }
+
+    bool Test(u64 value) const {
         return WaitTest<u64>(function.Value(), value, mask_lo | u64(mask_hi) << 32,
                              ref_lo | u64(ref_hi) << 32);
     }

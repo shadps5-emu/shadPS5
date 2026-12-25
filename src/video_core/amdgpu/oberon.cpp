@@ -29,10 +29,14 @@
 //   2026-12-23  shadPS4's WRITE_DATA, to memory.
 //   2026-12-23  shadPS4's DISPATCH_DIRECT.
 //   2026-12-24  The PS5's branch, which goes on in another command buffer.
+//   2026-12-25  A wait right after a WRITE_DATA to its address passes on the value written, as the
+//               game may already have reset the label for its next use.
 
 #include <algorithm>
 #include <cstring>
 #include <functional>
+#include <optional>
+#include <span>
 #ifdef __linux__
 #include <unistd.h>
 #endif
@@ -84,6 +88,26 @@ struct PacketTrail {
         }
         LOG_ERROR(Render, "  the rest: {:#010x}",
                   fmt::join(rest.first(std::min<size_t>(rest.size(), 16)), " "));
+    }
+};
+
+// The last WRITE_DATA, until a packet that does something else. A game that resets its label from
+// the CPU while the GPU writes it and waits for it would otherwise leave the wait with the reset
+// value, which nothing writes again. The console hardly ever sees it, as the two are so close.
+struct LastWrite {
+    u64 address{};
+    std::span<const u32> data{};
+
+    /// What was written at an address, if it's all there.
+    template <typename T>
+    std::optional<T> Read(const T* at) const {
+        const auto from = reinterpret_cast<u64>(at);
+        if (from < address || from + sizeof(T) > address + data.size_bytes()) {
+            return std::nullopt;
+        }
+        T value;
+        std::memcpy(&value, reinterpret_cast<const u8*>(data.data()) + (from - address), sizeof(T));
+        return value;
     }
 };
 
@@ -327,6 +351,7 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
     const auto* base = dcb.data();
     size_t size = dcb.size();
     PacketTrail trail;
+    LastWrite last_write;
 
     while (!dcb.empty()) {
         const auto* header = reinterpret_cast<const PM4Header*>(dcb.data());
@@ -356,6 +381,11 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
                 trail.Log(dcb, size);
                 dcb = NextPacket(dcb, count + 1);
                 continue;
+            }
+            // The tags around a wait are SET_UCONFIG_REG.
+            if (opcode != PM4ItOpcode::Nop && opcode != PM4ItOpcode::SetUconfigReg &&
+                opcode != PM4ItOpcode::WaitRegMem && opcode != PM4ItOpcode::WaitRegMem64) {
+                last_write = {};
             }
             switch (opcode) {
             case PM4ItOpcode::Nop: {
@@ -531,10 +561,18 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
                 }
                 std::memcpy(write_data->Address<void*>(), write_data->data,
                             (count - 3) * sizeof(u32));
+                last_write = {write_data->Address<u64>(), {write_data->data, count - 3}};
                 break;
             }
             case PM4ItOpcode::WaitRegMem: {
                 const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
+                const auto written =
+                    wait_reg_mem->mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory
+                        ? last_write.Read<u32>(wait_reg_mem->Address())
+                        : std::nullopt;
+                if (written && wait_reg_mem->Test(*written)) {
+                    break;
+                }
                 while (!wait_reg_mem->Test(regs.reg_array)) {
                     co_yield {};
                 }
@@ -543,6 +581,10 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
             case PM4ItOpcode::WaitRegMem64: {
                 const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem64*>(header);
                 ASSERT_MSG(wait_reg_mem->mem_space == 1, "A 64-bit wait on a register");
+                const auto written = last_write.Read<u64>(wait_reg_mem->Address());
+                if (written && wait_reg_mem->Test(*written)) {
+                    break;
+                }
                 while (!wait_reg_mem->Test()) {
                     co_yield {};
                 }
