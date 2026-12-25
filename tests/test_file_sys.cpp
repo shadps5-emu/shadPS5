@@ -1169,6 +1169,73 @@ TEST_F(FileSysTest, PkgWithoutUsableKeysStillHasSceSys) {
     EXPECT_EQ(calls->open_game_files, 1);
 }
 
+namespace {
+
+// A package with empty files at these paths.
+class PathsPkgSource final : public PkgSource {
+public:
+    explicit PathsPkgSource(std::vector<std::string> paths) : m_paths(std::move(paths)) {}
+
+    std::vector<Entry> MetadataFiles() override {
+        return {};
+    }
+    std::optional<std::vector<u8>> ReadMetadataFile(size_t, std::string*) override {
+        return std::nullopt;
+    }
+    bool OpenGameFiles(std::string*) override {
+        return true;
+    }
+    std::vector<Entry> GameFiles() override {
+        std::vector<Entry> files;
+        for (const auto& path : m_paths) {
+            files.push_back({path, 0});
+        }
+        return files;
+    }
+    bool ReadGameFile(size_t, u64, std::span<u8>, std::string*) override {
+        return true;
+    }
+
+private:
+    std::vector<std::string> m_paths;
+};
+
+} // namespace
+
+// Folders with nothing but folders in them, as Unreal Engine's games have.
+TEST_F(FileSysTest, PkgFoldersOfFolders) {
+    WriteFile(root / "game.pkg", {'p', 'k', 'g'});
+    PkgBackend pkg{root / "game.pkg", std::make_unique<PathsPkgSource>(std::vector<std::string>{
+                                          "Game/Content/Paks/game.pak", "Game/Content/Movies/a.mp4",
+                                          "Engine/Content/Data/x.res", "Engine/version.txt"})};
+    const auto names = [&](std::string_view dir) {
+        std::string out;
+        auto listing = pkg.OpenDir(dir);
+        if (listing == nullptr) {
+            return std::string{"none"};
+        }
+        for (DirEntry entry; listing->Next(entry);) {
+            out += entry.name + (entry.is_directory ? "/ " : " ");
+        }
+        return out;
+    };
+    EXPECT_EQ(names(""), "Engine/ Game/ ");
+    EXPECT_EQ(names("game"), "Content/ ");
+    EXPECT_EQ(names("Game/Content"), "Movies/ Paks/ ");
+    EXPECT_EQ(names("Engine"), "Content/ version.txt ");
+    std::set<u32> inodes;
+    for (const auto* dir : {"Game", "Game/Content", "game/content/paks", "Engine", "engine/content",
+                            "Engine/Content/Data"}) {
+        EXPECT_TRUE(pkg.Exists(dir)) << dir;
+        EXPECT_TRUE(pkg.IsDirectory(dir)) << dir;
+        FileStat st{};
+        EXPECT_TRUE(pkg.Stat(dir, st)) << dir;
+        EXPECT_TRUE(st.is_directory) << dir;
+        inodes.insert(st.inode);
+    }
+    EXPECT_EQ(inodes.size(), 6u);
+}
+
 TEST_F(FileSysTest, PkgFilesShareTheMetadataEntry) {
     auto calls = std::make_shared<PkgSourceCalls>();
     auto pkg = FakePkg(root / "game.pkg", calls);

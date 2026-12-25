@@ -5,6 +5,8 @@
 //   2026-12-08  based on shadLauncher5's PkgGameBackend, made an IBackend with
 //               streaming files. Map maps with main's FileMapContext, as the ZArchive backend does.
 //   2026-12-14  Map through the memory manager, as the ZArchive backend does.
+//   2026-12-25  A folder with only folders in it is added like any other: it was left out of its
+//               parent's listing, and asking for it crashed.
 
 #include <algorithm>
 #include <bit>
@@ -264,23 +266,19 @@ struct PkgArchive {
             }
         }
 
+        // Adds the folder and the ones it's in, each to its parent's listing.
         void AddDir(const std::string& path) {
-            std::string dir = path;
-            while (true) {
-                const bool inserted = dirs.try_emplace(dir).second;
-                if (inserted) {
-                    Note(dir);
-                }
-                if (dir.empty()) {
-                    break;
-                }
-                const std::string parent = ParentOf(dir);
-                dirs[parent][NameOf(dir)] = true;
-                if (!inserted) {
-                    break; // the rest of the chain is already there
-                }
-                dir = parent;
+            if (!dirs.try_emplace(path).second) {
+                return;
             }
+            Note(path);
+            if (path.empty()) {
+                return;
+            }
+            // Before it's listed there: dirs[parent] makes the parent, which would then look added.
+            const std::string parent = ParentOf(path);
+            AddDir(parent);
+            dirs[parent][NameOf(path)] = true;
         }
 
         // Earlier files win: a later one with the same path is left out.
