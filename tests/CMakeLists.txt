@@ -217,6 +217,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/audioout2.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/openal_audio_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/sdl_audio_out.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/vibration_audio_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/shader_dump.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/oberon.cpp

@@ -555,6 +555,8 @@ void Emulator::Start() {
     }
     // TODO: end the game, and not the emulator, once every guest thread can be stopped.
     LOG_INFO(Frontend, "The window was closed");
+    // The controllers stop shaking, and a DualSense's triggers are let go.
+    Input::Shutdown();
     // The GPU and the game still run, so the presenter and its rasterizer stay until the exit.
     Core::AeroLib::LogStubCalls();
     Common::Log::Flush();

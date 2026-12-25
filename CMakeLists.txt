@@ -316,6 +316,7 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/audio/openal_audio_out.cpp
          src/core/libraries/audio/openal_manager.h
          src/core/libraries/audio/sdl_audio_out.cpp
+         src/core/libraries/audio/vibration_audio_out.cpp
          src/core/libraries/videoout/video_out.cpp
          src/core/libraries/videoout/video_out.h
          src/core/libraries/videoout/videoout_error.h

@@ -20,6 +20,7 @@
 //               keyboard back to player 1.
 //   2026-12-24  shadPS4's SetVibration.
 //   2026-12-25  SetTriggerEffect and ReleaseTriggers, for a DualSense.
+//   2026-12-25  SetVibration for a time, and GetActiveId, for the audio library's vibration ports.
 
 #pragma once
 
@@ -89,8 +90,8 @@ public:
 
     void SetLightBar(u8 r, u8 g, u8 b);
     Colour GetLightBar();
-    /// The gamepads' two motors, 0 to 255 each, until the next call: 0 stops one.
-    void SetVibration(u8 large_motor, u8 small_motor);
+    /// The gamepads' two motors, 0 to 255 each, until the next call or the time is up: 0 stops one.
+    void SetVibration(u8 large_motor, u8 small_motor, u32 duration_ms = 0xFFFF);
     /// The DualSenses' adaptive triggers, until the next call. None leaves a trigger as it is;
     /// other gamepads have no such triggers.
     void SetTriggerEffect(const std::optional<TriggerEffect>& l2,
@@ -99,6 +100,9 @@ public:
     void ReleaseTriggers();
     /// Turns off the SDL gamepads' light bars and closes them.
     void ReleaseHostPads();
+
+    /// The device that drives the pad: an SDL joystick id, HOST_INPUT_CONTROLLER_ID, or -1.
+    int GetActiveId();
 
     void ReadState(ControllerState* state, bool* connected, int* count);
 

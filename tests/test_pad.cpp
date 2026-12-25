@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +20,7 @@
 #include <SDL3/SDL_keycode.h>
 
 #include "common/path_util.h"
+#include "core/libraries/audio/audioout.h"
 #include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/pad/pad.h"
@@ -419,6 +422,82 @@ TEST_F(PadTest, VibrationDrivesTheMotors) {
     EXPECT_EQ(motors, Motors(0xFFFF, 90 * 0x101));
     Libraries::Pad::Reset();
     EXPECT_EQ(motors, Motors(0, 0));
+
+    controller->Disconnect(static_cast<int>(id));
+    SDL_CloseGamepad(gamepad);
+    SDL_DetachVirtualJoystick(id);
+    SDL_Quit();
+}
+
+// The audio library's vibration port, as Dead Cells opens it: its samples drive the motors.
+TEST_F(PadTest, VibrationPortsDriveTheMotors) {
+    using namespace Libraries::AudioOut;
+    ASSERT_TRUE(SDL_Init(SDL_INIT_GAMEPAD)) << SDL_GetError();
+    // Low in the lower half, high in the upper: the port's own thread sets them.
+    std::atomic<u32> motors{~0u};
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.userdata = &motors;
+    desc.Rumble = [](void* userdata, Uint16 low, Uint16 high) {
+        *static_cast<std::atomic<u32>*>(userdata) = low | u32{high} << 16;
+        return true;
+    };
+    const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+    ASSERT_NE(id, 0u) << SDL_GetError();
+    SDL_Gamepad* gamepad = SDL_OpenGamepad(id);
+    ASSERT_NE(gamepad, nullptr) << SDL_GetError();
+    auto* controller = Input::GetController(1);
+    controller->Connect(static_cast<int>(id));
+
+    ASSERT_EQ(sceAudioOutInit(), PROSPERO_OK);
+    ProsperoAudioOutParamExtendedInformation format{};
+    format.data_format.Assign(ProsperoAudioOutParamFormat::S16Stereo);
+    const s32 port =
+        sceAudioOutOpen(Player1()->user_id, ProsperoAudioOutPort::Vibration, 0, 256, 48000, format);
+    ASSERT_GT(port, 0);
+    // Plays a wave until the motors are at it.
+    const auto play = [&](s16 left, s16 right, u8 large, u8 small) {
+        std::array<s16, 512> samples;
+        for (size_t i = 0; i < samples.size(); i += 2) {
+            const s16 sign = i % 64 < 32 ? 1 : -1;
+            samples[i] = static_cast<s16>(left * sign);
+            samples[i + 1] = static_cast<s16>(right * sign);
+        }
+        const u32 expected = large * 0x101u | (small * 0x101u) << 16;
+        for (int i = 0; i < 200 && motors != expected; ++i) {
+            EXPECT_EQ(sceAudioOutOutput(port, samples.data()), 256);
+        }
+        return motors == expected;
+    };
+    EXPECT_TRUE(play(16384, 4096, 255, 64));
+    EXPECT_TRUE(play(-32768, 0, 255, 0));
+    EXPECT_TRUE(play(0, 0, 0, 0));
+    Player1()->accessibility.vibration = 3;
+    EXPECT_TRUE(play(16384, 0, 85, 0));
+    Player1()->accessibility.vibration = 1;
+    std::array<s32, 8> volume;
+    volume.fill(PROSPERO_AUDIO_OUT_VOLUME_0DB / 2);
+    EXPECT_EQ(sceAudioOutSetVolume(port, 3, volume.data()), PROSPERO_OK);
+    EXPECT_TRUE(play(16384, 16384, 128, 128));
+
+    // While the port is silent, scePadSetVibration has the motors.
+    EXPECT_TRUE(play(0, 0, 0, 0));
+    controller->SetVibration(10, 20);
+    std::array<s16, 512> silence{};
+    for (int i = 0; i < 20; ++i) {
+        EXPECT_EQ(sceAudioOutOutput(port, silence.data()), 256);
+    }
+    EXPECT_EQ(motors, 10 * 0x101u | (20 * 0x101u) << 16);
+    controller->SetVibration(0, 0);
+
+    // A closed port's motors stop.
+    EXPECT_TRUE(play(16384, 0, 128, 0));
+    EXPECT_EQ(sceAudioOutClose(port), PROSPERO_OK);
+    Libraries::AudioOut::Reset();
+    EXPECT_EQ(motors, 0u);
 
     controller->Disconnect(static_cast<int>(id));
     SDL_CloseGamepad(gamepad);

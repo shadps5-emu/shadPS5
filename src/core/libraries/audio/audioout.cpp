@@ -8,6 +8,7 @@
 //               closes the ports and undoes sceAudioOutInit, for the tests and the next game.
 //   2026-12-23  libSceAudioOut2, in audioout2.cpp, plays through these ports.
 //   2026-12-24  PendingOutputs, for its queue level.
+//   2026-12-25  The vibration ports play on the controller.
 
 #include <algorithm>
 #include <atomic>
@@ -331,20 +332,6 @@ static void AudioOutputThread(std::shared_ptr<PortOut> port, const std::stop_tok
     port->output_cv.notify_all();
 }
 
-// A port that keeps its pace and isn't heard. For the vibration ports, whose samples drive the
-// controller's motors: on the main output they'd be noise.
-class SilentPortBackend final : public PortBackend {
-public:
-    void Output(void*) override {}
-    void SetVolume(const std::array<int, 8>&) override {}
-    u32 GetOutputChannels() const override {
-        return 0;
-    }
-    bool SharesMainDevice() const override {
-        return false;
-    }
-};
-
 // The attributes a port of this type takes, as the PS5's library checks them.
 static u32 AllowedAttributes(ProsperoAudioOutPort type) {
     constexpr u32 SDK_3_00 = 0x03000000;
@@ -526,8 +513,8 @@ s32 PS5_SYSV_ABI sceAudioOutOpen(UserService::ProsperoUserServiceUserId user_id,
 
         // Create backend
         if (port->type == ProsperoAudioOutPort::Vibration) {
-            LOG_WARNING(Lib_AudioOut, "Vibration ports aren't played yet");
-            port->impl = std::make_unique<SilentPortBackend>();
+            // On the speakers it'd be noise.
+            port->impl = VibrationAudioOut{}.Open(*port);
         } else {
             port->impl = audio->Open(*port);
         }

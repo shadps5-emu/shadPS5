@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-04  Copied from shadPS4 Emulator Project.
+//   2026-12-25  VibrationAudioOut.
 
 #pragma once
 
@@ -48,6 +49,12 @@ public:
 };
 
 class OpenALAudioOut final : public AudioOutBackend {
+public:
+    std::unique_ptr<PortBackend> Open(PortOut& port) override;
+};
+
+/// The vibration ports, for the controller instead of the speakers.
+class VibrationAudioOut final : public AudioOutBackend {
 public:
     std::unique_ptr<PortBackend> Open(PortOut& port) override;
 };

@@ -29,6 +29,7 @@
 //               that leaves its player stops.
 //   2026-12-25  trigger effects, for a DualSense. One that leaves its player lets go of
 //               its triggers.
+//   2026-12-25  SetVibration for a time, and GetActiveId.
 
 #include <algorithm>
 #include <array>
@@ -82,10 +83,10 @@ void SetHostPadLED(SDL_Gamepad* pad, u8 r, u8 g, u8 b) {
 }
 
 // The large motor is the low frequency one. SDL stops them after about a minute at most.
-void SetHostPadRumble(SDL_Gamepad* pad, u8 large_motor, u8 small_motor) {
+void SetHostPadRumble(SDL_Gamepad* pad, u8 large_motor, u8 small_motor, u32 duration_ms) {
     // 255 is SDL's 0xFFFF. A gamepad without motors refuses, which is fine.
     (void)SDL_RumbleGamepad(pad, static_cast<Uint16>(large_motor * 0x101),
-                            static_cast<Uint16>(small_motor * 0x101), 0xFFFF);
+                            static_cast<Uint16>(small_motor * 0x101), duration_ms);
 }
 
 // A DualSense's effects, as SDL sends them on. The enable bits say what it takes from them.
@@ -149,7 +150,7 @@ void GameController::Disconnect(int id) {
     }
     m_connected_ids.erase(it);
     if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
-        SetHostPadRumble(pad, 0, 0);
+        SetHostPadRumble(pad, 0, 0, 0);
         if (m_has_trigger_effect) {
             ReleaseHostPadTriggers(pad);
         }
@@ -199,6 +200,7 @@ void GameController::ReleaseHostPads() {
     for (const auto id : m_connected_ids) {
         if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
             SetHostPadLED(pad, 0, 0, 0);
+            SetHostPadRumble(pad, 0, 0, 0);
             if (m_has_trigger_effect) {
                 ReleaseHostPadTriggers(pad);
             }
@@ -220,11 +222,11 @@ void GameController::SetLightBar(u8 r, u8 g, u8 b) {
     }
 }
 
-void GameController::SetVibration(u8 large_motor, u8 small_motor) {
+void GameController::SetVibration(u8 large_motor, u8 small_motor, u32 duration_ms) {
     std::scoped_lock lock{m_mutex};
     for (const auto id : m_connected_ids) {
         if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
-            SetHostPadRumble(pad, large_motor, small_motor);
+            SetHostPadRumble(pad, large_motor, small_motor, duration_ms);
         }
     }
 }
@@ -253,6 +255,11 @@ void GameController::ReleaseTriggers() {
             ReleaseHostPadTriggers(pad);
         }
     }
+}
+
+int GameController::GetActiveId() {
+    std::scoped_lock lock{m_mutex};
+    return m_active_id;
 }
 
 Colour GameController::GetLightBar() {
