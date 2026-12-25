@@ -1231,6 +1231,119 @@ TEST_F(ShaderCompileTest, GeometryProgramsAreSkipped) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// The PS5's fused multiply-adds, of 32 and 16 bits.
+TEST_F(ShaderCompileTest, RunsFusedMultiplyAdds) {
+    constexpr u32 Nop = 0xBF800000;
+    // The instruction on v4 and v5, from s0 and s1, and what it leaves in v6, which has s2.
+    struct Case {
+        const char* name;
+        std::array<u32, 2> instruction;
+        std::array<u32, 3> user_data;
+        u32 expected;
+    };
+    const auto f = [](float value) { return std::bit_cast<u32>(value); };
+    // 16-bit floats.
+    constexpr u32 Two = 0x4000;
+    constexpr u32 Three = 0x4200;
+    constexpr u32 Half = 0x3800;
+    const std::vector<Case> cases = {
+        {"v_fmac_f32 v6, v4, v5", {0x560C0B04, Nop}, {f(2), f(3), f(0.5f)}, f(6.5f)},
+        {"v_fmac_f32 v6, -v4, v5 (VOP3)",
+         {0xD52B0006, 0x20020B04},
+         {f(2), f(3), f(0.5f)},
+         f(-5.5f)},
+        {"v_fmamk_f32 v6, v4, 10.0, v5", {0x580C0B04, f(10)}, {f(2), f(3), 0}, f(23)},
+        {"v_fmaak_f32 v6, v4, v5, 10.0", {0x5A0C0B04, f(10)}, {f(2), f(3), 0}, f(16)},
+        {"v_fmac_f16 v6, v4, v5", {0x6C0C0B04, Nop}, {Two, Three, Half}, 0x4680},
+        {"v_fmamk_f16 v6, v4, 10.0, v5", {0x6E0C0B04, 0x4900}, {Two, Three, 0}, 0x4DC0},
+        {"v_fmaak_f16 v6, v4, v5, 10.0", {0x700C0B04, 0x4900}, {Two, Three, 0}, 0x4C00},
+        {"v_fma_f16 v6, v4, v5, v6", {0xD74B0006, 0x041A0B04}, {Two, Three, Half}, 0x4680},
+    };
+    struct alignas(256) Code {
+        std::array<u32, 8> words;
+    };
+    std::vector<Code> programs;
+    for (const auto& test : cases) {
+        programs.push_back({{
+            0x7E080200, // v_mov_b32 v4, s0
+            0x7E0A0201, // v_mov_b32 v5, s1
+            0x7E0C0202, // v_mov_b32 v6, s2
+            test.instruction[0], test.instruction[1],
+            0xF800180F, // exp mrt0 v6, v6, v6, v6 done vm
+            0x06060606,
+            0xBF810000, // s_endpgm
+        }});
+    }
+    for (size_t i = 0; i < cases.size(); i++) {
+        SCOPED_TRACE(cases[i].name);
+        AmdGpu::ShaderMapReset();
+        SetRenderShaders(programs[i].words, cases[i].user_data);
+        const auto address = reinterpret_cast<VAddr>(programs[i].words.data());
+        AmdGpu::ShaderMapAdd(address,
+                             {.code_size_bytes = sizeof(programs[i].words), .hash = 0xA000 + i});
+        ASSERT_TRUE(Compile());
+        const auto pixel = Render();
+        ASSERT_TRUE(pixel.has_value());
+        EXPECT_EQ((*pixel)[0], cases[i].expected) << std::hex << (*pixel)[0];
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A dword of shared memory for each lane, which a shader puts registers away in.
+TEST(ShaderTranslateTest, SharedMemoryByLane) {
+    static constexpr std::array<u32, 7> Program = {
+        0xBEFC03FF, 0x00010040, // s_mov_b32 m0, 0x10040: only the low half counts
+        0xDAC00108, 0x00000400, // ds_write_addtid_b32 v4 offset:0x108
+        0xDAC40010, 0x05000000, // ds_read_addtid_b32 v5 offset:0x10
+        0xBF810000,             // s_endpgm
+    };
+    const std::array<u32, 32> user_data{};
+    Shader::Info info{Shader::HwStage::Compute, Shader::SwStage::Compute,
+                      Shader::ShaderParams{.user_data = user_data, .code = Program}};
+    Shader::RuntimeInfo runtime_info{};
+    runtime_info.Initialize(Shader::HwStage::Compute, Shader::SwStage::Compute);
+    runtime_info.props.num_allocated_vgprs = 8;
+    runtime_info.props.wave32 = 1;
+    runtime_info.hw.cs.workgroup_size = {32, 1, 1};
+    runtime_info.hw.cs.shared_memory_size = 1024;
+    const Shader::Profile profile{.max_shared_memory_size = 32768, .subgroup_size = 32};
+    Shader::Pools pools;
+    const auto program = Shader::TranslateProgram(Program, pools, info, runtime_info, profile);
+    bool found = false;
+    for (const auto* block : program.blocks) {
+        for (const auto& inst : block->Instructions()) {
+            if (inst.GetOpcode() != Shader::IR::Opcode::WriteSharedU32) {
+                continue;
+            }
+            found = true;
+            // The offsets, and four times the lane, in whatever order the passes leave them.
+            u32 sum = 0;
+            u32 lanes = 0;
+            const auto add = [&](auto&& self, const Shader::IR::Value& value) -> void {
+                if (value.IsImmediate()) {
+                    sum += value.U32();
+                    return;
+                }
+                const auto* op = value.Inst();
+                if (op->GetOpcode() == Shader::IR::Opcode::IAdd32) {
+                    self(self, op->Arg(0));
+                    self(self, op->Arg(1));
+                } else if (op->GetOpcode() == Shader::IR::Opcode::ShiftLeftLogical32) {
+                    EXPECT_EQ(op->Arg(0).Inst()->GetOpcode(), Shader::IR::Opcode::LaneId);
+                    EXPECT_EQ(op->Arg(1).U32(), 2u);
+                    lanes++;
+                } else {
+                    ADD_FAILURE() << "an unexpected part of the address";
+                }
+            };
+            add(add, inst.Arg(0));
+            EXPECT_EQ(sum, 0x148u);
+            EXPECT_EQ(lanes, 1u);
+        }
+    }
+    EXPECT_TRUE(found);
+}
+
 // Three and four dwords at once of the memory a workgroup shares.
 TEST(ShaderTranslateTest, WideSharedMemory) {
     const std::array<u32, 32> user_data{};

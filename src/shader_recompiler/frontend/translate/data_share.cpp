@@ -5,6 +5,7 @@
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-23  DS_READ_B96, DS_READ_B128, DS_WRITE_B96 and DS_WRITE_B128.
 //   2026-12-24  DS_MIN_F32 and DS_MAX_F32 return nothing, and wrote v0.
+//   2026-12-25  The PS5's DS_READ_ADDTID_B32 and DS_WRITE_ADDTID_B32.
 
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/reg.h"
@@ -107,6 +108,10 @@ void Translator::EmitDataShare(const GcnInst& inst) {
         return DS_READ(64, false, true, false, inst);
     case Opcode::DS_READ2ST64_B64:
         return DS_READ(64, false, true, true, inst);
+    case Opcode::DS_READ_ADDTID_B32:
+        return DS_ADDTID(inst, false);
+    case Opcode::DS_WRITE_ADDTID_B32:
+        return DS_ADDTID(inst, true);
     case Opcode::DS_ORDERED_COUNT:
         return DS_ORDERED_COUNT(inst);
     default:
@@ -290,6 +295,24 @@ void Translator::DS_WRITE(int bit_size, bool is_signed, bool is_pair, bool strid
         } else if (bit_size == 16) {
             ir.WriteShared(bit_size, ir.UConvert(16, ir.GetVectorReg(data0)), addr0, is_gds);
         }
+    }
+}
+
+// A dword for each lane, from M0's low half on: a shader puts registers away with these.
+void Translator::DS_ADDTID(const GcnInst& inst, bool is_write) {
+    if (info.hw_stage == HwStage::Fragment) {
+        return LogMissingOpcode(inst);
+    }
+    const bool is_gds = inst.control.ds.gds;
+    const u32 offset = (inst.control.ds.offset1 << 8u) + inst.control.ds.offset0;
+    const IR::U32 base = ir.BitFieldExtract(ir.GetM0(), ir.Imm32(0), ir.Imm32(16));
+    const IR::U32 lane = ir.ShiftLeftLogical(ir.LaneId(), ir.Imm32(2));
+    const IR::U32 addr = ir.IAdd(ir.IAdd(base, lane), ir.Imm32(offset));
+    if (is_write) {
+        ir.WriteShared(32, ir.GetVectorReg(IR::VectorReg(inst.src[1].code)), addr, is_gds);
+    } else {
+        ir.SetVectorReg(IR::VectorReg(inst.dst[0].code),
+                        IR::U32{ir.LoadShared(32, false, addr, is_gds)});
     }
 }
 

@@ -12,6 +12,7 @@
 //   2026-12-24  SelectSubDword and InsertSubDword.
 //   2026-12-24  S_LSHL1_ADD_U32, S_LSHL2_ADD_U32 and S_LSHL3_ADD_U32, and ScalarMemoryOffset.
 //   2026-12-24  S_MUL_HI.
+//   2026-12-25  V_FMAC, V_FMAMK, V_FMA_F16 and DS_ADDTID.
 
 #pragma once
 
@@ -207,6 +208,11 @@ public:
     void V_BFM_B32(const GcnInst& inst);
     void V_MAC_F32(const GcnInst& inst);
     void V_MADMK_F32(const GcnInst& inst);
+    void V_FMAC_F32(const GcnInst& inst);
+    void V_FMAMK_F32(const GcnInst& inst);
+    void V_FMAC_F16(const GcnInst& inst);
+    void V_FMAMK_F16(const GcnInst& inst);
+    void V_FMA_F16(const GcnInst& inst);
     void V_BCNT_U32_B32(const GcnInst& inst);
     void V_MBCNT_U32_B32(bool hi, const GcnInst& inst);
     void V_ADD_I32(const GcnInst& inst);
@@ -369,6 +375,7 @@ public:
     void DS_OP_F32(const GcnInst& inst, AtomicOp op);
     void DS_WRITE(int bit_size, bool is_signed, bool is_pair, bool stride64, const GcnInst& inst);
     void DS_READ(int bit_size, bool is_signed, bool is_pair, bool stride64, const GcnInst& inst);
+    void DS_ADDTID(const GcnInst& inst, bool is_write);
     void DS_SWIZZLE_B32(const GcnInst& inst);
     void DS_APPEND(const GcnInst& inst);
     void DS_CONSUME(const GcnInst& inst);

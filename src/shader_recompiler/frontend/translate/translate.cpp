@@ -14,6 +14,7 @@
 //   2026-12-24  SDWA: operands read, and results are written to, a byte or a half of a register.
 //   2026-12-24  ScanVertexFetch follows the SGPRs a shader puts away in a VGPR's lanes.
 //   2026-12-24  A fetch shader's dump goes to the game's folder.
+//   2026-12-25  A 16-bit float instruction's literal is a 16-bit float.
 
 #include "common/div_ceil.h"
 #include "common/io_file.h"
@@ -663,7 +664,13 @@ T Translator::GetSrc16(const InstOperand& operand) {
         value = get_imm(-s32(operand.code) + SignedConstIntNegMin - 1);
         break;
     case OperandField::LiteralConst:
-        value = get_imm(operand.code);
+        if constexpr (is_float) {
+            // It's a 16-bit float too.
+            value = IR::F32{
+                ir.CompositeExtract(ir.Unpack2x16(number_format, ir.Imm32(operand.code)), 0)};
+        } else {
+            value = get_imm(operand.code);
+        }
         break;
     case OperandField::ConstFloatPos_1_0:
         value = get_imm(1.f);

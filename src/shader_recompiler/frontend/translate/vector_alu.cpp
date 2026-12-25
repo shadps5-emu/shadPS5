@@ -7,6 +7,7 @@
 //   2026-12-18  The PS5's V_XAD_U32, V_XOR3_B32, V_ADD_NC_U32, V_SUB_NC_U32, V_SUBREV_NC_U32 and
 //               V_DOT2C_F32_F16.
 //   2026-12-23  Lane masks are one SGPR in the PS5's waves of 32 lanes.
+//   2026-12-25  The PS5's V_FMAC, V_FMAMK and V_FMAAK, of 32 and 16 bits, and V_FMA_F16.
 
 #include <limits>
 #include "shader_recompiler/frontend/opcodes.h"
@@ -31,6 +32,19 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
         return V_SUB_NC_U32(inst, true);
     case Opcode::V_DOT2C_F32_F16:
         return V_DOT2C_F32_F16(inst);
+    case Opcode::V_FMAC_F32:
+        return V_FMAC_F32(inst);
+    case Opcode::V_FMAMK_F32:
+        return V_FMAMK_F32(inst);
+    case Opcode::V_FMAAK_F32:
+        return V_FMA_F32(inst);
+    case Opcode::V_FMAC_F16:
+        return V_FMAC_F16(inst);
+    case Opcode::V_FMAMK_F16:
+        return V_FMAMK_F16(inst);
+    case Opcode::V_FMAAK_F16:
+    case Opcode::V_FMA_F16:
+        return V_FMA_F16(inst);
 
         // VOP2
     case Opcode::V_CNDMASK_B32:
@@ -768,6 +782,41 @@ void Translator::V_MADMK_F32(const GcnInst& inst) {
     const IR::F32 src1{GetSrc<IR::F32>(inst.src[1])};
     const IR::F32 k{GetSrc<IR::F32>(inst.src[2])};
     SetDst(inst.dst[0], ir.FPAdd(ir.FPMul(src0, k), src1));
+}
+
+void Translator::V_FMAC_F32(const GcnInst& inst) {
+    const auto src0 = GetSrc<IR::F32>(inst.src[0]);
+    const auto src1 = GetSrc<IR::F32>(inst.src[1]);
+    const auto dst0 = GetSrc<IR::F32>(inst.dst[0]);
+    SetDst(inst.dst[0], ir.FPFma(src0, src1, dst0));
+}
+
+void Translator::V_FMAMK_F32(const GcnInst& inst) {
+    const auto src0 = GetSrc<IR::F32>(inst.src[0]);
+    const auto src1 = GetSrc<IR::F32>(inst.src[1]);
+    const auto k = GetSrc<IR::F32>(inst.src[2]);
+    SetDst(inst.dst[0], ir.FPFma(src0, k, src1));
+}
+
+void Translator::V_FMAC_F16(const GcnInst& inst) {
+    const auto src0 = GetSrc16<IR::F32>(inst.src[0]);
+    const auto src1 = GetSrc16<IR::F32>(inst.src[1]);
+    const auto dst0 = GetSrc16<IR::F32>(inst.dst[0]);
+    SetDst16(inst.dst[0], ir.FPFma(src0, src1, dst0));
+}
+
+void Translator::V_FMAMK_F16(const GcnInst& inst) {
+    const auto src0 = GetSrc16<IR::F32>(inst.src[0]);
+    const auto src1 = GetSrc16<IR::F32>(inst.src[1]);
+    const auto k = GetSrc16<IR::F32>(inst.src[2]);
+    SetDst16(inst.dst[0], ir.FPFma(src0, k, src1));
+}
+
+void Translator::V_FMA_F16(const GcnInst& inst) {
+    const auto src0 = GetSrc16<IR::F32>(inst.src[0]);
+    const auto src1 = GetSrc16<IR::F32>(inst.src[1]);
+    const auto src2 = GetSrc16<IR::F32>(inst.src[2]);
+    SetDst16(inst.dst[0], ir.FPFma(src0, src1, src2));
 }
 
 void Translator::V_BCNT_U32_B32(const GcnInst& inst) {
