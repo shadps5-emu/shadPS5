@@ -31,6 +31,9 @@
 //   2026-12-24  The PS5's branch, which goes on in another command buffer.
 //   2026-12-25  A wait right after a WRITE_DATA to its address passes on the value written, as the
 //               game may already have reset the label for its next use.
+//   2026-12-25  The compute queues, as shadPS4 has them: a queue that waits lets the others run.
+//               What was drawn goes to the host GPU when all of them wait. An end-of-pipe
+//               interrupt triggers the game's events.
 
 #include <algorithm>
 #include <cstring>
@@ -119,9 +122,11 @@ Oberon::Oberon() {
 Oberon::~Oberon() {
     process_thread.request_stop();
     process_thread.join();
-    while (!gfx_queue.submits.empty()) {
-        gfx_queue.submits.front().destroy();
-        gfx_queue.submits.pop();
+    for (auto& queue : queues) {
+        while (!queue.submits.empty()) {
+            queue.submits.front().destroy();
+            queue.submits.pop();
+        }
     }
 }
 
@@ -155,49 +160,83 @@ void Oberon::Process(std::stop_token stoken) {
             break;
         }
 
-        bool submitted = false;
-        while ((num_submits || num_commands) && !stoken.stop_requested()) {
-            ProcessCommands();
-
-            auto& queue = gfx_queue;
-
-            Task::Handle task{};
-            {
-                std::scoped_lock lock{queue.m_access};
-                if (queue.submits.empty()) {
-                    continue;
+        // Whether there's work the host GPU hasn't been sent.
+        bool has_work = false;
+        const auto flush = [&] {
+            if (!has_work) {
+                return;
+            }
+            has_work = false;
+            const bool is_gfx_done = [this] {
+                std::scoped_lock lock{queues[0].m_access};
+                return queues[0].submits.empty();
+            }();
+            std::scoped_lock lock{rasterizer_mutex};
+            if (rasterizer) {
+                if (is_gfx_done) {
+                    rasterizer->OnSubmit();
                 }
-                task = queue.submits.front();
+                rasterizer->Flush();
             }
-            task.resume();
-            submitted = true;
-            if (!task.done()) {
-                // A wait: other threads run before it's tested again.
+        };
+        while ((num_submits || num_commands) && !stoken.stop_requested()) {
+            // The queues take turns: one that waits is often waiting for another.
+            bool any_progress = false;
+            for (u32 i = 0; i < queues.size() && !stoken.stop_requested(); ++i) {
+                ProcessCommands();
+                has_progressed = false;
+                any_progress |= RunQueue(i) && has_progressed;
+            }
+            has_work |= any_progress;
+            if (!any_progress && num_submits) {
+                // All of them wait, maybe for what they've drawn: it goes to the host GPU, and
+                // other threads run before the waits are tested again.
+                flush();
                 std::this_thread::yield();
-            }
-
-            if (task.done()) {
-                task.destroy();
-
-                std::scoped_lock lock{queue.m_access};
-                queue.submits.pop();
-
-                --num_submits;
-                std::scoped_lock lock2{submit_mutex};
-                submit_cv.notify_all();
             }
         }
 
         // The submits are done: their work goes to the host GPU, as shadPS4 sends it at the
         // PS4's submit done.
-        if (submitted) {
-            std::scoped_lock lock{rasterizer_mutex};
-            if (rasterizer) {
-                rasterizer->OnSubmit();
-                rasterizer->Flush();
-            }
-        }
+        flush();
     }
+}
+
+bool Oberon::RunQueue(u32 index) {
+    auto& queue = queues[index];
+    Task::Handle task{};
+    {
+        std::scoped_lock lock{queue.m_access};
+        if (queue.submits.empty()) {
+            return false;
+        }
+        task = queue.submits.front();
+    }
+    // The register file has the graphics queue's compute registers but while another runs.
+    const auto swap_registers = [&] {
+        if (index != 0) {
+            std::ranges::swap_ranges(ComputeRegs(), queue.compute_regs);
+        }
+    };
+    current_queue = index;
+    swap_registers();
+    task.resume();
+    swap_registers();
+    current_queue = 0;
+
+    if (task.done()) {
+        // An empty buffer is progress too.
+        has_progressed = true;
+        task.destroy();
+
+        std::scoped_lock lock{queue.m_access};
+        queue.submits.pop();
+
+        --num_submits;
+        std::scoped_lock lock2{submit_mutex};
+        submit_cv.notify_all();
+    }
+    return true;
 }
 
 void Oberon::ResetContext() {
@@ -346,7 +385,7 @@ void Oberon::DmaData(const PM4DmaData* dma_data) {
     }
 }
 
-Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
+Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
     using namespace Libraries::Agc;
     const auto* base = dcb.data();
     size_t size = dcb.size();
@@ -357,6 +396,7 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
         const auto* header = reinterpret_cast<const PM4Header*>(dcb.data());
         const u32 type = header->type;
         trail.Add(dcb.data() - base, header->raw);
+        has_progressed = true;
 
         switch (type) {
         default:
@@ -389,6 +429,9 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
             }
             switch (opcode) {
             case PM4ItOpcode::Nop: {
+                if (current_queue != 0 && ((header->raw >> 2) & 0x3F) == Pm4::R_RESET_COMPUTE) {
+                    std::ranges::fill(ComputeRegs(), 0u);
+                }
                 break;
             }
             case PM4ItOpcode::SetShReg: {
@@ -613,10 +656,11 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
                     rasterizer->OnFence();
                 }
                 release_mem->SignalFence(
-                    [header] {
+                    [this, header] {
                         // The PS5's: the context id is the packet's last dword.
-                        LOG_DEBUG(Render, "End-of-pipe interrupt, context {:#x}",
-                                  reinterpret_cast<const u32*>(header)[7]);
+                        Libraries::Agc::SignalInterrupt(
+                            current_queue == 0 ? 0 : FirstComputeQueue + current_queue - 1,
+                            reinterpret_cast<const u32*>(header)[7]);
                     },
                     [this](VAddr dst, u16 gds_index, u16 num_dwords) {
                         if (rasterizer) {
@@ -640,16 +684,23 @@ Oberon::Task Oberon::ProcessGraphics(std::span<const u32> dcb) {
     co_return;
 }
 
-void Oberon::SubmitGfx(std::span<const u32> dcb) {
-    auto& queue = gfx_queue;
-
-    auto task = ProcessGraphics(dcb);
+void Oberon::Submit(GpuQueue& queue, std::span<const u32> commands) {
+    auto task = ProcessPackets(commands);
     {
         std::scoped_lock lock{submit_mutex, queue.m_access};
         queue.submits.emplace(task.handle);
         ++num_submits;
         submit_cv.notify_one();
     }
+}
+
+void Oberon::SubmitGfx(std::span<const u32> dcb) {
+    Submit(queues[0], dcb);
+}
+
+void Oberon::SubmitCompute(u32 queue, std::span<const u32> acb) {
+    ASSERT_MSG(IsComputeQueue(queue), "Not a compute queue: {:#x}", queue);
+    Submit(queues[1 + queue - FirstComputeQueue], acb);
 }
 
 } // namespace AmdGpu

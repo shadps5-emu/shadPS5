@@ -44,6 +44,9 @@
 //   2026-12-24  AgcCbBranch and AgcDcbSetIndexCount, with their sizes, and AgcDcbSetMarker.
 //   2026-12-25  AgcDcbSetIndexSize_0600. The driver's resource registration, which names resources
 //               for debugging, is an error, so that games leave it out.
+//   2026-12-25  The compute queues: AgcDriverSubmitAcb and the Acb functions, which write what
+//               the Dcb ones do. AgcDriverAddEqEvent and AgcDriverDeleteEqEvent, and
+//               AgcGetIsTrinityMode: it's never a Pro.
 
 #include <algorithm>
 #include <array>
@@ -60,6 +63,7 @@
 #include "core/libraries/agc/agc.h"
 #include "core/libraries/agc/shader_dump.h"
 #include "core/libraries/error_codes.h"
+#include "core/libraries/kernel/equeue.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/videoout/video_out.h"
@@ -1617,11 +1621,89 @@ const char* Pm4OpcodeName(u32 opcode) {
     return "";
 }
 
+u32* PS5_SYSV_ABI sceAgcAcbAcquireMem(CommandBuffer* buf, u32 gcr_cntl, const volatile void* base,
+                                      u64 size_bytes, u32 poll_cycles) {
+    return sceAgcDcbAcquireMem(buf, 0, 0, gcr_cntl, base, size_bytes, poll_cycles);
+}
+
+u32* PS5_SYSV_ABI sceAgcAcbDmaData(CommandBuffer* buf, u8 dst, u8 dst_cache_policy,
+                                   u64 dst_address_or_offset, u8 src, u8 src_cache_policy,
+                                   u64 src_address_or_offset_or_immediate, u32 num_bytes,
+                                   u8 wait_for_previous, u8 write_confirm) {
+    // The Dcb's 0x64.
+    if (src == 0x25) {
+        src_address_or_offset_or_immediate = 0x30184;
+    }
+    return sceAgcDcbDmaData(buf, 0, dst, dst_cache_policy, dst_address_or_offset, src,
+                            src_cache_policy, src_address_or_offset_or_immediate, num_bytes,
+                            wait_for_previous, write_confirm, 0);
+}
+
+u32* PS5_SYSV_ABI sceAgcAcbEventWrite(CommandBuffer* buf, u8 event_type,
+                                      const volatile void* address) {
+    return sceAgcDcbEventWrite(buf, event_type, address);
+}
+
+u32* PS5_SYSV_ABI sceAgcAcbPopMarker(CommandBuffer* buf) {
+    return sceAgcDcbPopMarker(buf);
+}
+
+u32* PS5_SYSV_ABI sceAgcAcbPushMarker(CommandBuffer* buf, const char* str, u32 color) {
+    return sceAgcDcbPushMarker(buf, str, color);
+}
+
+u32* PS5_SYSV_ABI sceAgcAcbResetQueue(CommandBuffer* buf, u32 op) {
+    LOG_DEBUG(Lib_Agc, "op = {:#x}", op);
+    if (buf == nullptr) {
+        LOG_ERROR(Lib_Agc, "No command buffer");
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, 2);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    // Not the PS5's packets: the compute registers are cleared whatever the operation is.
+    cmd[0] = Pm4Header(2, Pm4::IT_NOP, Pm4::R_RESET_COMPUTE);
+    cmd[1] = 0;
+    return cmd;
+}
+
+u32* PS5_SYSV_ABI sceAgcAcbWaitRegMem(CommandBuffer* buf, u8 size, u8 compare_function,
+                                      u8 cache_policy, const volatile void* address, u64 reference,
+                                      u64 mask, u32 poll_cycles) {
+    return sceAgcDcbWaitRegMem(buf, size, compare_function, 0, cache_policy, address, reference,
+                               mask, poll_cycles);
+}
+
+u32* PS5_SYSV_ABI sceAgcAcbWriteData(CommandBuffer* buf, u8 dst, u8 cache_policy,
+                                     u64 address_or_offset, const void* data, u32 num_dwords,
+                                     u8 increment, u8 write_confirm) {
+    // Through the L2 cache or not, it's memory.
+    constexpr u8 DstL2 = 2;
+    constexpr u8 DstMemory = 5;
+    return sceAgcDcbWriteData(buf, dst == DstL2 ? DstMemory : dst, cache_policy, address_or_offset,
+                              data, num_dwords, increment, write_confirm);
+}
+
+void PS5_SYSV_ABI sceAgcGetIsTrinityMode(u8* result) {
+    *result = 0;
+}
+
 namespace {
 
 // The GPU, made at the first submit.
 std::mutex g_gpu_mutex;
 std::unique_ptr<AmdGpu::Oberon> g_oberon;
+
+// The events the game added for the GPU's interrupts.
+struct InterruptEvent {
+    s64 eq;
+    s32 id;
+
+    bool operator==(const InterruptEvent&) const = default;
+};
+std::mutex g_events_mutex;
+std::vector<InterruptEvent> g_events;
 
 } // namespace
 
@@ -1664,10 +1746,26 @@ void WaitGpuIdle() {
     }
 }
 
+void SignalInterrupt(u32 id, u32 context_id) {
+    LOG_TRACE(Lib_Agc, "id = {:#x}, context_id = {:#x}", id, context_id);
+    std::scoped_lock lock{g_events_mutex};
+    for (const auto& event : g_events) {
+        if (static_cast<u32>(event.id) != id) {
+            continue;
+        }
+        if (const auto queue = Kernel::GetEqueue(event.eq)) {
+            queue->TriggerEvent(id, Kernel::ProsperoKernelEvent::Filter::GraphicsCore,
+                                reinterpret_cast<void*>(static_cast<u64>(context_id)));
+        }
+    }
+}
+
 void ResetGpu() {
     std::scoped_lock lock{g_gpu_mutex};
     g_oberon.reset();
     AmdGpu::ShaderMapReset();
+    std::scoped_lock events_lock{g_events_mutex};
+    g_events.clear();
 }
 
 s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet) {
@@ -1766,6 +1864,66 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate>("cdDRpqcFGbU");
     lib.Export<&sceAgcWaitRegMemPatchAddress>("3KDcnM3lrcU");
     lib.Export<&sceAgcQueueEndOfPipeActionPatchAddress>("0fWWK5uG9rQ");
+    lib.Export<&sceAgcAcbAcquireMem>("KT-hTp-Ch14");
+    lib.Export<&sceAgcAcbDmaData>("-RnpfpxIhec");
+    lib.Export<&sceAgcAcbEventWrite>("cFazmnXpJOE");
+    lib.Export<&sceAgcAcbPopMarker>("6mFxkVqdmbQ");
+    lib.Export<&sceAgcAcbPushMarker>("cpCILPya5Zk");
+    lib.Export<&sceAgcAcbResetQueue>("JrtiDtKeS38");
+    lib.Export<&sceAgcAcbWaitRegMem>("htn36gPnBk4");
+    lib.Export<&sceAgcAcbWriteData>("eZ4+17OQz4Q");
+    lib.Export<&sceAgcGetIsTrinityMode>("BfBDZGbti7A");
+}
+
+s32 PS5_SYSV_ABI sceAgcDriverSubmitAcb(u32 queue, const Packet* packet) {
+    if (packet == nullptr || !AmdGpu::Oberon::IsComputeQueue(queue)) {
+        LOG_ERROR(Lib_Agc, "queue = {:#x}, packet = {}", queue, fmt::ptr(packet));
+        return PROSPERO_KERNEL_ERROR_EINVAL;
+    }
+    LOG_TRACE(Lib_Agc, "queue = {:#x}, addr = {}, dw_num = {:#x}, flags = {:#x}", queue,
+              fmt::ptr(packet->addr), packet->dw_num, packet->flags);
+    if (packet->addr != nullptr) {
+        Gpu().SubmitCompute(queue, {packet->addr, packet->dw_num});
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceAgcDriverAddEqEvent(s64 eq, s32 id, void* udata) {
+    LOG_INFO(Lib_Agc, "eq = {:#x}, id = {:#x}", eq, id);
+    const auto queue = Kernel::GetEqueue(eq);
+    if (!queue) {
+        return PROSPERO_KERNEL_ERROR_EBADF;
+    }
+    Kernel::EqueueEvent event{};
+    event.event.ident = static_cast<u64>(id);
+    event.event.filter = Kernel::ProsperoKernelEvent::Filter::GraphicsCore;
+    event.event.flags = Kernel::ProsperoKernelEvent::Flags::Add;
+    event.event.udata = udata;
+    if (!queue->AddEvent(event)) {
+        return PROSPERO_KERNEL_ERROR_ENOMEM;
+    }
+    std::scoped_lock lock{g_events_mutex};
+    const InterruptEvent added{eq, id};
+    if (std::ranges::find(g_events, added) == g_events.end()) {
+        g_events.push_back(added);
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceAgcDriverDeleteEqEvent(s64 eq, s32 id) {
+    LOG_INFO(Lib_Agc, "eq = {:#x}, id = {:#x}", eq, id);
+    {
+        std::scoped_lock lock{g_events_mutex};
+        std::erase(g_events, InterruptEvent{eq, id});
+    }
+    const auto queue = Kernel::GetEqueue(eq);
+    if (!queue) {
+        return PROSPERO_KERNEL_ERROR_EBADF;
+    }
+    return queue->RemoveEvent(static_cast<u64>(id),
+                              Kernel::ProsperoKernelEvent::Filter::GraphicsCore)
+               ? PROSPERO_OK
+               : PROSPERO_KERNEL_ERROR_ENOENT;
 }
 
 s32 PS5_SYSV_ABI sceAgcDriverQueryResourceRegistrationUserMemoryRequirements(u64* size) {
@@ -1790,6 +1948,9 @@ void RegisterDriverLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDriverSubmitDcb>("AhGvpITrf4M");
     lib.Export<&sceAgcDriverSubmitMultiDcbs>("+T8Xo6LtFJI");
     lib.Export<&sceAgcDriverQueryResourceRegistrationUserMemoryRequirements>("AOLcoIkQDgM");
+    lib.Export<&sceAgcDriverSubmitAcb>("gSRnr79F8tQ");
+    lib.Export<&sceAgcDriverAddEqEvent>("w2rJhmD+dsE");
+    lib.Export<&sceAgcDriverDeleteEqEvent>("DL2RXaXOy88");
     lib.Export<&NoResourceRegistration>("F0Y42t-3e18"); // InitResourceRegistration
     lib.Export<&NoResourceRegistration>("uJziRsODk1c"); // GetResourceRegistrationMaxNameLength
     lib.Export<&NoResourceRegistration>("U9ueyEhSkF4"); // RegisterDefaultOwner

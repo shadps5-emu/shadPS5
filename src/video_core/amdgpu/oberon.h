@@ -13,6 +13,8 @@
 //               ID. The draw state is in the registers again, as shadPS4 keeps it, now that they
 //               have the PS5's offsets. The last color and depth target extents, which stay zero.
 //   2026-12-18  DmaData, shadPS4's DMA_DATA.
+//   2026-12-25  The compute queues, which take turns with the graphics queue. Each keeps its own
+//               compute registers.
 
 #pragma once
 
@@ -57,6 +59,15 @@ public:
     ~Oberon();
 
     void SubmitGfx(std::span<const u32> dcb);
+
+    // The driver's numbers of the compute queues: 7 pipes with 8 queues each.
+    static constexpr u32 FirstComputeQueue = 0x20;
+    static constexpr u32 NumComputeQueues = 7 * 8;
+    static constexpr bool IsComputeQueue(u32 queue) {
+        return queue >= FirstComputeQueue && queue - FirstComputeQueue < NumComputeQueues;
+    }
+    /// Runs a compute command buffer after the ones queue has already.
+    void SubmitCompute(u32 queue, std::span<const u32> acb);
 
     void WaitGpuIdle() noexcept {
         std::unique_lock lk{submit_mutex};
@@ -107,6 +118,10 @@ public:
     }
 
 private:
+    // The compute ones of the SH registers.
+    static constexpr u32 FirstComputeReg = 0x200;
+    static constexpr u32 NumComputeRegs = Regs::NumShRegs - FirstComputeReg;
+
     struct Task {
         struct promise_type {
             auto get_return_object() {
@@ -139,7 +154,8 @@ private:
         Handle handle;
     };
 
-    Task ProcessGraphics(std::span<const u32> dcb);
+    // A buffer of either kind of queue: they have the same packets.
+    Task ProcessPackets(std::span<const u32> dcb);
 
     void Process(std::stop_token stoken);
     void ProcessCommands();
@@ -162,8 +178,24 @@ private:
     struct GpuQueue {
         std::mutex m_access{};
         std::queue<Task::Handle> submits{};
+        // A compute queue's own compute registers, while it isn't running.
+        std::array<u32, NumComputeRegs> compute_regs{};
     };
-    GpuQueue gfx_queue{};
+    void Submit(GpuQueue& queue, std::span<const u32> commands);
+    // Runs a queue's next buffer until it ends or waits. False if it has none.
+    bool RunQueue(u32 index);
+    // The compute registers of the running queue, in the register file.
+    std::span<u32, NumComputeRegs> ComputeRegs() {
+        return std::span{regs.reg_array}
+            .subspan<Regs::ShRegWordOffset + FirstComputeReg, NumComputeRegs>();
+    }
+
+    // The graphics queue, then the compute ones.
+    std::array<GpuQueue, 1 + NumComputeQueues> queues{};
+    // The one that's running.
+    u32 current_queue{};
+    // Whether it ran a packet since it was resumed, and didn't only test a wait again.
+    bool has_progressed{};
 
     std::jthread process_thread{};
     std::atomic<u32> num_submits{};

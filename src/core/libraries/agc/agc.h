@@ -18,6 +18,8 @@
 //   2026-12-18  sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate.
 //   2026-12-24  sceAgcCbBranch, sceAgcDcbSetIndexCount and sceAgcDcbSetMarker.
 //   2026-12-25  sceAgcDcbSetIndexSize_0600, and the driver's resource registration.
+//   2026-12-25  The compute command buffers' packet writers and submit, the driver's events with
+//               SignalInterrupt, which triggers them, and sceAgcGetIsTrinityMode.
 
 #pragma once
 
@@ -235,6 +237,8 @@ constexpr u32 BRANCH_PACKET_DW = 14;
 // The driver's own data: a SET_UCONFIG_REG of a tag to USERDATA_2.
 constexpr u32 INTERNAL_DATA_PACKET_DW = 3;
 
+// The R bits of a NOP that clears a compute queue's registers.
+constexpr u32 R_RESET_COMPUTE = 0x09;
 // The R bits of a NOP that pushes or pops a debug marker.
 constexpr u32 R_PUSH_MARKER = 0x0B;
 constexpr u32 R_POP_MARKER = 0x0C;
@@ -337,6 +341,27 @@ s32 PS5_SYSV_ABI sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate(
 s32 PS5_SYSV_ABI sceAgcWaitRegMemPatchAddress(u32* cmd, const volatile void* address);
 s32 PS5_SYSV_ABI sceAgcQueueEndOfPipeActionPatchAddress(u32* cmd, const volatile u64* address);
 
+// The compute command buffers' own writers of the same packets.
+u32* PS5_SYSV_ABI sceAgcAcbAcquireMem(CommandBuffer* buf, u32 gcr_cntl, const volatile void* base,
+                                      u64 size_bytes, u32 poll_cycles);
+u32* PS5_SYSV_ABI sceAgcAcbDmaData(CommandBuffer* buf, u8 dst, u8 dst_cache_policy,
+                                   u64 dst_address_or_offset, u8 src, u8 src_cache_policy,
+                                   u64 src_address_or_offset_or_immediate, u32 num_bytes,
+                                   u8 wait_for_previous, u8 write_confirm);
+u32* PS5_SYSV_ABI sceAgcAcbEventWrite(CommandBuffer* buf, u8 event_type,
+                                      const volatile void* address);
+u32* PS5_SYSV_ABI sceAgcAcbPopMarker(CommandBuffer* buf);
+u32* PS5_SYSV_ABI sceAgcAcbPushMarker(CommandBuffer* buf, const char* str, u32 color);
+u32* PS5_SYSV_ABI sceAgcAcbResetQueue(CommandBuffer* buf, u32 op);
+u32* PS5_SYSV_ABI sceAgcAcbWaitRegMem(CommandBuffer* buf, u8 size, u8 compare_function,
+                                      u8 cache_policy, const volatile void* address, u64 reference,
+                                      u64 mask, u32 poll_cycles);
+u32* PS5_SYSV_ABI sceAgcAcbWriteData(CommandBuffer* buf, u8 dst, u8 cache_policy,
+                                     u64 address_or_offset, const void* data, u32 num_dwords,
+                                     u8 increment, u8 write_confirm);
+// Whether the console is a PS5 Pro.
+void PS5_SYSV_ABI sceAgcGetIsTrinityMode(u8* result);
+
 struct Packet {
     u32* addr;
     u32 dw_num;
@@ -346,6 +371,11 @@ struct Packet {
 static_assert(sizeof(Packet) == 0x10);
 
 s32 PS5_SYSV_ABI sceAgcDriverSubmitDcb(const Packet* packet);
+s32 PS5_SYSV_ABI sceAgcDriverSubmitAcb(u32 queue, const Packet* packet);
+// The GPU's end-of-pipe interrupts as events: id is 0 for the graphics queue, or a compute queue's
+// number.
+s32 PS5_SYSV_ABI sceAgcDriverAddEqEvent(s64 eq, s32 id, void* udata);
+s32 PS5_SYSV_ABI sceAgcDriverDeleteEqEvent(s64 eq, s32 id);
 s32 PS5_SYSV_ABI sceAgcDriverSubmitMultiDcbs(u32* const* dcbs, const u32* sizes_dw, u32 count);
 s32 PS5_SYSV_ABI sceAgcDriverQueryResourceRegistrationUserMemoryRequirements(u64* size);
 
@@ -356,6 +386,9 @@ void RegisterDriverLib(HleModuleDefinition& module);
 // out, and the label write is done as the GPU would do it at the end of the pipe. False if it's
 // cut short or broken.
 bool RunFlip(const u32* block, size_t size_dw);
+
+// Triggers the events of an interrupt with the context id the game gave it.
+void SignalInterrupt(u32 id, u32 context_id);
 
 // The GPU's command processor, made if there's none.
 AmdGpu::Oberon& Gpu();

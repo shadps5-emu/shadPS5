@@ -15,6 +15,7 @@
 #include "core/debug_state.h"
 #include "core/libraries/agc/agc.h"
 #include "core/libraries/error_codes.h"
+#include "core/libraries/kernel/equeue.h"
 #include "video_core/amdgpu/oberon.h"
 #include "video_core/amdgpu/shader_map.h"
 
@@ -723,6 +724,105 @@ TEST(OberonTest, WhatItDoesNotKnowStops) {
             std::exit(0);
         },
         ::testing::ExitedWithCode(0), "");
+}
+
+// Compute queues beside the graphics one: each waits for the other's label.
+TEST(OberonTest, ComputeQueues) {
+    alignas(8) u64 labels[4] = {};
+    const auto write = [](Dcb& dcb, u64* to, u32 value) {
+        dcb.Put({Pm4Header(8, 0x49, 0), 0x14, 2u << 29, Lo(to), Hi(to), value, 0, 0});
+    };
+    const auto wait = [](Dcb& dcb, u64* at) {
+        dcb.Put({Pm4Header(9, 0x93, 0), 0x113, Lo(at), Hi(at), 1, 0, ~0u, ~0u, 1});
+    };
+    // A compute register, here a dispatch's size, and a wait for it to have a value.
+    const auto set = [](Dcb& dcb, u32 value) { dcb.Put({Pm4Header(3, 0x76, 0), 0x201, value}); };
+    const auto check = [](Dcb& dcb, u32 value) {
+        dcb.Put({Pm4Header(7, 0x3C, 0), 3, 0x2E01, 0, value, ~0u, 1});
+    };
+    Oberon gpu;
+    Dcb first;
+    set(first, 11);
+    wait(first, &labels[0]);
+    check(first, 11);
+    write(first, &labels[1], 1);
+    Dcb second;
+    set(second, 22);
+    wait(second, &labels[1]);
+    check(second, 22);
+    write(second, &labels[2], 1);
+    // The registers stay for the queue's next buffer, until it resets them.
+    Dcb after;
+    check(after, 11);
+    after.Put({Pm4Header(2, 0x10, 9), 0});
+    check(after, 0);
+    Dcb graphics;
+    set(graphics, 33);
+    write(graphics, &labels[0], 1);
+    wait(graphics, &labels[2]);
+    check(graphics, 33);
+    gpu.SubmitCompute(0x20, first.dwords);
+    gpu.SubmitCompute(0x57, second.dwords);
+    gpu.SubmitCompute(0x20, after.dwords);
+    EXPECT_TRUE(StillBusy(gpu));
+    EXPECT_EQ(labels[1], 0u);
+    gpu.SubmitGfx(graphics.dwords);
+    for (int i = 0; i < 100 && !gpu.IsGpuIdle(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ASSERT_TRUE(gpu.IsGpuIdle());
+    EXPECT_EQ(labels[2], 1u);
+    EXPECT_EQ(gpu.regs.cs_program.dim_x, 33u);
+
+    // Commands run while a queue waits.
+    labels[0] = 0;
+    gpu.SubmitCompute(0x21, first.dwords);
+    int ran = 0;
+    gpu.SendCommand<true>([&] { ++ran; });
+    EXPECT_EQ(ran, 1);
+    EXPECT_FALSE(gpu.IsGpuIdle());
+}
+
+// The driver's side: a submit, and the event of the interrupt at its end.
+TEST(OberonTest, ComputeSubmitTriggersItsEvent) {
+    using namespace Libraries::Agc;
+    using namespace Libraries::Kernel;
+    ProsperoKernelEqueue eq{};
+    ASSERT_EQ(sceKernelCreateEqueue(&eq, "AgcEqueue"), 0);
+    int udata = 0;
+    EXPECT_NE(sceAgcDriverAddEqEvent(eq + 100, 0x20, nullptr), 0);
+    ASSERT_EQ(sceAgcDriverAddEqEvent(eq, 0, nullptr), 0);
+    ASSERT_EQ(sceAgcDriverAddEqEvent(eq, 0x20, &udata), 0);
+
+    alignas(8) u64 label = 0;
+    std::array<u32, 8> acb{
+        Pm4Header(8, 0x49, 0), 0x14, (2u << 29) | (2u << 24), Lo(&label), Hi(&label), 5, 0, 0x1234};
+    const Packet packet{acb.data(), acb.size(), 0, {}};
+    EXPECT_NE(sceAgcDriverSubmitAcb(0x20, nullptr), 0);
+    EXPECT_NE(sceAgcDriverSubmitAcb(0, &packet), 0);
+    EXPECT_NE(sceAgcDriverSubmitAcb(0x58, &packet), 0);
+    ASSERT_EQ(sceAgcDriverSubmitAcb(0x20, &packet), 0);
+
+    ProsperoKernelEvent events[2];
+    int count = 0;
+    ProsperoKernelUseconds timeout = 2'000'000;
+    ASSERT_EQ(sceKernelWaitEqueue(eq, events, 2, &count, &timeout), 0);
+    ASSERT_EQ(count, 1);
+    EXPECT_EQ(events[0].ident, 0x20u);
+    EXPECT_EQ(events[0].filter, ProsperoKernelEvent::Filter::GraphicsCore);
+    EXPECT_EQ(events[0].data, 0x1234);
+    EXPECT_EQ(events[0].udata, &udata);
+    EXPECT_EQ(label, 5u);
+
+    // Without the event nothing comes.
+    EXPECT_EQ(sceAgcDriverDeleteEqEvent(eq, 0x20), 0);
+    EXPECT_NE(sceAgcDriverDeleteEqEvent(eq, 0x20), 0);
+    ASSERT_EQ(sceAgcDriverSubmitAcb(0x20, &packet), 0);
+    WaitGpuIdle();
+    timeout = 1000;
+    EXPECT_NE(sceKernelWaitEqueue(eq, events, 2, &count, &timeout), 0);
+    ResetGpu();
+    EXPECT_EQ(sceKernelDeleteEqueue(eq), 0);
 }
 
 TEST(OberonTest, AgcGpuResets) {

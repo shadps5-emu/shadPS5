@@ -107,7 +107,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 63u);
+    EXPECT_EQ(lib.exports.size(), 72u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -124,7 +124,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(driver.libraries.front().name, "libSceAgcDriver");
     EXPECT_EQ(driver.libraries.front().module, "libSceAgcDriver");
     const auto& exports = driver.libraries.front().exports;
-    ASSERT_EQ(exports.size(), 13u);
+    ASSERT_EQ(exports.size(), 16u);
     EXPECT_STREQ(exports[0].nid, "UglJIZjGssM");
     EXPECT_STREQ(exports[1].nid, "6UzEidRZwkg");
     EXPECT_STREQ(exports[2].nid, "AhGvpITrf4M");
