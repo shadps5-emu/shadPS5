@@ -279,9 +279,10 @@ TEST_F(SysmoduleTest, CountsLoadsAndUnloads) {
     EXPECT_EQ(load(0xb), PROSPERO_OK);
     EXPECT_EQ(is_loaded_internal(0x8000007e), PROSPERO_OK);
     EXPECT_EQ(handle_of(0x8000007e, &handle), PROSPERO_OK);
-    EXPECT_EQ(handle, 101);
+    ASSERT_NE(dl().FindObjByHandle(handle), nullptr) << "the HLE one";
+    EXPECT_EQ(dl().FindObjByHandle(handle)->name, "libSceAjmi.sprx");
     EXPECT_EQ(handle_of(0xb, &handle), PROSPERO_OK);
-    EXPECT_EQ(handle, 102) << "after the module it needs";
+    EXPECT_EQ(handle, 101);
     EXPECT_EQ(is_loaded_internal(0), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(unload_internal(0xb), PROSPERO_OK);
     EXPECT_EQ(is_loaded_internal(0x8000007e), PROSPERO_SYSMODULE_ERROR_UNLOADED)
@@ -349,7 +350,7 @@ TEST_F(SysmoduleTest, LoadsSystemModulesFromTheFolder) {
     EXPECT_EQ(handle_of(0xb, &handle), PROSPERO_OK);
     ASSERT_NE(dl().FindObjByHandle(handle), nullptr) << "the linker's";
     EXPECT_EQ(dl().FindObjByHandle(handle)->name, "libSceNgs2.native.sprx");
-    EXPECT_EQ(NumModules(), modules + 1) << "libSceAjmi isn't allowed, so nothing is loaded for it";
+    EXPECT_EQ(NumModules(), modules + 2) << "with libSceAjmi, which it needs and is HLE";
     EXPECT_EQ(started, 1u);
     EXPECT_EQ(load(0xb), PROSPERO_OK);
     EXPECT_EQ(started, 1u) << "only counted";
@@ -357,13 +358,13 @@ TEST_F(SysmoduleTest, LoadsSystemModulesFromTheFolder) {
     // A module that isn't allowed isn't loaded from the folder, even when it's there.
     Write(sys / "libSceErrorDialog.sprx", SystemModule("libSceErrorDialog"));
     EXPECT_EQ(load(0xac), PROSPERO_OK);
-    EXPECT_EQ(NumModules(), modules + 1);
+    EXPECT_EQ(NumModules(), modules + 2);
 
     // An allowed one that isn't there counts as loaded, with nothing in its place.
     EXPECT_EQ(load(0x10c), PROSPERO_OK) << "libSceCesCs";
     EXPECT_EQ(handle_of(0x10c, &handle), PROSPERO_OK);
     EXPECT_GE(handle, 100);
-    EXPECT_EQ(NumModules(), modules + 1);
+    EXPECT_EQ(NumModules(), modules + 2);
     EXPECT_NE(Log().find("/system/common/lib/libSceCesCs.sprx isn't there and has no HLE"),
               std::string::npos);
 
@@ -568,18 +569,20 @@ TEST_F(SysmoduleTest, PreloadsTheCoreModules) {
         return value;
     };
 
-    // libSceRtc is there and libSceAgc, libSceAgcDriver, libSceAudioOut, libSceCommonDialog,
-    // libSceNet, libSceNetCtl, libSceNpGameIntent, libSceNpManager, libScePad,
-    // libSceSaveData.native, libSceSystemService, libSceUserService and libSceVideoOut have an HLE
-    // module; the others aren't and have none: they count as loaded.
+    // libSceRtc is there and libSceAgc, libSceAgcDriver, libSceAjm.native, libSceAjmi,
+    // libSceAudioOut, libSceCommonDialog, libSceNet, libSceNetCtl, libSceNpGameIntent,
+    // libSceNpManager, libScePad, libSceSaveData.native, libSceSystemService, libSceUserService and
+    // libSceVideoOut have an HLE module; the others aren't and have none: they count as loaded.
     Write(sys / "libSceRtc.sprx", SystemModule("libSceRtc"));
     const u32 modules = NumModules();
     EXPECT_EQ(Find("libSceAgc.sprx"), nullptr);
     EXPECT_EQ(Find("libSceVideoOut.sprx"), nullptr);
     EXPECT_EQ(preload(), PROSPERO_OK);
-    EXPECT_EQ(NumModules(), modules + 14);
+    EXPECT_EQ(NumModules(), modules + 16);
     EXPECT_NE(Find("libSceRtc.sprx"), nullptr);
     EXPECT_NE(Find("libSceAgc.sprx"), nullptr);
+    EXPECT_NE(Find("libSceAjm.native.sprx"), nullptr);
+    EXPECT_NE(Find("libSceAjmi.sprx"), nullptr);
     EXPECT_NE(Find("libSceAudioOut.sprx"), nullptr);
     EXPECT_NE(Find("libSceVideoOut.sprx"), nullptr);
     EXPECT_NE(Find("libSceAgcDriver.sprx"), nullptr);
@@ -804,7 +807,7 @@ TEST_F(SysmoduleTest, LoadsFromTheFolderItsRowNames) {
     Write(common_ex / "libSceJsc.sprx", SystemModule("libSceJsc"));
     EXPECT_EQ(load_internal(0x800000b0), PROSPERO_OK);
     EXPECT_NE(Log().find("path = /system_ex/common_ex/lib/libSceJsc.sprx"), std::string::npos);
-    EXPECT_EQ(NumModules(), modules);
+    EXPECT_EQ(NumModules(), modules + 1) << "libSceAjmi, which libSceAc3Enc needs and is HLE";
     EXPECT_EQ(started, 0u);
 }
 

@@ -23,12 +23,15 @@
 //   2026-12-23  libSceMsgDialog.native is HLE.
 //   2026-12-24  libSceAppContent, libSceNpEntitlementAccess and libSceNpManager are HLE.
 //   2026-12-24  libSceVideodec2 is HLE.
+//   2026-12-24  libSceAudiodec.native, libSceAudiodecCpu and libSceAudiodecCpuM4aac load as LLE.
+//               libSceAjm.native and libSceAjmi, which the first decodes with, are HLE dummies.
 
 #include <algorithm>
 #include <array>
 
 #include "agc/agc.h"
 #include "common/logging/log.h"
+#include "core/libraries/ajm/ajm.h"
 #include "core/libraries/app_content/app_content.h"
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/dialogs/common_dialog.h"
@@ -58,6 +61,8 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libkernel.sprx", Libraries::Kernel::RegisterLib},
     {"libSceAgc.sprx", Libraries::Agc::RegisterLib},
     {"libSceAgcDriver.sprx", Libraries::Agc::RegisterDriverLib},
+    {"libSceAjm.native.sprx", Libraries::Ajm::RegisterLib},
+    {"libSceAjmi.sprx", Libraries::Ajm::RegisterInternalLib},
     {"libSceAppContent.sprx", Libraries::AppContent::RegisterLib},
     {"libSceAudioOut.sprx", Libraries::AudioOut::RegisterLib},
     {"libSceCommonDialog.sprx", Libraries::CommonDialog::RegisterLib},
@@ -87,6 +92,9 @@ static constexpr HleSysModule ALLOWED_LLE_MODULES[] = {
     {"libSceNgs2.native.sprx", nullptr},
     {"libSceUlt.sprx", nullptr},
     {"libSceAvPlayer.native.sprx", nullptr},
+    {"libSceAudiodec.native.sprx", nullptr},
+    {"libSceAudiodecCpu.sprx", nullptr},
+    {"libSceAudiodecCpuM4aac.sprx", nullptr},
     {"libSceRtc.sprx", nullptr},
     {"libSceJpegDec.sprx", nullptr},
     {"libSceJpegEnc.sprx", nullptr},

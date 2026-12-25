@@ -414,6 +414,9 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/system_service/system_service.cpp
          src/core/libraries/system_service/system_service.h
          src/core/libraries/system_service/system_service_error.h
+         src/core/libraries/ajm/ajm.cpp
+         src/core/libraries/ajm/ajm.h
+         src/core/libraries/ajm/ajm_error.h
          src/core/libraries/videodec/videodec2.cpp
          src/core/libraries/videodec/videodec2.h
          src/core/libraries/videodec/videodec2_impl.cpp

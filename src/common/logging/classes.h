@@ -33,6 +33,7 @@ enum class Class {
     Kernel_Fs,         ///< The filesystem implementation of the kernel.
     Kernel_Vmm,        ///< The virtual memory implementation of the kernel.
     Lib_Agc,           ///< The LibSceAgc implementation.
+    Lib_Ajm,           ///< The LibSceAjm implementation.
     Lib_AppContent,    ///< The LibSceAppContent implementation.
     Lib_AudioOut,      ///< The LibSceAudioOut implementation.
     Lib_CommonDlg,     ///< The LibSceCommonDialog implementation.

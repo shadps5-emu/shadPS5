@@ -237,6 +237,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/message_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/save_data_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/system_service/system_service.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/ajm/ajm.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/videodec/videodec2.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/videodec/videodec2_impl.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/user_service/user_service.cpp
