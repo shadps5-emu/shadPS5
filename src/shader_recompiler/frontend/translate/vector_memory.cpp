@@ -94,6 +94,8 @@ void Translator::EmitVectorMemory(const GcnInst& inst) {
         // Buffer atomic operations
     case Opcode::BUFFER_ATOMIC_ADD:
         return BUFFER_ATOMIC(AtomicOp::Add, inst);
+    case Opcode::BUFFER_ATOMIC_SUB:
+        return BUFFER_ATOMIC(AtomicOp::Sub, inst);
     case Opcode::BUFFER_ATOMIC_SWAP:
         return BUFFER_ATOMIC(AtomicOp::Swap, inst);
     case Opcode::BUFFER_ATOMIC_CMPSWAP:
@@ -406,6 +408,8 @@ void Translator::BUFFER_ATOMIC(AtomicOp op, const GcnInst& inst) {
         }
         case AtomicOp::Add:
             return ir.BufferAtomicIAdd(handle, address, vdata_val, buffer_info);
+        case AtomicOp::Sub:
+            return ir.BufferAtomicISub(handle, address, vdata_val, buffer_info);
         case AtomicOp::Smin:
             return ir.BufferAtomicIMin(handle, address, vdata_val, true, buffer_info);
         case AtomicOp::Umin:

@@ -14,6 +14,7 @@
 //   2026-12-24  S_MUL_HI.
 //   2026-12-25  V_FMAC, V_FMAMK, V_FMA_F16 and DS_ADDTID.
 //   2026-12-25  The rest of DPP, and V_PERMLANE16_B32.
+//   2026-12-25  The instructions Unreal Engine's shaders were missing.
 
 #pragma once
 
@@ -151,6 +152,9 @@ public:
     void S_MOV_B64(const GcnInst& inst);
     void S_NOT_B64(const GcnInst& inst);
     void S_BREV_B32(const GcnInst& inst);
+    void S_BREV_B64(const GcnInst& inst);
+    void S_NOR_B32(const GcnInst& inst);
+    void S_CMP_U64(ConditionOp cond, const GcnInst& inst);
     void S_BCNT1_I32_B32(const GcnInst& inst);
     void S_BCNT1_I32_B64(const GcnInst& inst);
     void S_FF1_I32_B32(const GcnInst& inst);
@@ -291,7 +295,8 @@ public:
     void V_CMP_F64(ConditionOp op, bool ordered, bool set_exec, const GcnInst& inst);
     void V_CMP_U32(ConditionOp op, bool is_signed, bool set_exec, const GcnInst& inst);
     void V_CMP_U64(ConditionOp op, bool is_signed, bool set_exec, const GcnInst& inst);
-    void V_CMP_CLASS_F32(const GcnInst& inst);
+    void V_CMP_CLASS_F32(bool set_exec, const GcnInst& inst);
+    void V_CMP_U16(ConditionOp op, bool is_signed, const GcnInst& inst);
 
     // VOP3a
     void V_MAD_F32(const GcnInst& inst);
@@ -319,6 +324,10 @@ public:
     void V_LSHL_B64(const GcnInst& inst);
     void V_LSHR_B64(const GcnInst& inst);
     void V_ASHR_I64(const GcnInst& inst);
+    void V_LSHLREV_B64(const GcnInst& inst);
+    void V_LSHRREV_B64(const GcnInst& inst);
+    void V_ASHRREV_I64(const GcnInst& inst);
+    void V_ADD_NC_U16(const GcnInst& inst);
     void V_ALIGNBIT_B32(const GcnInst& inst);
     void V_ALIGNBYTE_B32(const GcnInst& inst);
     void V_MUL_F64(const GcnInst& inst);
@@ -379,6 +388,7 @@ public:
     void DS_WRITE(int bit_size, bool is_signed, bool is_pair, bool stride64, const GcnInst& inst);
     void DS_READ(int bit_size, bool is_signed, bool is_pair, bool stride64, const GcnInst& inst);
     void DS_ADDTID(const GcnInst& inst, bool is_write);
+    void DS_BPERMUTE_B32(const GcnInst& inst);
     void DS_SWIZZLE_B32(const GcnInst& inst);
     void DS_APPEND(const GcnInst& inst);
     void DS_CONSUME(const GcnInst& inst);

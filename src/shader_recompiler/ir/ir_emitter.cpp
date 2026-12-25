@@ -5,8 +5,10 @@
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-24  The mesh shader's instructions.
 //   2026-12-24  Every number format of 10_11_11, not only Float.
+//   2026-12-25  FPIsOfClass, for any mask of classes.
 
 #include <array>
+#include <optional>
 #include <source_location>
 #include <boost/container/small_vector.hpp>
 #include "common/assert.h"
@@ -1510,6 +1512,62 @@ U1 IREmitter::FPIsInf(const F32F64& value) {
     default:
         ThrowInvalidType(value.Type());
     }
+}
+
+// Whether a float is of any class in the mask, from its bits.
+U1 IREmitter::FPIsOfClass(const F32& value, u32 mask) {
+    if ((mask & 0x3FF) == static_cast<u32>(FloatClassFunc::NaN)) {
+        return FPIsNan(value);
+    }
+    if ((mask & 0x3FF) == static_cast<u32>(FloatClassFunc::Infinity)) {
+        return FPIsInf(value);
+    }
+    struct Range {
+        u32 first;
+        u32 last;
+    };
+    // Those of each sign, from zero up, and the bits of their classes in the mask.
+    constexpr std::array<Range, 4> Magnitudes = {{
+        {0, 0},                   // zero
+        {1, 0x7FFFFF},            // denormal
+        {0x800000, 0x7F7FFFFF},   // normal
+        {0x7F800000, 0x7F800000}, // infinity
+    }};
+    constexpr std::array<std::array<u32, 4>, 2> ClassBits = {{{6, 7, 8, 9}, {5, 4, 3, 2}}};
+    constexpr Range SignalingNan = {0x7F800001, 0x7FBFFFFF};
+    constexpr Range QuietNan = {0x7FC00000, 0x7FFFFFFF};
+
+    const U32 bits{BitCast<U32>(value)};
+    U1 result{Imm1(false)};
+    const auto add = [&](const U32& number, Range range) {
+        result = LogicalOr(result, ILessThanEqual(ISub(number, Imm32(range.first)),
+                                                  Imm32(range.last - range.first), false));
+    };
+    for (u32 sign = 0; sign < 2; sign++) {
+        const u32 sign_bit = sign << 31;
+        std::optional<Range> range;
+        for (u32 i = 0; i < 4; i++) {
+            if ((mask >> ClassBits[sign][i] & 1) != 0) {
+                // They're next to each other.
+                range = Range{range ? range->first : Magnitudes[i].first | sign_bit,
+                              Magnitudes[i].last | sign_bit};
+            } else if (range) {
+                add(bits, *range);
+                range.reset();
+            }
+        }
+        if (range) {
+            add(bits, *range);
+        }
+    }
+    const U32 magnitude{BitwiseAnd(bits, Imm32(0x7FFFFFFFu))};
+    if ((mask & 1) != 0) {
+        add(magnitude, SignalingNan);
+    }
+    if ((mask & 2) != 0) {
+        add(magnitude, QuietNan);
+    }
+    return result;
 }
 
 U1 IREmitter::FPCmpClass32(const F32& value, const U32& op) {

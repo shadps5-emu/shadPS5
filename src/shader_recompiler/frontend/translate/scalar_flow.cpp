@@ -10,6 +10,7 @@
 //               branches, which wait for a debugger that is never attached, do nothing.
 //   2026-12-24  A geometry shader's GS_ALLOC_REQ gives the mesh shader's counts.
 //   2026-12-24  S_GETPC_B64 into VCC.
+//   2026-12-25  The PS5's waits for one counter do nothing, as S_WAITCNT.
 
 #include "shader_recompiler/frontend/opcodes.h"
 #include "shader_recompiler/frontend/translate/translate.h"
@@ -39,6 +40,10 @@ void Translator::EmitFlowControl(const GcnInst& inst) {
         return S_GETPC_B64(inst);
     case Opcode::S_SETPC_B64:
     case Opcode::S_WAITCNT:
+    case Opcode::S_WAITCNT_VSCNT:
+    case Opcode::S_WAITCNT_VMCNT:
+    case Opcode::S_WAITCNT_EXPCNT:
+    case Opcode::S_WAITCNT_LGKMCNT:
     case Opcode::S_NOP:
     case Opcode::S_INST_PREFETCH:
     case Opcode::S_CODE_END:

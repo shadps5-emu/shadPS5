@@ -9,6 +9,8 @@
 //   2026-12-23  Lane masks are one SGPR in the PS5's waves of 32 lanes.
 //   2026-12-25  The PS5's V_FMAC, V_FMAMK and V_FMAAK, of 32 and 16 bits, and V_FMA_F16.
 //   2026-12-25  The PS5's V_PERMLANE16_B32 and V_PERMLANEX16_B32.
+//   2026-12-25  V_CMP_CLASS_F32 with any mask, V_CMPX_CLASS_F32, the 16-bit integer compares and
+//               add, the 64-bit shifts with their operands reversed, and a few more.
 
 #include <limits>
 #include "shader_recompiler/frontend/opcodes.h"
@@ -131,8 +133,10 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
     case Opcode::V_ADDC_U32:
         return V_ADDC_U32(inst);
     case Opcode::V_SUBB_U32:
+    case Opcode::V_SUB_CO_CI_U32:
         return V_SUBB_U32(inst);
     case Opcode::V_SUBBREV_U32:
+    case Opcode::V_SUBREV_CO_CI_U32:
         return V_SUBBREV_U32(inst);
     case Opcode::V_LDEXP_F32:
         return V_LDEXP_F32(inst);
@@ -441,17 +445,56 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
         return V_CMP_U64(ConditionOp::LG, false, false, inst);
     case Opcode::V_CMP_GT_U64:
         return V_CMP_U64(ConditionOp::GT, false, false, inst);
+    case Opcode::V_CMP_LE_U64:
+        return V_CMP_U64(ConditionOp::LE, false, false, inst);
+    case Opcode::V_CMP_GE_U64:
+        return V_CMP_U64(ConditionOp::GE, false, false, inst);
     case Opcode::V_CMP_LT_U64:
         return V_CMP_U64(ConditionOp::LT, false, false, inst);
 
         //     V_CMPX_{OP8}_U64
+    case Opcode::V_CMPX_LT_U64:
+        return V_CMP_U64(ConditionOp::LT, false, true, inst);
+    case Opcode::V_CMPX_LE_U64:
+        return V_CMP_U64(ConditionOp::LE, false, true, inst);
+    case Opcode::V_CMPX_GT_U64:
+        return V_CMP_U64(ConditionOp::GT, false, true, inst);
+    case Opcode::V_CMPX_GE_U64:
+        return V_CMP_U64(ConditionOp::GE, false, true, inst);
     case Opcode::V_CMPX_EQ_U64:
         return V_CMP_U64(ConditionOp::EQ, false, true, inst);
     case Opcode::V_CMPX_LG_U64:
         return V_CMP_U64(ConditionOp::LG, false, true, inst);
 
+    case Opcode::V_CMP_LT_I16:
+        return V_CMP_U16(ConditionOp::LT, true, inst);
+    case Opcode::V_CMP_EQ_I16:
+        return V_CMP_U16(ConditionOp::EQ, true, inst);
+    case Opcode::V_CMP_LE_I16:
+        return V_CMP_U16(ConditionOp::LE, true, inst);
+    case Opcode::V_CMP_GT_I16:
+        return V_CMP_U16(ConditionOp::GT, true, inst);
+    case Opcode::V_CMP_NE_I16:
+        return V_CMP_U16(ConditionOp::LG, true, inst);
+    case Opcode::V_CMP_GE_I16:
+        return V_CMP_U16(ConditionOp::GE, true, inst);
+    case Opcode::V_CMP_LT_U16:
+        return V_CMP_U16(ConditionOp::LT, false, inst);
+    case Opcode::V_CMP_EQ_U16:
+        return V_CMP_U16(ConditionOp::EQ, false, inst);
+    case Opcode::V_CMP_LE_U16:
+        return V_CMP_U16(ConditionOp::LE, false, inst);
+    case Opcode::V_CMP_GT_U16:
+        return V_CMP_U16(ConditionOp::GT, false, inst);
+    case Opcode::V_CMP_NE_U16:
+        return V_CMP_U16(ConditionOp::LG, false, inst);
+    case Opcode::V_CMP_GE_U16:
+        return V_CMP_U16(ConditionOp::GE, false, inst);
+
     case Opcode::V_CMP_CLASS_F32:
-        return V_CMP_CLASS_F32(inst);
+        return V_CMP_CLASS_F32(false, inst);
+    case Opcode::V_CMPX_CLASS_F32:
+        return V_CMP_CLASS_F32(true, inst);
 
         // VOP3a
     case Opcode::V_MAD_LEGACY_F32:
@@ -512,6 +555,14 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
         return V_LSHR_B64(inst);
     case Opcode::V_ASHR_I64:
         return V_ASHR_I64(inst);
+    case Opcode::V_LSHLREV_B64:
+        return V_LSHLREV_B64(inst);
+    case Opcode::V_LSHRREV_B64:
+        return V_LSHRREV_B64(inst);
+    case Opcode::V_ASHRREV_I64:
+        return V_ASHRREV_I64(inst);
+    case Opcode::V_ADD_NC_U16:
+        return V_ADD_NC_U16(inst);
     case Opcode::V_ADD_F64:
         return V_ADD_F64(inst);
     case Opcode::V_ALIGNBIT_B32:
@@ -1466,24 +1517,47 @@ void Translator::V_CMP_U64(ConditionOp op, bool is_signed, bool set_exec, const 
     SetMask(inst.dst[1], result);
 }
 
-void Translator::V_CMP_CLASS_F32(const GcnInst& inst) {
+void Translator::V_CMP_U16(ConditionOp op, bool is_signed, const GcnInst& inst) {
+    const auto read = [&](const InstOperand& operand) {
+        return is_signed ? GetSrc16<IR::U32, true>(operand) : GetSrc16<IR::U32, false>(operand);
+    };
+    const IR::U32 src0{read(inst.src[0])};
+    const IR::U32 src1{read(inst.src[1])};
+    const IR::U1 result = [&] {
+        switch (op) {
+        case ConditionOp::EQ:
+            return ir.IEqual(src0, src1);
+        case ConditionOp::LG:
+            return ir.INotEqual(src0, src1);
+        case ConditionOp::GT:
+            return ir.IGreaterThan(src0, src1, is_signed);
+        case ConditionOp::LT:
+            return ir.ILessThan(src0, src1, is_signed);
+        case ConditionOp::LE:
+            return ir.ILessThanEqual(src0, src1, is_signed);
+        case ConditionOp::GE:
+            return ir.IGreaterThanEqual(src0, src1, is_signed);
+        default:
+            UNREACHABLE();
+        }
+    }();
+    SetMask(inst.dst[1], result);
+}
+
+void Translator::V_CMP_CLASS_F32(bool set_exec, const GcnInst& inst) {
     const IR::F32 src0{GetSrc<IR::F32>(inst.src[0])};
     const IR::U32 src1{GetSrc(inst.src[1])};
     IR::U1 value;
     if (src1.IsImmediate()) {
-        const auto class_mask = static_cast<IR::FloatClassFunc>(src1.U32());
-        if ((class_mask & IR::FloatClassFunc::NaN) == IR::FloatClassFunc::NaN) {
-            value = ir.FPIsNan(src0);
-        } else if ((class_mask & IR::FloatClassFunc::Infinity) == IR::FloatClassFunc::Infinity) {
-            value = ir.FPIsInf(src0);
-        } else if ((class_mask & IR::FloatClassFunc::Negative) == IR::FloatClassFunc::Negative) {
-            value = ir.FPLessThanEqual(src0, ir.Imm32(-0.f));
-        } else {
-            UNREACHABLE_MSG("Unsupported float class mask: {:#x}", static_cast<u32>(class_mask));
-        }
+        value = ir.FPIsOfClass(src0, src1.U32());
     } else {
         // We don't know the type yet, delay its resolution.
         value = ir.FPCmpClass32(src0, src1);
+    }
+    if (set_exec) {
+        // See the V_CMPX note in V_CMP_F32.
+        ir.SetExec(ir.LogicalAnd(ir.GetExec(), value));
+        return;
     }
     SetMask(inst.dst[1], value);
 }
@@ -1683,6 +1757,27 @@ void Translator::V_ASHR_I64(const GcnInst& inst) {
     const IR::U64 src0{GetSrc64(inst.src[0])};
     const IR::U64 src1{GetSrc64(inst.src[1])};
     SetDst64(inst.dst[0], ir.ShiftRightArithmetic(src0, ir.BitwiseAnd(src1, ir.Imm64(u64(0x3F)))));
+}
+
+void Translator::V_LSHLREV_B64(const GcnInst& inst) {
+    const IR::U32 shift{ir.BitwiseAnd(GetSrc(inst.src[0]), ir.Imm32(0x3Fu))};
+    SetDst64(inst.dst[0], ir.ShiftLeftLogical(GetSrc64(inst.src[1]), shift));
+}
+
+void Translator::V_LSHRREV_B64(const GcnInst& inst) {
+    const IR::U32 shift{ir.BitwiseAnd(GetSrc(inst.src[0]), ir.Imm32(0x3Fu))};
+    SetDst64(inst.dst[0], ir.ShiftRightLogical(GetSrc64(inst.src[1]), shift));
+}
+
+void Translator::V_ASHRREV_I64(const GcnInst& inst) {
+    const IR::U32 shift{ir.BitwiseAnd(GetSrc(inst.src[0]), ir.Imm32(0x3Fu))};
+    SetDst64(inst.dst[0], ir.ShiftRightArithmetic(GetSrc64(inst.src[1]), shift));
+}
+
+void Translator::V_ADD_NC_U16(const GcnInst& inst) {
+    const IR::U32 src0{GetSrc16<IR::U32>(inst.src[0])};
+    const IR::U32 src1{GetSrc16<IR::U32>(inst.src[1])};
+    SetDst16(inst.dst[0], ir.BitwiseAnd(ir.IAdd(src0, src1), ir.Imm32(0xFFFFu)));
 }
 
 void Translator::V_ALIGNBIT_B32(const GcnInst& inst) {

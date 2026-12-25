@@ -6,6 +6,7 @@
 //   2026-12-23  DS_READ_B96, DS_READ_B128, DS_WRITE_B96 and DS_WRITE_B128.
 //   2026-12-24  DS_MIN_F32 and DS_MAX_F32 return nothing, and wrote v0.
 //   2026-12-25  The PS5's DS_READ_ADDTID_B32 and DS_WRITE_ADDTID_B32.
+//   2026-12-25  Those in a pixel shader, and DS_BPERMUTE_B32.
 
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/reg.h"
@@ -108,6 +109,8 @@ void Translator::EmitDataShare(const GcnInst& inst) {
         return DS_READ(64, false, true, false, inst);
     case Opcode::DS_READ2ST64_B64:
         return DS_READ(64, false, true, true, inst);
+    case Opcode::DS_BPERMUTE_B32:
+        return DS_BPERMUTE_B32(inst);
     case Opcode::DS_READ_ADDTID_B32:
         return DS_ADDTID(inst, false);
     case Opcode::DS_WRITE_ADDTID_B32:
@@ -298,13 +301,38 @@ void Translator::DS_WRITE(int bit_size, bool is_signed, bool is_pair, bool strid
     }
 }
 
+// Each lane reads the lane that its address says, of the 32 it's in, or zero from one that's off.
+void Translator::DS_BPERMUTE_B32(const GcnInst& inst) {
+    const u32 offset = (inst.control.ds.offset1 << 8u) + inst.control.ds.offset0;
+    const IR::U32 addr{ir.GetVectorReg(IR::VectorReg(inst.src[0].code))};
+    const IR::U32 value{ir.GetVectorReg(IR::VectorReg(inst.src[1].code))};
+    const IR::U32 lane{ir.LaneId()};
+    const IR::U32 index{
+        ir.BitFieldExtract(ir.IAdd(addr, ir.Imm32(offset)), ir.Imm32(2), ir.Imm32(5))};
+    const IR::U32 source{ir.BitwiseOr(ir.BitwiseAnd(lane, ir.Imm32(~31u)), index)};
+    const IR::U1 is_on{IsLaneOn(source)};
+    // The device may have no lane that's off.
+    const IR::U32 result{ir.Shuffle(value, IR::U32{ir.Select(is_on, source, lane)})};
+    ir.SetVectorReg(IR::VectorReg(inst.dst[0].code),
+                    IR::U32{ir.Select(is_on, result, ir.Imm32(0u))});
+}
+
 // A dword for each lane, from M0's low half on: a shader puts registers away with these.
 void Translator::DS_ADDTID(const GcnInst& inst, bool is_write) {
-    if (info.hw_stage == HwStage::Fragment) {
-        return LogMissingOpcode(inst);
-    }
     const bool is_gds = inst.control.ds.gds;
     const u32 offset = (inst.control.ds.offset1 << 8u) + inst.control.ds.offset0;
+    if (info.hw_stage == HwStage::Fragment) {
+        // As in DS_WRITE: a pixel shader has no shared memory, and only puts registers away, each
+        // at an offset of its own.
+        ASSERT_MSG(offset % 256 == 0, "Unexpected shared memory offset alignment: {}", offset);
+        const IR::VectorReg scratch{GetScratchVgpr(offset)};
+        if (is_write) {
+            ir.SetVectorReg(scratch, ir.GetVectorReg(IR::VectorReg(inst.src[1].code)));
+        } else {
+            ir.SetVectorReg(IR::VectorReg(inst.dst[0].code), ir.GetVectorReg(scratch));
+        }
+        return;
+    }
     const IR::U32 base = ir.BitFieldExtract(ir.GetM0(), ir.Imm32(0), ir.Imm32(16));
     const IR::U32 lane = ir.ShiftLeftLogical(ir.LaneId(), ir.Imm32(2));
     const IR::U32 addr = ir.IAdd(ir.IAdd(base, lane), ir.Imm32(offset));

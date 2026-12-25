@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1281,6 +1282,99 @@ TEST_F(ShaderCompileTest, RunsFusedMultiplyAdds) {
         const auto address = reinterpret_cast<VAddr>(programs[i].words.data());
         AmdGpu::ShaderMapAdd(address,
                              {.code_size_bytes = sizeof(programs[i].words), .hash = 0xA000 + i});
+        ASSERT_TRUE(Compile());
+        const auto pixel = Render();
+        ASSERT_TRUE(pixel.has_value());
+        EXPECT_EQ((*pixel)[0], cases[i].expected) << std::hex << (*pixel)[0];
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// Instructions on v4 and v5, from s0 and s1, that leave their result in v6 or a lane's bit in VCC.
+TEST_F(ShaderCompileTest, RunsClassesShiftsAndShortCompares) {
+    struct Case {
+        const char* name;
+        std::array<u32, 2> instruction;
+        std::array<u32, 3> user_data;
+        u32 expected;
+        bool is_compare;
+    };
+    const auto f = [](float value) { return std::bit_cast<u32>(value); };
+    constexpr u32 Nan = 0x7FC00001;
+    constexpr u32 SignalingNan = 0x7F800001;
+    std::vector<Case> cases = {
+        // v[4:5], as 64 bits, by s2 in v6: a shift comes first.
+        {"v_lshlrev_b64 v[6:7], v6, v[4:5]", {0xD6FF0006, 0x00020906}, {0x80000001, 5, 4}, 0x10},
+        {"v_lshlrev_b64 v[6:7], v6, v[4:5] past 32",
+         {0xD6FF0006, 0x00020906},
+         {0x80000001, 5, 33},
+         0},
+        {"v_lshrrev_b64 v[6:7], v6, v[4:5]",
+         {0xD7000006, 0x00020906},
+         {0x80000000, 5, 4},
+         0x58000000},
+        {"v_ashrrev_i64 v[6:7], v6, v[4:5]",
+         {0xD7010006, 0x00020906},
+         {0, 0x80000000, 63},
+         0xFFFFFFFF},
+        {"v_add_nc_u16 v6, v4, v5", {0xD7030006, 0x00020B04}, {0xFFFF, 3, 0}, 2},
+        // Only the low halves are compared.
+        {"v_cmp_eq_u16 vcc, v4, v5", {0x7D540B04, 0xBF800000}, {0x10007, 0x20007, 0}, 1, true},
+        {"v_cmp_ne_u16 vcc, v4, v5", {0x7D5A0B04, 0xBF800000}, {0x10007, 0x20007, 0}, 0, true},
+        {"v_cmp_lt_i16 vcc, v4, v5", {0x7D120B04, 0xBF800000}, {0xFFFF, 1, 0}, 1, true},
+        {"v_cmp_lt_u16 vcc, v4, v5", {0x7D520B04, 0xBF800000}, {0xFFFF, 1, 0}, 0, true},
+        {"v_cmp_le_u64 vcc, v[4:5], v[4:5]", {0x7DC60904, 0xBF800000}, {1, 2, 0}, 1, true},
+    };
+    // v_cmp_class_f32 vcc, v4, mask: a float of each class, against each mask of one, and two more.
+    const std::array<u32, 11> floats = {SignalingNan, Nan,         f(-INFINITY), f(-2),
+                                        0x80000005,   f(-0.0f),    f(0),         0x5,
+                                        f(2),         f(INFINITY), 0xFFC00000};
+    for (u32 i = 0; i < floats.size(); i++) {
+        const u32 bit = i == 10 ? 2 : 1u << i;
+        for (const u32 mask : {0x4u, 0x38u, 0x204u, 0x1F8u, 0x3u, 0x1C4u, 0x202u}) {
+            cases.push_back({"v_cmp_class_f32 vcc, v4, mask",
+                             {},
+                             {floats[i], mask, 0},
+                             (mask & bit) != 0 ? 1u : 0u,
+                             true});
+            // The mask is in VOP3's second source, a literal.
+            cases.back().instruction = {0xD488006A, 0x0001FF04 | 0x100};
+        }
+    }
+    struct alignas(256) Code {
+        std::array<u32, 12> words;
+    };
+    std::vector<Code> programs;
+    for (const auto& test : cases) {
+        Code code{};
+        size_t size = 0;
+        const auto put = [&](std::initializer_list<u32> words) {
+            for (const u32 word : words) {
+                code.words[size++] = word;
+            }
+        };
+        put({0x7E080200, 0x7E0A0201, 0x7E0C0202}); // v_mov_b32 v4, s0; v5, s1; v6, s2
+        put({test.instruction[0], test.instruction[1]});
+        if (test.instruction[0] == 0xD488006A) {
+            put({test.user_data[1]});
+        }
+        if (test.is_compare) {
+            put({0xD5010006, 0x01A90280}); // v_cndmask_b32 v6, 0, 1, vcc
+        }
+        put({0xF800180F, 0x06060606, 0xBF810000}); // exp mrt0 v6, v6, v6, v6 done vm; s_endpgm
+        while (size < code.words.size()) {
+            put({0xBF9F0000}); // s_code_end
+        }
+        programs.push_back(code);
+    }
+    for (size_t i = 0; i < cases.size(); i++) {
+        SCOPED_TRACE(testing::Message() << cases[i].name << ", " << std::hex
+                                        << cases[i].user_data[0] << ", " << cases[i].user_data[1]);
+        AmdGpu::ShaderMapReset();
+        SetRenderShaders(programs[i].words, cases[i].user_data);
+        const auto address = reinterpret_cast<VAddr>(programs[i].words.data());
+        AmdGpu::ShaderMapAdd(address,
+                             {.code_size_bytes = sizeof(programs[i].words), .hash = 0xB000 + i});
         ASSERT_TRUE(Compile());
         const auto pixel = Render();
         ASSERT_TRUE(pixel.has_value());

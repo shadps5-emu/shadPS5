@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-25  A float's class is compared with any mask.
 
 #include <boost/container/small_vector.hpp>
 #include "shader_recompiler/ir/ir_emitter.h"
@@ -12,19 +13,8 @@ namespace Shader::Optimization {
 
 static void LowerCmpClass(IR::Block& block, IR::Inst& inst) {
     ASSERT_MSG(inst.Arg(1).IsImmediate(), "Unable to resolve compare operation");
-    const auto class_mask = static_cast<IR::FloatClassFunc>(inst.Arg(1).U32());
-    if ((class_mask & IR::FloatClassFunc::NaN) == IR::FloatClassFunc::NaN) {
-        inst.ReplaceOpcode(IR::Opcode::FPIsNan32);
-    } else if ((class_mask & IR::FloatClassFunc::Infinity) == IR::FloatClassFunc::Infinity) {
-        inst.ReplaceOpcode(IR::Opcode::FPIsInf32);
-    } else if ((class_mask & IR::FloatClassFunc::Finite) == IR::FloatClassFunc::Finite) {
-        IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
-        const IR::F32 value = IR::F32{inst.Arg(0)};
-        inst.ReplaceUsesWithAndRemove(
-            ir.LogicalNot(ir.LogicalOr(ir.FPIsNan(value), ir.FPIsInf(value))));
-    } else {
-        UNREACHABLE();
-    }
+    IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
+    inst.ReplaceUsesWithAndRemove(ir.FPIsOfClass(IR::F32{inst.Arg(0)}, inst.Arg(1).U32()));
 }
 
 static void LowerPackedAncillary(IR::Inst& value) {

@@ -10,6 +10,7 @@
 //   2026-12-23  S_BITCMP0_B64 and S_BITCMP1_B64 stopped the emulator.
 //   2026-12-24  The PS5's S_LSHL1_ADD_U32, S_LSHL2_ADD_U32 and S_LSHL3_ADD_U32.
 //   2026-12-24  The PS5's S_MUL_HI_U32 and S_MUL_HI_I32.
+//   2026-12-25  S_CMP_EQ_U64, S_CMP_LG_U64, S_NOR_B32 and S_BREV_B64.
 
 #include <magic_enum/magic_enum.hpp>
 #include "common/assert.h"
@@ -78,6 +79,8 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             return S_AND_B32(NegateMode::Result, inst);
         case Opcode::S_NAND_B64:
             return S_AND_B64(NegateMode::Result, inst);
+        case Opcode::S_NOR_B32:
+            return S_NOR_B32(inst);
         case Opcode::S_NOR_B64:
             return S_OR_B64(NegateMode::Result, false, inst);
         case Opcode::S_XNOR_B64:
@@ -139,6 +142,8 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             break;
         case Opcode::S_BREV_B32:
             return S_BREV_B32(inst);
+        case Opcode::S_BREV_B64:
+            return S_BREV_B64(inst);
         case Opcode::S_BCNT1_I32_B32:
             return S_BCNT1_I32_B32(inst);
         case Opcode::S_BCNT1_I32_B64:
@@ -195,6 +200,10 @@ void Translator::EmitSOPC(const GcnInst& inst) {
     case Opcode::S_CMP_LE_I32:
         return S_CMP(ConditionOp::LE, true, inst);
 
+    case Opcode::S_CMP_EQ_U64:
+        return S_CMP_U64(ConditionOp::EQ, inst);
+    case Opcode::S_CMP_LG_U64:
+        return S_CMP_U64(ConditionOp::LG, inst);
     case Opcode::S_CMP_EQ_U32:
         return S_CMP(ConditionOp::EQ, false, inst);
     case Opcode::S_CMP_LG_U32:
@@ -404,6 +413,14 @@ void Translator::S_OR_B32(const GcnInst& inst) {
     const IR::U32 src0{GetSrc(inst.src[0])};
     const IR::U32 src1{GetSrc(inst.src[1])};
     const IR::U32 result{ir.BitwiseOr(src0, src1)};
+    SetDst(inst.dst[0], result);
+    ir.SetScc(ir.INotEqual(result, ir.Imm32(0)));
+}
+
+void Translator::S_NOR_B32(const GcnInst& inst) {
+    const IR::U32 src0{GetSrc(inst.src[0])};
+    const IR::U32 src1{GetSrc(inst.src[1])};
+    const IR::U32 result{ir.BitwiseNot(ir.BitwiseOr(src0, src1))};
     SetDst(inst.dst[0], result);
     ir.SetScc(ir.INotEqual(result, ir.Imm32(0)));
 }
@@ -645,6 +662,13 @@ void Translator::S_BREV_B32(const GcnInst& inst) {
     SetDst(inst.dst[0], ir.BitReverse(GetSrc(inst.src[0])));
 }
 
+void Translator::S_BREV_B64(const GcnInst& inst) {
+    const IR::Value halves{ir.UnpackUint2x32(GetSrc64(inst.src[0]))};
+    const IR::U32 lo{ir.BitReverse(IR::U32{ir.CompositeExtract(halves, 1)})};
+    const IR::U32 hi{ir.BitReverse(IR::U32{ir.CompositeExtract(halves, 0)})};
+    SetDst64(inst.dst[0], ir.PackUint2x32(ir.CompositeConstruct(lo, hi)));
+}
+
 void Translator::S_BCNT1_I32_B32(const GcnInst& inst) {
     const IR::U32 result = ir.BitCount(GetSrc(inst.src[0]));
     SetDst(inst.dst[0], result);
@@ -771,6 +795,12 @@ void Translator::S_CMP(ConditionOp cond, bool is_signed, const GcnInst& inst) {
         }
     }();
     ir.SetScc(result);
+}
+
+void Translator::S_CMP_U64(ConditionOp cond, const GcnInst& inst) {
+    const IR::U64 lhs{GetSrc64(inst.src[0])};
+    const IR::U64 rhs{GetSrc64(inst.src[1])};
+    ir.SetScc(cond == ConditionOp::EQ ? ir.IEqual(lhs, rhs) : ir.INotEqual(lhs, rhs));
 }
 
 void Translator::S_BITCMP(bool compare_mode, u32 bits, const GcnInst& inst) {

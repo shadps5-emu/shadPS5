@@ -17,6 +17,7 @@
 //   2026-12-25  A 16-bit float instruction's literal is a 16-bit float.
 //   2026-12-25  All of DPP: the quads' and rows' permutations, and the lanes that don't write.
 //   2026-12-25  The PS5's indirect draws have their first vertex and instance in user data.
+//   2026-12-25  The PS5's null register: zero, and nothing's written to it.
 
 #include "common/div_ceil.h"
 #include "common/io_file.h"
@@ -501,6 +502,7 @@ T Translator::GetSrc(const InstOperand& operand) {
             }
         }
         break;
+    case OperandField::Null:
     case OperandField::ConstZero:
         value = get_imm(0U);
         break;
@@ -909,6 +911,7 @@ T Translator::GetSrc64(const InstOperand& operand) {
         }
         break;
     }
+    case OperandField::Null:
     case OperandField::ConstZero:
         value = get_imm(0ULL);
         break;
@@ -1150,6 +1153,8 @@ void Translator::SetDst(const InstOperand& operand, const IR::U32F32& value) {
     }
 
     switch (operand.field) {
+    case OperandField::Null:
+        return;
     case OperandField::ScalarGPR:
         return ir.SetScalarReg(IR::ScalarReg(operand.code), result);
     case OperandField::VectorGPR:
@@ -1265,6 +1270,8 @@ void Translator::SetDst64(const InstOperand& operand, const IR::U64F64& value_ra
         return {lo, hi};
     };
     switch (operand.field) {
+    case OperandField::Null:
+        return;
     case OperandField::ScalarGPR: {
         const auto [lo, hi] = split();
         ir.SetScalarReg(IR::ScalarReg(operand.code + 1), hi);
