@@ -401,8 +401,7 @@ TEST(ShaderDecodeTest, Fields) {
     EXPECT_EQ(DecodeOne({0xd5810001, 0x00000103}).opcode, Opcode::V_MOV_B32);
     EXPECT_EQ(inst.dst_count, 1u);
 
-    // DPP: a control the PS4's decoder knows, the PS5's row share, which it doesn't, and the gaps
-    // between the PS4's.
+    // DPP: the controls there are, and the gaps between them.
     const auto dpp = [](u32 ctrl) {
         return DecodeOne({0x020002fa, 0xff000000u | (ctrl << 8) | 1u}, false); // v_cndmask_b32_dpp
     };
@@ -414,7 +413,10 @@ TEST(ShaderDecodeTest, Fields) {
     EXPECT_EQ(dpp(0x12f).src[0].dpp->op, DppCtrl::DppRowRor);
     EXPECT_EQ(dpp(0x140).src[0].dpp->op, DppCtrl::DppRowMirror);
     EXPECT_EQ(dpp(0x141).src[0].dpp->op, DppCtrl::DppRowHalfMirror);
-    for (const u32 ctrl : {0x100u, 0x110u, 0x120u, 0x130u, 0x13fu, 0x142u, 0x150u}) {
+    EXPECT_EQ(dpp(0x153).src[0].dpp->op, DppCtrl::DppRowShare);
+    EXPECT_EQ(dpp(0x153).src[0].dpp->value, 3);
+    EXPECT_EQ(dpp(0x168).src[0].dpp->op, DppCtrl::DppRowXmask);
+    for (const u32 ctrl : {0x100u, 0x110u, 0x120u, 0x130u, 0x13fu, 0x142u, 0x170u, 0x1ffu}) {
         EXPECT_EQ(dpp(ctrl).opcode, Opcode::UNKNOWN) << std::hex << ctrl;
         EXPECT_EQ(dpp(ctrl).length, 8u);
     }
@@ -440,7 +442,7 @@ TEST(ShaderDecodeTest, UnknownAndIllegal) {
     EXPECT_DEATH(DecodeOne({0xbe807f02}), "");
     EXPECT_DEATH(DecodeOne({0xd7ff0000, 0x00000000}), "");
     EXPECT_DEATH(DecodeOne({0xd0000000, 0x00000000}), "");
-    EXPECT_DEATH(DecodeOne({0x020002fa, 0xff015001}), ""); // DPP row share
+    EXPECT_DEATH(DecodeOne({0x020002fa, 0xff017001}), ""); // no such DPP control
     EXPECT_DEATH(DecodeOne({0xc82b0100}), "");             // VINTRP's fourth
     EXPECT_EQ(DecodeOne({0xbf810000}).opcode, Opcode::S_ENDPGM) << "a known one doesn't";
     EXPECT_EQ(DecodeOne({0xbf9f0000}).opcode, Opcode::S_CODE_END) << "gfx10's padding";

@@ -13,11 +13,13 @@
 //   2026-12-24  S_LSHL1_ADD_U32, S_LSHL2_ADD_U32 and S_LSHL3_ADD_U32, and ScalarMemoryOffset.
 //   2026-12-24  S_MUL_HI.
 //   2026-12-25  V_FMAC, V_FMAMK, V_FMA_F16 and DS_ADDTID.
+//   2026-12-25  The rest of DPP, and V_PERMLANE16_B32.
 
 #pragma once
 
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/frontend/instruction.h"
 #include "shader_recompiler/info.h"
@@ -213,6 +215,7 @@ public:
     void V_FMAC_F16(const GcnInst& inst);
     void V_FMAMK_F16(const GcnInst& inst);
     void V_FMA_F16(const GcnInst& inst);
+    void V_PERMLANE16_B32(const GcnInst& inst, bool is_other_row);
     void V_BCNT_U32_B32(const GcnInst& inst);
     void V_MBCNT_U32_B32(bool hi, const GcnInst& inst);
     void V_ADD_I32(const GcnInst& inst);
@@ -427,7 +430,11 @@ private:
     [[nodiscard]] IR::U64 GetMask(const InstOperand& operand);
     [[nodiscard]] IR::U64 GetMask32(const InstOperand& operand);
     void SetMask(const InstOperand& operand, const IR::U1& lane_bit);
-    [[nodiscard]] IR::U32 ShiftRow(const IR::U32& value, const DppOperation& dpp);
+    [[nodiscard]] IR::U1 IsLaneOn(const IR::U32& lane);
+    [[nodiscard]] std::pair<IR::U32, IR::U1> DppSource(const DppOperation& dpp);
+    [[nodiscard]] IR::U32 ReadDpp(const IR::U32& value, const DppOperation& dpp);
+    [[nodiscard]] IR::U1 DppWrites(const DppOperation& dpp);
+    void EmitVectorAluDpp(const GcnInst& inst);
     IR::U32 GetCarryIn(const GcnInst& inst);
     void SetCarryOut(const GcnInst& inst, const IR::U1& carry);
     IR::F32 LegacyMul(const IR::F32& a, const IR::F32& b);

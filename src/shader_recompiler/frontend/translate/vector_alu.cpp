@@ -8,6 +8,7 @@
 //               V_DOT2C_F32_F16.
 //   2026-12-23  Lane masks are one SGPR in the PS5's waves of 32 lanes.
 //   2026-12-25  The PS5's V_FMAC, V_FMAMK and V_FMAAK, of 32 and 16 bits, and V_FMA_F16.
+//   2026-12-25  The PS5's V_PERMLANE16_B32 and V_PERMLANEX16_B32.
 
 #include <limits>
 #include "shader_recompiler/frontend/opcodes.h"
@@ -45,6 +46,10 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
     case Opcode::V_FMAAK_F16:
     case Opcode::V_FMA_F16:
         return V_FMA_F16(inst);
+    case Opcode::V_PERMLANE16_B32:
+        return V_PERMLANE16_B32(inst, false);
+    case Opcode::V_PERMLANEX16_B32:
+        return V_PERMLANE16_B32(inst, true);
 
         // VOP2
     case Opcode::V_CNDMASK_B32:
@@ -817,6 +822,35 @@ void Translator::V_FMA_F16(const GcnInst& inst) {
     const auto src1 = GetSrc16<IR::F32>(inst.src[1]);
     const auto src2 = GetSrc16<IR::F32>(inst.src[2]);
     SetDst16(inst.dst[0], ir.FPFma(src0, src1, src2));
+}
+
+// Each lane of a row of 16 reads any lane of the row, or of the other row of its 32: 4 bits for
+// each say which.
+void Translator::V_PERMLANE16_B32(const GcnInst& inst, bool is_other_row) {
+    const IR::U32 value{GetSrc(inst.src[0])};
+    const IR::U32 low_lanes{GetSrc(inst.src[1])};
+    const IR::U32 high_lanes{GetSrc(inst.src[2])};
+    const bool reads_lanes_off = inst.src[0].op_sel.op_sel;
+    const bool reads_zero = inst.src[1].op_sel.op_sel;
+
+    const IR::U32 lane{ir.LaneId()};
+    const IR::U1 is_high{ir.INotEqual(ir.BitwiseAnd(lane, ir.Imm32(8u)), ir.Imm32(0u))};
+    const IR::U32 shift{ir.ShiftLeftLogical(ir.BitwiseAnd(lane, ir.Imm32(7u)), ir.Imm32(2u))};
+    const IR::U32 index{ir.BitFieldExtract(IR::U32{ir.Select(is_high, high_lanes, low_lanes)},
+                                           shift, ir.Imm32(4u))};
+    IR::U32 row{ir.BitwiseAnd(lane, ir.Imm32(~15u))};
+    if (is_other_row) {
+        row = ir.BitwiseXor(row, ir.Imm32(16u));
+    }
+    const IR::U32 source{ir.BitwiseOr(row, index)};
+    if (reads_lanes_off) {
+        return SetDst(inst.dst[0], ir.Shuffle(value, source));
+    }
+    const IR::U1 is_on{IsLaneOn(source)};
+    // The device may have no lane that's off.
+    const IR::U32 result{ir.Shuffle(value, IR::U32{ir.Select(is_on, source, lane)})};
+    const IR::U32 other{reads_zero ? ir.Imm32(0u) : GetSrc(inst.dst[0])};
+    SetDst(inst.dst[0], IR::U32{ir.Select(is_on, result, other)});
 }
 
 void Translator::V_BCNT_U32_B32(const GcnInst& inst) {

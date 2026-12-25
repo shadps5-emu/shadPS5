@@ -15,6 +15,7 @@
 //   2026-12-24  ScanVertexFetch follows the SGPRs a shader puts away in a VGPR's lanes.
 //   2026-12-24  A fetch shader's dump goes to the game's folder.
 //   2026-12-25  A 16-bit float instruction's literal is a 16-bit float.
+//   2026-12-25  All of DPP: the quads' and rows' permutations, and the lanes that don't write.
 
 #include "common/div_ceil.h"
 #include "common/io_file.h"
@@ -471,11 +472,11 @@ T Translator::GetSrc(const InstOperand& operand) {
         break;
     case OperandField::VectorGPR:
         value = ir.GetVectorReg<T>(IR::VectorReg(operand.code));
-        if (operand.dpp && operand.dpp->IsRowShift()) {
+        if (operand.dpp) {
             if constexpr (is_float) {
-                value = ir.BitCast<IR::F32>(ShiftRow(ir.BitCast<IR::U32>(value), *operand.dpp));
+                value = ir.BitCast<IR::F32>(ReadDpp(ir.BitCast<IR::U32>(value), *operand.dpp));
             } else {
-                value = ShiftRow(value, *operand.dpp);
+                value = ReadDpp(value, *operand.dpp);
             }
         }
         break;
@@ -648,10 +649,12 @@ T Translator::GetSrc16(const InstOperand& operand) {
         break;
     }
     case OperandField::VectorGPR: {
-        const auto v = ir.GetVectorReg<T>(IR::VectorReg(operand.code));
+        IR::U32 v = bitcast_to_u(ir.GetVectorReg<T>(IR::VectorReg(operand.code)));
+        if (operand.dpp) {
+            v = ReadDpp(v, *operand.dpp);
+        }
         value = cast(IR::F32{ir.CompositeExtract(
-            ir.Unpack2x16(number_format, SelectSubDword(operand, bitcast_to_u(v))),
-            op_sel ? 1 : 0)});
+            ir.Unpack2x16(number_format, SelectSubDword(operand, v)), op_sel ? 1 : 0)});
         break;
     }
     case OperandField::ConstZero:
@@ -1287,24 +1290,109 @@ void Translator::SetMask(const InstOperand& operand, const IR::U1& lane_bit) {
     }
 }
 
-// DPP's row shifts: a lane reads the one that many lanes before or after it, in its row of 16. One
-// outside of the row, or that's off, reads as zero.
-IR::U32 Translator::ShiftRow(const IR::U32& value, const DppOperation& dpp) {
+IR::U1 Translator::IsLaneOn(const IR::U32& lane) {
+    const IR::U64 exec{ir.Ballot(ir.GetExec())};
+    const IR::Value from_lane{ir.UnpackUint2x32(ir.ShiftRightLogical(exec, lane))};
+    const IR::U32 is_on{ir.BitwiseAnd(IR::U32{ir.CompositeExtract(from_lane, 0)}, ir.Imm32(1u))};
+    return ir.INotEqual(is_on, ir.Imm32(0u));
+}
+
+// The lane that a lane reads with DPP, in its quad or its row of 16, and whether it's there and on.
+std::pair<IR::U32, IR::U1> Translator::DppSource(const DppOperation& dpp) {
     constexpr u32 RowSize = 16;
     const IR::U32 lane{ir.LaneId()};
     const IR::U32 lane_in_row{ir.BitwiseAnd(lane, ir.Imm32(RowSize - 1))};
-    const IR::U32 distance{ir.Imm32(u32{dpp.value})};
-    const bool is_right = dpp.op == DppCtrl::DppRowShr;
-    const IR::U32 source{is_right ? ir.ISub(lane, distance) : ir.IAdd(lane, distance)};
-    const IR::U1 in_row{is_right ? ir.IGreaterThanEqual(lane_in_row, distance, false)
-                                 : ir.ILessThan(lane_in_row, ir.Imm32(RowSize - dpp.value), false)};
+    const IR::U32 amount{ir.Imm32(u32{dpp.value})};
+    IR::U32 source{lane};
+    IR::U1 in_row{ir.Imm1(true)};
+    const auto in_same_row = [&](const IR::U32& index) {
+        return ir.BitwiseOr(ir.BitwiseAnd(lane, ir.Imm32(~(RowSize - 1))), index);
+    };
+    switch (dpp.op) {
+    case DppCtrl::DppQuadPerm: {
+        const IR::U32 shift{ir.ShiftLeftLogical(ir.BitwiseAnd(lane, ir.Imm32(3u)), ir.Imm32(1u))};
+        source = ir.BitwiseOr(ir.BitwiseAnd(lane, ir.Imm32(~3u)),
+                              ir.BitFieldExtract(amount, shift, ir.Imm32(2u)));
+        break;
+    }
+    case DppCtrl::DppRowShl:
+        source = ir.IAdd(lane, amount);
+        in_row = ir.ILessThan(lane_in_row, ir.Imm32(RowSize - dpp.value), false);
+        break;
+    case DppCtrl::DppRowShr:
+        source = ir.ISub(lane, amount);
+        in_row = ir.IGreaterThanEqual(lane_in_row, amount, false);
+        break;
+    case DppCtrl::DppRowRor:
+        source = in_same_row(ir.BitwiseAnd(ir.ISub(lane, amount), ir.Imm32(RowSize - 1)));
+        break;
+    case DppCtrl::DppRowMirror:
+        source = ir.BitwiseXor(lane, ir.Imm32(15u));
+        break;
+    case DppCtrl::DppRowHalfMirror:
+        source = ir.BitwiseXor(lane, ir.Imm32(7u));
+        break;
+    case DppCtrl::DppRowShare:
+        source = in_same_row(amount);
+        break;
+    case DppCtrl::DppRowXmask:
+        source = ir.BitwiseXor(lane, amount);
+        break;
+    }
     // Outside of the row the lane reads itself, as the device may have no such lane.
-    const IR::U32 safe_source{ir.Select(in_row, source, lane)};
-    const IR::U64 exec{ir.Ballot(ir.GetExec())};
-    const IR::Value from_source{ir.UnpackUint2x32(ir.ShiftRightLogical(exec, safe_source))};
-    const IR::U32 is_on{ir.BitwiseAnd(IR::U32{ir.CompositeExtract(from_source, 0)}, ir.Imm32(1u))};
-    const IR::U1 is_valid{ir.LogicalAnd(in_row, ir.INotEqual(is_on, ir.Imm32(0u)))};
-    return IR::U32{ir.Select(is_valid, ir.Shuffle(value, safe_source), ir.Imm32(0u))};
+    source = IR::U32{ir.Select(in_row, source, lane)};
+    // A pixel shader's quads have lanes that are only there for the others to read.
+    const bool is_pixel_quad = info.hw_stage == HwStage::Fragment && dpp.op == DppCtrl::DppQuadPerm;
+    if (dpp.fi || is_pixel_quad) {
+        return {source, in_row};
+    }
+    return {source, ir.LogicalAnd(in_row, IsLaneOn(source))};
+}
+
+// What a lane reads with DPP: zero from one that isn't there or is off.
+IR::U32 Translator::ReadDpp(const IR::U32& value, const DppOperation& dpp) {
+    if (dpp.IsIdentity()) {
+        return value;
+    }
+    const auto [source, is_valid] = DppSource(dpp);
+    return IR::U32{ir.Select(is_valid, ir.Shuffle(value, source), ir.Imm32(0u))};
+}
+
+// Whether a lane writes its result with DPP: its row and bank are in the masks, and, but for those
+// that are to read zero, the lane it reads is there.
+IR::U1 Translator::DppWrites(const DppOperation& dpp) {
+    const IR::U32 lane{ir.LaneId()};
+    const auto is_in = [&](u32 mask, const IR::U32& bit) {
+        return ir.INotEqual(ir.BitFieldExtract(ir.Imm32(mask), bit, ir.Imm32(1u)), ir.Imm32(0u));
+    };
+    IR::U1 writes{ir.Imm1(true)};
+    if (dpp.row_mask != 0xF) {
+        const u32 last_row = runtime_info.props.wave32 ? 1 : 3;
+        const IR::U32 row{
+            ir.BitwiseAnd(ir.ShiftRightLogical(lane, ir.Imm32(4u)), ir.Imm32(last_row))};
+        writes = is_in(dpp.row_mask, row);
+    }
+    if (dpp.bank_mask != 0xF) {
+        writes = ir.LogicalAnd(writes, is_in(dpp.bank_mask, ir.BitwiseAnd(lane, ir.Imm32(3u))));
+    }
+    if (!dpp.bc && !dpp.IsIdentity()) {
+        writes = ir.LogicalAnd(writes, DppSource(dpp).second);
+    }
+    return writes;
+}
+
+void Translator::EmitVectorAluDpp(const GcnInst& inst) {
+    const auto& dst = inst.dst[0];
+    if (dst.field != OperandField::VectorGPR) {
+        LOG_ERROR(Render_Recompiler, "{} writes every lane, though its DPP masks some",
+                  magic_enum::enum_name(inst.opcode));
+        return EmitVectorAlu(inst);
+    }
+    const IR::VectorReg reg{dst.code};
+    const IR::U1 writes{DppWrites(*inst.src[0].dpp)};
+    const IR::U32 old_value{ir.GetVectorReg(reg)};
+    EmitVectorAlu(inst);
+    ir.SetVectorReg(reg, IR::U32{ir.Select(writes, ir.GetVectorReg(reg), old_value)});
 }
 
 template <typename T, bool is_signed>
@@ -1707,7 +1795,11 @@ void Translator::TranslateInstruction(const GcnInst& inst) {
         EmitScalarAlu(inst);
         break;
     case InstCategory::VectorALU:
-        EmitVectorAlu(inst);
+        if (inst.src[0].dpp && !inst.src[0].dpp->WritesEveryLane()) {
+            EmitVectorAluDpp(inst);
+        } else {
+            EmitVectorAlu(inst);
+        }
         break;
     case InstCategory::DebugProfile:
         break;

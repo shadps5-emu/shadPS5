@@ -9,7 +9,7 @@
 //               and FLAT is new. A PS5 instruction the PS4 doesn't have takes the format of one
 //               like it. What no table has, or an illegal encoding, stops the emulator, as in
 //               shadPS4; for the shader list's text it's decoded as UNKNOWN and logged instead.
-//   2026-12-23  DPP's row shifts aren't logged: the translator does them.
+//   2026-12-25  DPP isn't logged: the translator does all of it.
 //   2026-12-24  SMEM may have an immediate offset as well as an SGPR one.
 
 #include <algorithm>
@@ -707,13 +707,9 @@ void GcnDecodeContext::decodeDataParallelPrimitive(InstEncoding encoding, GcnCod
 
         Dpp dpp = *reinterpret_cast<Dpp*>(&m_instruction.src[0].code);
 
-        // Controls GetOperation doesn't know, such as the PS5's row share, are logged.
-        const u32 ctrl = dpp.dpp_ctrl;
-        const bool known = ctrl < 0x100 || (ctrl > 0x100 && ctrl < 0x110) ||
-                           (ctrl > 0x110 && ctrl < 0x120) || (ctrl > 0x120 && ctrl < 0x130) ||
-                           ctrl == 0x140 || ctrl == 0x141;
-        if (!known) {
-            LOG_ERROR(Render_Recompiler, "unhandled DPP control {:#x} in {}", ctrl,
+        const auto op = dpp.GetOperation();
+        if (!op) {
+            LOG_ERROR(Render_Recompiler, "unhandled DPP control {:#x} in {}", u32(dpp.dpp_ctrl),
                       magic_enum::enum_name(m_instruction.opcode));
             m_instruction.opcode = Opcode::UNKNOWN;
             return;
@@ -733,15 +729,6 @@ void GcnDecodeContext::decodeDataParallelPrimitive(InstEncoding encoding, GcnCod
         }
         if (dpp.src1_neg) {
             m_instruction.src[1].input_modifier.neg = true;
-        }
-
-        auto op = dpp.GetOperation();
-        if (!op.IsRowShift()) {
-            LOG_ERROR(Render_Recompiler,
-                      "unhandled DPP operation: {} ({:#x}), value {}, bc {}, row_mask {:#b}, "
-                      "bank_mask {:#b}",
-                      magic_enum::enum_name(op.op), u32(op.op), op.value, bool(dpp.bc),
-                      u8(dpp.row_mask), u8(dpp.bank_mask));
         }
 
         m_instruction.src[0].dpp = op;

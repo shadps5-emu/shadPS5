@@ -6,6 +6,7 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <set>
 #include <span>
@@ -303,20 +304,20 @@ protected:
 
     // Dispatches CsFill over the buffer, from the value first on, or another program like it.
     void Fill(const AmdGpu::Buffer& buffer, u32 first, u32 size, u32 modifier,
-              std::span<const u32> code = CsFill, u32 shared_memory = 0) {
+              std::span<const u32> code = CsFill, u32 shared_memory = 0, u32 hash = 0) {
         std::array<u32, 5> ud{};
         Put(ud, 0, buffer);
         ud[4] = first;
-        Dispatch(code, ud, size, modifier, shared_memory);
+        Dispatch(code, ud, size, modifier, shared_memory, hash);
         rasterizer->ReadMemory(buffer.base_address, buffer.GetSize());
     }
 
     // Dispatches a compute shader of groups of 64 threads, with its user data.
     void Dispatch(std::span<const u32> code, std::span<const u32> ud, u32 size, u32 modifier,
-                  u32 shared_memory = 0) {
+                  u32 shared_memory = 0, u32 hash = 0) {
         const auto address = reinterpret_cast<VAddr>(code.data());
         AmdGpu::ShaderMapAdd(address, {.code_size_bytes = static_cast<u32>(code.size_bytes()),
-                                       .hash = 0x7000 + address % 0x1000});
+                                       .hash = hash != 0 ? hash : 0x7000 + address % 0x1000});
         using namespace Libraries::Agc;
         const u32 num_user_regs = static_cast<u32>(ud.size());
         std::vector<ShaderRegister> regs{
@@ -801,6 +802,93 @@ TEST_F(RasterizerTest, DispatchesWavesOf32Lanes) {
             for (u32 i = 0; i < Count; ++i) {
                 ASSERT_LT(data[i] & 0xFF, instance->SubgroupSize()) << i;
             }
+        }
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// What a lane reads of another with DPP or V_PERMLANE16, and whether it writes the result. Each
+// has 100 and its lane in v1, and 7 in v3, which the instruction writes.
+TEST_F(RasterizerTest, DispatchesLanesThatReadOthers) {
+    constexpr u32 Count = 64;
+    constexpr u32 Old = 7;
+    // The lanes that the first eight of a row read, in s4.
+    constexpr u32 Lanes = 0x45670123;
+    const u32 num_lanes = std::min(instance->SubgroupSize(), 32u);
+    const auto dpp = [](u32 ctrl, bool bc, u32 row_mask, u32 bank_mask) {
+        return std::array<u32, 2>{0x7E0602FA, // v_mov_b32_dpp v3, v1
+                                  (row_mask << 28) | (bank_mask << 24) | (u32{bc} << 19) |
+                                      (ctrl << 8) | 1};
+    };
+    // A lane's value, or what's read or left when the lane isn't there.
+    const auto read = [&](u32 lane, u32 otherwise) {
+        return lane < num_lanes ? 100 + lane : otherwise;
+    };
+    struct Case {
+        const char* name;
+        std::array<u32, 2> instruction;
+        std::function<u32(u32)> expected;
+    };
+    const std::vector<Case> cases = {
+        {"row_shr:1", dpp(0x111, false, 0xF, 0xF),
+         [&](u32 i) { return i % 16 >= 1 ? 100 + i - 1 : Old; }},
+        {"row_shr:4 bound_ctrl", dpp(0x114, true, 0xF, 0xF),
+         [&](u32 i) { return i % 16 >= 4 ? 100 + i - 4 : 0; }},
+        {"row_shl:2", dpp(0x102, false, 0xF, 0xF),
+         [&](u32 i) { return i % 16 < 14 ? read(i + 2, Old) : Old; }},
+        {"row_ror:3", dpp(0x123, true, 0xF, 0xF),
+         [&](u32 i) { return read((i & ~15u) | ((i - 3) & 15), 0); }},
+        {"quad_perm:[3,2,1,0]", dpp(0x1B, false, 0xF, 0xF), [&](u32 i) { return 100 + (i ^ 3); }},
+        {"quad_perm:[0,1,2,3] row_mask:0xa", dpp(0xE4, false, 0xA, 0xF),
+         [&](u32 i) { return (i / 16) & 1 ? 100 + i : Old; }},
+        {"quad_perm:[0,0,0,0] bank_mask:0x6", dpp(0x00, false, 0xF, 0x6),
+         [&](u32 i) { return i % 4 == 1 || i % 4 == 2 ? 100 + (i & ~3u) : Old; }},
+        {"row_mirror", dpp(0x140, false, 0xF, 0xF), [&](u32 i) { return read(i ^ 15, Old); }},
+        {"row_half_mirror", dpp(0x141, false, 0xF, 0xF), [&](u32 i) { return read(i ^ 7, Old); }},
+        {"row_share:2", dpp(0x152, false, 0xF, 0xF),
+         [&](u32 i) { return read((i & ~15u) | 2, Old); }},
+        {"row_xmask:5", dpp(0x165, false, 0xF, 0xF), [&](u32 i) { return read(i ^ 5, Old); }},
+        {"v_permlane16_b32 v3, v1, s4, -1",
+         {0xD7770003, 0x03040901},
+         [&](u32 i) { return read((i & ~15u) | (i & 8 ? 15 : (Lanes >> (i % 8 * 4)) & 15), Old); }},
+        {"v_permlanex16_b32 v3, v1, s4, -1",
+         {0xD7780003, 0x03040901},
+         [&](u32 i) {
+             return read(((i & ~15u) ^ 16) | (i & 8 ? 15 : (Lanes >> (i % 8 * 4)) & 15), Old);
+         }},
+        {"v_permlanex16_b32 v3, v1, s4, -1 op_sel:[0,1]",
+         {0xD7781003, 0x03040901},
+         [&](u32 i) {
+             return read(((i & ~15u) ^ 16) | (i & 8 ? 15 : (Lanes >> (i % 8 * 4)) & 15), 0);
+         }},
+    };
+    struct alignas(256) Code {
+        std::array<u32, 14> words;
+    };
+    std::vector<Code> programs;
+    for (const auto& test : cases) {
+        programs.push_back({{
+            0xD7650002, 0x000100C1, // v_mbcnt_lo_u32_b32 v2, -1, 0
+            0x4A0204FF, 0x00000064, // v_add_nc_u32 v1, 100, v2
+            0x7E060287,             // v_mov_b32 v3, 7
+            test.instruction[0], test.instruction[1], 0xD76F0002,
+            0x04091103,             // v_lshl_or_b32 v2, v3, 8, v2
+            0xE0702000, 0x80000200, // buffer_store_dword v2, v0, s[0:3], 0 idxen
+            0xBF810000,             // s_endpgm
+        }});
+    }
+    u32* data = At<u32>(VerticesOffset);
+    for (size_t i = 0; i < cases.size(); ++i) {
+        SCOPED_TRACE(cases[i].name);
+        AmdGpu::ShaderMapReset();
+        std::fill_n(data, Count, ~0u);
+        // The programs' addresses may end alike, and the cache goes by their hashes.
+        Fill(MakeBuffer(data, 4, Count, Format32Float), Lanes, 1, 0x8001,
+             std::span{programs[i].words}.first(12), 0, 0x9100 + static_cast<u32>(i));
+        for (u32 thread = 0; thread < Count; ++thread) {
+            const u32 lane = data[thread] & 0xFF;
+            ASSERT_LT(lane, num_lanes);
+            EXPECT_EQ(data[thread] >> 8, cases[i].expected(lane)) << "lane " << lane;
         }
     }
     EXPECT_TRUE(NoValidationErrors());

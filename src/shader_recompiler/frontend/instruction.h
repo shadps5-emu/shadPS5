@@ -6,8 +6,11 @@
 //   2026-12-18  The PS5 has 106 SGPRs. Its MIMG addresses, which needn't be in a row (NSA).
 //   2026-12-24  What the PS5's SMEM adds to an SGPR offset.
 //   2026-12-24  MTBUF has the PS5's one format. Read as the PS4's two, 32_FLOAT was 10_11_11 Snorm.
+//   2026-12-25  All of DPP's controls, with the PS5's row share, row xmask and FI.
 
 #pragma once
+
+#include <optional>
 
 #include "common/assert.h"
 #include "shader_recompiler/frontend/opcodes.h"
@@ -73,19 +76,27 @@ enum class DppCtrl : u16 {
     DppRowRor = 0x121,
     DppRowMirror = 0x140,
     DppRowHalfMirror = 0x141,
+    DppRowShare = 0x150,
+    DppRowXmask = 0x160,
 };
 
 struct DppOperation {
+    // Each lane reads itself.
+    static constexpr u16 IdentityPerm = 0xE4;
+
     DppCtrl op;
     u16 value;
     bool bc;
+    bool fi;
     u8 row_mask;
     u8 bank_mask;
 
-    /// Whether every lane takes part, and one whose source is outside of its row reads zero.
-    [[nodiscard]] bool IsRowShift() const {
-        return (op == DppCtrl::DppRowShl || op == DppCtrl::DppRowShr) && bc && row_mask == 0xF &&
-               bank_mask == 0xF;
+    [[nodiscard]] bool IsIdentity() const {
+        return op == DppCtrl::DppQuadPerm && value == IdentityPerm;
+    }
+    /// Whether no lane is left out, by the masks or as the lane it reads isn't there.
+    [[nodiscard]] bool WritesEveryLane() const {
+        return row_mask == 0xF && bank_mask == 0xF && (bc || IsIdentity());
     }
 };
 
@@ -330,22 +341,31 @@ struct Dpp {
     u32 bank_mask : 4;
     u32 row_mask : 4;
 
-    DppOperation GetOperation() const {
-        if (dpp_ctrl >= u32(DppCtrl::DppQuadPerm) && dpp_ctrl < 0x100) {
-            return {DppCtrl::DppQuadPerm, u16(dpp_ctrl & 0xFF), bool(bc), u8(row_mask),
-                    u8(bank_mask)};
-        } else if (dpp_ctrl >= u32(DppCtrl::DppRowShl) && dpp_ctrl < 0x110) {
-            return {DppCtrl::DppRowShl, u16(dpp_ctrl & 0xF), bool(bc), u8(row_mask), u8(bank_mask)};
-        } else if (dpp_ctrl >= u32(DppCtrl::DppRowShr) && dpp_ctrl < 0x120) {
-            return {DppCtrl::DppRowShr, u16(dpp_ctrl & 0xF), bool(bc), u8(row_mask), u8(bank_mask)};
-        } else if (dpp_ctrl >= u32(DppCtrl::DppRowRor) && dpp_ctrl < 0x130) {
-            return {DppCtrl::DppRowRor, u16(dpp_ctrl & 0xF), bool(bc), u8(row_mask), u8(bank_mask)};
-        } else if (dpp_ctrl == u32(DppCtrl::DppRowMirror)) {
-            return {DppCtrl::DppRowMirror, 0, bool(bc), u8(row_mask), u8(bank_mask)};
-        } else if (dpp_ctrl == u32(DppCtrl::DppRowHalfMirror)) {
-            return {DppCtrl::DppRowHalfMirror, 0, bool(bc), u8(row_mask), u8(bank_mask)};
-        } else {
-            UNREACHABLE_MSG("malformed dpp_ctrl");
+    /// The operation, or nothing for a control there's none for.
+    std::optional<DppOperation> GetOperation() const {
+        const auto make = [this](DppCtrl op, u32 value) {
+            return DppOperation{op, u16(value), bool(bc), bool(fi), u8(row_mask), u8(bank_mask)};
+        };
+        const u32 amount = dpp_ctrl & 0xF;
+        switch (dpp_ctrl & 0x1F0) {
+        case 0x100:
+            return amount != 0 ? std::optional{make(DppCtrl::DppRowShl, amount)} : std::nullopt;
+        case 0x110:
+            return amount != 0 ? std::optional{make(DppCtrl::DppRowShr, amount)} : std::nullopt;
+        case 0x120:
+            return amount != 0 ? std::optional{make(DppCtrl::DppRowRor, amount)} : std::nullopt;
+        case 0x140:
+            if (amount > 1) {
+                return std::nullopt;
+            }
+            return make(amount == 0 ? DppCtrl::DppRowMirror : DppCtrl::DppRowHalfMirror, 0);
+        case 0x150:
+            return make(DppCtrl::DppRowShare, amount);
+        case 0x160:
+            return make(DppCtrl::DppRowXmask, amount);
+        default:
+            return dpp_ctrl < 0x100 ? std::optional{make(DppCtrl::DppQuadPerm, dpp_ctrl)}
+                                    : std::nullopt;
         }
     }
 };
