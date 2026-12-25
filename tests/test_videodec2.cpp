@@ -146,8 +146,8 @@ TEST(Videodec2Test, DecodesToTheGamesBuffer) {
 }
 
 TEST(Videodec2Test, OpensTheCodecs) {
-    // VP9 depends on the FFmpeg, which the externals build without it.
-    for (const auto codec : {ProsperoVideodec2CodecType::Avc, ProsperoVideodec2CodecType::Hevc}) {
+    for (const auto codec : {ProsperoVideodec2CodecType::Avc, ProsperoVideodec2CodecType::Hevc,
+                             ProsperoVideodec2CodecType::Vp9}) {
         auto config = Config();
         config.codec_type = codec;
         const auto memory = MemoryInfo(config);
