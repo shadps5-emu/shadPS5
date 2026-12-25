@@ -61,6 +61,7 @@ using ReadStateFn = int(PS5_SYSV_ABI*)(s32, ProsperoPadData*);
 using SetLightBarFn = int(PS5_SYSV_ABI*)(s32, const ProsperoPadLightBarParam*);
 using ResetLightBarFn = int(PS5_SYSV_ABI*)(s32);
 using ControllerInformationFn = int(PS5_SYSV_ABI*)(s32, ProsperoPadControllerInformation*);
+using GetHandleFn = int(PS5_SYSV_ABI*)(s32, s32, s32);
 using MotionSensorStateFn = int(PS5_SYSV_ABI*)(s32, bool);
 
 InitFn Init() {
@@ -186,6 +187,27 @@ TEST_F(PadTest, OpensReadsAndLightsPlayer1sPad) {
 
     EXPECT_EQ(ReadState()(handle, nullptr), PROSPERO_PAD_ERROR_INVALID_ARG);
     EXPECT_EQ(ReadState()(handle + 1, &data), PROSPERO_PAD_ERROR_INVALID_HANDLE);
+}
+
+// As Dead Cells does: open a pad that is open, and read it by the handle that it has.
+TEST_F(PadTest, GivesAnOpenPadsHandle) {
+    const auto get_handle = Pad<GetHandleFn>("u1GRHp+oWoY");
+    const s32 user = Player1()->user_id;
+    EXPECT_EQ(get_handle(user, 0, 0), PROSPERO_PAD_ERROR_NOT_INITIALIZED);
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    EXPECT_EQ(get_handle(user, 0, 0), PROSPERO_PAD_ERROR_NO_HANDLE);
+    const int opened = Open()(user, 0, 0, nullptr);
+    ASSERT_GT(opened, 0);
+    ASSERT_EQ(Open()(user, 0, 0, nullptr), PROSPERO_PAD_ERROR_ALREADY_OPENED);
+    const int handle = get_handle(user, 0, 0);
+    EXPECT_EQ(handle, opened);
+    EXPECT_EQ(get_handle(user, 2, 0), PROSPERO_PAD_ERROR_NO_HANDLE) << "another port";
+    EXPECT_EQ(get_handle(-1, 0, 0), PROSPERO_PAD_ERROR_NO_HANDLE);
+
+    Input::KeyEvent(SDLK_N, true);
+    ProsperoPadData data{};
+    ASSERT_EQ(ReadState()(handle, &data), PROSPERO_OK);
+    EXPECT_EQ(Bit(data.buttons), Bit(ProsperoPadButtonDataOffset::Cross));
 }
 
 // Only player 1's standard port is the controller: other ports read as disconnected.

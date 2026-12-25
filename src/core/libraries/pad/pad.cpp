@@ -25,6 +25,8 @@
 //   2026-12-24  scePadSetVibration, at the intensity the user set, and scePadSetVibrationMode: the
 //               two motors work in every mode. They stop when the game closes the pad or ends.
 //   2026-12-24  scePadOpen logs why it refuses.
+//   2026-12-25  shadPS4's scePadGetHandle, for games that open a pad again and take the handle
+//               that it has.
 
 #include <algorithm>
 #include <mutex>
@@ -224,6 +226,21 @@ int PS5_SYSV_ABI scePadClose(s32 handle) {
     return PROSPERO_OK;
 }
 
+int PS5_SYSV_ABI scePadGetHandle(ProsperoUserServiceUserId userId, s32 type, s32 index) {
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_PAD_ERROR_NOT_INITIALIZED;
+    }
+    const auto it = g_handles.find({userId, type, index});
+    if (it == g_handles.end()) {
+        LOG_DEBUG(Lib_Pad, "Not open: user_id = {}, type = {}, index = {}", userId, type, index);
+        return PROSPERO_PAD_ERROR_NO_HANDLE;
+    }
+    LOG_TRACE(Lib_Pad, "user_id = {}, type = {}, index = {}, handle = {}", userId, type, index,
+              it->second);
+    return it->second;
+}
+
 int PS5_SYSV_ABI scePadReadState(s32 handle, ProsperoPadData* pData) {
     LOG_TRACE(Lib_Pad, "handle: {}", handle);
     if (pData == nullptr) {
@@ -370,6 +387,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&scePadInit>("hv1luiJrqQM");
     lib.Export<&scePadOpen>("xk0AcarP3V4");
     lib.Export<&scePadClose>("6ncge5+l5Qs");
+    lib.Export<&scePadGetHandle>("u1GRHp+oWoY");
     lib.Export<&scePadReadState>("YndgXqQVV7c");
     lib.Export<&scePadSetLightBar>("RR4novUEENY");
     lib.Export<&scePadResetLightBar>("DscD1i9HX1w");
