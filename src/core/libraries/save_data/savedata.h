@@ -7,6 +7,7 @@
 //               backups or events.
 //   2026-12-23  sceSaveDataDelete.
 //   2026-12-23  DescribeSave, for the save data dialog.
+//   2026-12-25  sceSaveDataGetEventResult.
 
 #pragma once
 
@@ -185,6 +186,25 @@ struct ProsperoSaveDataDelete {
 };
 static_assert(sizeof(ProsperoSaveDataDelete) == 0x40);
 
+enum class ProsperoSaveDataEventType : u32 {
+    UmountBackupEnd = 1,
+    BackupEnd = 2,
+    MemorySyncEnd = 3,
+    CommitBackupEnd = 4,
+};
+
+// The end of something the library did in the background.
+struct ProsperoSaveDataEvent {
+    ProsperoSaveDataEventType type;
+    s32 error_code;
+    s32 user_id;
+    s32 pad;
+    ProsperoSaveDataTitleId title_id;
+    ProsperoSaveDataDirName dir_name;
+    u8 reserved[40];
+};
+static_assert(sizeof(ProsperoSaveDataEvent) == 0x68);
+
 s32 PS5_SYSV_ABI sceSaveDataInitialize3(const void* init);
 s32 PS5_SYSV_ABI sceSaveDataTerminate();
 s32 PS5_SYSV_ABI sceSaveDataCreateTransactionResource(u32 size);
@@ -203,6 +223,9 @@ s32 PS5_SYSV_ABI sceSaveDataSetParam(const ProsperoSaveDataMountPoint* mount_poi
                                      const void* param_buf, std::size_t param_buf_size);
 s32 PS5_SYSV_ABI sceSaveDataSaveIcon(const ProsperoSaveDataMountPoint* mount_point,
                                      const ProsperoSaveDataIcon* icon);
+
+// Takes the oldest event. param must be null.
+s32 PS5_SYSV_ABI sceSaveDataGetEventResult(const void* param, ProsperoSaveDataEvent* event);
 
 // Where the user's saves of a title are on the host.
 std::filesystem::path SaveUserDir(std::string_view title_id, s32 user_id);

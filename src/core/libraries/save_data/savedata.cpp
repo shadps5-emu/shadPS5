@@ -11,11 +11,14 @@
 //   2026-12-23  DescribeSave, for the save data dialog.
 //   2026-12-23  Prepare makes a save that's mounted read-only writable, until its update ends:
 //               //Void Terrarium++ writes all of its saves so.
+//   2026-12-25  sceSaveDataGetEventResult, with the events of Umount2's and Commit's backups. No
+//               backup is made: they end at once.
 
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -52,6 +55,7 @@ constexpr std::string_view TEMPORARY_PREFIX = "sce_tmp_";
 constexpr std::string_view COPY_PREFIX = "sce_prepare_";
 
 struct MountedSave {
+    s32 user_id;
     fs::path path;
     // Where the game has it.
     std::string mount_point;
@@ -65,6 +69,9 @@ std::mutex g_mutex;
 bool g_initialized = false;
 std::array<std::optional<MountedSave>, SAVE_DATA_MOUNT_MAX_COUNT> g_mounts;
 std::set<s32> g_resources;
+// What GetEventResult gives, oldest first. A game that never asks loses the oldest ones.
+constexpr size_t MAX_EVENTS = 20;
+std::deque<ProsperoSaveDataEvent> g_events;
 
 std::string MountPointName(size_t slot) {
     return fmt::format("/savedata{}", slot);
@@ -330,6 +337,22 @@ s32 CommitSave(MountedSave& save) {
     return PROSPERO_OK;
 }
 
+// The end of a save's backup.
+void AddBackupEvent(ProsperoSaveDataEventType type, const MountedSave& save) {
+    ProsperoSaveDataEvent event{};
+    event.type = type;
+    event.error_code = PROSPERO_OK;
+    event.user_id = save.user_id;
+    const auto title_id = TitleId();
+    const auto dir_name = Common::FS::PathToUTF8String(save.path.filename());
+    title_id.copy(event.title_id.data, sizeof(event.title_id.data) - 1);
+    dir_name.copy(event.dir_name.data, sizeof(event.dir_name.data) - 1);
+    if (g_events.size() == MAX_EVENTS) {
+        g_events.pop_front();
+    }
+    g_events.push_back(event);
+}
+
 bool CreateSave(const fs::path& save, u64 blocks, bool copy_icon) {
     std::error_code ec;
     fs::create_directories(SysDir(save), ec);
@@ -379,6 +402,7 @@ s32 PS5_SYSV_ABI sceSaveDataTerminate() {
         return PROSPERO_SAVE_DATA_ERROR_BUSY;
     }
     g_resources.clear();
+    g_events.clear();
     g_initialized = false;
     return PROSPERO_OK;
 }
@@ -598,8 +622,11 @@ s32 PS5_SYSV_ABI sceSaveDataMount3(const ProsperoSaveDataMount3* mount,
 
     const auto slot = static_cast<size_t>(free_slot - g_mounts.begin());
     const auto point = MountPointName(slot);
-    free_slot->emplace(
-        MountedSave{.path = save, .mount_point = point, .read_only = read_only, .update = {}});
+    free_slot->emplace(MountedSave{.user_id = mount->user_id,
+                                   .path = save,
+                                   .mount_point = point,
+                                   .read_only = read_only,
+                                   .update = {}});
     MountSave(**free_slot);
     mount_result->mount_point = {};
     std::memcpy(mount_result->mount_point.data, point.data(), point.size());
@@ -636,6 +663,9 @@ s32 PS5_SYSV_ABI sceSaveDataUmount2(u32 mode, const ProsperoSaveDataMountPoint* 
         if (const s32 error = CommitSave(save); error != PROSPERO_OK) {
             return error;
         }
+    }
+    if ((mode & SAVE_DATA_UMOUNT_MODE_BACKUP_ASYNC) != 0) {
+        AddBackupEvent(ProsperoSaveDataEventType::UmountBackupEnd, save);
     }
     Unmount(*slot);
     return PROSPERO_OK;
@@ -710,6 +740,9 @@ s32 PS5_SYSV_ABI sceSaveDataCommit(const ProsperoSaveDataCommitParam* param) {
                 return error;
             }
             committed = true;
+            if (param->commit_mode == SAVE_DATA_COMMIT_MODE_BACKUP_ASYNC) {
+                AddBackupEvent(ProsperoSaveDataEventType::CommitBackupEnd, *mounted);
+            }
         }
     }
     if (!committed) {
@@ -792,6 +825,27 @@ s32 PS5_SYSV_ABI sceSaveDataDelete(const ProsperoSaveDataDelete* del) {
         return PROSPERO_SAVE_DATA_ERROR_INTERNAL;
     }
     fs::remove_all(temporary, ec);
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceSaveDataGetEventResult(const void* param, ProsperoSaveDataEvent* event) {
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_SAVE_DATA_ERROR_NOT_INITIALIZED;
+    }
+    if (param != nullptr || event == nullptr) {
+        LOG_ERROR(Lib_SaveData, "param = {}, event = {}", fmt::ptr(param), fmt::ptr(event));
+        return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    }
+    // Games ask for one over and over.
+    if (g_events.empty()) {
+        LOG_TRACE(Lib_SaveData, "None");
+        return PROSPERO_SAVE_DATA_ERROR_NOT_FOUND;
+    }
+    *event = g_events.front();
+    g_events.pop_front();
+    LOG_DEBUG(Lib_SaveData, "type = {}, dir_name = {}", static_cast<u32>(event->type),
+              event->dir_name.data);
     return PROSPERO_OK;
 }
 
@@ -914,6 +968,7 @@ void Reset() {
         }
     }
     g_resources.clear();
+    g_events.clear();
     g_initialized = false;
 }
 
@@ -924,6 +979,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceSaveDataCreateTransactionResource>("gjRZNnw0JPE");
     lib.Export<&sceSaveDataDeleteTransactionResource>("lJUQuaKqoKY");
     lib.Export<&sceSaveDataDirNameSearch>("dyIhnXq-0SM");
+    lib.Export<&sceSaveDataGetEventResult>("j8xKtiFj0SY");
     lib.Export<&sceSaveDataInitialize3>("TywrFKCoLGY");
     lib.Export<&sceSaveDataMount3>("ZP4e7rlzOUk");
     lib.Export<&sceSaveDataPrepare>("sDCBrmc61XU");

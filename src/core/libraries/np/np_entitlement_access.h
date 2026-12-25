@@ -4,6 +4,7 @@
 // History:
 //   2026-12-24  libSceNpEntitlementAccess's sceNpEntitlementAccessInitialize and
 //               sceNpEntitlementAccessGetAddcontEntitlementInfoList.
+//   2026-12-25  sceNpEntitlementAccessGetAddcontEntitlementInfo.
 
 #pragma once
 
@@ -42,6 +43,9 @@ sceNpEntitlementAccessInitialize(const ProsperoNpEntitlementAccessInitParam* ini
 s32 PS5_SYSV_ABI sceNpEntitlementAccessGetAddcontEntitlementInfoList(
     u32 service_label, ProsperoNpEntitlementAccessAddcontEntitlementInfo* list, u32 list_num,
     u32* hit_num);
+s32 PS5_SYSV_ABI sceNpEntitlementAccessGetAddcontEntitlementInfo(
+    u32 service_label, const ProsperoNpUnifiedEntitlementLabel* entitlement_label,
+    ProsperoNpEntitlementAccessAddcontEntitlementInfo* info);
 
 void RegisterLib(HleModuleDefinition& module);
 

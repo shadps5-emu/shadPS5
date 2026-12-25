@@ -666,6 +666,16 @@ TEST(EntitlementTest, NoAdditionalContent) {
               PROSPERO_OK);
     EXPECT_EQ(count, 0u);
     EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfoList(0, list, 2, nullptr), BAD);
+
+    // Dead Cells asks for each of its own by name.
+    const ProsperoNpUnifiedEntitlementLabel label{.data = "DEADCELLSDLC0001"};
+    ProsperoNpEntitlementAccessAddcontEntitlementInfo info;
+    std::memset(&info, 0x55, sizeof(info));
+    EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfo(0, nullptr, &info), BAD);
+    EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfo(0, &label, nullptr), BAD);
+    EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfo(0, &label, &info),
+              PROSPERO_NP_ENTITLEMENT_ACCESS_ERROR_NO_ENTITLEMENT);
+    EXPECT_EQ(info.download_status, 0u);
 }
 
 // By the NIDs the games ask for them by, from the modules they name.
@@ -742,6 +752,8 @@ TEST_F(NpTest, Exports) {
     EXPECT_EQ(
         find("libSceNpEntitlementAccess", "TFyU+KFBv54"),
         HleFunctionAddress<&Entitlement::sceNpEntitlementAccessGetAddcontEntitlementInfoList>());
+    EXPECT_EQ(find("libSceNpEntitlementAccess", "xddD23+8TfQ"),
+              HleFunctionAddress<&Entitlement::sceNpEntitlementAccessGetAddcontEntitlementInfo>());
     // Its own name isn't its library's.
     EXPECT_EQ(find("libSceAppContent", "R9lA82OraNs", "libSceAppContentUtil"),
               HleFunctionAddress<&Libraries::AppContent::sceAppContentInitialize>());

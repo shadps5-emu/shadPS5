@@ -563,6 +563,57 @@ TEST_F(SaveDataTest, UnmountingAnUpdate) {
     EXPECT_EQ(ReadHost(saves / "save" / "file"), "new");
 }
 
+// Dead Cells unmounts its save with a backup and waits for the backup's end.
+TEST_F(SaveDataTest, BackupEvents) {
+    ProsperoSaveDataEvent event{};
+    EXPECT_EQ(sceSaveDataGetEventResult(nullptr, nullptr), PROSPERO_SAVE_DATA_ERROR_PARAMETER);
+    EXPECT_EQ(sceSaveDataGetEventResult(&event, &event), PROSPERO_SAVE_DATA_ERROR_PARAMETER);
+    EXPECT_EQ(sceSaveDataGetEventResult(nullptr, &event), PROSPERO_SAVE_DATA_ERROR_NOT_FOUND);
+
+    const s32 resource = sceSaveDataCreateTransactionResource(0);
+    ASSERT_EQ(Mount("SAVEDATA00", SAVE_DATA_MOUNT_MODE_CREATE2), PROSPERO_OK);
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    ASSERT_EQ(Commit(resource, SAVE_DATA_COMMIT_MODE_BACKUP_ASYNC), PROSPERO_OK);
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    // One that fails has no backup.
+    EXPECT_EQ(Umount(SAVE_DATA_UMOUNT_MODE_BACKUP_ASYNC), PROSPERO_SAVE_DATA_ERROR_BUSY);
+    ASSERT_EQ(Umount(SAVE_DATA_UMOUNT_MODE_COMMIT | SAVE_DATA_UMOUNT_MODE_BACKUP_ASYNC),
+              PROSPERO_OK);
+    for (const auto type :
+         {ProsperoSaveDataEventType::CommitBackupEnd, ProsperoSaveDataEventType::UmountBackupEnd}) {
+        std::memset(&event, 0x55, sizeof(event));
+        ASSERT_EQ(sceSaveDataGetEventResult(nullptr, &event), PROSPERO_OK);
+        EXPECT_EQ(event.type, type);
+        EXPECT_EQ(event.error_code, PROSPERO_OK);
+        EXPECT_EQ(event.user_id, user);
+        EXPECT_LE(std::strlen(event.title_id.data), 9u);
+        EXPECT_STREQ(event.dir_name.data, "SAVEDATA00");
+    }
+    EXPECT_EQ(sceSaveDataGetEventResult(nullptr, &event), PROSPERO_SAVE_DATA_ERROR_NOT_FOUND);
+
+    // Without a backup there's no event, and only the last 20 are kept.
+    ASSERT_EQ(Mount("SAVEDATA00", SAVE_DATA_MOUNT_MODE_RDONLY), PROSPERO_OK);
+    ASSERT_EQ(Umount(), PROSPERO_OK);
+    EXPECT_EQ(sceSaveDataGetEventResult(nullptr, &event), PROSPERO_SAVE_DATA_ERROR_NOT_FOUND);
+    for (int i = 0; i < 25; ++i) {
+        ASSERT_EQ(Mount("SAVEDATA00", SAVE_DATA_MOUNT_MODE_RDONLY), PROSPERO_OK);
+        ASSERT_EQ(Umount(SAVE_DATA_UMOUNT_MODE_BACKUP_ASYNC), PROSPERO_OK);
+    }
+    int count = 0;
+    while (sceSaveDataGetEventResult(nullptr, &event) == PROSPERO_OK) {
+        ++count;
+    }
+    EXPECT_EQ(count, 20);
+
+    // The next game starts without them.
+    ASSERT_EQ(Mount("SAVEDATA00", SAVE_DATA_MOUNT_MODE_RDONLY), PROSPERO_OK);
+    ASSERT_EQ(Umount(SAVE_DATA_UMOUNT_MODE_BACKUP_ASYNC), PROSPERO_OK);
+    Reset();
+    EXPECT_EQ(sceSaveDataGetEventResult(nullptr, &event), PROSPERO_SAVE_DATA_ERROR_NOT_INITIALIZED);
+    ASSERT_EQ(sceSaveDataInitialize3(nullptr), PROSPERO_OK);
+    EXPECT_EQ(sceSaveDataGetEventResult(nullptr, &event), PROSPERO_SAVE_DATA_ERROR_NOT_FOUND);
+}
+
 TEST_F(SaveDataTest, Params) {
     ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
     const auto point = Point("/savedata0");
@@ -790,5 +841,6 @@ TEST_F(SaveDataTest, Exports) {
     EXPECT_EQ(find("85zul--eGXs"), HleFunctionAddress<&sceSaveDataSetParam>());
     EXPECT_EQ(find("c88Yy54Mx0w"), HleFunctionAddress<&sceSaveDataSaveIcon>());
     EXPECT_EQ(find("S1GkePI17zQ"), HleFunctionAddress<&sceSaveDataDelete>());
+    EXPECT_EQ(find("j8xKtiFj0SY"), HleFunctionAddress<&sceSaveDataGetEventResult>());
     EXPECT_EQ(find("ie7qhZ4X0Cc"), HleFunctionAddress<&sceSaveDataCommit>());
 }

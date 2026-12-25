@@ -5,6 +5,12 @@
 //   2026-12-24  sceNpEntitlementAccessInitialize and
 //               sceNpEntitlementAccessGetAddcontEntitlementInfoList. No additional content is
 //               installed yet, so the user has none.
+//   2026-12-25  sceNpEntitlementAccessGetAddcontEntitlementInfo, which says so for each.
+
+#include <algorithm>
+#include <iterator>
+#include <string_view>
+#include <fmt/format.h>
 
 #include "common/logging/log.h"
 #include "core/libraries/libs.h"
@@ -36,10 +42,28 @@ s32 PS5_SYSV_ABI sceNpEntitlementAccessGetAddcontEntitlementInfoList(
     return PROSPERO_OK;
 }
 
+s32 PS5_SYSV_ABI sceNpEntitlementAccessGetAddcontEntitlementInfo(
+    u32 service_label, const ProsperoNpUnifiedEntitlementLabel* entitlement_label,
+    ProsperoNpEntitlementAccessAddcontEntitlementInfo* info) {
+    if (entitlement_label == nullptr || info == nullptr) {
+        LOG_ERROR(Lib_NpEntitlement, "entitlement_label = {}, info = {}",
+                  fmt::ptr(entitlement_label), fmt::ptr(info));
+        return PROSPERO_NP_ENTITLEMENT_ACCESS_ERROR_PARAMETER;
+    }
+    const auto& data = entitlement_label->data;
+    const std::string_view label{data, std::find(std::begin(data), std::end(data), '\0')};
+    LOG_INFO(Lib_NpEntitlement, "service_label = {}, entitlement_label = {}: not there",
+             service_label, label);
+    // TODO: the additional content the user installed.
+    *info = {};
+    return PROSPERO_NP_ENTITLEMENT_ACCESS_ERROR_NO_ENTITLEMENT;
+}
+
 void RegisterLib(HleModuleDefinition& module) {
     auto& lib = module.AddLibrary("libSceNpEntitlementAccess", 1, "libSceNpEntitlementAccess");
     lib.Export<&sceNpEntitlementAccessInitialize>("jO8DM8oyego");
     lib.Export<&sceNpEntitlementAccessGetAddcontEntitlementInfoList>("TFyU+KFBv54");
+    lib.Export<&sceNpEntitlementAccessGetAddcontEntitlementInfo>("xddD23+8TfQ");
 }
 
 } // namespace Libraries::Np::NpEntitlementAccess
