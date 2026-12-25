@@ -20,6 +20,7 @@
 //   2026-12-25  sceAgcDcbSetIndexSize_0600, and the driver's resource registration.
 //   2026-12-25  The compute command buffers' packet writers and submit, the driver's events with
 //               SignalInterrupt, which triggers them, and sceAgcGetIsTrinityMode.
+//   2026-12-25  sceAgcWriteDataPatchSetAddressOrOffset and sceAgcBranchPatchSetThenTarget.
 
 #pragma once
 
@@ -338,6 +339,9 @@ u32* PS5_SYSV_ABI sceAgcDcbWaitUntilSafeForRendering(CommandBuffer* buf, u32 vid
 s32 PS5_SYSV_ABI sceAgcDmaDataPatchSetDstAddressOrOffset(u32* cmd, u64 dst_address_or_offset);
 s32 PS5_SYSV_ABI sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate(
     u32* cmd, u64 src_address_or_offset_or_immediate);
+s32 PS5_SYSV_ABI sceAgcWriteDataPatchSetAddressOrOffset(u32* cmd, u64 address_or_offset);
+s32 PS5_SYSV_ABI sceAgcBranchPatchSetThenTarget(u32* cmd, u8 cache_policy,
+                                                const volatile u32* target, u32 size_dw);
 s32 PS5_SYSV_ABI sceAgcWaitRegMemPatchAddress(u32* cmd, const volatile void* address);
 s32 PS5_SYSV_ABI sceAgcQueueEndOfPipeActionPatchAddress(u32* cmd, const volatile u64* address);
 

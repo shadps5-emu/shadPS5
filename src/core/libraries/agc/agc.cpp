@@ -47,6 +47,9 @@
 //   2026-12-25  The compute queues: AgcDriverSubmitAcb and the Acb functions, which write what
 //               the Dcb ones do. AgcDriverAddEqEvent and AgcDriverDeleteEqEvent, and
 //               AgcGetIsTrinityMode: it's never a Pro.
+//   2026-12-25  AgcWriteDataPatchSetAddressOrOffset and AgcBranchPatchSetThenTarget, for games that
+//               write the packet first and its address later, and the size of the indirect UC
+//               registers' packet.
 
 #include <algorithm>
 #include <array>
@@ -525,6 +528,10 @@ u64 PS5_SYSV_ABI sceAgcDcbSetCxRegistersIndirectGetSize() {
 }
 
 u64 PS5_SYSV_ABI sceAgcDcbSetShRegistersIndirectGetSize() {
+    return RegIndirectPacketSizeDw * sizeof(u32);
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbSetUcRegistersIndirectGetSize() {
     return RegIndirectPacketSizeDw * sizeof(u32);
 }
 
@@ -1492,6 +1499,29 @@ s32 PS5_SYSV_ABI sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate(
     return PROSPERO_OK;
 }
 
+s32 PS5_SYSV_ABI sceAgcWriteDataPatchSetAddressOrOffset(u32* cmd, u64 address_or_offset) {
+    LOG_TRACE(Lib_Agc, "cmd = {}, address = {:#x}", fmt::ptr(cmd), address_or_offset);
+    if (cmd == nullptr || PacketOpcode(cmd) != Pm4::IT_WRITE_DATA) {
+        LOG_ERROR(Lib_Agc, "Not a data write: {}", fmt::ptr(cmd));
+        return PROSPERO_AGC_ERROR_INVALID_PACKET;
+    }
+    cmd[2] = static_cast<u32>(address_or_offset) & ~0x3u;
+    cmd[3] = static_cast<u32>(address_or_offset >> 32);
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceAgcBranchPatchSetThenTarget(u32* cmd, u8 cache_policy,
+                                                const volatile u32* target, u32 size_dw) {
+    LOG_TRACE(Lib_Agc, "cmd = {}, target = {:#x} of {}", fmt::ptr(cmd),
+              reinterpret_cast<u64>(target), size_dw);
+    if (cmd == nullptr || PacketOpcode(cmd) != Pm4::IT_INDIRECT_BUFFER) {
+        LOG_ERROR(Lib_Agc, "Not a branch: {}", fmt::ptr(cmd));
+        return PROSPERO_AGC_ERROR_INVALID_PACKET;
+    }
+    WriteBranchTarget(cmd + 8, target, cache_policy, size_dw);
+    return PROSPERO_OK;
+}
+
 s32 PS5_SYSV_ABI sceAgcWaitRegMemPatchAddress(u32* cmd, const volatile void* address) {
     LOG_TRACE(Lib_Agc, "cmd = {}, address = {}", fmt::ptr(cmd),
               fmt::ptr(const_cast<const void*>(address)));
@@ -1864,6 +1894,9 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate>("cdDRpqcFGbU");
     lib.Export<&sceAgcWaitRegMemPatchAddress>("3KDcnM3lrcU");
     lib.Export<&sceAgcQueueEndOfPipeActionPatchAddress>("0fWWK5uG9rQ");
+    lib.Export<&sceAgcWriteDataPatchSetAddressOrOffset>("fPSCdQxgpSw");
+    lib.Export<&sceAgcBranchPatchSetThenTarget>("7Wa3aeJgeVU");
+    lib.Export<&sceAgcDcbSetUcRegistersIndirectGetSize>("UQGTw4xRlcM");
     lib.Export<&sceAgcAcbAcquireMem>("KT-hTp-Ch14");
     lib.Export<&sceAgcAcbDmaData>("-RnpfpxIhec");
     lib.Export<&sceAgcAcbEventWrite>("cFazmnXpJOE");

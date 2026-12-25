@@ -649,6 +649,41 @@ TEST(OberonTest, AgcSyncBlockAsTheGameBuildsIt) {
     EXPECT_EQ(other.regs.reg_array[Sh(0x10)], 7u);
 }
 
+// A write and a branch made without their addresses, which are patched in later.
+TEST(OberonTest, AgcPatchesWriteAndBranch) {
+    using namespace Libraries::Agc;
+    std::vector<u32> dcb(64, 0xDEADBEEF);
+    CommandBuffer cb{};
+    cb.bottom = dcb.data();
+    cb.top = dcb.data() + dcb.size();
+    cb.cursor_up = cb.bottom;
+    cb.cursor_down = cb.top;
+    alignas(8) u32 dst[4] = {1, 2, 3, 4};
+    const u32 data[2] = {0x55, 0x66};
+    const Dcb next = Dcb{}.Put({Pm4Header(3, 0x76, 0), 0x10, 7});
+    u32* write = sceAgcDcbWriteData(&cb, 5, 0, 0, data, 2, 0, 1);
+    u32* branch = sceAgcCbBranch(&cb, 1, 0, nullptr, 0, 0, 0, nullptr, 0, 0, nullptr, 0);
+    ASSERT_TRUE(write && branch);
+    EXPECT_EQ(sceAgcWriteDataPatchSetAddressOrOffset(write, reinterpret_cast<u64>(&dst[1])),
+              PROSPERO_OK);
+    EXPECT_EQ(sceAgcBranchPatchSetThenTarget(branch, 0, next.dwords.data(),
+                                             static_cast<u32>(next.dwords.size())),
+              PROSPERO_OK);
+    // Only on their own packets.
+    EXPECT_NE(sceAgcWriteDataPatchSetAddressOrOffset(branch, 0), PROSPERO_OK);
+    EXPECT_NE(sceAgcWriteDataPatchSetAddressOrOffset(nullptr, 0), PROSPERO_OK);
+    EXPECT_NE(sceAgcBranchPatchSetThenTarget(write, 0, nullptr, 0), PROSPERO_OK);
+
+    Oberon gpu;
+    gpu.SubmitGfx({dcb.data(), static_cast<size_t>(cb.cursor_up - cb.bottom)});
+    gpu.WaitGpuIdle();
+    EXPECT_EQ(dst[0], 1u);
+    EXPECT_EQ(dst[1], 0x55u);
+    EXPECT_EQ(dst[2], 0x66u);
+    EXPECT_EQ(dst[3], 4u);
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 7u);
+}
+
 // The game's other block: a copy through L2 of 8 bytes, its source patched to a NOP's payload.
 TEST(OberonTest, AgcCopyFromANopsPayload) {
     using namespace Libraries::Agc;
