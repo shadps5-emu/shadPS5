@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
@@ -55,10 +56,14 @@ namespace {
 		0xE8, 0xDB, 0xFF, 0xFF, 0xFF, 0xC3,
 		// 0x26: sub rsp, 8; call rdi; add rsp, 8; ret
 		0x48, 0x83, 0xEC, 0x08, 0xFF, 0xD7, 0x48, 0x83, 0xC4, 0x08, 0xC3,
+		// 0x31: push rbp; mov rbp, rsp; call 0x00; pop rbp; ret
+		0x55, 0x48, 0x89, 0xE5, 0xE8, 0xC6, 0xFF, 0xFF, 0xFF, 0x5D, 0xC3,
+		// 0x3C: push rbp; mov rbp, rsp; call 0x31; pop rbp; ret
+		0x55, 0x48, 0x89, 0xE5, 0xE8, 0xEC, 0xFF, 0xFF, 0xFF, 0x5D, 0xC3,
 	};
 // clang-format on
 constexpr u64 READ = 0x00, WRITE = 0x04, ILLEGAL = 0x08, FATAL_ERROR = 0x0B, OTHER_INT = 0x1A,
-              CALLS_READ = 0x20, CALLS_RDI = 0x26;
+              CALLS_READ = 0x20, CALLS_RDI = 0x26, CALLS_WITH_FRAMES = 0x3C;
 
 using Guest = u64(PS5_SYSV_ABI*)(u64, u64);
 
@@ -272,6 +277,33 @@ TEST_F(SignalsTest, UnhandledRead) {
     for (std::sregex_iterator it{log.begin(), log.end(), in_eboot}, end; it != end; ++it) {
         EXPECT_LT(std::stoull((*it)[1].str(), nullptr, 16), 0x10000u) << it->str();
     }
+}
+
+// The calls the frame pointers lead through, the code there, and what the registers point to.
+TEST_F(SignalsTest, UnhandledReadWithFrames) {
+    static const std::array<u8, 0x80> pointed = [] {
+        std::array<u8, 0x80> bytes{};
+        bytes[0] = 0xAB;
+        bytes[0x7F] = 0xCD;
+        return bytes;
+    }();
+    EXPECT_DEATH(
+        {
+            LogToFile();
+            Call(CALLS_WITH_FRAMES, 0x10, reinterpret_cast<u64>(pointed.data()));
+        },
+        "crash test: logging to crash.txt");
+    const auto log = ReadLog();
+    EXPECT_TRUE(Has(log, "eboot.bin+0x0: mov rax, [rdi]")) << log;
+    const std::regex called{R"(called from 0x[0-9a-f]+ eboot\.bin\+0x45\n)"};
+    EXPECT_TRUE(std::regex_search(log, called)) << log;
+    const std::regex code{R"(  code 0x[0-9a-f]+: 488b07c3488937c3)"};
+    EXPECT_TRUE(std::regex_search(log, code)) << log;
+    // All of the 0x80 bytes there, in four lines.
+    const std::regex first{R"(  rsi 0x[0-9a-f]+: ab00)"}, last{R"(  rsi 0x[0-9a-f]+: 0+cd\n)"};
+    EXPECT_TRUE(std::regex_search(log, first)) << log;
+    EXPECT_TRUE(std::regex_search(log, last)) << log;
+    EXPECT_FALSE(Has(log, "  rdi 0x")) << "can't be read: " << log;
 }
 
 TEST_F(SignalsTest, StubCallsNameTheirCaller) {

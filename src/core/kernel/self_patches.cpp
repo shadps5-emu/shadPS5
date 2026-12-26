@@ -5,12 +5,15 @@
 //   2026-12-13  From shadPS4's self_patches.cpp: the instructions the host can't run are patched
 //               ahead, with a trampoline area after each module. No static patching, game patches
 //               or guest rdtsc patching yet.
+//   2026-12-26  The guest's rdtsc reads the TSC that sceKernelReadTsc returns. Before, a game that
+//               reads it itself ran as much too fast as the host's TSC is faster than the PS5's.
 
 #include "common/logging/log.h"
 #include "core/cpu_patches.h"
 #include "core/kernel/address_space.h"
 #include "core/kernel/self_patches.h"
 #include "core/kernel/vm_map.h"
+#include "core/libraries/kernel/time.h"
 
 namespace Core::SelfPatches {
 
@@ -49,10 +52,18 @@ void TrackExecutableSegment(VAddr segment_addr, u64 segment_size,
 
 void ApplyPatches(std::string_view name,
                   const std::vector<std::pair<VAddr, u64>>& executable_segments) {
-    // TODO: static patching from the EH frame's function starts, and the guest's rdtsc.
+    // TODO: static patching from the EH frame's function starts.
     u64 patched_instructions = 0;
+    u64 tsc_reads = 0;
     for (const auto& [segment_addr, segment_size] : executable_segments) {
         patched_instructions += PrePatchInstructions(segment_addr, segment_size);
+        tsc_reads += PatchTscReads(segment_addr, segment_size, Libraries::Kernel::TscMultiplier());
+    }
+    if (tsc_reads != 0) {
+        LOG_INFO(Core_Linker, "{}: {} reads of the TSC patched, the host's runs at {:.3f} GHz",
+                 name, tsc_reads,
+                 static_cast<double>(Libraries::Kernel::PROSPERO_TSC_FREQUENCY) * 4.294967296 /
+                     static_cast<double>(Libraries::Kernel::TscMultiplier()));
     }
     if (patched_instructions != 0) {
         LOG_INFO(Core_Linker, "{}: {} instructions patched for the host", name,

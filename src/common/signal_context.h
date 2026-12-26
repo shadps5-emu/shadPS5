@@ -4,6 +4,7 @@
 // History:
 //   2026-11-24  From shadPS4's signal_context.h, without GetXmmPointer. GetRegisters is
 //               shadPS5's, for crash reports.
+//   2026-12-26  SetTsc.
 
 #pragma once
 
@@ -26,5 +27,8 @@ struct Registers {
 };
 
 Registers GetRegisters(void* ctx);
+
+/// What rdtsc leaves: the counter's halves in edx and eax, and with rdtscp the CPU in ecx.
+void SetTsc(void* ctx, u64 tsc, const u32* cpu);
 
 } // namespace Common

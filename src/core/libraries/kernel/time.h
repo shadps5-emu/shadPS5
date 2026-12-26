@@ -11,6 +11,7 @@
 //   2026-12-11  The TSC and the process time counter, at the PS5's TSC frequency.
 //   2026-12-13  RegisterTime takes the HLE module definition, for the new linker.
 //   2026-12-23  getrusage and its result.
+//   2026-12-26  TscMultiplier.
 
 #pragma once
 
@@ -86,6 +87,8 @@ constexpr int PROSPERO_CLOCK_PROCESS_CPUTIME_ID = 21;
 
 // The PS5's TSC frequency, which the TSC and the process time counter count at.
 constexpr u64 PROSPERO_TSC_FREQUENCY = 1'594'023'850;
+// The ratio of that to the host's, as 32.32 fixed point. Measured on first use.
+u64 TscMultiplier();
 
 u64 PS5_SYSV_ABI sceKernelGetProcessTime();
 u64 PS5_SYSV_ABI sceKernelReadTsc();

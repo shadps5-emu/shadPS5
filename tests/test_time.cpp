@@ -9,7 +9,9 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <xbyak/xbyak.h>
 
+#include "core/cpu_patches.h"
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/kernel/time.h"
@@ -143,6 +145,128 @@ TEST(TimeTest, TscCountsAtThePs5sFrequency) {
     const double counted =
         static_cast<double>(end_tsc - start_tsc) / static_cast<double>(sceKernelGetTscFrequency());
     EXPECT_NEAR(counted, elapsed, elapsed * 0.05);
+}
+
+// A game's own rdtsc, which Quake may time itself with, reads what sceKernelReadTsc does.
+TEST(TimeTest, TheGamesRdtscCountsLikeTheTsc) {
+    using namespace Xbyak::util;
+    constexpr size_t ModuleSize = 0x1000;
+    Xbyak::CodeGenerator c{ModuleSize * 2}; // a module, and its trampolines after it
+    const auto add = [&] {
+        c.align(16);
+        return c.getCurr();
+    };
+    // As compilers put it, with the shift right after.
+    const auto* const plain = add();
+    c.rdtsc();
+    c.shl(rdx, 32);
+    c.or_(rax, rdx);
+    c.ret();
+    const auto* const with_cpu = add();
+    c.rdtscp();
+    c.mov(r8d, ecx);
+    c.shl(rdx, 32);
+    c.or_(rax, rdx);
+    c.ret();
+    // With another instruction in between, and the flags kept: the carry is the lowest bit.
+    const auto* const with_flags = add();
+    c.stc();
+    c.rdtsc();
+    c.mov(r8, rax);
+    c.setc(r9b);
+    c.shl(rdx, 32);
+    c.or_(rdx, r8);
+    c.mov(rax, rdx);
+    c.or_(al, 1);
+    c.and_(al, r9b);
+    c.ret();
+    // With something at an offset from the instruction pointer, which is moved along.
+    Xbyak::Label data;
+    const auto* const relative = add();
+    c.rdtsc();
+    c.mov(r8, ptr[rip + data]);
+    c.shl(rdx, 32);
+    c.or_(rax, rdx);
+    c.cmp(r8d, 0x1234);
+    c.mov(ecx, 0);
+    c.cmovne(rax, rcx);
+    c.ret();
+    // The same bytes in a constant: they're left alone.
+    const auto* const constant = add();
+    c.mov(eax, 0x310F);
+    c.ret();
+    // The bytes before code that shifts a register of its own, as in one game's data.
+    const auto* const other_shift = add();
+    c.rdtsc();
+    c.mov(edx, 3);
+    c.shl(rdx, 32);
+    c.mov(rax, rdx);
+    c.ret();
+    c.align(16);
+    c.L(data);
+    c.dq(0x1234);
+    c.nop(ModuleSize - c.getSize());
+
+    auto* const module = const_cast<u8*>(c.getCode());
+    Core::RegisterPatchModule(module, ModuleSize, module + ModuleSize, ModuleSize);
+    EXPECT_EQ(Core::PatchTscReads(reinterpret_cast<u64>(module), ModuleSize, TscMultiplier()), 4u);
+    EXPECT_EQ(Core::PatchTscReads(reinterpret_cast<u64>(module), ModuleSize, TscMultiplier()), 0u)
+        << "once";
+
+    const auto call = [](const u8* code) {
+        return reinterpret_cast<u64(PS5_SYSV_ABI*)()>(reinterpret_cast<uintptr_t>(code))();
+    };
+    for (const u8* read : {plain, with_cpu, relative}) {
+        for (int i = 0; i < 1000; ++i) {
+            const u64 before = sceKernelReadTsc();
+            const u64 tsc = call(read);
+            ASSERT_GE(tsc, before);
+            ASSERT_LE(tsc, sceKernelReadTsc());
+        }
+    }
+    EXPECT_EQ(call(with_flags) & 0xFF, 1u);
+    EXPECT_EQ(call(constant), 0x310Fu);
+    EXPECT_EQ(call(other_shift), 0x3'0000'0000u);
+    Core::UnregisterPatchModule(module);
+}
+
+// Where there's no room for a jump's trampoline, the read traps and counts the same.
+TEST(TimeTest, ATrappedRdtscCountsLikeTheTsc) {
+    using namespace Xbyak::util;
+    constexpr size_t ModuleSize = 0x1000;
+    Xbyak::CodeGenerator c{ModuleSize * 2};
+    const auto add = [&] {
+        c.align(16);
+        return c.getCurr();
+    };
+    const auto* const plain = add();
+    c.rdtsc();
+    c.shl(rdx, 32);
+    c.or_(rax, rdx);
+    c.ret();
+    const auto* const with_cpu = add();
+    c.mov(ecx, -1);
+    c.rdtscp();
+    c.shl(rdx, 32);
+    c.or_(rax, rdx);
+    c.cmp(ecx, -1);
+    c.mov(ecx, 0);
+    c.cmove(rax, rcx);
+    c.ret();
+    c.nop(ModuleSize - c.getSize());
+    auto* const module = const_cast<u8*>(c.getCode());
+    Core::RegisterPatchModule(module, ModuleSize, module + ModuleSize, 8);
+    EXPECT_EQ(Core::PatchTscReads(reinterpret_cast<u64>(module), ModuleSize, TscMultiplier()), 2u);
+    for (const u8* read : {plain, with_cpu}) {
+        for (int i = 0; i < 100; ++i) {
+            const u64 before = sceKernelReadTsc();
+            const u64 tsc =
+                reinterpret_cast<u64(PS5_SYSV_ABI*)()>(reinterpret_cast<uintptr_t>(read))();
+            ASSERT_GE(tsc, before);
+            ASSERT_LE(tsc, sceKernelReadTsc());
+        }
+    }
+    Core::UnregisterPatchModule(module);
 }
 
 TEST(TimeTest, ProcessTimeCounterCountsLikeTheTsc) {

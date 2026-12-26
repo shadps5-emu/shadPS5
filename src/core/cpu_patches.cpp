@@ -15,6 +15,9 @@
 //               instead of shadPS4's LDT.
 //   2026-12-13  A patch made when the instruction faults makes the instruction's pages writable
 //               while it writes them: the new linker leaves a module's code read-only.
+//   2026-12-26  The guest's rdtsc and rdtscp, ahead of time on every platform. They never fault, so
+//               they're looked for: one is a pair of halves that the code shifts together. Where
+//               the code after it can't be moved for a jump, it traps instead.
 
 #include <algorithm>
 #include <array>
@@ -28,6 +31,11 @@
 #include <Zydis/Zydis.h>
 #include <fmt/format.h>
 #include <xbyak/xbyak.h>
+#ifdef _MSC_VER
+#include <intrin.h>
+#else
+#include <x86intrin.h>
+#endif
 #include "common/assert.h"
 #include "common/decoder.h"
 #include "common/logging/log.h"
@@ -373,6 +381,11 @@ struct PatchModule {
     /// Tracker for patched code locations.
     std::set<u8*> patched;
 
+    /// The reads of the TSC that trap, and whether each is an rdtscp.
+    std::map<u8*, bool> trapped_tsc_reads;
+    /// What the host's TSC is scaled by for them, as 32.32 fixed point.
+    u64 tsc_multiplier{};
+
     /// Code generator for patching the module.
     Xbyak::CodeGenerator patch_gen;
 
@@ -603,7 +616,39 @@ static bool PatchesAccessViolationHandler(void* context, void* /* fault_address 
     return TryPatchJit(Common::GetRip(context));
 }
 
+// Carries out a read of the TSC that was replaced with an illegal instruction.
+static bool TryReadTsc(void* context) {
+    auto* const code = static_cast<u8*>(Common::GetRip(context));
+    std::scoped_lock modules_lock{modules_mutex};
+    auto* module = GetModule(code);
+    if (module == nullptr) {
+        return false;
+    }
+    std::unique_lock lock{module->mutex};
+    const auto read = module->trapped_tsc_reads.find(code);
+    if (read == module->trapped_tsc_reads.end()) {
+        return false;
+    }
+    unsigned int cpu = 0;
+    const u64 host = read->second ? __rdtscp(&cpu) : __rdtsc();
+#ifdef _MSC_VER
+    u64 high;
+    const u64 low = _umul128(host, module->tsc_multiplier, &high);
+    const u64 tsc = (high << 32) | (low >> 32);
+#else
+    const u64 tsc =
+        static_cast<u64>((static_cast<unsigned __int128>(host) * module->tsc_multiplier) >> 32);
+#endif
+    const u32 cpu_id = cpu;
+    Common::SetTsc(context, tsc, read->second ? &cpu_id : nullptr);
+    Common::IncrementRip(context, read->second ? 3 : 2);
+    return true;
+}
+
 static bool PatchesIllegalInstructionHandler(void* context) {
+    if (TryReadTsc(context)) {
+        return true;
+    }
     // TODO: SSE4a's 4-byte EXTRQ and INSERTQ, executed instead of patched.
     return TryPatchJit(Common::GetRip(context));
 }
@@ -634,6 +679,193 @@ void RegisterPatchModule(void* module_ptr, u64 module_size, void* trampoline_are
 void UnregisterPatchModule(void* module_ptr) {
     std::scoped_lock lock{modules_mutex};
     modules.erase(reinterpret_cast<u64>(module_ptr));
+}
+
+namespace {
+
+// What a read of the TSC and the instructions after it are, to move them to a trampoline.
+struct TscRead {
+    bool is_rdtscp{};
+    // The halves are put together: it's a read, not the same bytes inside something else.
+    bool is_read{};
+    // The bytes to move, at least a near jump's, or 0 if they can't be.
+    u64 length{};
+    // Where in them the 32 bit offsets from the instruction pointer are, to be moved along.
+    std::vector<u64> relative_offsets;
+};
+
+TscRead DecodeTscRead(u8* code, const u8* end) {
+    // A compiler puts the halves together soon after.
+    constexpr u32 MaxInstructions = 16;
+    TscRead read{};
+    bool movable = true;
+    u8* next = code;
+    for (u32 i = 0; i < MaxInstructions && next < end; ++i) {
+        ZydisDecodedInstruction instruction;
+        ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+        if (!ZYAN_SUCCESS(Common::Decoder::Instance()->decodeInstruction(instruction, operands,
+                                                                         next, end - next))) {
+            break;
+        }
+        const auto category = instruction.meta.category;
+        if (category == ZYDIS_CATEGORY_COND_BR || category == ZYDIS_CATEGORY_UNCOND_BR ||
+            category == ZYDIS_CATEGORY_CALL || category == ZYDIS_CATEGORY_RET) {
+            break;
+        }
+        if (i == 0) {
+            read.is_rdtscp = instruction.mnemonic == ZYDIS_MNEMONIC_RDTSCP;
+        } else if (read.length < NearJumpSize) {
+            if ((instruction.attributes & ZYDIS_ATTRIB_IS_RELATIVE) != 0) {
+                movable = movable && instruction.raw.disp.size == 32;
+                read.relative_offsets.push_back(next - code + instruction.raw.disp.offset);
+            }
+            // One that may fault to be patched stays.
+            movable = movable && (instruction.attributes & ZYDIS_ATTRIB_HAS_SEGMENT_FS) == 0;
+        }
+        if (read.length < NearJumpSize) {
+            read.length += instruction.length;
+        }
+        if (i != 0) {
+            const bool writes_rdx = std::ranges::any_of(
+                operands, operands + instruction.operand_count, [](const auto& operand) {
+                    return operand.type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                           (operand.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0 &&
+                           ZydisRegisterGetLargestEnclosing(
+                               ZYDIS_MACHINE_MODE_LONG_64, operand.reg.value) == ZYDIS_REGISTER_RDX;
+                });
+            // shl rdx, 32, of the high half
+            read.is_read = instruction.mnemonic == ZYDIS_MNEMONIC_SHL &&
+                           operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                           operands[0].reg.value == ZYDIS_REGISTER_RDX &&
+                           operands[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+                           operands[1].imm.value.u == 32;
+            if (writes_rdx) {
+                break;
+            }
+        }
+        next += instruction.length;
+    }
+    if (!movable || read.length < NearJumpSize) {
+        read.length = 0;
+    }
+    return read;
+}
+
+// The read, with the scaled counter's halves in edx and eax. Like the instruction, it leaves the
+// flags and the other registers alone. BMI2 is in every CPU that has the PS5's instructions.
+void GenerateTscRead(bool is_rdtscp, u64 multiplier, Xbyak::CodeGenerator& c) {
+    if (is_rdtscp) {
+        c.rdtscp();
+    } else {
+        c.rdtsc();
+    }
+    // The 64 bits in rax.
+    c.rorx(rdx, rdx, 32);
+    c.lea(rax, ptr[rax + rdx]);
+    // The middle 64 bits of the product.
+    c.mov(rdx, multiplier);
+    c.mulx(rdx, rax, rax);
+    c.rorx(rax, rax, 32);
+    c.mov(eax, eax);
+    c.mov(edx, edx);
+}
+
+// The instructions after the read, up to the bytes to move, and back. False if something that they
+// use is too far from the trampoline.
+bool GenerateMovedCode(const u8* code, const TscRead& read, Xbyak::CodeGenerator& c) {
+    const u64 read_length = read.is_rdtscp ? 3 : 2;
+    std::vector<u8> moved(code + read_length, code + read.length);
+    const s64 distance = (code + read_length) - c.getCurr();
+    for (const u64 offset : read.relative_offsets) {
+        s32 displacement;
+        std::memcpy(&displacement, moved.data() + offset - read_length, sizeof(displacement));
+        const s64 from_here = displacement + distance;
+        displacement = static_cast<s32>(from_here);
+        if (displacement != from_here) {
+            return false;
+        }
+        std::memcpy(moved.data() + offset - read_length, &displacement, sizeof(displacement));
+    }
+    c.db(moved.data(), moved.size());
+    c.jmp(code + read.length);
+    return true;
+}
+
+} // namespace
+
+u64 PatchTscReads(u64 segment_addr, u64 segment_size, u64 multiplier) {
+    auto* code = reinterpret_cast<u8*>(segment_addr);
+    std::scoped_lock modules_lock{modules_mutex};
+    auto* module = GetModule(code);
+    if (module == nullptr) {
+        return 0;
+    }
+    std::unique_lock lock{module->mutex};
+    module->tsc_multiplier = multiplier;
+
+    u8* const end = std::min(code + segment_size, module->end);
+    u64 patched = 0;
+    // Slower, but it needs no more bytes than the instruction has. One read at the host's rate
+    // among the others would make time jump.
+    const auto trap = [&](const TscRead& read) {
+        module->trapped_tsc_reads.emplace(code, read.is_rdtscp);
+        module->patched.insert(code);
+        code[0] = 0x0F; // ud2
+        code[1] = 0x0B;
+        LOG_DEBUG(Core, "The read of the TSC at {} traps", fmt::ptr(code));
+        code += read.is_rdtscp ? 3 : 2;
+        ++patched;
+    };
+    while (code < end) {
+        code = static_cast<u8*>(std::memchr(code, 0x0F, end - code));
+        if (code == nullptr) {
+            break;
+        }
+        const bool is_rdtsc = end - code >= 2 && code[1] == 0x31;
+        const bool is_rdtscp = end - code >= 3 && code[1] == 0x01 && code[2] == 0xF9;
+        if (!is_rdtsc && !is_rdtscp) {
+            ++code;
+            continue;
+        }
+        const TscRead read = DecodeTscRead(code, end);
+        if (!read.is_read) {
+            ++code;
+            continue;
+        }
+        if (read.length == 0) {
+            trap(read);
+            continue;
+        }
+        auto& trampoline_gen = module->trampoline_gen;
+        const size_t trampoline_offset = trampoline_gen.getSize();
+        const u8* const trampoline = trampoline_gen.getCurr();
+        try {
+            GenerateTscRead(read.is_rdtscp, multiplier, trampoline_gen);
+            if (!GenerateMovedCode(code, read, trampoline_gen)) {
+                trampoline_gen.setSize(trampoline_offset);
+                trap(read);
+                continue;
+            }
+        } catch (const Xbyak::Error& error) {
+            trampoline_gen.setSize(trampoline_offset);
+            if (!HandleTrampolineError(module, error)) {
+                LOG_ERROR(Core, "Failed to patch the read of the TSC at {}: {}", fmt::ptr(code),
+                          error.what());
+            }
+            trap(read);
+            continue;
+        }
+        auto& patch_gen = module->patch_gen;
+        patch_gen.reset();
+        patch_gen.setSize(code - patch_gen.getCode());
+        patch_gen.jmp(trampoline, Xbyak::CodeGenerator::LabelType::T_NEAR);
+        patch_gen.nop(read.length - NearJumpSize);
+        module->patched.insert(code);
+        LOG_DEBUG(Core, "Patched the read of the TSC at {}", fmt::ptr(code));
+        code += read.length;
+        ++patched;
+    }
+    return patched;
 }
 
 u64 PrePatchInstructions([[maybe_unused]] u64 segment_addr, [[maybe_unused]] u64 segment_size) {

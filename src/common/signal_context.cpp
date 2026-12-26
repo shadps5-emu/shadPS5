@@ -4,6 +4,7 @@
 // History:
 //   2026-11-24  From shadPS4's signal_context.cpp, with IncrementRip from its cpu_patches.cpp.
 //               GetRegisters is shadPS5's, for crash reports.
+//   2026-12-26  SetTsc.
 
 #include "common/arch.h"
 #include "common/signal_context.h"
@@ -106,6 +107,31 @@ Registers GetRegisters(void* ctx) {
             (u64)g[REG_R15], (u64)g[REG_RIP]};
 #else
     return {.rip = (u64)GetRip(ctx)};
+#endif
+}
+
+void SetTsc(void* ctx, u64 tsc, const u32* cpu) {
+    const auto set = [&](auto& rax, auto& rdx, auto& rcx) {
+        rax = static_cast<u32>(tsc);
+        rdx = static_cast<u32>(tsc >> 32);
+        if (cpu != nullptr) {
+            rcx = *cpu;
+        }
+    };
+#if defined(_WIN32)
+    CONTEXT& c = *((EXCEPTION_POINTERS*)ctx)->ContextRecord;
+    set(c.Rax, c.Rdx, c.Rcx);
+#elif defined(__APPLE__) && defined(ARCH_X86_64)
+    auto& s = ((ucontext_t*)ctx)->uc_mcontext->__ss;
+    set(s.__rax, s.__rdx, s.__rcx);
+#elif defined(__FreeBSD__) && defined(ARCH_X86_64)
+    auto& m = ((ucontext_t*)ctx)->uc_mcontext;
+    set(m.mc_rax, m.mc_rdx, m.mc_rcx);
+#elif defined(ARCH_X86_64)
+    auto* g = ((ucontext_t*)ctx)->uc_mcontext.gregs;
+    set(g[REG_RAX], g[REG_RDX], g[REG_RCX]);
+#else
+#error "Unsupported architecture"
 #endif
 }
 

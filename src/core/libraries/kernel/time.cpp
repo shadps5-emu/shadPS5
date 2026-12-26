@@ -22,6 +22,7 @@
 //               speed. The host's frequency is measured once, on first use.
 //   2026-12-13  Registered as HLE exports, for the new linker.
 //   2026-12-23  getrusage's times, by which the games' libc.prx has clock().
+//   2026-12-26  The TSC's ratio is for the guest's own rdtsc too.
 
 #include <algorithm>
 #include <array>
@@ -174,7 +175,7 @@ static u64 MeasureHostTscFrequency() {
 }
 
 // The host's TSC to the PS5's, as a 32.32 fixed point ratio.
-static u64 TscMultiplier() {
+u64 TscMultiplier() {
     static const u64 multiplier = [] {
         const u64 host = MeasureHostTscFrequency();
         return ((PROSPERO_TSC_FREQUENCY << 32) + host / 2) / host;

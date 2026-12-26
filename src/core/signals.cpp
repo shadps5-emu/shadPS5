@@ -11,13 +11,18 @@
 //   2026-12-13  Modules are found through the new linker.
 //   2026-12-17  The crash report ends with the stub calls.
 //   2026-12-18  Every handler is dispatched, same priorities in the order they were registered.
+//   2026-12-26  The crash report has the calls that led to the fault, their code in the game's
+//               modules, and the memory the registers point to.
 
 #include <array>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <Zydis/Zydis.h>
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 #include "common/arch.h"
 #include "common/assert.h"
 #include "common/decoder.h"
@@ -103,6 +108,45 @@ std::string DisassembleInstruction(u64 address) {
     return Common::Decoder::Instance()->disassembleInst(instruction, operands, address);
 }
 
+// Logs the memory from an address up to an end, in lines of 32 bytes, as far as it can be read.
+void LogMemory(std::string_view name, u64 address, u64 end) {
+    std::array<u8, 32> bytes{};
+    for (; address < end; address += bytes.size()) {
+        if (SafeRead(address, bytes.data(), bytes.size())) {
+            LOG_CRITICAL(Core, "  {} {:#x}: {:02x}", name, address, fmt::join(bytes, ""));
+        }
+    }
+}
+
+// Logs the calls that led to the fault, through the frame pointers the game's code keeps, and the
+// code around the fault and the nearest calls, if it's in a module.
+void LogCalls(u64 rip, u64 rbp) {
+    constexpr size_t MAX_CALLS = 32;
+    constexpr size_t MAX_CODE = 8;
+    constexpr u64 CODE_BEFORE = 0x180;
+    constexpr u64 CODE_AFTER = 0x80;
+    std::array<u64, MAX_CALLS + 1> calls{rip};
+    size_t count = 1;
+    std::array<u64, 2> frame{};
+    while (count < calls.size() && SafeRead(rbp, frame.data(), sizeof(frame)) && frame[1] != 0) {
+        const auto where = DescribeAddress(frame[1]);
+        LOG_CRITICAL(Core, "  called from {:#018x}{}{}", frame[1], where.empty() ? "" : " ", where);
+        calls[count++] = frame[1];
+        // The callers' frames are higher up the stack.
+        if (frame[0] <= rbp) {
+            break;
+        }
+        rbp = frame[0];
+    }
+    size_t logged = 0;
+    for (size_t i = 0; i < count && logged < MAX_CODE; i++) {
+        if (!DescribeAddress(calls[i]).empty()) {
+            LogMemory("code", calls[i] - CODE_BEFORE, calls[i] + CODE_AFTER);
+            logged++;
+        }
+    }
+}
+
 // PS5 libc stops on a fatal error with 'mov dword fs:[0x28], <code>' and 'int 0x45': the code,
 // if the fault is that.
 bool GetPs5FatalError(u64 address, u32* code) {
@@ -151,6 +195,15 @@ bool GetPs5FatalError(u64 address, u32* code) {
         }
     } else {
         LOG_CRITICAL(Core, "  the stack at {:#x} can't be read", regs.rsp);
+    }
+    LogCalls(regs.rip, regs.rbp);
+    const std::pair<std::string_view, u64> pointers[] = {
+        {"rax", regs.rax}, {"rbx", regs.rbx}, {"rcx", regs.rcx}, {"rdx", regs.rdx},
+        {"rsi", regs.rsi}, {"rdi", regs.rdi}, {"r8", regs.r8},   {"r9", regs.r9},
+        {"r10", regs.r10}, {"r11", regs.r11}, {"r12", regs.r12}, {"r13", regs.r13},
+        {"r14", regs.r14}, {"r15", regs.r15}};
+    for (const auto& [name, value] : pointers) {
+        LogMemory(name, value, value + 0x80);
     }
     // The stubs the game called, which may be why it faulted.
     AeroLib::LogStubCalls();
