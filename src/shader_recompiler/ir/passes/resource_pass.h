@@ -26,6 +26,8 @@ union PostOpData {
 
 struct SharpReference {
     std::array<IR::Value, 8> dwords{};
+    // Where the flattened buffer has the dwords that the shader works out, or 0.
+    std::array<u16, 8> locations{};
     u32 num_dwords{};
     SharpFetchPostOp post_op{};
     PostOpData post_op_data;

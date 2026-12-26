@@ -6,12 +6,16 @@
 //   2026-12-24  A buffer the translator already gave its binding has no sharp to look for.
 //   2026-12-26  A load by address is one from a buffer at the address's base: the program itself or
 //               a pointer in memory or user data.
+//   2026-12-26  The dwords of a sharp may be worked out from user data and constants.
+//   2026-12-26  A load by an address that's only known when the shader runs gives zeros.
 
 #include "common/assert.h"
+#include "common/logging/log.h"
 #include "shader_recompiler/ir/ir_emitter.h"
 #include "shader_recompiler/ir/operand_helper.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/ir/passes/resource_pass.h"
+#include "shader_recompiler/ir/passes/srt.h"
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/resource.h"
@@ -290,19 +294,40 @@ IR::Inst* FindSharpSource(IR::Inst* handle) {
     return handle;
 }
 
+// Marks the constants that a value is worked out from, for the flattening pass. False if it takes
+// anything else.
+bool MarkSharpSources(const IR::Value& value, u32 depth = 0) {
+    constexpr u32 MAX_DEPTH = 32;
+    if (value.IsImmediate()) {
+        return true;
+    }
+    IR::Inst* inst = value.Inst();
+    if (IsSharpSource(inst)) {
+        if (inst->GetOpcode() == IR::Opcode::ReadConstBuffer) {
+            auto flags = inst->Flags<IR::BufferInstInfo>();
+            flags.sharp_source.Assign(1u);
+            inst->SetFlags(flags);
+        }
+        return true;
+    }
+    if (depth == MAX_DEPTH || !SharpProgram::IsSupported(inst->GetOpcode())) {
+        return false;
+    }
+    for (size_t i = 0; i < inst->NumArgs(); i++) {
+        if (!MarkSharpSources(inst->Arg(i), depth + 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void MarkReadConstBufferSharpSources(const SharpReference& sharp) {
     // In cases of bindless sharp fetches mark all producer instructions
     // so the extended userdata flattening pass will include them.
     for (size_t i = 0; i < sharp.num_dwords; i++) {
-        IR::Inst* source = sharp.dwords[i].TryInst();
-        if (!source) {
-            continue;
-        }
-        ASSERT(IsSharpSource(source));
-        if (source->GetOpcode() == IR::Opcode::ReadConstBuffer) {
-            auto flags = source->Flags<IR::BufferInstInfo>();
-            flags.sharp_source.Assign(1u);
-            source->SetFlags(flags);
+        if (!MarkSharpSources(sharp.dwords[i])) {
+            LOG_ERROR(Render_Recompiler, "Dword {} of a sharp takes {}: there's nothing bound", i,
+                      IR::NameOf(sharp.dwords[i].Inst()->GetOpcode()));
         }
     }
 }
@@ -390,8 +415,37 @@ bool IsPointer(const IR::Value& low, const IR::Value& high) {
            lo->Arg(1).U32() + 1 == hi->Arg(1).U32() && same_base();
 }
 
+// Gives zeros in place of a load.
+void ReplaceLoadWithZeros(IR::Block& block, IR::Inst& inst) {
+    IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
+    const IR::U32 zero = ir.Imm32(0u);
+    switch (inst.GetOpcode()) {
+    case IR::Opcode::LoadBufferU8:
+        inst.ReplaceUsesWithAndRemove(IR::Value{u8{0}});
+        break;
+    case IR::Opcode::LoadBufferU16:
+        inst.ReplaceUsesWithAndRemove(IR::Value{u16{0}});
+        break;
+    case IR::Opcode::LoadBufferU32:
+        inst.ReplaceUsesWithAndRemove(zero);
+        break;
+    case IR::Opcode::LoadBufferU32x2:
+        inst.ReplaceUsesWithAndRemove(ir.CompositeConstruct(zero, zero));
+        break;
+    case IR::Opcode::LoadBufferU32x3:
+        inst.ReplaceUsesWithAndRemove(ir.CompositeConstruct(zero, zero, zero));
+        break;
+    case IR::Opcode::LoadBufferU32x4:
+        inst.ReplaceUsesWithAndRemove(ir.CompositeConstruct(zero, zero, zero, zero));
+        break;
+    default:
+        UNREACHABLE_MSG("{} by address", inst.GetOpcode());
+    }
+}
+
 // Splits the address of a load by address into the base of a buffer, a sharp's, and an offset.
-void SplitAddress(IR::Block& block, IR::Inst& inst) {
+// False if there's no telling the base before the shader runs.
+bool SplitAddress(IR::Block& block, IR::Inst& inst) {
     // The sizes of the buffers are guesses: an address has none. The data a program carries is
     // small. Reads past the end are 0.
     constexpr u32 PROGRAM_DATA_SIZE = 16 * 1024;
@@ -422,8 +476,9 @@ void SplitAddress(IR::Block& block, IR::Inst& inst) {
             }
         }
     }
-    ASSERT_MSG(base_index != low.size(), "A load at pc {:#x} has no pointer in its address",
-               inst.Flags<IR::BufferInstInfo>().pc.Value());
+    if (base_index == low.size()) {
+        return false;
+    }
 
     const bool in_program = base_lo.Inst()->GetOpcode() == IR::Opcode::GetPcLo;
     u32 constant = 0;
@@ -448,12 +503,16 @@ void SplitAddress(IR::Block& block, IR::Inst& inst) {
                                          ir.Imm32(in_program ? PROGRAM_DATA_SIZE : POINTER_SIZE),
                                          handle->Arg(3)));
     inst.SetArg(1, ir.CompositeConstruct(ir.Imm32(0), offset, ir.Imm32(0)));
+    return true;
 }
 
 void DiscoverBufferSharp(IR::Block& block, IR::Inst& inst, ResourceDiscoveryList& resources) {
     if (inst.GetOpcode() != IR::Opcode::ReadConstBuffer &&
-        inst.Flags<IR::BufferInstInfo>().by_address) {
-        SplitAddress(block, inst);
+        inst.Flags<IR::BufferInstInfo>().by_address && !SplitAddress(block, inst)) {
+        LOG_ERROR(Render_Recompiler,
+                  "(STUBBED) A load by an address the shader works out itself gives zeros");
+        ReplaceLoadWithZeros(block, inst);
+        return;
     }
     IR::Inst* handle = inst.Arg(0).Inst();
     auto& resource = resources.emplace_back(&inst);

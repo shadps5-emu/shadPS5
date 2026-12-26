@@ -12,6 +12,7 @@
 //   2026-12-25  V_CMP_CLASS_F32 with any mask, V_CMPX_CLASS_F32, the 16-bit integer compares and
 //               add, the 64-bit shifts with their operands reversed, and a few more.
 //   2026-12-26  Every V_CMPX of 64-bit integers.
+//   2026-12-26  The compares of 16-bit floats, V_RCP_F16, V_FLOOR_F16, V_CEIL_F16 and V_ADD_NC_I16.
 
 #include <limits>
 #include "shader_recompiler/frontend/opcodes.h"
@@ -147,6 +148,12 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
         return V_CVT_PKNORM_I16_F32(inst);
     case Opcode::V_CVT_PKRTZ_F16_F32:
         return V_CVT_PKRTZ_F16_F32(inst);
+    case Opcode::V_RCP_F16:
+        return V_RCP_F16(inst);
+    case Opcode::V_FLOOR_F16:
+        return V_FLOOR_F16(inst);
+    case Opcode::V_CEIL_F16:
+        return V_CEIL_F16(inst);
     case Opcode::V_ADD_F16:
         return V_ADD_F16(inst);
     case Opcode::V_SUB_F16:
@@ -477,6 +484,48 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
     case Opcode::V_CMPX_LG_U64:
         return V_CMP_U64(ConditionOp::LG, false, true, inst);
 
+        //     V_CMP_{OP16}_F16 and V_CMPX_{OP16}_F16
+    case Opcode::V_CMP_LT_F16:
+        return V_CMP_F32(ConditionOp::LT, true, false, inst, true);
+    case Opcode::V_CMP_EQ_F16:
+        return V_CMP_F32(ConditionOp::EQ, true, false, inst, true);
+    case Opcode::V_CMP_LE_F16:
+        return V_CMP_F32(ConditionOp::LE, true, false, inst, true);
+    case Opcode::V_CMP_GT_F16:
+        return V_CMP_F32(ConditionOp::GT, true, false, inst, true);
+    case Opcode::V_CMP_LG_F16:
+        return V_CMP_F32(ConditionOp::LG, true, false, inst, true);
+    case Opcode::V_CMP_GE_F16:
+        return V_CMP_F32(ConditionOp::GE, true, false, inst, true);
+    case Opcode::V_CMP_U_F16:
+        return V_CMP_F32(ConditionOp::U, false, false, inst, true);
+    case Opcode::V_CMP_NGE_F16:
+        return V_CMP_F32(ConditionOp::LT, false, false, inst, true);
+    case Opcode::V_CMP_NGT_F16:
+        return V_CMP_F32(ConditionOp::LE, false, false, inst, true);
+    case Opcode::V_CMP_NEQ_F16:
+        return V_CMP_F32(ConditionOp::LG, false, false, inst, true);
+    case Opcode::V_CMP_NLT_F16:
+        return V_CMP_F32(ConditionOp::GE, false, false, inst, true);
+    case Opcode::V_CMPX_LT_F16:
+        return V_CMP_F32(ConditionOp::LT, true, true, inst, true);
+    case Opcode::V_CMPX_EQ_F16:
+        return V_CMP_F32(ConditionOp::EQ, true, true, inst, true);
+    case Opcode::V_CMPX_LE_F16:
+        return V_CMP_F32(ConditionOp::LE, true, true, inst, true);
+    case Opcode::V_CMPX_GT_F16:
+        return V_CMP_F32(ConditionOp::GT, true, true, inst, true);
+    case Opcode::V_CMPX_GE_F16:
+        return V_CMP_F32(ConditionOp::GE, true, true, inst, true);
+    case Opcode::V_CMPX_NGT_F16:
+        return V_CMP_F32(ConditionOp::LE, false, true, inst, true);
+    case Opcode::V_CMPX_NLE_F16:
+        return V_CMP_F32(ConditionOp::GT, false, true, inst, true);
+    case Opcode::V_CMPX_NEQ_F16:
+        return V_CMP_F32(ConditionOp::LG, false, true, inst, true);
+    case Opcode::V_CMPX_NLT_F16:
+        return V_CMP_F32(ConditionOp::GE, false, true, inst, true);
+
     case Opcode::V_CMP_LT_I16:
         return V_CMP_U16(ConditionOp::LT, true, inst);
     case Opcode::V_CMP_EQ_I16:
@@ -572,6 +621,7 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
         return V_LSHRREV_B64(inst);
     case Opcode::V_ASHRREV_I64:
         return V_ASHRREV_I64(inst);
+    case Opcode::V_ADD_NC_I16:
     case Opcode::V_ADD_NC_U16:
         return V_ADD_NC_U16(inst);
     case Opcode::V_ADD_F64:
@@ -1029,6 +1079,18 @@ void Translator::V_CVT_PKRTZ_F16_F32(const GcnInst& inst) {
     SetDst(inst.dst[0], ir.Pack2x16(AmdGpu::NumberFormat::Float, vec_f32));
 }
 
+void Translator::V_RCP_F16(const GcnInst& inst) {
+    SetDst16(inst.dst[0], ir.FPRecip(GetSrc16<IR::F32>(inst.src[0])));
+}
+
+void Translator::V_FLOOR_F16(const GcnInst& inst) {
+    SetDst16(inst.dst[0], IR::F32{ir.FPFloor(GetSrc16<IR::F32>(inst.src[0]))});
+}
+
+void Translator::V_CEIL_F16(const GcnInst& inst) {
+    SetDst16(inst.dst[0], IR::F32{ir.FPCeil(GetSrc16<IR::F32>(inst.src[0]))});
+}
+
 void Translator::V_ADD_F16(const GcnInst& inst) {
     const auto src0 = GetSrc16<IR::F32>(inst.src[0]);
     const auto src1 = GetSrc16<IR::F32>(inst.src[1]);
@@ -1398,9 +1460,13 @@ void Translator::V_MOVRELSD_B32(const GcnInst& inst) {
 
 // VOPC
 
-void Translator::V_CMP_F32(ConditionOp op, bool ordered, bool set_exec, const GcnInst& inst) {
-    const IR::F32 src0{GetSrc<IR::F32>(inst.src[0])};
-    const IR::F32 src1{GetSrc<IR::F32>(inst.src[1])};
+void Translator::V_CMP_F32(ConditionOp op, bool ordered, bool set_exec, const GcnInst& inst,
+                           bool is_16_bit) {
+    const auto read = [&](const InstOperand& operand) {
+        return is_16_bit ? GetSrc16<IR::F32>(operand) : GetSrc<IR::F32>(operand);
+    };
+    const IR::F32 src0{read(inst.src[0])};
+    const IR::F32 src1{read(inst.src[1])};
     const IR::U1 result = [&] {
         switch (op) {
         case ConditionOp::F:

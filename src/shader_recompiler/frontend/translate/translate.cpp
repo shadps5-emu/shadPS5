@@ -16,6 +16,7 @@
 //   2026-12-24  A fetch shader's dump goes to the game's folder.
 //   2026-12-25  A 16-bit float instruction's literal is a 16-bit float.
 //   2026-12-25  All of DPP: the quads' and rows' permutations, and the lanes that don't write.
+//   2026-12-26  DPP8.
 //   2026-12-25  The PS5's indirect draws have their first vertex and instance in user data.
 //   2026-12-25  The PS5's null register: zero, and nothing's written to it.
 //   2026-12-25  A vertex shader that culls its primitives keeps them all. ScanVertexFetch knows
@@ -592,7 +593,8 @@ T Translator::GetSrc(const InstOperand& operand) {
         break;
     case OperandField::Scc:
         if constexpr (is_float) {
-            UNREACHABLE();
+            value =
+                ir.BitCast<IR::F32>(IR::U32{ir.Select(ir.GetScc(), ir.Imm32(1u), ir.Imm32(0u))});
         } else {
             value = IR::U32{ir.Select(ir.GetScc(), ir.Imm32(1u), ir.Imm32(0u))};
         }
@@ -763,6 +765,15 @@ T Translator::GetSrc16(const InstOperand& operand) {
         } else {
             value = cast(IR::F32{ir.CompositeExtract(
                 ir.Unpack2x16(number_format, bitcast_to_u(ir.GetVccLo())), op_sel ? 1 : 0)});
+        }
+        break;
+    case OperandField::VccHi:
+        if constexpr (is_float) {
+            value = IR::F32{
+                ir.CompositeExtract(ir.Unpack2x16(number_format, ir.GetVccHi()), op_sel ? 1 : 0)};
+        } else {
+            value = cast(IR::F32{ir.CompositeExtract(
+                ir.Unpack2x16(number_format, bitcast_to_u(ir.GetVccHi())), op_sel ? 1 : 0)});
         }
         break;
     default:
@@ -1389,11 +1400,17 @@ std::pair<IR::U32, IR::U1> Translator::DppSource(const DppOperation& dpp) {
     case DppCtrl::DppRowXmask:
         source = ir.BitwiseXor(lane, amount);
         break;
+    case DppCtrl::Dpp8: {
+        const IR::U32 shift{ir.IMul(ir.BitwiseAnd(lane, ir.Imm32(7u)), ir.Imm32(3u))};
+        source = ir.BitwiseOr(ir.BitwiseAnd(lane, ir.Imm32(~7u)),
+                              ir.BitFieldExtract(amount, shift, ir.Imm32(3u)));
+        break;
+    }
     }
     // Outside of the row the lane reads itself, as the device may have no such lane.
     source = IR::U32{ir.Select(in_row, source, lane)};
     // A pixel shader's quads have lanes that are only there for the others to read.
-    const bool is_pixel_quad = info.hw_stage == HwStage::Fragment && dpp.op == DppCtrl::DppQuadPerm;
+    const bool is_pixel_quad = info.hw_stage == HwStage::Fragment && dpp.IsInQuad();
     if (dpp.fi || is_pixel_quad) {
         return {source, in_row};
     }

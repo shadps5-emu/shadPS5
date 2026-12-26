@@ -24,6 +24,7 @@
 //   2026-12-25  A vertex shader that culls its primitives is no geometry shader: it runs as a
 //               vertex shader that keeps them.
 //   2026-12-26  A shader's two halves are joined into one program.
+//   2026-12-26  A compute shader that can't be translated has its dispatches skipped.
 
 #include <algorithm>
 #include <bit>
@@ -427,6 +428,17 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
     const auto params = GetParams(cs_program.Address<VAddr>(), cs_program.user_data);
     if (!params) {
         LOG_ERROR(Render_Vulkan, "No compute shader at {:#x}", cs_program.Address<VAddr>());
+        return nullptr;
+    }
+    const auto [seen, is_new_program] = skipped_compute_programs.try_emplace(params->hash, false);
+    if (is_new_program) {
+        if (const auto problem = Shader::FindUnsupported(params->code); !problem.empty()) {
+            LOG_WARNING(Render_Vulkan, "Compute shader {:#x} can't run, as {}: it's skipped",
+                        params->hash, problem);
+            seen.value() = true;
+        }
+    }
+    if (seen->second) {
         return nullptr;
     }
     Shader::Backend::Bindings binding{};

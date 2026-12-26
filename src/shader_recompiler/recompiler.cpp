@@ -10,6 +10,7 @@
 //               start with it.
 //   2026-12-23  UsesSharedMemory.
 //   2026-12-26  JoinShaderHalves, and a mesh shader's lanes without subgroups.
+//   2026-12-26  FindUnsupported.
 //   2026-12-24  A vertex shader with the PS5's vertex fetch keeps the values its branches change.
 
 #include <unordered_map>
@@ -223,7 +224,7 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     }
     Shader::IR::DumpProgram(program, info, "pre-res-discover.");
     auto resources = Shader::Optimization::ResourceDiscoverPass(program, profile);
-    Shader::Optimization::FlattenExtendedUserdataPass(program);
+    Shader::Optimization::FlattenExtendedUserdataPass(program, resources);
     Shader::IR::DumpProgram(program, info, "pre-res-patch.");
     Shader::Optimization::ResourcePatchingPass(program.info, resources, profile);
     Shader::Optimization::LowerBufferFormatToRaw(program);
@@ -277,6 +278,27 @@ bool UsesSharedMemory(std::span<const u32> code) {
         }
     }
     return false;
+}
+
+std::string_view FindUnsupported(std::span<const u32> code) {
+    constexpr u32 IMAGE_BVH_INTERSECT_RAY = 0xE6;
+    constexpr u32 IMAGE_BVH64_INTERSECT_RAY = 0xE7;
+    Gcn::GcnCodeSlice slice(code.data(), code.data() + code.size());
+    Gcn::GcnDecodeContext decoder{false};
+    std::string_view result;
+    while (!slice.atEnd()) {
+        const u32 token = slice.at(0);
+        const auto inst = decoder.decodeInstruction(slice);
+        if (inst.encoding == Gcn::InstEncoding::MIMG) {
+            const u32 opcode = (token >> 18 & 0x7F) | (token & 1) << 7;
+            if (opcode == IMAGE_BVH_INTERSECT_RAY || opcode == IMAGE_BVH64_INTERSECT_RAY) {
+                return "it traces rays";
+            }
+        } else if (inst.opcode == Gcn::Opcode::S_SWAPPC_B64) {
+            result = "it calls other shaders";
+        }
+    }
+    return result;
 }
 
 std::vector<u32> JoinShaderHalves(std::span<const u32> front, std::span<const u32> back) {

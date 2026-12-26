@@ -79,21 +79,36 @@ enum class DppCtrl : u16 {
     DppRowHalfMirror = 0x141,
     DppRowShare = 0x150,
     DppRowXmask = 0x160,
+    Dpp8 = 0x200, // a control of its own: the lane that each of eight reads
 };
 
 struct DppOperation {
     // Each lane reads itself.
-    static constexpr u16 IdentityPerm = 0xE4;
+    static constexpr u32 IdentityPerm = 0xE4;
+    static constexpr u32 IdentityPerm8 = 0xFAC688;
 
     DppCtrl op;
-    u16 value;
+    u32 value;
     bool bc;
     bool fi;
     u8 row_mask;
     u8 bank_mask;
 
     [[nodiscard]] bool IsIdentity() const {
-        return op == DppCtrl::DppQuadPerm && value == IdentityPerm;
+        return (op == DppCtrl::DppQuadPerm && value == IdentityPerm) ||
+               (op == DppCtrl::Dpp8 && value == IdentityPerm8);
+    }
+    /// Whether each lane reads one of its own quad.
+    [[nodiscard]] bool IsInQuad() const {
+        if (op != DppCtrl::Dpp8) {
+            return op == DppCtrl::DppQuadPerm;
+        }
+        for (u32 lane = 0; lane < 8; ++lane) {
+            if ((value >> (lane * 3 + 2) & 1) != lane >> 2) {
+                return false;
+            }
+        }
+        return true;
     }
     /// Whether no lane is left out, by the masks or as the lane it reads isn't there.
     [[nodiscard]] bool WritesEveryLane() const {
@@ -356,7 +371,7 @@ struct Dpp {
     /// The operation, or nothing for a control there's none for.
     std::optional<DppOperation> GetOperation() const {
         const auto make = [this](DppCtrl op, u32 value) {
-            return DppOperation{op, u16(value), bool(bc), bool(fi), u8(row_mask), u8(bank_mask)};
+            return DppOperation{op, value, bool(bc), bool(fi), u8(row_mask), u8(bank_mask)};
         };
         const u32 amount = dpp_ctrl & 0xF;
         switch (dpp_ctrl & 0x1F0) {

@@ -153,6 +153,7 @@ public:
     void S_MOV_B64(const GcnInst& inst);
     void S_NOT_B64(const GcnInst& inst);
     void S_BREV_B32(const GcnInst& inst);
+    void S_BITREPLICATE_B64_B32(const GcnInst& inst);
     void S_BREV_B64(const GcnInst& inst);
     void S_NOR_B32(const GcnInst& inst);
     void S_CMP_U64(ConditionOp cond, const GcnInst& inst);
@@ -234,6 +235,9 @@ public:
     void V_CVT_PKNORM_I16_F32(const GcnInst& inst);
     void V_CVT_PKRTZ_F16_F32(const GcnInst& inst);
     void V_ADD_F16(const GcnInst& inst);
+    void V_RCP_F16(const GcnInst& inst);
+    void V_FLOOR_F16(const GcnInst& inst);
+    void V_CEIL_F16(const GcnInst& inst);
     void V_SUB_F16(const GcnInst& inst);
     void V_MUL_F16(const GcnInst& inst);
     void V_MAX_F16(const GcnInst& inst);
@@ -292,7 +296,8 @@ public:
     void V_MOVRELSD_B32(const GcnInst& inst);
 
     // VOPC
-    void V_CMP_F32(ConditionOp op, bool ordered, bool set_exec, const GcnInst& inst);
+    void V_CMP_F32(ConditionOp op, bool ordered, bool set_exec, const GcnInst& inst,
+                   bool is_16_bit = false);
     void V_CMP_F64(ConditionOp op, bool ordered, bool set_exec, const GcnInst& inst);
     void V_CMP_U32(ConditionOp op, bool is_signed, bool set_exec, const GcnInst& inst);
     void V_CMP_U64(ConditionOp op, bool is_signed, bool set_exec, const GcnInst& inst);

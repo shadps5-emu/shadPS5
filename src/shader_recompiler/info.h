@@ -216,6 +216,7 @@ struct Info : InfoPersistent {
         if (srt_info.walker_func) {
             srt_info.walker_func(user_data.data(), flattened_ud_buf.data());
         }
+        srt_info.sharp_program.Run(flattened_ud_buf);
     }
 
     void ReadTessConstantBuffer(TessellationDataConstantBuffer& tess_constants) const {

@@ -158,6 +158,8 @@ private:
     // The programs of shaders in two halves, by both halves' hashes.
     std::unordered_map<u64, std::vector<u32>> joined_programs;
     tsl::robin_set<u64> skipped_geometry_programs;
+    // The compute programs seen, and whether their dispatches are skipped.
+    tsl::robin_map<u64, bool> skipped_compute_programs;
     Shader::MeshRuntimeInfo mesh_info{};
     // Whether the vertex shader being looked up drops primitives itself.
     bool vertices_cull{};

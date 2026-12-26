@@ -10,6 +10,7 @@
 //               like it. What no table has, or an illegal encoding, stops the emulator, as in
 //               shadPS4; for the shader list's text it's decoded as UNKNOWN and logged instead.
 //   2026-12-25  DPP isn't logged: the translator does all of it.
+//   2026-12-26  DPP8.
 //   2026-12-24  SMEM may have an immediate offset as well as an SGPR one.
 
 #include <algorithm>
@@ -700,6 +701,21 @@ void GcnDecodeContext::decodeSubDwordAddressing(InstEncoding encoding, GcnCodeSl
 }
 
 void GcnDecodeContext::decodeDataParallelPrimitive(InstEncoding encoding, GcnCodeSlice& code) {
+    auto& src0 = m_instruction.src[0];
+    if (src0.field == OperandField::Dpp8 || src0.field == OperandField::Dpp8Fi) {
+        // The register, then the lane that each of eight reads, 3 bits each. Every lane writes.
+        const u32 word = code.readu32();
+        m_instruction.length += sizeof(u32);
+        src0.dpp = DppOperation{.op = DppCtrl::Dpp8,
+                                .value = word >> 8,
+                                .bc = true,
+                                .fi = src0.field == OperandField::Dpp8Fi,
+                                .row_mask = 0xF,
+                                .bank_mask = 0xF};
+        src0.field = OperandField::VectorGPR;
+        src0.code = word & 0xFF;
+        return;
+    }
     // Find if the instruction contains DPP
     if (m_instruction.src[0].field == OperandField::Dpp) {
         m_instruction.src[0].code = code.readu32();

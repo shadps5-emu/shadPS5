@@ -144,6 +144,8 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             break;
         case Opcode::S_BREV_B32:
             return S_BREV_B32(inst);
+        case Opcode::S_BITREPLICATE_B64_B32:
+            return S_BITREPLICATE_B64_B32(inst);
         case Opcode::S_BREV_B64:
             return S_BREV_B64(inst);
         case Opcode::S_BCNT1_I32_B32:
@@ -663,6 +665,22 @@ void Translator::S_NOT_B64(const GcnInst& inst) {
 
 void Translator::S_BREV_B32(const GcnInst& inst) {
     SetDst(inst.dst[0], ir.BitReverse(GetSrc(inst.src[0])));
+}
+
+void Translator::S_BITREPLICATE_B64_B32(const GcnInst& inst) {
+    // Each bit twice: they're moved apart, then doubled.
+    const IR::U32 src0{GetSrc(inst.src[0])};
+    const auto spread = [&](u32 shift) {
+        constexpr std::array<std::pair<u32, u32>, 4> Steps{
+            {{8, 0x00FF00FF}, {4, 0x0F0F0F0F}, {2, 0x33333333}, {1, 0x55555555}}};
+        IR::U32 bits{ir.BitFieldExtract(src0, ir.Imm32(shift), ir.Imm32(16u))};
+        for (const auto& [distance, mask] : Steps) {
+            bits = ir.BitwiseAnd(ir.BitwiseOr(bits, ir.ShiftLeftLogical(bits, ir.Imm32(distance))),
+                                 ir.Imm32(mask));
+        }
+        return IR::U32{ir.BitwiseOr(bits, ir.ShiftLeftLogical(bits, ir.Imm32(1u)))};
+    };
+    SetDst64(inst.dst[0], ir.PackUint2x32(ir.CompositeConstruct(spread(0), spread(16))));
 }
 
 void Translator::S_BREV_B64(const GcnInst& inst) {

@@ -1168,6 +1168,103 @@ TEST_F(ShaderCompileTest, Runs64BitComparesToExec) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// More of the instructions Unreal Engine's shaders have, on v4 and v5, from s0 and s1. They leave
+// v6.
+TEST_F(ShaderCompileTest, RunsMoreInstructions) {
+    struct Case {
+        const char* name;
+        std::vector<u32> instructions;
+        u32 s0;
+        u32 s1;
+        u32 expected;
+    };
+    const std::vector<Case> cases = {
+        {"v_cmp_lt_f16", {0x7D920B04, 0xD5010006, 0x01A90280}, 0x3C00, 0x4000, 1},
+        {"v_cmp_gt_f16", {0x7D980B04, 0xD5010006, 0x01A90280}, 0x3C00, 0x4000, 0},
+        {"v_cmp_neq_f16 of a NaN", {0x7DDA0B04, 0xD5010006, 0x01A90280}, 0x7E00, 0x4000, 1},
+        {"v_rcp_f16", {0x7E0C0280, 0x7E0CA904}, 0x4000, 0, 0x3800},
+        {"v_floor_f16", {0x7E0C0280, 0x7E0CB704}, 0xBE00, 0, 0xC000},
+        {"v_ceil_f16", {0x7E0C0280, 0x7E0CB904}, 0x3E00, 0, 0x4000},
+        {"v_add_nc_i16", {0x7E0C0280, 0xD70D0006, 0x00020B04}, 0xFFFF, 3, 2},
+        {"s_bitreplicate_b64_b32, low", {0xBE843B00, 0x7E0C0204}, 0x81C2F3A4, 0, 0xFF0FCC30},
+        {"s_bitreplicate_b64_b32, high", {0xBE843B00, 0x7E0C0205}, 0x81C2F3A4, 0, 0xC003F00C},
+        {"SCC as a float", {0xBF060100, 0x200C08FD}, 1, 1, 1},
+        {"v_mov_b32 dpp8",
+         {0xD7650004, 0x000100C1, 0xD7660004, 0x000208C1, 0x7E0C02E9, 0xDE54C104, 0x3A0C0906},
+         0,
+         0,
+         1},
+    };
+    struct alignas(256) Code {
+        std::array<u32, 16> words;
+    };
+    std::vector<Code> programs;
+    for (const auto& test : cases) {
+        std::vector<u32> words{0x7E080200, 0x7E0A0201}; // v_mov_b32 v4, s0; v5, s1
+        words.insert(words.end(), test.instructions.begin(), test.instructions.end());
+        // exp mrt0 v6, v6, v6, v6 done vm; s_endpgm
+        words.insert(words.end(), {0xF800180F, 0x06060606, 0xBF810000});
+        Code code;
+        ASSERT_LE(words.size(), code.words.size());
+        code.words.fill(0xBF9F0000); // s_code_end
+        std::ranges::copy(words, code.words.begin());
+        programs.push_back(code);
+    }
+    for (size_t i = 0; i < cases.size(); i++) {
+        SCOPED_TRACE(cases[i].name);
+        const std::array<u32, 2> user_data = {cases[i].s0, cases[i].s1};
+        AmdGpu::ShaderMapReset();
+        SetRenderShaders(programs[i].words, user_data);
+        const auto address = reinterpret_cast<VAddr>(programs[i].words.data());
+        AmdGpu::ShaderMapAdd(address,
+                             {.code_size_bytes = sizeof(programs[i].words), .hash = 0xD000 + i});
+        ASSERT_TRUE(Compile());
+        const auto pixel = Render();
+        ASSERT_TRUE(pixel.has_value());
+        EXPECT_EQ((*pixel)[0], cases[i].expected) << std::hex << (*pixel)[0];
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A V# of an address with an offset, a stride and a count that the shader puts together itself.
+TEST_F(ShaderCompileTest, FindsSharpsThatShadersMake) {
+    alignas(256) static constexpr std::array<u32, 13> program = {
+        0x80040200,             // s_add_u32 s4, s0, s2
+        0x82058001,             // s_addc_u32 s5, s1, 0
+        0xBE851D93,             // s_bitset1_b32 s5, 19
+        0x90068203,             // s_lshr_b32 s6, s3, 2
+        0xBE8703FF, 0x00016204, // s_mov_b32 s7, 0x16204
+        0x7E0A0281,             // v_mov_b32 v5, 1
+        0xE0302000, 0x80010605, // buffer_load_dword v6, v5, s[4:7], 0 idxen
+        0xF800180F, 0x06060606, // exp mrt0 v6, v6, v6, v6 done vm
+        0xBF810000,             // s_endpgm
+        0xBF9F0000,             // s_code_end
+    };
+    // The offset carries into the address's high dword.
+    const std::array<u32, 4> user_data = {0xFFFFFF00, 0x12, 0x200, 400};
+    SetRenderShaders(program, user_data);
+    AmdGpu::ShaderMapAdd(reinterpret_cast<VAddr>(program.data()),
+                         {.code_size_bytes = sizeof(program), .hash = 0xD100});
+    ASSERT_TRUE(Compile());
+    const auto* info = StageInfo(Shader::SwStage::Fragment);
+    ASSERT_NE(info, nullptr);
+    ASSERT_FALSE(info->buffers.empty());
+    const auto sharp = info->buffers[0].GetSharp(*info);
+    EXPECT_EQ(u64{sharp.base_address}, 0x1300000100u);
+    EXPECT_EQ(u64{sharp.stride}, 8u);
+    EXPECT_EQ(u64{sharp.num_records}, 100u);
+}
+
+TEST(ShaderTranslateTest, FindsWhatIsUnsupported) {
+    // image_bvh_intersect_ray v[4:7], v[8:18], s[4:7]
+    EXPECT_EQ(Shader::FindUnsupported(std::array{0xF1989F01u, 0x00010408u, 0xBF810000u}),
+              "it traces rays");
+    // s_swappc_b64 s[14:15], s[14:15]
+    EXPECT_EQ(Shader::FindUnsupported(std::array{0xBE8E210Eu, 0xBF810000u}),
+              "it calls other shaders");
+    EXPECT_EQ(Shader::FindUnsupported(std::array{0xBF810000u}), "");
+}
+
 // SDWA: the byte or half of a register an instruction reads, and the one it writes, with zeros, its
 // sign or what was there in the rest of it.
 TEST_F(ShaderCompileTest, RunsSubDwordInstructions) {

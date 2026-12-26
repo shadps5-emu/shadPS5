@@ -177,7 +177,7 @@ SharpLocation SharpLocationFromSource(const IR::Inst* inst) {
         return static_cast<SharpLocation>(inst->Arg(0).ScalarReg());
     } else if (inst->GetOpcode() == IR::Opcode::ReadConstBuffer) {
         location = inst->Flags<IR::BufferInstInfo>().flatbuf_off_dw;
-    } else {
+    } else if (inst->GetOpcode() == IR::Opcode::ReadConst) {
         location = inst->Flags<SharpLocation>();
     }
     if (location == 0) {
@@ -196,7 +196,9 @@ SharpFetch<T> ConstructSharpFetch(const SharpReference& sharp) {
         if (dword.IsImmediate()) {
             sharp_fetch.immediates[i] = dword.U32();
         } else {
-            sharp_fetch.offsets[i] = SharpLocationFromSource(dword.Inst());
+            sharp_fetch.offsets[i] = sharp.locations[i] != 0
+                                         ? sharp.locations[i]
+                                         : SharpLocationFromSource(dword.Inst());
             sharp_fetch.load_mask |= (1 << i);
             if (sharp_fetch.offsets[i] == UNKNOWN_LOCATION) {
                 sharp_fetch.summary = Summary::Invalid;

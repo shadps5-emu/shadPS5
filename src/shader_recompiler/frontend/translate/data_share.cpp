@@ -19,6 +19,8 @@ namespace Shader::Gcn {
 static u32 SharedReadDwords(Opcode opcode) {
     switch (opcode) {
     case Opcode::DS_READ_B32:
+    case Opcode::DS_READ_I8:
+    case Opcode::DS_READ_U8:
     case Opcode::DS_READ_U16:
     case Opcode::DS_READ_ADDTID_B32:
         return 1;
@@ -112,12 +114,18 @@ void Translator::EmitDataShare(const GcnInst& inst) {
         return DS_READ(32, false, true, false, inst);
     case Opcode::DS_READ2ST64_B32:
         return DS_READ(32, false, true, true, inst);
+    case Opcode::DS_READ_I8:
+        return DS_READ(8, true, false, false, inst);
+    case Opcode::DS_READ_U8:
+        return DS_READ(8, false, false, false, inst);
     case Opcode::DS_READ_U16:
         return DS_READ(16, false, false, false, inst);
     case Opcode::DS_CONSUME:
         return DS_CONSUME(inst);
     case Opcode::DS_APPEND:
         return DS_APPEND(inst);
+    case Opcode::DS_WRITE_B8:
+        return DS_WRITE(8, false, false, false, inst);
     case Opcode::DS_WRITE_B16:
         return DS_WRITE(16, false, false, false, inst);
     case Opcode::DS_WRITE_B64:
@@ -331,6 +339,15 @@ void Translator::DS_WRITE(int bit_size, bool is_signed, bool is_pair, bool strid
             ir.WriteShared(bit_size, ir.GetVectorReg(data0), addr0, is_gds);
         } else if (bit_size == 16) {
             ir.WriteShared(bit_size, ir.UConvert(16, ir.GetVectorReg(data0)), addr0, is_gds);
+        } else if (bit_size == 8) {
+            // Its dword's other bytes may be other lanes': they're only touched by atomics.
+            const IR::U32 dword_addr = ir.BitwiseAnd(addr0, ir.Imm32(~3u));
+            const IR::U32 shift =
+                ir.ShiftLeftLogical(ir.BitwiseAnd(addr0, ir.Imm32(3u)), ir.Imm32(3u));
+            const IR::U32 byte = ir.BitwiseAnd(ir.GetVectorReg(data0), ir.Imm32(0xFFu));
+            const IR::U32 mask = ir.ShiftLeftLogical(ir.Imm32(0xFFu), shift);
+            ir.SharedAtomicAnd(dword_addr, ir.BitwiseNot(mask), is_gds);
+            ir.SharedAtomicOr(dword_addr, ir.ShiftLeftLogical(byte, shift), is_gds);
         }
     }
 }
@@ -422,6 +439,14 @@ void Translator::DS_READ(int bit_size, bool is_signed, bool is_pair, bool stride
         }
     } else {
         const IR::U32 addr0 = ir.IAdd(addr, ir.Imm32(offset));
+        if (bit_size == 8) {
+            const IR::U32 dword{
+                ir.LoadShared(32, false, ir.BitwiseAnd(addr0, ir.Imm32(~3u)), is_gds)};
+            const IR::U32 shift =
+                ir.ShiftLeftLogical(ir.BitwiseAnd(addr0, ir.Imm32(3u)), ir.Imm32(3u));
+            ir.SetVectorReg(dst_reg, ir.BitFieldExtract(dword, shift, ir.Imm32(8u), is_signed));
+            return;
+        }
         const IR::Value data = ir.LoadShared(bit_size, is_signed, addr0, is_gds);
         if (bit_size == 64) {
             const auto vector = ir.UnpackUint2x32(IR::U64{data});

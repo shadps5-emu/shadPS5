@@ -4,13 +4,17 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-24  The dumps go to the game's folder.
+//   2026-12-26  Sharps that the shader works out from user data and constants.
 
+#include <algorithm>
+#include <optional>
 #include <unordered_map>
 #include <boost/container/flat_map.hpp>
 #include <queue>
 #include <xbyak/xbyak.h>
 #include <xbyak/xbyak_util.h>
 #include "common/arch.h"
+#include "common/assert.h"
 #include "common/decoder.h"
 #include "common/io_file.h"
 #include "common/logging/log.h"
@@ -21,11 +25,159 @@
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/ir_emitter.h"
 #include "shader_recompiler/ir/opcodes.h"
+#include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/ir/passes/srt.h"
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/ir/reg.h"
 #include "shader_recompiler/ir/srt_gvn_table.h"
 #include "shader_recompiler/ir/value.h"
+
+namespace Shader {
+
+bool SharpProgram::IsSupported(IR::Opcode opcode) {
+    switch (opcode) {
+    case IR::Opcode::UndefU32:
+    case IR::Opcode::PackUint2x32:
+    case IR::Opcode::UnpackUint2x32:
+    case IR::Opcode::CompositeConstructU32x2:
+    case IR::Opcode::CompositeExtractU32x2:
+    case IR::Opcode::SelectU32:
+    case IR::Opcode::SelectU64:
+    case IR::Opcode::IAdd32:
+    case IR::Opcode::IAdd64:
+    case IR::Opcode::ISub32:
+    case IR::Opcode::ISub64:
+    case IR::Opcode::IMul32:
+    case IR::Opcode::ShiftLeftLogical32:
+    case IR::Opcode::ShiftLeftLogical64:
+    case IR::Opcode::ShiftRightLogical32:
+    case IR::Opcode::ShiftRightLogical64:
+    case IR::Opcode::ShiftRightArithmetic32:
+    case IR::Opcode::BitwiseAnd32:
+    case IR::Opcode::BitwiseAnd64:
+    case IR::Opcode::BitwiseOr32:
+    case IR::Opcode::BitwiseOr64:
+    case IR::Opcode::BitwiseXor32:
+    case IR::Opcode::BitwiseNot32:
+    case IR::Opcode::BitFieldInsert32:
+    case IR::Opcode::BitFieldUExtract:
+    case IR::Opcode::UMin32:
+    case IR::Opcode::UMax32:
+    case IR::Opcode::ULessThan32:
+    case IR::Opcode::ULessThanEqual32:
+    case IR::Opcode::UGreaterThan32:
+    case IR::Opcode::UGreaterThanEqual32:
+    case IR::Opcode::IEqual32:
+    case IR::Opcode::INotEqual32:
+    case IR::Opcode::LogicalAnd:
+    case IR::Opcode::LogicalOr:
+    case IR::Opcode::LogicalNot:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void SharpProgram::Run(std::span<u32> flatbuf) const {
+    if (results.empty()) {
+        return;
+    }
+    boost::container::small_vector<u64, 64> done(values.size());
+    const auto field_mask = [](u32 count) { return static_cast<u32>((1ull << (count & 63)) - 1); };
+    for (size_t i = 0; i < values.size(); i++) {
+        const Value& value = values[i];
+        const u64 a = done[value.args[0]], b = done[value.args[1]], c = done[value.args[2]],
+                  d = done[value.args[3]];
+        const u32 a32 = static_cast<u32>(a), b32 = static_cast<u32>(b), c32 = static_cast<u32>(c),
+                  d32 = static_cast<u32>(d);
+        const auto compute = [&]() -> u64 {
+            switch (value.opcode) {
+            case IR::Opcode::Void:
+                return value.constant;
+            case IR::Opcode::GetUserData:
+                return flatbuf[value.constant];
+            case IR::Opcode::UndefU32:
+                return 0;
+            case IR::Opcode::PackUint2x32:
+            case IR::Opcode::UnpackUint2x32:
+                return a;
+            case IR::Opcode::CompositeConstructU32x2:
+                return a32 | b << 32;
+            case IR::Opcode::CompositeExtractU32x2:
+                return static_cast<u32>(b != 0 ? a >> 32 : a);
+            case IR::Opcode::SelectU32:
+            case IR::Opcode::SelectU64:
+                return a != 0 ? b : c;
+            case IR::Opcode::IAdd32:
+                return a32 + b32;
+            case IR::Opcode::IAdd64:
+                return a + b;
+            case IR::Opcode::ISub32:
+                return a32 - b32;
+            case IR::Opcode::ISub64:
+                return a - b;
+            case IR::Opcode::IMul32:
+                return a32 * b32;
+            case IR::Opcode::ShiftLeftLogical32:
+                return a32 << (b32 & 31);
+            case IR::Opcode::ShiftLeftLogical64:
+                return a << (b32 & 63);
+            case IR::Opcode::ShiftRightLogical32:
+                return a32 >> (b32 & 31);
+            case IR::Opcode::ShiftRightLogical64:
+                return a >> (b32 & 63);
+            case IR::Opcode::ShiftRightArithmetic32:
+                return static_cast<u32>(static_cast<s32>(a32) >> (b32 & 31));
+            case IR::Opcode::BitwiseAnd32:
+            case IR::Opcode::BitwiseAnd64:
+                return a & b;
+            case IR::Opcode::BitwiseOr32:
+            case IR::Opcode::BitwiseOr64:
+                return a | b;
+            case IR::Opcode::BitwiseXor32:
+                return a ^ b;
+            case IR::Opcode::BitwiseNot32:
+                return ~a32;
+            case IR::Opcode::BitFieldInsert32: {
+                const u32 mask = field_mask(d32) << (c32 & 31);
+                return (a32 & ~mask) | (b32 << (c32 & 31) & mask);
+            }
+            case IR::Opcode::BitFieldUExtract:
+                return a32 >> (b32 & 31) & field_mask(c32);
+            case IR::Opcode::UMin32:
+                return std::min(a32, b32);
+            case IR::Opcode::UMax32:
+                return std::max(a32, b32);
+            case IR::Opcode::ULessThan32:
+                return a32 < b32;
+            case IR::Opcode::ULessThanEqual32:
+                return a32 <= b32;
+            case IR::Opcode::UGreaterThan32:
+                return a32 > b32;
+            case IR::Opcode::UGreaterThanEqual32:
+                return a32 >= b32;
+            case IR::Opcode::IEqual32:
+                return a32 == b32;
+            case IR::Opcode::INotEqual32:
+                return a32 != b32;
+            case IR::Opcode::LogicalAnd:
+                return a & b;
+            case IR::Opcode::LogicalOr:
+                return a | b;
+            case IR::Opcode::LogicalNot:
+                return a == 0;
+            default:
+                UNREACHABLE();
+            }
+        };
+        done[i] = compute();
+    }
+    for (const Result& result : results) {
+        flatbuf[result.location] = static_cast<u32>(done[result.value]);
+    }
+}
+
+} // namespace Shader
 
 #ifdef ARCH_X86_64
 
@@ -742,9 +894,83 @@ void SimplifyReadConstAddressAdd(IR::Inst& inst) {
     }
 }
 
+// The dwords of sharps that aren't constants as they are go to the end of the flattened buffer,
+// which the program made here fills.
+static void ComputeSharps(Info& info, ResourceDiscoveryList& resources) {
+    using Value = SharpProgram::Value;
+    SharpProgram& program = info.srt_info.sharp_program;
+    std::unordered_map<const IR::Inst*, std::optional<u16>> known;
+
+    // The same value is worked out once, so that the same sharp is the same resource.
+    const auto add = [&](const Value& value) {
+        const auto it = std::ranges::find(program.values, value);
+        const auto index = static_cast<u16>(it - program.values.begin());
+        if (it == program.values.end()) {
+            program.values.push_back(value);
+        }
+        return index;
+    };
+    const auto visit = [&](auto&& self, const IR::Value& value) -> std::optional<u16> {
+        if (value.IsImmediate()) {
+            const u64 constant = value.Type() == IR::Type::U64  ? value.U64()
+                                 : value.Type() == IR::Type::U1 ? u64{value.U1()}
+                                                                : u64{value.U32()};
+            return add({.opcode = IR::Opcode::Void, .constant = constant});
+        }
+        const IR::Inst* inst = value.Inst();
+        if (const auto it = known.find(inst); it != known.end()) {
+            return it->second;
+        }
+        Value result{.opcode = IR::Opcode::GetUserData};
+        if (inst->GetOpcode() == IR::Opcode::GetUserData) {
+            result.constant = static_cast<u32>(inst->Arg(0).ScalarReg());
+        } else if (IsReadConstSource(value)) {
+            result.constant = GetFlatbufOffset(inst);
+            if (result.constant == 0) {
+                return known[inst] = std::nullopt;
+            }
+        } else if (SharpProgram::IsSupported(inst->GetOpcode())) {
+            result.opcode = inst->GetOpcode();
+            for (size_t i = 0; i < inst->NumArgs(); i++) {
+                const auto arg = self(self, inst->Arg(i));
+                if (!arg) {
+                    return known[inst] = std::nullopt;
+                }
+                result.args[i] = *arg;
+            }
+        } else {
+            return known[inst] = std::nullopt;
+        }
+        return known[inst] = add(result);
+    };
+
+    for (auto& resource : resources) {
+        for (auto& sharp : resource.sharps) {
+            for (u32 i = 0; i < sharp.num_dwords; i++) {
+                const IR::Value& dword = sharp.dwords[i];
+                if (dword.IsImmediate() || IsReadConstSource(dword)) {
+                    continue;
+                }
+                const auto value = visit(visit, dword);
+                if (!value) {
+                    continue;
+                }
+                const auto it =
+                    std::ranges::find(program.results, *value, &SharpProgram::Result::value);
+                if (it != program.results.end()) {
+                    sharp.locations[i] = it->location;
+                    continue;
+                }
+                sharp.locations[i] = static_cast<u16>(info.srt_info.flattened_bufsize_dw++);
+                program.results.push_back({*value, sharp.locations[i]});
+            }
+        }
+    }
+}
+
 } // Anonymous namespace
 
-void FlattenExtendedUserdataPass(IR::Program& program) {
+void FlattenExtendedUserdataPass(IR::Program& program, ResourceDiscoveryList& resources) {
     auto& post_order = program.post_order_blocks;
     PassInfo pass_info;
 
@@ -830,8 +1056,12 @@ void FlattenExtendedUserdataPass(IR::Program& program) {
             inst && inst->GetOpcode() == IR::Opcode::ReadFirstLane) {
             continue;
         }
-        ASSERT_MSG(IsReadConstSource(base->Arg(0)), "ReadConst base low not from constant memory");
-        ASSERT_MSG(IsReadConstSource(base->Arg(1)), "ReadConst base high not from constant memory");
+        if (!IsReadConstSource(base->Arg(0)) || !IsReadConstSource(base->Arg(1))) {
+            // The walker only follows pointers that are in memory as they are.
+            LOG_ERROR(Render_Recompiler, "(STUBBED) A constant's pointer is worked out by the "
+                                         "shader: it isn't read");
+            continue;
+        }
 
         IR::Inst* ptr_lo = base->Arg(0).Inst();
         ptr_lo = pass_info.DeduplicateInstruction(ptr_lo);
@@ -856,6 +1086,8 @@ void FlattenExtendedUserdataPass(IR::Program& program) {
         SetFlatbufOffset(readconst, GetFlatbufOffset(original));
     }
 
+    ComputeSharps(program.info, resources);
+
     program.info.RefreshFlatBuf();
 }
 
@@ -871,7 +1103,7 @@ PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
 
 namespace Optimization {
 
-void FlattenExtendedUserdataPass(IR::Program& program) {
+void FlattenExtendedUserdataPass(IR::Program& program, ResourceDiscoveryList& resources) {
     UNREACHABLE_MSG("FlattenExtendedUserdataPass unimplemented for target architecture.");
 }
 

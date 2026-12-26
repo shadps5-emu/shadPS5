@@ -2738,6 +2738,8 @@ enum class OperandField : u32 {
     ConstZero,
     SignedConstIntPos = 129,
     SignedConstIntNeg = 193,
+    Dpp8 = 233,
+    Dpp8Fi,
     ConstFloatPos_0_5 = 240,
     ConstFloatNeg_0_5,
     ConstFloatPos_1_0,
