@@ -5,6 +5,7 @@
 //   2026-12-24  A dummy libSceAjm, for libSceAudiodec.native as LLE. The structures are shadPS4's.
 //   2026-12-25  The whole library: the functions that fill a batch by themselves, and the ones that
 //               look into the sound.
+//   2026-12-26  The functions with a job each, which FMOD decodes with, and their results.
 
 #pragma once
 
@@ -85,6 +86,29 @@ struct AjmDecAt9ConfigData {
     u32 superframe_bytes;
 };
 
+// What the functions with a job each give.
+struct AjmDecodeResult {
+    AjmSidebandResult result;
+    AjmSidebandStream stream;
+    AjmSidebandMFrame frames;
+};
+static_assert(sizeof(AjmDecodeResult) == 32);
+
+struct AjmDecodeSingleResult {
+    AjmSidebandResult result;
+    AjmSidebandStream stream;
+};
+
+struct AjmGetInfoResult {
+    AjmSidebandResult result;
+    AjmSidebandFormat format;
+};
+
+struct AjmGetGaplessDecodeResult {
+    AjmSidebandResult result;
+    AjmSidebandGaplessDecode gapless;
+};
+
 enum class AjmDecMp3OflType : u32 {
     None = 0,
     Lame = 1,
@@ -122,6 +146,34 @@ s32 PS5_SYSV_ABI sceAjmBatchJobControl(AjmBatchInfo* info, u32 instance, u64 fla
 s32 PS5_SYSV_ABI sceAjmBatchJobRun(AjmBatchInfo* info, u32 instance, u64 flags, const void* input,
                                    u64 input_size, void* output, u64 output_size,
                                    void* sideband_output, u64 sideband_output_size);
+s32 PS5_SYSV_ABI sceAjmBatchJobRunSplit(AjmBatchInfo* info, u32 instance, u64 flags,
+                                        const AjmBuffer* inputs, u64 num_inputs,
+                                        const AjmBuffer* outputs, u64 num_outputs,
+                                        void* sideband_output, u64 sideband_output_size);
+// Each writes a control or a run job, with the flags for what it does.
+s32 PS5_SYSV_ABI sceAjmBatchJobInitialize(AjmBatchInfo* info, u32 instance, const void* parameters,
+                                          u64 parameters_size, AjmSidebandResult* result);
+s32 PS5_SYSV_ABI sceAjmBatchJobClearContext(AjmBatchInfo* info, u32 instance,
+                                            AjmSidebandResult* result);
+s32 PS5_SYSV_ABI sceAjmBatchJobSetGaplessDecode(AjmBatchInfo* info, u32 instance,
+                                                const AjmSidebandGaplessDecode* gapless, s32 reset,
+                                                AjmSidebandResult* result);
+s32 PS5_SYSV_ABI sceAjmBatchJobDecode(AjmBatchInfo* info, u32 instance, const void* input,
+                                      u64 input_size, void* output, u64 output_size,
+                                      AjmDecodeResult* result);
+s32 PS5_SYSV_ABI sceAjmBatchJobDecodeSingle(AjmBatchInfo* info, u32 instance, const void* input,
+                                            u64 input_size, void* output, u64 output_size,
+                                            AjmDecodeSingleResult* result);
+s32 PS5_SYSV_ABI sceAjmBatchJobDecodeSplit(AjmBatchInfo* info, u32 instance,
+                                           const AjmBuffer* inputs, u64 num_inputs,
+                                           const AjmBuffer* outputs, u64 num_outputs,
+                                           AjmDecodeResult* result);
+s32 PS5_SYSV_ABI sceAjmBatchJobGetInfo(AjmBatchInfo* info, u32 instance, AjmGetInfoResult* result);
+s32 PS5_SYSV_ABI sceAjmBatchJobGetCodecInfo(AjmBatchInfo* info, u32 instance, void* result,
+                                            u64 result_size);
+s32 PS5_SYSV_ABI sceAjmBatchJobGetGaplessDecode(AjmBatchInfo* info, u32 instance,
+                                                AjmGetGaplessDecodeResult* result);
+s32 PS5_SYSV_ABI sceAjmBatchErrorDump(const AjmBatchInfo* info, const AjmBatchError* error);
 s32 PS5_SYSV_ABI sceAjmBatchStart(u32 context_id, AjmBatchInfo* info, s32 priority,
                                   AjmBatchError* error, u32* out_batch);
 

@@ -7,6 +7,7 @@
 //   context's,
 //               one after the other, as shadPS4's are. The functions that shadPS4 has, for games
 //               that fill the batch's buffer by themselves.
+//   2026-12-26  The functions with a job each, which are control and run jobs with their flags.
 
 #include <algorithm>
 #include <array>
@@ -369,6 +370,98 @@ s32 PS5_SYSV_ABI sceAjmBatchJobRun(AjmBatchInfo* info, u32 instance, u64 flags, 
     return PROSPERO_OK;
 }
 
+s32 PS5_SYSV_ABI sceAjmBatchJobRunSplit(AjmBatchInfo* info, u32 instance, u64 flags,
+                                        const AjmBuffer* inputs, u64 num_inputs,
+                                        const AjmBuffer* outputs, u64 num_outputs,
+                                        void* sideband_output, u64 sideband_output_size) {
+    LOG_TRACE(Lib_Ajm, "instance = {:#x}, flags = {:#x}, num_inputs = {}, num_outputs = {}",
+              instance, flags, num_inputs, num_outputs);
+    if (info == nullptr || (inputs == nullptr && num_inputs != 0) ||
+        (outputs == nullptr && num_outputs != 0)) {
+        return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
+    }
+    // A buffer each needs at least a byte of the batch, so that the size can't overflow.
+    if (num_inputs > info->size || num_outputs > info->size) {
+        return PROSPERO_AJM_ERROR_JOB_CREATION;
+    }
+    const u64 size = RunJobSize(num_inputs + num_outputs, nullptr);
+    if (!HasRoom(*info, size)) {
+        return PROSPERO_AJM_ERROR_JOB_CREATION;
+    }
+    WriteRunJob(static_cast<u8*>(info->buffer) + info->offset, instance, flags,
+                {inputs, num_inputs}, {outputs, num_outputs},
+                Buffer(sideband_output, sideband_output_size), nullptr);
+    info->offset += size;
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceAjmBatchJobInitialize(AjmBatchInfo* info, u32 instance, const void* parameters,
+                                          u64 parameters_size, AjmSidebandResult* result) {
+    return sceAjmBatchJobControl(info, instance, ControlInitialize, parameters, parameters_size,
+                                 result, sizeof(*result));
+}
+
+s32 PS5_SYSV_ABI sceAjmBatchJobClearContext(AjmBatchInfo* info, u32 instance,
+                                            AjmSidebandResult* result) {
+    return sceAjmBatchJobControl(info, instance, ControlReset, nullptr, 0, result, sizeof(*result));
+}
+
+s32 PS5_SYSV_ABI sceAjmBatchJobSetGaplessDecode(AjmBatchInfo* info, u32 instance,
+                                                const AjmSidebandGaplessDecode* gapless, s32 reset,
+                                                AjmSidebandResult* result) {
+    return sceAjmBatchJobControl(info, instance, SidebandGapless | (reset != 0 ? ControlReset : 0),
+                                 gapless, sizeof(*gapless), result, sizeof(*result));
+}
+
+s32 PS5_SYSV_ABI sceAjmBatchJobDecode(AjmBatchInfo* info, u32 instance, const void* input,
+                                      u64 input_size, void* output, u64 output_size,
+                                      AjmDecodeResult* result) {
+    return sceAjmBatchJobRun(info, instance, RunMultipleFrames | SidebandStream, input, input_size,
+                             output, output_size, result, sizeof(*result));
+}
+
+s32 PS5_SYSV_ABI sceAjmBatchJobDecodeSingle(AjmBatchInfo* info, u32 instance, const void* input,
+                                            u64 input_size, void* output, u64 output_size,
+                                            AjmDecodeSingleResult* result) {
+    return sceAjmBatchJobRun(info, instance, SidebandStream, input, input_size, output, output_size,
+                             result, sizeof(*result));
+}
+
+s32 PS5_SYSV_ABI sceAjmBatchJobDecodeSplit(AjmBatchInfo* info, u32 instance,
+                                           const AjmBuffer* inputs, u64 num_inputs,
+                                           const AjmBuffer* outputs, u64 num_outputs,
+                                           AjmDecodeResult* result) {
+    return sceAjmBatchJobRunSplit(info, instance, RunMultipleFrames | SidebandStream, inputs,
+                                  num_inputs, outputs, num_outputs, result, sizeof(*result));
+}
+
+s32 PS5_SYSV_ABI sceAjmBatchJobGetInfo(AjmBatchInfo* info, u32 instance, AjmGetInfoResult* result) {
+    return sceAjmBatchJobRun(info, instance, SidebandFormat, nullptr, 0, nullptr, 0, result,
+                             sizeof(*result));
+}
+
+s32 PS5_SYSV_ABI sceAjmBatchJobGetCodecInfo(AjmBatchInfo* info, u32 instance, void* result,
+                                            u64 result_size) {
+    return sceAjmBatchJobRun(info, instance, RunCodecInfo, nullptr, 0, nullptr, 0, result,
+                             result_size);
+}
+
+s32 PS5_SYSV_ABI sceAjmBatchJobGetGaplessDecode(AjmBatchInfo* info, u32 instance,
+                                                AjmGetGaplessDecodeResult* result) {
+    return sceAjmBatchJobRun(info, instance, SidebandGapless, nullptr, 0, nullptr, 0, result,
+                             sizeof(*result));
+}
+
+s32 PS5_SYSV_ABI sceAjmBatchErrorDump([[maybe_unused]] const AjmBatchInfo* info,
+                                      const AjmBatchError* error) {
+    if (error != nullptr) {
+        LOG_ERROR(Lib_Ajm, "The game reports a batch's error {:#x} ({}), in the job at {}",
+                  static_cast<u32>(error->error_code), sceAjmStrError(error->error_code),
+                  error->job_addr);
+    }
+    return PROSPERO_OK;
+}
+
 s32 PS5_SYSV_ABI sceAjmBatchStart(u32 context_id, AjmBatchInfo* info, [[maybe_unused]] s32 priority,
                                   AjmBatchError* error, u32* out_batch) {
     LOG_TRACE(Lib_Ajm, "context = {}, priority = {}", context_id, priority);
@@ -550,6 +643,17 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAjmBatchJobControl>("7FZsbyVRM4U");
     lib.Export<&sceAjmBatchJobRun>("jVCWcthifr8");
     lib.Export<&sceAjmBatchStart>("5tOfnaClcqM");
+    lib.Export<&sceAjmBatchJobRunSplit>("Z9NVCesiP0Q");
+    lib.Export<&sceAjmBatchJobInitialize>("ezM2OhNxzck");
+    lib.Export<&sceAjmBatchJobClearContext>("uJ3m8INuikg");
+    lib.Export<&sceAjmBatchJobSetGaplessDecode>("SkEwpiu3tZg");
+    lib.Export<&sceAjmBatchJobDecode>("39WxhR-ePew");
+    lib.Export<&sceAjmBatchJobDecodeSingle>("5LLWbpP5xi8");
+    lib.Export<&sceAjmBatchJobDecodeSplit>("SJ3i0DXP8vg");
+    lib.Export<&sceAjmBatchJobGetInfo>("TBWW4aPfWcA");
+    lib.Export<&sceAjmBatchJobGetCodecInfo>("uSrXaxT+oPQ");
+    lib.Export<&sceAjmBatchJobGetGaplessDecode>("Esr9db8S1S0");
+    lib.Export<&sceAjmBatchErrorDump>("WfAiBW8Wcek");
     lib.Export<&sceAjmBatchJobControlBufferRa>("dmDybN--Fn8");
     lib.Export<&sceAjmBatchJobInlineBuffer>("stlghnic3Jc");
     lib.Export<&sceAjmBatchJobRunBufferRa>("ElslOCpOIns");

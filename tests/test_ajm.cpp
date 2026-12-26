@@ -329,6 +329,102 @@ TEST_F(AjmTest, DecodesAt9) {
     EXPECT_TRUE(std::equal(output.begin(), output.begin() + 600, first.begin() + 200));
 }
 
+// The functions with a job each, as FMOD calls them: the configuration and what to leave out of the
+// sound, then the sound.
+TEST_F(AjmTest, DecodesWithAJobEach) {
+    // Two channels of floats, which end as told instead of going round.
+    const u32 instance = Create(AjmCodecType::At9Dec, FloatSamples | 2);
+    alignas(8) std::array<u8, 0x400> buffer;
+    AjmBatchInfo info;
+    const auto run = [&] {
+        AjmBatchError error{};
+        u32 batch = 0;
+        ASSERT_EQ(sceAjmBatchStart(context, &info, 0, &error, &batch), PROSPERO_OK);
+        ASSERT_EQ(sceAjmBatchWait(context, batch, 0xFFFFFFFF, &error), PROSPERO_OK);
+        sceAjmBatchInitialize(buffer.data(), buffer.size(), &info);
+    };
+    sceAjmBatchInitialize(buffer.data(), buffer.size(), &info);
+
+    std::array<u8, 8> parameters{};
+    std::ranges::copy(At9Config, parameters.begin());
+    AjmSidebandResult initialized{-1, -1}, set{-1, -1}, cleared{-1, -1};
+    const AjmSidebandGaplessDecode gapless{
+        .total_samples = 1500, .skip_samples = 100, .skipped_samples = 0};
+    ASSERT_EQ(sceAjmBatchJobInitialize(&info, instance, parameters.data(), parameters.size(),
+                                       &initialized),
+              PROSPERO_OK);
+    ASSERT_EQ(sceAjmBatchJobSetGaplessDecode(&info, instance, &gapless, 1, &set), PROSPERO_OK);
+    std::vector<float> output(2 * 4096), single(2 * 4096), split(2 * 4096);
+    AjmDecodeResult decoded{};
+    ASSERT_EQ(sceAjmBatchJobDecode(&info, instance, At9.data(), At9.size(), output.data(),
+                                   output.size() * sizeof(float), &decoded),
+              PROSPERO_OK);
+    AjmGetGaplessDecodeResult left{};
+    ASSERT_EQ(sceAjmBatchJobGetGaplessDecode(&info, instance, &left), PROSPERO_OK);
+    AjmGetInfoResult format{};
+    ASSERT_EQ(sceAjmBatchJobGetInfo(&info, instance, &format), PROSPERO_OK);
+    struct {
+        AjmSidebandResult result;
+        u32 superframe_size;
+        u32 frames_in_superframe;
+        u32 next_frame_size;
+        u32 frame_samples;
+    } codec{};
+    ASSERT_EQ(sceAjmBatchJobGetCodecInfo(&info, instance, &codec, sizeof(codec)), PROSPERO_OK);
+    run();
+    EXPECT_EQ(initialized.result, 0);
+    EXPECT_EQ(set.result, 0);
+    // It went on until there was no more, and the sound ended in the 7th frame.
+    EXPECT_EQ(decoded.result.result, PROSPERO_AJM_RESULT_PARTIAL_INPUT);
+    EXPECT_EQ(decoded.stream.input_consumed, 320);
+    EXPECT_EQ(decoded.stream.output_written, 1500 * 2 * 4);
+    EXPECT_EQ(decoded.stream.total_decoded_samples, 1500u);
+    EXPECT_EQ(decoded.frames.num_frames, 7u);
+    EXPECT_GT(Rms(std::span{output}.first(3000), 2, 0), 0.0);
+    EXPECT_EQ(left.gapless.total_samples, 0u);
+    EXPECT_EQ(format.format.num_channels, 2u);
+    EXPECT_EQ(format.format.sampl_freq, 48000u);
+    EXPECT_EQ(codec.superframe_size, 160u);
+    EXPECT_EQ(codec.frames_in_superframe, 4u);
+    EXPECT_EQ(codec.frame_samples, 256u);
+
+    // One frame, from the start, and the rest of it in parts.
+    ASSERT_EQ(sceAjmBatchJobClearContext(&info, instance, &cleared), PROSPERO_OK);
+    AjmDecodeSingleResult one{};
+    ASSERT_EQ(sceAjmBatchJobDecodeSingle(&info, instance, At9.data(), At9.size(), single.data(),
+                                         single.size() * sizeof(float), &one),
+              PROSPERO_OK);
+    run();
+    EXPECT_EQ(cleared.result, 0);
+    EXPECT_EQ(one.result.result, 0);
+    EXPECT_EQ(one.stream.output_written, (256 - 100) * 2 * 4);
+    EXPECT_TRUE(std::equal(single.begin(), single.begin() + 312, output.begin()));
+
+    ASSERT_EQ(sceAjmBatchJobClearContext(&info, instance, nullptr), PROSPERO_OK);
+    auto* const data = const_cast<u8*>(At9.data());
+    auto* const out = reinterpret_cast<u8*>(split.data());
+    const std::array inputs{AjmBuffer{data, 90}, AjmBuffer{data + 90, 230}};
+    const std::array outputs{AjmBuffer{out, 1000}, AjmBuffer{out + 1000, 20000}};
+    decoded = {};
+    ASSERT_EQ(sceAjmBatchJobDecodeSplit(&info, instance, inputs.data(), inputs.size(),
+                                        outputs.data(), outputs.size(), &decoded),
+              PROSPERO_OK);
+    run();
+    EXPECT_EQ(decoded.stream.output_written, 1500 * 2 * 4);
+    EXPECT_EQ(split, output);
+
+    // No room for a job.
+    sceAjmBatchInitialize(buffer.data(), 40, &info);
+    EXPECT_EQ(sceAjmBatchJobInitialize(&info, instance, nullptr, 0, nullptr),
+              PROSPERO_AJM_ERROR_JOB_CREATION);
+    EXPECT_EQ(sceAjmBatchJobDecodeSplit(&info, instance, inputs.data(), ~u64{0}, outputs.data(), 1,
+                                        nullptr),
+              PROSPERO_AJM_ERROR_JOB_CREATION);
+    EXPECT_EQ(sceAjmBatchJobDecode(nullptr, instance, nullptr, 0, nullptr, 0, nullptr),
+              PROSPERO_AJM_ERROR_INVALID_PARAMETER);
+    EXPECT_EQ(info.offset, 0u);
+}
+
 TEST_F(AjmTest, ChecksWhatItGets) {
     EXPECT_EQ(sceAjmModuleRegister(context, 2, 0), PROSPERO_AJM_ERROR_CODEC_ALREADY_REGISTERED);
     EXPECT_EQ(sceAjmModuleRegister(context, 24, 0), PROSPERO_AJM_ERROR_CODEC_NOT_SUPPORTED);
