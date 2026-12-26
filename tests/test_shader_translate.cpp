@@ -1112,6 +1112,62 @@ TEST_F(ShaderCompileTest, RunsDot2AndCompareToExec) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// The compares of signed 64-bit integers that write EXEC.
+TEST_F(ShaderCompileTest, Runs64BitComparesToExec) {
+    // v_cmpx_{lt,eq,le,gt,ne,ge}_i64 s[0:1], v[4:5], and whether each lets the lanes go on.
+    struct Case {
+        u32 instruction;
+        std::array<bool, 3> passes; // less, equal and greater
+    };
+    const std::vector<Case> cases = {
+        {0x7D620800, {true, false, false}}, // lt
+        {0x7D640800, {false, true, false}}, // eq
+        {0x7D660800, {true, true, false}},  // le
+        {0x7D680800, {false, false, true}}, // gt
+        {0x7D6A0800, {true, false, true}},  // ne
+        {0x7D6C0800, {false, true, true}},  // ge
+    };
+    // The pairs differ in the high dword alone, and by its sign.
+    constexpr std::array<std::array<u32, 4>, 3> Values = {{
+        {7, 0xFFFFFFFF, 7, 1},
+        {7, 0xFFFFFFFF, 7, 0xFFFFFFFF},
+        {7, 1, 7, 0xFFFFFFFF},
+    }};
+    struct alignas(256) Code {
+        std::array<u32, 10> words;
+    };
+    std::vector<Code> programs;
+    for (const auto& test : cases) {
+        programs.push_back({{
+            0x7E080202, // v_mov_b32 v4, s2
+            0x7E0A0203, // v_mov_b32 v5, s3
+            0x7E0C0281, // v_mov_b32 v6, 1
+            0xBE84047E, // s_mov_b64 s[4:5], exec
+            test.instruction,
+            0x7E0C0282, // v_mov_b32 v6, 2
+            0xBEFE0404, // s_mov_b64 exec, s[4:5]
+            0xF800180F, // exp mrt0 v6, v6, v6, v6 done vm
+            0x06060606,
+            0xBF810000, // s_endpgm
+        }});
+    }
+    for (size_t i = 0; i < cases.size(); i++) {
+        for (size_t j = 0; j < Values.size(); j++) {
+            SCOPED_TRACE(i * 10 + j);
+            AmdGpu::ShaderMapReset();
+            SetRenderShaders(programs[i].words, Values[j]);
+            const auto address = reinterpret_cast<VAddr>(programs[i].words.data());
+            AmdGpu::ShaderMapAdd(
+                address, {.code_size_bytes = sizeof(programs[i].words), .hash = 0xA000 + i});
+            ASSERT_TRUE(Compile());
+            const auto pixel = Render();
+            ASSERT_TRUE(pixel.has_value());
+            EXPECT_EQ((*pixel)[0], cases[i].passes[j] ? 2u : 1u);
+        }
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // SDWA: the byte or half of a register an instruction reads, and the one it writes, with zeros, its
 // sign or what was there in the rest of it.
 TEST_F(ShaderCompileTest, RunsSubDwordInstructions) {
@@ -1369,7 +1425,7 @@ TEST_F(ShaderCompileTest, RunsClassesShiftsAndShortCompares) {
         }
     }
     struct alignas(256) Code {
-        std::array<u32, 12> words;
+        std::array<u32, 10> words;
     };
     std::vector<Code> programs;
     for (const auto& test : cases) {

@@ -11,6 +11,7 @@
 //   2026-12-25  The PS5's V_PERMLANE16_B32 and V_PERMLANEX16_B32.
 //   2026-12-25  V_CMP_CLASS_F32 with any mask, V_CMPX_CLASS_F32, the 16-bit integer compares and
 //               add, the 64-bit shifts with their operands reversed, and a few more.
+//   2026-12-26  Every V_CMPX of 64-bit integers.
 
 #include <limits>
 #include "shader_recompiler/frontend/opcodes.h"
@@ -435,8 +436,18 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
         return V_CMP_U64(ConditionOp::TRU, true, false, inst);
 
         //     V_CMPX_{OP8}_I64
+    case Opcode::V_CMPX_LT_I64:
+        return V_CMP_U64(ConditionOp::LT, true, true, inst);
     case Opcode::V_CMPX_EQ_I64:
         return V_CMP_U64(ConditionOp::EQ, true, true, inst);
+    case Opcode::V_CMPX_LE_I64:
+        return V_CMP_U64(ConditionOp::LE, true, true, inst);
+    case Opcode::V_CMPX_GT_I64:
+        return V_CMP_U64(ConditionOp::GT, true, true, inst);
+    case Opcode::V_CMPX_LG_I64:
+        return V_CMP_U64(ConditionOp::LG, true, true, inst);
+    case Opcode::V_CMPX_GE_I64:
+        return V_CMP_U64(ConditionOp::GE, true, true, inst);
 
         //     V_CMP_{OP8}_U64
     case Opcode::V_CMP_EQ_U64:
