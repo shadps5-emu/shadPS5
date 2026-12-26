@@ -142,6 +142,19 @@ bool ReadJob(std::span<const u8> data, Job& job) {
 
 } // namespace
 
+void Job::CopyInputs() {
+    copy.assign(sideband_input.begin(), sideband_input.end());
+    for (const auto& input : inputs) {
+        copy.insert(copy.end(), input.begin(), input.end());
+    }
+    const std::span<const u8> all{copy};
+    const size_t sideband_size = sideband_input.size();
+    sideband_input = all.first(sideband_size);
+    if (!inputs.empty()) {
+        inputs.assign(1, all.subspan(sideband_size));
+    }
+}
+
 u64 ControlJobSize(const void* return_address) {
     return 2 * sizeof(Chunk) + (return_address != nullptr ? 3 : 2) * BufferChunkSize;
 }

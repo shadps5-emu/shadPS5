@@ -13,6 +13,8 @@
 
 #include <libatrac9.h>
 
+#include <fmt/ranges.h>
+
 #include "common/logging/log.h"
 #include "core/libraries/ajm/ajm_codec.h"
 #include "core/libraries/ajm/ajm_error.h"
@@ -530,7 +532,12 @@ public:
 
         auto superframe = input.first(bytes_left);
         if (const int error = DecodeFrame(superframe, pcm); error != 0) {
-            LOG_ERROR(Lib_Ajm, "Could not decode an ATRAC9 frame: {:#x}", error);
+            LOG_ERROR(Lib_Ajm,
+                      "Could not decode an ATRAC9 frame: {:#x}, frame {} of {}, configuration "
+                      "{:02x}, {} bytes left of {}, {} of input: {:02x}",
+                      static_cast<u32>(error), frame_index, FramesInSuperframe(),
+                      fmt::join(config_data, ""), bytes_left, config.superframe_bytes, input.size(),
+                      fmt::join(input.first(std::min<size_t>(input.size(), 32)), ""));
             return {.result = DecodeFailed, .internal_result = error};
         }
         // What is after the stream's end in the superframe isn't output, but the decoder needs it.

@@ -8,6 +8,7 @@
 //               one after the other, as shadPS4's are. The functions that shadPS4 has, for games
 //               that fill the batch's buffer by themselves.
 //   2026-12-26  The functions with a job each, which are control and run jobs with their flags.
+//   2026-12-26  A batch's inputs are copied when it starts, as shadPS4's are.
 
 #include <algorithm>
 #include <array>
@@ -118,6 +119,11 @@ public:
                           .job_ra = nullptr};
             }
             return PROSPERO_AJM_ERROR_MALFORMED_BATCH;
+        }
+        // FMOD starts its streams from a buffer on the stack, which it has left by the time that
+        // the batch is run.
+        for (auto& job : *jobs) {
+            job.CopyInputs();
         }
         auto batch = std::make_shared<Batch>();
         std::scoped_lock lock{mutex};

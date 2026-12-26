@@ -572,7 +572,12 @@ static s64 ReadFile(Core::FileSys::File* file, void* buf, u64 nbytes) {
     if (file_buf.size() < nbytes) {
         file_buf.resize(nbytes);
     }
+    const s64 position = file->Tell();
     s64 bytes = file->Read(file_buf.data(), nbytes);
+    if (file->m_guest_name.ends_with(".bank") || file->m_guest_name.ends_with(".fsb")) {
+        LOG_INFO(Kernel_Fs, "{}: {:#x} of {:#x} bytes from {:#x} to {}", file->m_guest_name, bytes,
+                 nbytes, position, buf);
+    }
     if (bytes < 0) {
         return bytes;
     }

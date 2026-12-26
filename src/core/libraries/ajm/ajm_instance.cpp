@@ -226,6 +226,18 @@ void Instance::Run(const Job& job) {
         }
         result |= decoded.result;
         internal_result = decoded.internal_result;
+        if (internal_result != 0) {
+            const auto first = std::ranges::find_if(input, [](u8 value) { return value != 0; });
+            LOG_ERROR(Lib_Ajm,
+                      "In instance {:#x}, flags {:#x}, {} inputs of {:#x} bytes at {}, at offset "
+                      "{:#x} with {:#x} zeros, after {} frames of the job and {} samples. Gapless: "
+                      "{} samples of {}, skips {} of {}. Output {:#x}",
+                      job.instance, job.flags, job.inputs.size(), input_size,
+                      static_cast<const void*>(job.inputs.front().data()),
+                      input_size - input.size(), first - input.begin(), num_frames, total_samples,
+                      gapless.current.total_samples, gapless.init.total_samples,
+                      gapless.current.skip_samples, gapless.init.skip_samples, output_size);
+        }
         if (result != 0) {
             break;
         }

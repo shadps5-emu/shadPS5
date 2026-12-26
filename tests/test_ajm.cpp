@@ -425,6 +425,50 @@ TEST_F(AjmTest, DecodesWithAJobEach) {
     EXPECT_EQ(info.offset, 0u);
 }
 
+// The game may use its inputs' memory for something else as soon as the batch has started.
+TEST_F(AjmTest, CopiesTheInputs) {
+    constexpr u32 NumJobs = 64;
+    const u32 instance = Create(AjmCodecType::At9Dec, FloatSamples | 2);
+    std::vector<u8> buffer(0x4000);
+    std::vector<float> output(2 * 2048), expected;
+    for (const bool is_overwritten : {false, true}) {
+        SCOPED_TRACE(is_overwritten);
+        AjmBatchInfo info;
+        sceAjmBatchInitialize(buffer.data(), buffer.size(), &info);
+        std::array<u8, 8> parameters{};
+        std::ranges::copy(At9Config, parameters.begin());
+        std::vector<u8> input{At9.begin(), At9.end()};
+        std::array<AjmDecodeResult, NumJobs> decoded{};
+        AjmSidebandResult initialized{-1, -1};
+        // Enough of them that the last ones aren't run yet when it's overwritten.
+        for (auto& result : decoded) {
+            ASSERT_EQ(sceAjmBatchJobInitialize(&info, instance, parameters.data(),
+                                               parameters.size(), &initialized),
+                      PROSPERO_OK);
+            ASSERT_EQ(sceAjmBatchJobDecode(&info, instance, input.data(), input.size(),
+                                           output.data(), output.size() * sizeof(float), &result),
+                      PROSPERO_OK);
+        }
+        AjmBatchError error{};
+        u32 batch = 0;
+        ASSERT_EQ(sceAjmBatchStart(context, &info, 0, &error, &batch), PROSPERO_OK);
+        if (is_overwritten) {
+            std::ranges::fill(input, u8{0x55});
+            std::ranges::fill(parameters, u8{0x55});
+        }
+        ASSERT_EQ(sceAjmBatchWait(context, batch, 0xFFFFFFFF, &error), PROSPERO_OK);
+        EXPECT_EQ(initialized.result, 0);
+        for (const auto& result : decoded) {
+            EXPECT_EQ(result.stream.input_consumed, 320);
+            EXPECT_EQ(result.result.internal_result, 0);
+        }
+        if (is_overwritten) {
+            EXPECT_EQ(output, expected);
+        }
+        expected = output;
+    }
+}
+
 TEST_F(AjmTest, ChecksWhatItGets) {
     EXPECT_EQ(sceAjmModuleRegister(context, 2, 0), PROSPERO_AJM_ERROR_CODEC_ALREADY_REGISTERED);
     EXPECT_EQ(sceAjmModuleRegister(context, 24, 0), PROSPERO_AJM_ERROR_CODEC_NOT_SUPPORTED);

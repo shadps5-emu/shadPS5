@@ -39,6 +39,10 @@ struct Job {
     std::span<u8> sideband_output;
     std::vector<std::span<const u8>> inputs;
     std::vector<std::span<u8>> outputs;
+    std::vector<u8> copy; // what the inputs are in after CopyInputs
+
+    // Copies the inputs, which become one.
+    void CopyInputs();
 };
 
 // The bytes that a job takes in a batch.
