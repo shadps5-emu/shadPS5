@@ -198,6 +198,20 @@ protected:
 
 } // namespace
 
+TEST_F(AjmTest, InitializeFlags) {
+    for (const s64 flags : {2ll, 32ll, 1ll << 32, 1ll << 33, (3ll << 32) | 16}) {
+        u32 other = 0;
+        EXPECT_EQ(sceAjmInitialize(flags, &other), PROSPERO_OK) << flags;
+        EXPECT_NE(other, context);
+        EXPECT_EQ(sceAjmFinalize(other), PROSPERO_OK);
+    }
+    for (const s64 flags : {1ll, 34ll, 1ll << 7, 1ll << 34, -1ll}) {
+        u32 other = 0;
+        EXPECT_EQ(sceAjmInitialize(flags, &other), PROSPERO_AJM_ERROR_INVALID_PARAMETER) << flags;
+    }
+    EXPECT_EQ(sceAjmInitialize(0, nullptr), PROSPERO_AJM_ERROR_INVALID_PARAMETER);
+}
+
 TEST_F(AjmTest, DecodesAac) {
     // Raw, whose channels are only in the sound, and with headers.
     for (const bool is_raw : {true, false}) {

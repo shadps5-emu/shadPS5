@@ -129,7 +129,7 @@ struct AjmDecMp3ParseFrame {
     AjmDecMp3OflType ofl_type;
 };
 
-s32 PS5_SYSV_ABI sceAjmInitialize(s64 reserved, u32* out_context);
+s32 PS5_SYSV_ABI sceAjmInitialize(s64 flags, u32* out_context);
 s32 PS5_SYSV_ABI sceAjmFinalize(u32 context_id);
 s32 PS5_SYSV_ABI sceAjmModuleRegister(u32 context_id, u32 codec_type, s64 reserved);
 s32 PS5_SYSV_ABI sceAjmModuleUnregister(u32 context_id, u32 codec_type);

@@ -9,6 +9,7 @@
 //               that fill the batch's buffer by themselves.
 //   2026-12-26  The functions with a job each, which are control and run jobs with their flags.
 //   2026-12-26  A batch's inputs are copied when it starts, as shadPS4's are.
+//   2026-12-26  sceAjmInitialize takes its flags, which Wwise gives it.
 
 #include <algorithm>
 #include <array>
@@ -258,14 +259,26 @@ bool HasRoom(const AjmBatchInfo& info, u64 size) {
 
 } // namespace
 
-s32 PS5_SYSV_ABI sceAjmInitialize(s64 reserved, u32* out_context) {
-    if (out_context == nullptr || reserved != 0) {
+s32 PS5_SYSV_ABI sceAjmInitialize(s64 flags, u32* out_context) {
+    // More memory for the instances, in even MiB, and whether the hardware reads the inputs and
+    // writes the outputs in place. The instances here take the memory they need and write the
+    // outputs in place, and a copied input decodes the same.
+    constexpr s64 INSTANCE_MEMORY_MASK = 0x7f;
+    constexpr s64 MAX_INSTANCE_MEMORY = 32;
+    constexpr s64 INPUT_IN_PLACE = 1ll << 32;
+    constexpr s64 OUTPUT_IN_PLACE = 1ll << 33;
+    const s64 instance_memory = flags & INSTANCE_MEMORY_MASK;
+    if (out_context == nullptr || instance_memory > MAX_INSTANCE_MEMORY ||
+        instance_memory % 2 != 0 ||
+        (flags & ~(INSTANCE_MEMORY_MASK | INPUT_IN_PLACE | OUTPUT_IN_PLACE)) != 0) {
+        LOG_ERROR(Lib_Ajm, "Invalid flags {:#x} or context {}", flags,
+                  static_cast<const void*>(out_context));
         return PROSPERO_AJM_ERROR_INVALID_PARAMETER;
     }
     std::scoped_lock lock{g_mutex};
     *out_context = g_next_context++;
     g_contexts.emplace(*out_context, std::make_shared<Context>());
-    LOG_INFO(Lib_Ajm, "context = {}", *out_context);
+    LOG_INFO(Lib_Ajm, "flags = {:#x}, context = {}", flags, *out_context);
     return PROSPERO_OK;
 }
 
