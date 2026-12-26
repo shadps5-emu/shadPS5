@@ -1112,6 +1112,23 @@ TEST_F(ShaderCompileTest, RunsDot2AndCompareToExec) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+TEST_F(ShaderCompileTest, EndsLoopsThatDoNotEnd) {
+    // A loop that ends by itself has all its iterations.
+    SetRenderShaders(PsLoop, std::array<u32, 1>{50000});
+    ASSERT_TRUE(Compile());
+    auto pixel = Render();
+    ASSERT_TRUE(pixel.has_value());
+    EXPECT_EQ((*pixel)[0], 50000u);
+
+    // This one would take 2^32.
+    SetRenderShaders(PsLoop, std::array<u32, 1>{0});
+    ASSERT_TRUE(Compile());
+    pixel = Render();
+    ASSERT_TRUE(pixel.has_value());
+    EXPECT_EQ((*pixel)[0], 0x10000u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // The compares of signed 64-bit integers that write EXEC.
 TEST_F(ShaderCompileTest, Runs64BitComparesToExec) {
     // v_cmpx_{lt,eq,le,gt,ne,ge}_i64 s[0:1], v[4:5], and whether each lets the lanes go on.

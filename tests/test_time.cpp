@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 #include <xbyak/xbyak.h>
 
 #include "core/cpu_patches.h"
@@ -274,4 +275,21 @@ TEST(TimeTest, ProcessTimeCounterCountsLikeTheTsc) {
     const u64 tsc = sceKernelReadTsc();
     EXPECT_LE(counter, tsc);
     EXPECT_GE(sceKernelGetProcessTimeCounter(), counter);
+}
+
+// The fs accesses in libSceFiber's code and libc's, and what looks like one.
+TEST(CpuPatchesTest, FindsTcbAccesses) {
+    const std::vector<u8> code{
+        0x90,                                                 // nop
+        0x64, 0x48, 0x8B, 0x04, 0x25, 0x38, 0x00, 0x00, 0x00, // mov rax, fs:[0x38]
+        0x64, 0x4C, 0x8B, 0x3C, 0x25, 0x00, 0x00, 0x00, 0x00, // mov r15, fs:[0]
+        0x64, 0xC7, 0x04, 0x25, 0x28, 0,    0,    0,    0x07, 0,
+        0x02, 0xA0,                                              // mov dword fs:[0x28], ...
+        0x64, 0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x10, 0x00,    // past the TCB
+        0x66, 0x64, 0x48, 0x8B, 0x04, 0x25, 0,    0,    0,    0, // with a prefix before it
+        0x64, 0x48, 0x8B, 0x04, 0x24,                            // mov rax, fs:[rsp]
+        0x64, 0x48, 0x8B, 0x04, 0x25, 0x00,                      // cut
+    };
+    EXPECT_EQ(Core::FindTcbAccesses(code), (std::vector<u64>{1, 10, 19}));
+    EXPECT_TRUE(Core::FindTcbAccesses({}).empty());
 }

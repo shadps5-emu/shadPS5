@@ -5,7 +5,9 @@
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-24  The PS5's geometry shader as a mesh shader. GroupNonUniform for a shader that asks
 //               only for its subgroup.
+//   2026-12-27  A program's loops end after 65536 iterations, before the host's GPU gives up.
 
+#include <algorithm>
 #include <mutex>
 #include <span>
 #include <type_traits>
@@ -160,6 +162,19 @@ Id TypeId(const EmitContext& ctx, IR::Type type) {
     }
 }
 
+/// The iterations that all of a program's loops can have together. Real loops have far fewer. A
+/// walk over nodes in memory never ends when they lead back to each other, and the host's GPU then
+/// stops answering, which loses the device.
+constexpr u32 MaxLoopIterations = 0x10000;
+
+/// Counts an iteration of a loop. Gives whether there can be another one.
+Id CountIteration(EmitContext& ctx) {
+    const Id count{
+        ctx.OpIAdd(ctx.U32[1], ctx.OpLoad(ctx.U32[1], ctx.loop_iterations_var), ctx.u32_one_value)};
+    ctx.OpStore(ctx.loop_iterations_var, count);
+    return ctx.OpULessThan(ctx.U1[1], count, ctx.ConstU32(MaxLoopIterations));
+}
+
 void Traverse(EmitContext& ctx, const IR::Program& program) {
     IR::Block* current_block{};
     for (const IR::AbstractSyntaxNode& node : program.syntax_list) {
@@ -208,6 +223,7 @@ void Traverse(EmitContext& ctx, const IR::Program& program) {
             Id cond{ctx.Def(node.data.repeat.cond)};
             const Id loop_header_label{node.data.repeat.loop_header->Definition<Id>()};
             const Id merge_label{node.data.repeat.merge->Definition<Id>()};
+            cond = ctx.OpLogicalAnd(ctx.U1[1], cond, CountIteration(ctx));
             ctx.OpBranchConditional(cond, loop_header_label, merge_label);
             break;
         }
@@ -225,6 +241,10 @@ void Traverse(EmitContext& ctx, const IR::Program& program) {
 }
 
 Id DefineMain(EmitContext& ctx, const IR::Program& program) {
+    if (std::ranges::contains(program.syntax_list, IR::AbstractSyntaxNode::Type::Repeat,
+                              &IR::AbstractSyntaxNode::type)) {
+        ctx.DefineLoopIterations();
+    }
     const Id void_function{ctx.TypeFunction(ctx.void_id)};
     const Id main{ctx.OpFunction(ctx.void_id, spv::FunctionControlMask::MaskNone, void_function)};
     for (IR::Block* const block : program.blocks) {

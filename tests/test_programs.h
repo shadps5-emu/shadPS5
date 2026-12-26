@@ -293,6 +293,17 @@ alignas(256) constexpr std::array<u32, 12> PsDot = {
     0xBF810000,             // s_endpgm
 };
 
+// Counts in s2 until it's user data s0.
+alignas(256) constexpr std::array<u32, 8> PsLoop = {
+    0xBE820380,             // s_mov_b32 s2, 0
+    0x80028102,             // s_add_u32 s2, s2, 1
+    0xBF070200,             // s_cmp_lg_u32 s0, s2
+    0xBF85FFFD,             // s_cbranch_scc1 back to s_add_u32
+    0x7E000202,             // v_mov_b32 v0, s2
+    0xF800180F, 0x00000000, // exp mrt0 v0, v0, v0, v0 done vm
+    0xBF810000,             // s_endpgm
+};
+
 // gfx10's formats the tests use: 32_32_32_FLOAT, 8_8_8_8_UNORM, 32_FLOAT.
 constexpr u32 Format32_32_32Float = 74;
 constexpr u32 Format8_8_8_8Unorm = 56;

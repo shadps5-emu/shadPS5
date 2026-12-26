@@ -6,6 +6,7 @@
 //   2026-12-24  The PS5's geometry shader as a mesh shader: its inputs, outputs, shared memory and
 //               draw parameters.
 //   2026-12-24  Arrays of multisampled images, and the capabilities to write multisampled images.
+//   2026-12-27  DefineLoopIterations.
 
 #include "common/assert.h"
 #include "common/div_ceil.h"
@@ -201,6 +202,12 @@ void EmitContext::DefinePrivateVars() {
             interfaces.push_back(holding_ordered_counter_flag);
         }
     }
+}
+
+void EmitContext::DefineLoopIterations() {
+    loop_iterations_var = DefineVar(U32[1], spv::StorageClass::Private, u32_zero_value);
+    Name(loop_iterations_var, "loop_iterations");
+    interfaces.push_back(loop_iterations_var);
 }
 
 void EmitContext::DefineInterfaces() {

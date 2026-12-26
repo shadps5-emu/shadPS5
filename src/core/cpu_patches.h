@@ -7,8 +7,12 @@
 //               No trampoline area, SSE4a, RCP/RSQRT, TSC or red-zone patches yet.
 //   2026-12-05  The trampoline area.
 //   2026-12-26  PatchTscReads.
+//   2026-12-26  FindTcbAccesses.
 
 #pragma once
+
+#include <span>
+#include <vector>
 
 #include "common/types.h"
 
@@ -24,6 +28,10 @@ void UnregisterPatchModule(void* module_ptr);
 /// Patches CPU instructions in a registered module's code ahead of time, where the host can't run
 /// them as they are. Returns how many it patched.
 u64 PrePatchInstructions(u64 segment_addr, u64 segment_size);
+
+/// Where code may have an instruction on fs:[disp], inside the TCB. They're looked for by their
+/// bytes, so what's there has to be checked.
+std::vector<u64> FindTcbAccesses(std::span<const u8> code);
 
 /// Makes the rdtsc and rdtscp in a registered module's code read the host's TSC scaled by
 /// multiplier, a 32.32 fixed point ratio, as sceKernelReadTsc scales it. Before the code runs, and

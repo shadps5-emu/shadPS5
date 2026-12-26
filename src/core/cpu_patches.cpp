@@ -18,6 +18,10 @@
 //   2026-12-26  The guest's rdtsc and rdtscp, ahead of time on every platform. They never fault, so
 //               they're looked for: one is a pair of halves that the code shifts together. Where
 //               the code after it can't be moved for a jump, it traps instead.
+//   2026-12-26  Windows and macOS patch the fs accesses ahead of time too, where they find them.
+//   One
+//               that faults takes more stack than a fiber may have: Windows puts the exception on
+//               the stack, and the handler runs there. The others are still patched then.
 
 #include <algorithm>
 #include <array>
@@ -395,10 +399,12 @@ struct PatchModule {
     /// Prevents repeated generation attempts after the fixed trampoline area is exhausted.
     bool trampoline_exhausted{};
 
+    u64 trampoline_size;
+
     PatchModule(u8* module_ptr, const u64 module_size, u8* trampoline_ptr,
-                const u64 trampoline_size)
+                const u64 trampoline_size_)
         : start(module_ptr), end(module_ptr + module_size), patch_gen(module_size, module_ptr),
-          trampoline_gen(trampoline_size, trampoline_ptr) {}
+          trampoline_gen(trampoline_size_, trampoline_ptr), trampoline_size(trampoline_size_) {}
 };
 static std::mutex modules_mutex;
 static std::map<u64, PatchModule> modules;
@@ -868,6 +874,39 @@ u64 PatchTscReads(u64 segment_addr, u64 segment_size, u64 multiplier) {
     return patched;
 }
 
+std::vector<u64> FindTcbAccesses(std::span<const u8> code) {
+    // The fs prefix, maybe a REX one, the opcode, a ModRM byte and a SIB one for no registers, and
+    // the displacement.
+    constexpr u8 FS_PREFIX = 0x64;
+    constexpr u8 OPERAND_SIZE_PREFIX = 0x66;
+    std::vector<u64> found;
+    const u8* const begin = code.data();
+    const u8* const end = begin + code.size();
+    for (const u8* at = begin; at < end; ++at) {
+        at = static_cast<const u8*>(std::memchr(at, FS_PREFIX, end - at));
+        if (at == nullptr) {
+            break;
+        }
+        const u8* next = at + 1;
+        if (next < end && (*next & 0xF0) == 0x40) {
+            ++next;
+        }
+        if (end - next < 7) {
+            continue;
+        }
+        const u8 opcode = next[0];
+        const bool is_known = opcode == 0x8B || opcode == 0x33 || opcode == 0x3B || opcode == 0xC7;
+        u32 displacement = 0;
+        std::memcpy(&displacement, next + 3, sizeof(displacement));
+        // A jump can't take a prefix that's before the instruction.
+        if (is_known && (next[1] & 0xC7) == 0x04 && next[2] == 0x25 &&
+            displacement < sizeof(Core::Tcb) && (at == begin || at[-1] != OPERAND_SIZE_PREFIX)) {
+            found.push_back(at - begin);
+        }
+    }
+    return found;
+}
+
 u64 PrePatchInstructions([[maybe_unused]] u64 segment_addr, [[maybe_unused]] u64 segment_size) {
 #ifdef PATCH_FS_AHEAD_OF_TIME
     // Linux and others have an FS segment pointing to valid memory, so continue to do full
@@ -875,6 +914,25 @@ u64 PrePatchInstructions([[maybe_unused]] u64 segment_addr, [[maybe_unused]] u64
     if (!Patches.empty()) {
         return TryPatchAot(reinterpret_cast<void*>(segment_addr), segment_size);
     }
+#elif defined(PATCH_FS_WITH_TRAMPOLINES)
+    auto* code = reinterpret_cast<u8*>(segment_addr);
+    std::scoped_lock modules_lock{modules_mutex};
+    auto* module = GetModule(code);
+    if (module == nullptr) {
+        return 0;
+    }
+    std::unique_lock lock{module->mutex};
+    const u64 size = std::min<u64>(segment_size, module->end - code);
+    // Half of the trampolines' space is left for what is patched later.
+    const size_t space = module->trampoline_size / 2;
+    u64 patched = 0;
+    for (const u64 offset : FindTcbAccesses({code, size})) {
+        if (module->trampoline_gen.getSize() >= space) {
+            break;
+        }
+        patched += TryPatch(code + offset, module).first ? 1 : 0;
+    }
+    return patched;
 #endif
     return 0;
 }

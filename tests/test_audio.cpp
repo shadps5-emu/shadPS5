@@ -728,6 +728,7 @@ TEST_F(AudioOutTest, AudioOut2MixesItsPorts) {
         return port;
     };
     const u64 bed = create(PROSPERO_AUDIO_OUT2_PORT_TYPE_MAIN, 0x800);
+    const u64 standard = create(PROSPERO_AUDIO_OUT2_PORT_TYPE_MAIN, 0x880);
     const u64 object = create(PROSPERO_AUDIO_OUT2_PORT_TYPE_OBJECT, 0x100);
     const u64 vibration = create(PROSPERO_AUDIO_OUT2_PORT_TYPE_VIBRATION, 0x200);
     const u64 speaker = create(PROSPERO_AUDIO_OUT2_PORT_TYPE_PADSPK, 0x101);
@@ -754,6 +755,12 @@ TEST_F(AudioOutTest, AudioOut2MixesItsPorts) {
     for (size_t i = 0; i < bed_samples.size(); i++) {
         bed_samples[i] = static_cast<float>(i % 8 + 1) / 16.0f;
     }
+    // The standard order's last four channels, from one to four.
+    std::vector<float> standard_samples(256 * 8);
+    for (size_t i = 0; i < standard_samples.size(); i++) {
+        standard_samples[i] = i % 8 < 4 ? 0.0f : static_cast<float>(i % 8 - 3) / 16.0f;
+    }
+    const float* standard_pcm = standard_samples.data();
     std::vector<float> other_samples(256 * 2, 0.5f);
     const float* bed_pcm = bed_samples.data();
     const float* other_pcm = other_samples.data();
@@ -766,6 +773,9 @@ TEST_F(AudioOutTest, AudioOut2MixesItsPorts) {
     for (int i = 0; i < 60; i++) {
         const ProsperoAudioOut2Attribute bed_attribute{0, 0, &bed_pcm, sizeof(bed_pcm)};
         ASSERT_EQ(sceAudioOut2PortSetAttributes(bed, &bed_attribute, 1), PROSPERO_OK);
+        const ProsperoAudioOut2Attribute standard_attribute{0, 0, &standard_pcm,
+                                                            sizeof(standard_pcm)};
+        ASSERT_EQ(sceAudioOut2PortSetAttributes(standard, &standard_attribute, 1), PROSPERO_OK);
         const std::array<ProsperoAudioOut2Attribute, 3> attributes{
             {{0, 0, &other_pcm, sizeof(other_pcm)},
              {1, 0, &gain, sizeof(gain)},
@@ -791,8 +801,8 @@ TEST_F(AudioOutTest, AudioOut2MixesItsPorts) {
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
     audio_started = false;
 
-    // The host has the back pair before the side pair. The object adds a quarter to the right.
-    // The speaker adds minus a half, at -9 dB, to both.
+    // The host has the back pair before the side pair, as the standard order does. The object adds
+    // a quarter to the right. The speaker adds minus a half, at -9 dB, to both.
     std::ifstream in{file, std::ios::binary};
     std::array<float, 8> frame{};
     bool played = false;
@@ -802,7 +812,8 @@ TEST_F(AudioOutTest, AudioOut2MixesItsPorts) {
     ASSERT_TRUE(played);
     const float speaker_level = -0.5f * 16.0f * PROSPERO_AUDIO_OUT_MIXLEVEL_PADSPK_DEFAULT /
                                 PROSPERO_AUDIO_OUT_MIXLEVEL_PADSPK_0DB;
-    const std::array<float, 8> expected{1 + speaker_level, 6 + speaker_level, 3, 4, 7, 8, 5, 6};
+    const std::array<float, 8> expected{
+        1 + speaker_level, 6 + speaker_level, 3, 4, 7 + 1, 8 + 2, 5 + 3, 6 + 4};
     for (size_t i = 0; i < frame.size(); i++) {
         EXPECT_NEAR(frame[i] * 16.0f, expected[i], 0.01f) << "channel " << i;
     }

@@ -10,6 +10,7 @@
 //   2026-12-24  sceAudioOut2ContextGetQueueLevel: the pushes the output has not taken yet.
 //   2026-12-25  sceAudioOut2PortGetState: every port goes to the main output at full volume.
 //   2026-12-26  The vibration ports of a user, mixed into one, play on the user's controller.
+//   2026-12-26  8 channels in the standard order.
 
 #include <algorithm>
 #include <array>
@@ -43,6 +44,7 @@ struct Port {
     u16 type{};
     s32 user_id{-1};
     u32 num_channels{};
+    bool is_std{}; // 8 channels in the standard order
     bool is_float{};
     // The next samples, until an advance takes them.
     const void* pcm{};
@@ -112,7 +114,9 @@ static void MixPort(const Port& port, std::vector<float>& mix, u32 num_grains) {
                 continue;
             }
             for (u32 channel = 0; channel < channels; channel++) {
-                out[channel] += port.Sample(in + channel) * gain;
+                // The mix has the side pair, then the back one; the standard order is the other.
+                const bool is_swapped = port.is_std && channel >= 4;
+                out[is_swapped ? channel ^ 2 : channel] += port.Sample(in + channel) * gain;
             }
         }
         return;
@@ -366,7 +370,8 @@ s32 PS5_SYSV_ABI sceAudioOut2PortCreate(ProsperoAudioOut2ContextHandle context,
     created.context = context;
     created.type = param->port_type;
     created.num_channels = (param->data_format >> 8) & 0xff;
-    const u32 sample_type = param->data_format & 0xff;
+    created.is_std = (param->data_format & PROSPERO_AUDIO_OUT2_DATA_FORMAT_STD) != 0;
+    const u32 sample_type = param->data_format & 0x7f;
     created.is_float = sample_type == PROSPERO_AUDIO_OUT2_SAMPLE_TYPE_FLOAT;
     if ((!created.is_float && sample_type != PROSPERO_AUDIO_OUT2_SAMPLE_TYPE_S16) ||
         created.num_channels == 0) {

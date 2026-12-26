@@ -4,6 +4,7 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-24  The mesh shader's outputs.
+//   2026-12-27  DefineLoopIterations.
 
 #pragma once
 
@@ -51,6 +52,9 @@ public:
     void DefineBufferProperties();
     void DefineAmdPerVertexAttribs();
     void DefineWorkgroupIndex();
+
+    /// The iterations of the program's loops so far, for one with loops.
+    void DefineLoopIterations();
 
     void InitEmulatedWorkgroupIndex();
     void InitEmulatedWorkgroupId();
@@ -460,6 +464,7 @@ public:
     // For ordered count
     Id emulated_workgroup_id{};
     Id current_counter_var{};
+    Id loop_iterations_var{};
     // used only when the shader contains any ds_ordered_count with release==0
     Id holding_ordered_counter_flag{};
     // generate permutations based on instruction flags: [add, swap] x release -> function id

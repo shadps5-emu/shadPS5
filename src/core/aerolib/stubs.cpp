@@ -7,8 +7,11 @@
 //   2026-12-17  A stub's call names its caller's module and offset, and is counted for
 //               LogStubCalls.
 //   2026-12-18  LogStubCalls counts the functions and the callers apart.
+//   2026-12-26  A call is logged on a stack of our own: a fiber's is too small for it. Past the
+//               first calls of a stub, only some are logged.
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <map>
 #include <memory>
@@ -22,6 +25,7 @@
 #include <fmt/format.h>
 #include <xbyak/xbyak.h>
 
+#include "common/arch.h"
 #include "common/logging/log.h"
 #include "core/aerolib/aerolib.h"
 #include "core/aerolib/stubs.h"
@@ -37,6 +41,7 @@ namespace Core::AeroLib {
 struct StubEntry {
     const NidEntry* nid = nullptr;
     std::string nid_unknown;
+    u64 num_calls{}; // with g_log_mutex
     std::unique_ptr<Xbyak::CodeGenerator> code;
 };
 
@@ -50,25 +55,65 @@ static std::timed_mutex g_stub_calls_mutex;
 
 constexpr const char* OUTSIDE_MODULES = "outside the modules";
 
-static u64 PS5_SYSV_ABI CommonStub(u64 index) {
-    const auto& e = g_stub_entries[index];
-    // The stub is jumped to, so this is the game's return address: in its caller, unless the
-    // caller jumped to the import itself, and then in the caller's caller.
-    const auto return_address = reinterpret_cast<VAddr>(__builtin_return_address(0));
+struct StubCall {
+    u64 index;
+    VAddr return_address;
+};
+
+static void PS5_SYSV_ABI CountStubCall(const StubCall* call) {
+    const auto [index, return_address] = *call;
+    auto& e = g_stub_entries[index];
     const auto* module = CurProc().p_dynlib.GetLibByAddr(return_address, 7);
     const std::string module_name = module != nullptr ? module->name : OUTSIDE_MODULES;
     const std::string caller = module != nullptr ? fmt::format("{}+{:#x}", module->name,
                                                                return_address - module->image_base)
                                                  : fmt::format("{:#x}", return_address);
-    if (e.nid) {
-        LOG_ERROR(Core, "Stub: {} (nid: {}) called from {}", e.nid->name, e.nid->nid, caller);
-    } else {
-        LOG_ERROR(Core, "Stub: Unknown (nid: {}) called from {}", e.nid_unknown, caller);
+    // A game may call one all the time.
+    constexpr u64 NUM_LOGGED = 20;
+    constexpr u64 LOGGED_EVERY = 1000;
+    const u64 num_calls = ++e.num_calls;
+    if (num_calls <= NUM_LOGGED || num_calls % LOGGED_EVERY == 0) {
+        const std::string count = num_calls > NUM_LOGGED ? fmt::format(", x{}", num_calls) : "";
+        if (e.nid) {
+            LOG_ERROR(Core, "Stub: {} (nid: {}) called from {}{}", e.nid->name, e.nid->nid, caller,
+                      count);
+        } else {
+            LOG_ERROR(Core, "Stub: Unknown (nid: {}) called from {}{}", e.nid_unknown, caller,
+                      count);
+        }
     }
     {
         std::scoped_lock lock{g_stub_calls_mutex};
         g_stub_calls[{module_name, index}]++;
     }
+}
+
+// Logging takes thousands of bytes of stack, and a fiber may have less, with the game's data right
+// below it.
+static std::mutex g_log_mutex;
+alignas(64) static std::array<u8, 256 * 1024> g_log_stack;
+
+static u64 PS5_SYSV_ABI CommonStub(u64 index) {
+    // The stub is jumped to, so this is the game's return address: in its caller, unless the
+    // caller jumped to the import itself, and then in the caller's caller.
+    const StubCall call{index, reinterpret_cast<VAddr>(__builtin_return_address(0))};
+    std::scoped_lock lock{g_log_mutex};
+#ifdef ARCH_X86_64
+    const StubCall* argument = &call;
+    const void* stack = g_log_stack.data() + g_log_stack.size();
+    void PS5_SYSV_ABI (*function)(const StubCall*) = &CountStubCall;
+    asm volatile("movq %%rsp, %%rbx\n"
+                 "movq %[stack], %%rsp\n"
+                 "callq *%[function]\n"
+                 "movq %%rbx, %%rsp\n"
+                 : "+D"(argument), [stack] "+a"(stack), [function] "+d"(function)
+                 :
+                 : "rbx", "rcx", "rsi", "r8", "r9", "r10", "r11", "xmm0", "xmm1", "xmm2", "xmm3",
+                   "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12",
+                   "xmm13", "xmm14", "xmm15", "cc", "memory");
+#else
+    CountStubCall(&call);
+#endif
     return 0;
 }
 

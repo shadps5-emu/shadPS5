@@ -3,12 +3,14 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <regex>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -342,6 +344,39 @@ TEST_F(SignalsTest, StubCallsNameTheirCaller) {
     EXPECT_LT(eboot, outside);
     EXPECT_NE(lines.find("No stubs were called"), std::string::npos) << "after ResetStubCalls";
 }
+
+#if defined(__x86_64__) || defined(_M_X64)
+// A fiber's stack may be small: what's below it stays as it was.
+TEST_F(SignalsTest, StubCallsTakeLittleStack) {
+    Common::FS::SetUserPath(Common::FS::PathType::LogDir, root / "log");
+    Common::Log::Setup("crash.txt");
+    AeroLib::ResetStubCalls();
+    constexpr size_t STACK_SIZE = 0x400;
+    alignas(16) static std::array<u8, 0x8000> memory;
+    memory.fill(0xAB);
+    const void* stack = memory.data() + memory.size();
+    u64 function = AeroLib::GetStub("smallStub");
+    for (int i = 0; i < 25; i++) {
+        asm volatile("movq %%rsp, %%rbx\n"
+                     "movq %[stack], %%rsp\n"
+                     "callq *%[function]\n"
+                     "movq %%rbx, %%rsp\n"
+                     :
+                     : [stack] "r"(stack), [function] "r"(function)
+                     : "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "xmm0",
+                       "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9",
+                       "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15", "cc", "memory");
+    }
+    EXPECT_TRUE(std::ranges::all_of(std::span{memory}.first(memory.size() - STACK_SIZE),
+                                    [](u8 value) { return value == 0xAB; }));
+    AeroLib::LogStubCalls();
+    AeroLib::ResetStubCalls();
+    Common::Log::Shutdown();
+    const auto log = ReadLog();
+    EXPECT_TRUE(Has(log, "Stub: Unknown (nid: smallStub) called from")) << log;
+    EXPECT_TRUE(Has(log, "smallStub) x25")) << "each is counted: " << log;
+}
+#endif
 
 TEST_F(SignalsTest, UnhandledWrite) {
     EXPECT_DEATH(

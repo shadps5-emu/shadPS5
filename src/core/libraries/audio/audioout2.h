@@ -35,6 +35,8 @@ constexpr u16 PROSPERO_AUDIO_OUT2_PORT_TYPE_OBJECT = 0x100;
 // Sample types, in a port's data_format.
 constexpr u32 PROSPERO_AUDIO_OUT2_SAMPLE_TYPE_FLOAT = 0;
 constexpr u32 PROSPERO_AUDIO_OUT2_SAMPLE_TYPE_S16 = 1;
+// With 8 channels: the back pair comes before the side one.
+constexpr u32 PROSPERO_AUDIO_OUT2_DATA_FORMAT_STD = 1u << 7;
 
 struct ProsperoAudioOut2ContextParam {
     u32 max_ports;
