@@ -20,6 +20,7 @@
 //   2026-12-25  The PS5's null register: zero, and nothing's written to it.
 //   2026-12-25  A vertex shader that culls its primitives keeps them all. ScanVertexFetch knows
 //               what the SGPRs have on both sides of a branch.
+//   2026-12-26  ScanVertexFetch finds the user data with a draw's first vertex and instance.
 
 #include "common/div_ceil.h"
 #include "common/io_file.h"
@@ -38,6 +39,7 @@
 #include "video_core/amdgpu/resource.h"
 
 #include <algorithm>
+#include <bitset>
 #include <map>
 #include <numbers>
 #include <utility>
@@ -159,6 +161,17 @@ void Translator::EmitPrologue(IR::Block* first_block) {
                 set_user_data(runtime_info.sw.vs.instance_sgpr_offset, base_instance);
                 vertex_id = ir.ISub(vertex_id, base_vertex);
                 instance_id = ir.ISub(instance_id, base_instance);
+            } else {
+                // The draw is given what the user data have, for the vertex input, and the shader
+                // adds it again.
+                const auto subtract = [&](const IR::U32& index, s8 ud) -> IR::U32 {
+                    if (ud < 0) {
+                        return index;
+                    }
+                    return ir.ISub(index, ir.GetUserData(IR::ScalarReg(ud)));
+                };
+                vertex_id = subtract(vertex_id, info.first_vertex_ud);
+                instance_id = subtract(instance_id, info.first_instance_ud);
             }
             ir.SetVectorReg(IR::VectorReg::V5, vertex_id);
             ir.SetVectorReg(IR::VectorReg::V8, instance_id);
@@ -1558,6 +1571,42 @@ s32 FetchSlot(const InstOperand& operand) {
     }
 }
 
+// The SGPR an instruction adds to a VGPR in place, or none. The shaders add with V_SAD_U32 too,
+// whose second operand is 0 then.
+std::optional<u32> AddedSgpr(const GcnInst& inst, u32 vgpr) {
+    const auto is_vgpr = [&](const InstOperand& operand) {
+        return operand.field == OperandField::VectorGPR && operand.code == vgpr;
+    };
+    const InstOperand* other{};
+    switch (inst.opcode) {
+    case Opcode::V_ADD_I32:
+    case Opcode::V_ADD_NC_U32:
+        other = is_vgpr(inst.src[0]) ? &inst.src[1] : &inst.src[0];
+        if (!is_vgpr(inst.src[0]) && !is_vgpr(inst.src[1])) {
+            return std::nullopt;
+        }
+        break;
+    case Opcode::V_SAD_U32:
+        if (!is_vgpr(inst.src[2])) {
+            return std::nullopt;
+        }
+        if (inst.src[1].field == OperandField::ConstZero) {
+            other = &inst.src[0];
+        } else if (inst.src[0].field == OperandField::ConstZero) {
+            other = &inst.src[1];
+        } else {
+            return std::nullopt;
+        }
+        break;
+    default:
+        return std::nullopt;
+    }
+    if (!is_vgpr(inst.dst[0]) || other->field != OperandField::ScalarGPR) {
+        return std::nullopt;
+    }
+    return other->code;
+}
+
 // The lane V_READLANE_B32 or V_WRITELANE_B32 names, or none when it's in an SGPR.
 std::optional<u32> ConstantLane(const InstOperand& operand) {
     switch (operand.field) {
@@ -1624,10 +1673,20 @@ void Translator::ScanVertexFetch(std::span<const GcnInst> inst_list) {
         const s32 slot = FetchSlot(operand);
         return slot < 0 ? FetchValue{} : sgprs[slot];
     };
+    // The SGPRs that don't have what the shader started with anymore.
+    std::bitset<FetchSlots> written;
     const auto set_dst = [&](const InstOperand& operand, u32 count, FetchValue value) {
         const s32 slot = FetchSlot(operand);
         for (u32 i = 0; slot >= 0 && i < count && slot + i < FetchSlots; i++) {
             sgprs[slot + i] = value;
+            written.set(slot + i);
+        }
+    };
+    const auto find_first = [&](const GcnInst& inst, u32 vgpr, s8& first_ud) {
+        const auto sgpr = AddedSgpr(inst, vgpr);
+        if (first_ud < 0 && sgpr && *sgpr < FetchSlots && !written.test(*sgpr) &&
+            *sgpr >= ud_sgpr && *sgpr - ud_sgpr < runtime_info.props.num_user_data) {
+            first_ud = static_cast<s8>(*sgpr - ud_sgpr);
         }
     };
 
@@ -1663,6 +1722,7 @@ void Translator::ScanVertexFetch(std::span<const GcnInst> inst_list) {
                     const s32 slot = FetchSlot(inst.dst[0]);
                     if (slot >= 0 && slot + i < FetchSlots) {
                         sgprs[slot + i] = {Kind::AttribWord, inst.control.smrd.offset + i};
+                        written.set(slot + i);
                     }
                 }
                 continue;
@@ -1735,6 +1795,9 @@ void Translator::ScanVertexFetch(std::span<const GcnInst> inst_list) {
             set_dst(inst.dst[0], 1, lane ? lanes[{inst.src[0].code, *lane}] : FetchValue{});
             continue;
         }
+        // v5 has the vertex index and v8 the instance.
+        find_first(inst, 5, info.first_vertex_ud);
+        find_first(inst, 8, info.first_instance_ud);
         // Anything else that writes an SGPR leaves it unknown.
         for (u32 i = 0; i < inst.dst_count; i++) {
             // A vector instruction's second result is a lane mask.

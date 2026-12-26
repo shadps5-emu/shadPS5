@@ -5,6 +5,7 @@
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-18  The PS5's vertex fetch, from the shader's params.
 //   2026-12-24  GetVertexAttribute.
+//   2026-12-26  The user data with a draw's first vertex and instance.
 
 #pragma once
 
@@ -56,6 +57,10 @@ struct InfoPersistent {
     u64 pgm_hash{};
 
     VertexFetchParams vertex_fetch{};
+    // The user data with a draw's first vertex and first instance, which the PS5's vertex shader
+    // adds to the indices it fetches its attributes with.
+    s8 first_vertex_ud = -1;
+    s8 first_instance_ud = -1;
 
     s32 tess_consts_dword_offset = -1;
     IR::ScalarReg tess_consts_ptr_base = IR::ScalarReg::Max;

@@ -1024,6 +1024,53 @@ TEST_F(RasterizerTest, DispatchesIndirectly) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// The draw's first vertex and instance are in user data, and the vertex shader adds them to its
+// indices before it fetches: the triangle is the memory's second.
+TEST_F(RasterizerTest, FetchesFromTheUserDatasFirstVertex) {
+    // VsFetch after the adds, moved to the right if its indices are past 5 and 2.
+    static constexpr std::array<u32, 11> Prefix = {
+        0xD55D0005, 0x04150010, // v_sad_u32 v5, s16, 0, v5
+        0xD55D0008, 0x04210011, // v_sad_u32 v8, s17, 0, v8
+        0x280C0A85,             // v_max_u32 v6, 5, v5
+        0x280E1082,             // v_max_u32 v7, 2, v8
+        0x4A0C0F06,             // v_add_nc_u32 v6, v6, v7
+        0x4A0C0CC7,             // v_add_nc_u32 v6, -7, v6
+        0x7E0C0D06,             // v_cvt_f32_u32 v6, v6
+        0xBF800000, 0xBF800000, // s_nop 0
+    };
+    static constexpr u32 Move = 0x06141506; // v_add_f32 v10, v6, v10
+    alignas(256) static const auto Program = [] {
+        std::array<u32, Prefix.size() + VsFetch.size() + 1> code{};
+        const auto exports = std::ranges::find(VsFetch, 0x7E1A02F2u);
+        auto out = std::ranges::copy(Prefix, code.begin()).out;
+        out = std::copy(VsFetch.begin(), exports, out);
+        *out++ = Move;
+        std::copy(exports, VsFetch.end(), out);
+        return code;
+    }();
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    SetVertexShader(Program, true);
+    constexpr std::array<float, 9> Corner = {-1.0f, -1.0f, 0.0f, 1.0f, -1.0f,
+                                             0.0f,  -1.0f, 1.0f, 0.0f};
+    float* vertices = At<float>(VerticesOffset);
+    std::ranges::copy(Corner, vertices + 9);
+    const auto buffer = MakeBuffer(vertices, 12, 6, Format32Float);
+    std::memcpy(At(TablesOffset + 0x100), &buffer, sizeof(buffer));
+    Regs().gs_program.settings.num_user_regs = 10;
+    Regs().gs_program.user_data[8] = 3;
+    Regs().gs_program.user_data[9] = 2;
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Pixel(2, 2))[0], 0xFFu) << "drawn";
+    EXPECT_EQ(Pixel(Width - 3, Height - 3), Cleared) << "not drawn";
+    // The same shader from the first vertex: all of it is in one point.
+    std::fill_n(Target(), Width * Height, Cleared);
+    Regs().gs_program.user_data[8] = 0;
+    Submit(DrawAuto());
+    EXPECT_EQ(Pixel(2, 2), Cleared) << "not drawn";
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // Draws with their arguments in memory. The vertex shader gets the vertex without the first one,
 // which goes to the user data the game says.
 TEST_F(RasterizerTest, DrawsIndirectly) {

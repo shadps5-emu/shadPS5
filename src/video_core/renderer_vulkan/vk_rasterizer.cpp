@@ -180,7 +180,8 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
 }
 
 static std::pair<u32, u32> GetDrawOffsets(const AmdGpu::Regs& regs, const Shader::Info& info,
-                                          const Shader::Gcn::FetchShaderData& fetch_shader) {
+                                          const Shader::Gcn::FetchShaderData& fetch_shader,
+                                          bool is_mesh) {
     u32 vertex_offset = regs.index_offset;
     u32 instance_offset = 0;
     if (!fetch_shader.Empty()) {
@@ -189,6 +190,16 @@ static std::pair<u32, u32> GetDrawOffsets(const AmdGpu::Regs& regs, const Shader
         }
         if (fetch_shader.instance_offset_sgpr != -1) {
             instance_offset = info.user_data[fetch_shader.instance_offset_sgpr];
+        }
+    }
+    // The PS5's vertex shader adds these to its indices itself. The vertex input it reads instead
+    // of its attributes needs them from the draw; a mesh shader reads the attributes as it does.
+    if (!is_mesh) {
+        if (info.first_vertex_ud >= 0) {
+            vertex_offset += info.user_data[info.first_vertex_ud];
+        }
+        if (info.first_instance_ud >= 0) {
+            instance_offset += info.user_data[info.first_instance_ud];
         }
     }
     return {vertex_offset, instance_offset};
@@ -251,7 +262,8 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
 
     const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
     const auto& fetch_shader = pipeline->GetFetchShader();
-    const auto [vertex_offset, instance_offset] = GetDrawOffsets(regs, vs_info, fetch_shader);
+    const auto [vertex_offset, instance_offset] =
+        GetDrawOffsets(regs, vs_info, fetch_shader, pipeline->IsMesh());
     push_data.SetMeshDraw(Shader::MeshDrawParameter::PrimitiveCount,
                           pipeline->GetMeshInfo().NumInputPrimitives(regs.num_indices));
     push_data.SetMeshDraw(Shader::MeshDrawParameter::VertexOffset, vertex_offset);
