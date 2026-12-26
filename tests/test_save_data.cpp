@@ -17,7 +17,9 @@
 #include "common/path_util.h"
 #include "common/singleton.h"
 #include "core/file_sys/fs.h"
+#include "core/libraries/kernel/aio.h"
 #include "core/libraries/kernel/file_system.h"
+#include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/save_data/savedata.h"
 #include "core/libraries/save_data/savedata_error.h"
@@ -501,6 +503,56 @@ TEST_F(SaveDataTest, SearchesDuringAnUpdate) {
     EXPECT_EQ(ReadHost(saves / "save" / "file"), "new");
     ASSERT_EQ(Commit(resource), PROSPERO_OK);
     EXPECT_EQ(ReadHost(saves / "save" / "file"), "new");
+}
+
+// As Little Nightmares II loads its save: a file written and read back with libkernel's AIO.
+TEST_F(SaveDataTest, AsynchronousIo) {
+    using namespace Libraries::Kernel;
+    const s32 resource = sceSaveDataCreateTransactionResource(786432);
+    ASSERT_GT(resource, 0);
+    ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
+    ASSERT_EQ(Prepare(resource), PROSPERO_OK);
+    ASSERT_TRUE(Write("/savedata0/file", "0123456789"));
+    const s32 fd = sceKernelOpen("/savedata0/file", 2, 0);
+    ASSERT_GE(fd, 0);
+
+    std::array<char, 4> first{}, second{};
+    std::array<ProsperoKernelAioResult, 2> results{};
+    std::array<ProsperoKernelAioRWRequest, 2> requests{
+        {{.offset = 2, .nbyte = 4, .buf = first.data(), .result = &results[0], .fd = fd},
+         {.offset = 8, .nbyte = 4, .buf = second.data(), .result = &results[1], .fd = fd}}};
+    s32 id = 0, state = 0, deleted = -1;
+    ASSERT_EQ(sceKernelAioSubmitReadCommands(requests.data(), 2, 2, &id), PROSPERO_OK);
+    EXPECT_GT(id, 0);
+    ASSERT_EQ(sceKernelAioWaitRequest(id, &state, nullptr), PROSPERO_OK);
+    EXPECT_EQ(state, PROSPERO_KERNEL_AIO_STATE_COMPLETED);
+    EXPECT_EQ(std::string_view(first.data(), 4), "2345");
+    EXPECT_EQ(results[0].return_value, 4);
+    EXPECT_EQ(results[0].state, PROSPERO_KERNEL_AIO_STATE_COMPLETED);
+    EXPECT_EQ(results[1].return_value, 2) << "to the file's end";
+    EXPECT_EQ(sceKernelAioDeleteRequest(id, &deleted), PROSPERO_OK);
+    EXPECT_EQ(deleted, PROSPERO_OK);
+    EXPECT_NE(sceKernelAioPollRequest(id, &state), PROSPERO_OK) << "it's gone";
+
+    // An id each: a write, and one to no file.
+    requests[0].buf = const_cast<char*>("abcd");
+    requests[1].fd = 0x7000;
+    std::array<s32, 2> ids{}, states{};
+    ASSERT_EQ(sceKernelAioSubmitWriteCommandsMultiple(requests.data(), 2, 2, ids.data()),
+              PROSPERO_OK);
+    EXPECT_NE(ids[0], ids[1]);
+    ASSERT_EQ(sceKernelAioWaitRequests(ids.data(), 2, states.data(), PROSPERO_KERNEL_AIO_WAIT_AND,
+                                       nullptr),
+              PROSPERO_OK);
+    EXPECT_EQ(states[0], PROSPERO_KERNEL_AIO_STATE_COMPLETED);
+    EXPECT_EQ(states[1], PROSPERO_KERNEL_AIO_STATE_ABORTED);
+    EXPECT_LT(results[1].return_value, 0);
+    std::array<char, 10> all{};
+    EXPECT_EQ(sceKernelPread(fd, all.data(), all.size(), 0), 10);
+    EXPECT_EQ(std::string_view(all.data(), all.size()), "01abcd6789");
+    EXPECT_EQ(sceKernelClose(fd), PROSPERO_OK);
+    EXPECT_EQ(Commit(resource), PROSPERO_OK);
+    EXPECT_EQ(Umount(), PROSPERO_OK);
 }
 
 // The paths found for one save's files, whatever their case, aren't the next one's.

@@ -183,6 +183,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/kernel/exec.cpp
     ${CMAKE_SOURCE_DIR}/src/core/kernel/self.cpp
     ${CMAKE_SOURCE_DIR}/src/core/kernel/self_patches.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/aio.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/apr.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/equeue.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/file_system.cpp
