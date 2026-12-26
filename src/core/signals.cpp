@@ -123,8 +123,8 @@ void LogMemory(std::string_view name, u64 address, u64 end) {
 void LogCalls(u64 rip, u64 rbp) {
     constexpr size_t MAX_CALLS = 32;
     constexpr size_t MAX_CODE = 8;
-    constexpr u64 CODE_BEFORE = 0x180;
-    constexpr u64 CODE_AFTER = 0x80;
+    constexpr u64 CODE_BEFORE = 0x800;
+    constexpr u64 CODE_AFTER = 0x200;
     std::array<u64, MAX_CALLS + 1> calls{rip};
     size_t count = 1;
     std::array<u64, 2> frame{};

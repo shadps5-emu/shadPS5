@@ -167,6 +167,7 @@ s32 PS5_SYSV_ABI sceAudioOut2Initialize() {
 }
 
 s32 PS5_SYSV_ABI sceAudioOut2ContextResetParam(ProsperoAudioOut2ContextParam* param) {
+    LOG_DEBUG(Lib_AudioOut, "called");
     if (!param) {
         return PROSPERO_AUDIO_OUT_ERROR_INVALID_POINTER;
     }
@@ -179,6 +180,7 @@ s32 PS5_SYSV_ABI sceAudioOut2ContextResetParam(ProsperoAudioOut2ContextParam* pa
 
 s32 PS5_SYSV_ABI sceAudioOut2ContextQueryMemory(const ProsperoAudioOut2ContextParam* param,
                                                 u64* memory_size) {
+    LOG_DEBUG(Lib_AudioOut, "called");
     if (!param || !memory_size) {
         return PROSPERO_AUDIO_OUT_ERROR_INVALID_POINTER;
     }

@@ -6,6 +6,7 @@
 //               stack size isn't read yet. The jump to the entry doesn't list rbp as clobbered,
 //               so builds with frame pointers compile it.
 //   2026-12-22  The main stack's top is the process's, which randomization moves.
+//   2026-12-26  The entry has a zero as its return address, which ends the game's call chain.
 
 #include <array>
 #include <cstring>
@@ -83,6 +84,10 @@ constexpr u64 AuxVectorGuardSize = 0x1058;
                  "subq $8, %%rsp\n"
                  "andq $-16, %%rsp\n"
                  "orq $8, %%rsp\n"
+                 // Where a return address would be: a game that walks its calls up to a zero, as
+                 // Unreal Engine does for its errors, would go past the end of them.
+                 "pushq $0\n"
+                 "pushq $0\n"
                  "xorq %%rbx, %%rbx\n"
                  "xorq %%rbp, %%rbp\n"
                  "xorq %%rdx, %%rdx\n"
