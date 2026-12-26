@@ -149,7 +149,7 @@ s32 PS5_SYSV_ABI sceUserServiceGetLoginUserIdList(ProsperoUserServiceLoginUserId
         s32 id = logged_in_users[i] ? logged_in_users[i]->user_id
                                     : PROSPERO_USER_SERVICE_USER_ID_INVALID;
         userIdList->user_id[i] = id;
-        LOG_DEBUG(Lib_UserService, "Slot {}: User ID {} (port {})", i, id,
+        LOG_TRACE(Lib_UserService, "Slot {}: User ID {} (port {})", i, id,
                   logged_in_users[i] ? logged_in_users[i]->player_index : -1);
     }
     return PROSPERO_OK;
