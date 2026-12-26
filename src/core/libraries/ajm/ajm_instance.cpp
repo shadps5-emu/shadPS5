@@ -113,6 +113,10 @@ s32 Instance::Control(const Job& job) {
         Take(data, parameters);
         LOG_ERROR(Lib_Ajm, "(STUBBED) resampling is set");
     }
+    if ((job.flags & ControlCodecParameters) != 0) {
+        // Opus has some: its gain, and what to do for a packet that is lost.
+        LOG_ERROR(Lib_Ajm, "(STUBBED) the decoder's parameters are set");
+    }
     if ((job.flags & ControlInitialize) != 0) {
         total_samples = 0;
         result |= codec->Initialize(data);

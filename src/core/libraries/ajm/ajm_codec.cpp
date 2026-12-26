@@ -5,6 +5,7 @@
 //   2026-12-25  libSceAjm's decoders: AAC and MP3 on FFmpeg, and ATRAC9 on LibAtrac9. The parsing
 //   of an MP3's
 //               headers, of an ATRAC9's configuration and of its RIFF file is shadPS4's.
+//   2026-12-26  Opus, on FFmpeg.
 
 #include <algorithm>
 #include <array>
@@ -339,6 +340,177 @@ private:
     u32 frame_samples{};
     u32 num_channels{};
     u32 frames_to_skip{};
+};
+
+// Packets of Opus, each after its size in 2 bytes.
+class OpusCodec final : public Codec {
+public:
+    OpusCodec(u32 flags_, u32 max_channels_) : flags{flags_}, max_channels{max_channels_} {}
+
+    s32 Initialize(std::span<const u8> data) override {
+        struct Parameters {
+            u32 num_channels;
+            u32 sample_rate;
+            u32 mapping_family;
+        };
+        decoder = {};
+        num_channels = 0;
+        frame_samples = 0;
+        frames_per_packet = 0;
+        if (data.size() < sizeof(Parameters)) {
+            return PROSPERO_AJM_RESULT_INVALID_PARAMETER;
+        }
+        const auto value = Read<Parameters>(data);
+        LOG_INFO(Lib_Ajm, "Opus of {} channels at {} Hz, mapping family {}, flags {:#x}",
+                 value.num_channels, value.sample_rate, value.mapping_family, flags);
+        const auto head = MakeHead(value.num_channels, value.mapping_family);
+        if (value.sample_rate != SampleRate || head.empty()) {
+            LOG_ERROR(Lib_Ajm, "Unsupported Opus parameters");
+            return PROSPERO_AJM_RESULT_INVALID_PARAMETER;
+        }
+        if (max_channels != 0 && value.num_channels > max_channels) {
+            return PROSPERO_AJM_RESULT_TOO_MANY_CHANNELS;
+        }
+        if (!decoder.Open(AV_CODEC_ID_OPUS, head)) {
+            return DecodeFailed;
+        }
+        num_channels = value.num_channels;
+        return 0;
+    }
+
+    void Reset() override {
+        decoder.Flush();
+        frame_samples = 0;
+        frames_per_packet = 0;
+    }
+
+    u32 MinimumInput() const override {
+        return SizeBytes + 1;
+    }
+
+    DecodeResult Decode(std::span<const u8> input, Gapless&, Pcm& pcm) override {
+        if (num_channels == 0) {
+            return {.result = PROSPERO_AJM_RESULT_NOT_INITIALIZED};
+        }
+        const u32 size = Read<u16>(input);
+        if (size == 0) {
+            return {.result = PROSPERO_AJM_RESULT_INVALID_DATA, .internal_result = InvalidPacket};
+        }
+        if (size > input.size() - SizeBytes) {
+            return {.result = PROSPERO_AJM_RESULT_PARTIAL_INPUT};
+        }
+        input = input.subspan(SizeBytes, size);
+        if (const int error = decoder.Decode(input, pcm); error < 0) {
+            LOG_ERROR(Lib_Ajm, "Could not decode {:#x} bytes of Opus: {}", size, error);
+            return {.result = PROSPERO_AJM_RESULT_INVALID_DATA, .internal_result = InvalidPacket};
+        }
+        // The lowest 2 bits of a packet say how many frames it has: one, two, or as many as the
+        // next byte's 6 lowest bits.
+        const u32 code = input[0] & 3;
+        frames_per_packet = code == 0 ? 1 : code != 3 ? 2 : size > 1 ? input[1] & 0x3F : 0;
+        frame_samples = pcm.num_samples;
+        return {.input_consumed = SizeBytes + size};
+    }
+
+    u32 FrameSamples() const override {
+        return frame_samples;
+    }
+
+    u32 NumChannels() const override {
+        return num_channels;
+    }
+
+    AjmSidebandFormat Format() const override {
+        return {.num_channels = num_channels,
+                .channel_mask = ChannelMask(num_channels),
+                .sampl_freq = num_channels != 0 ? SampleRate : 0,
+                .sample_encoding = {},
+                .bitrate = 0,
+                .reserved = 0};
+    }
+
+    bool WriteInfo(std::span<u8> out) const override {
+        return WritePart(out, frames_per_packet);
+    }
+
+private:
+    static constexpr u32 SampleRate = 48000; // FFmpeg's decoder has no other
+    static constexpr u32 SizeBytes = 2;
+    static constexpr s32 InvalidPacket = 0x1043;
+    static constexpr u32 OutputOrderBackThenSide = 1 << 2;
+    static constexpr u32 OutputOrderSideThenBack = 1 << 3;
+
+    // The header of an Ogg file of the stream, for FFmpeg. Empty if there can't be such a stream.
+    std::vector<u8> MakeHead(u32 channels, u32 family) const {
+        // Where the channels are, by RFC 7845 in Vorbis's order: a pair is coded together, and the
+        // others alone.
+        struct Layout {
+            u8 streams;
+            u8 pairs;
+            std::array<u8, 8> mapping;
+        };
+        static constexpr std::array<Layout, 8> Vorbis{{
+            {1, 0, {0}},
+            {1, 1, {0, 1}},
+            {2, 1, {0, 2, 1}},
+            {2, 2, {0, 1, 2, 3}},
+            {3, 2, {0, 4, 1, 2, 3}},
+            {4, 2, {0, 4, 1, 2, 3, 5}},
+            {4, 3, {0, 4, 1, 2, 3, 5, 6}},
+            {5, 3, {0, 6, 1, 2, 3, 4, 5, 7}},
+        }};
+        // The outputs' order: left, right, centre, LFE and the others.
+        static constexpr std::array<std::array<u8, 8>, 8> Output{{
+            {0},
+            {0, 1},
+            {0, 2, 1},
+            {0, 1, 2, 3},
+            {0, 2, 1, 3, 4},
+            {0, 2, 1, 5, 3, 4},
+            {0, 2, 1, 6, 5, 3, 4},
+            {0, 2, 1, 7, 5, 6, 3, 4},
+        }};
+        constexpr u32 MaxChannels = 12;
+        // Every channel is coded alone, without an order.
+        constexpr u32 FamilyDiscrete = 255;
+
+        const bool is_discrete = family == FamilyDiscrete;
+        if (channels == 0 || (!is_discrete && family > 1) ||
+            channels > (is_discrete   ? MaxChannels
+                        : family == 0 ? 2
+                                      : Vorbis.size())) {
+            return {};
+        }
+        // FFmpeg would put family 1's channels in an order of its own, and leaves these alone.
+        std::vector<u8> head{'O', 'p', 'u', 's', 'H', 'e', 'a', 'd', 1};
+        head.resize(18);
+        head[9] = static_cast<u8>(channels);
+        head.push_back(FamilyDiscrete);
+        const auto& layout = Vorbis[is_discrete ? 0 : channels - 1];
+        head.push_back(is_discrete ? static_cast<u8>(channels) : layout.streams);
+        head.push_back(is_discrete ? 0 : layout.pairs);
+        for (u32 i = 0; i < channels; ++i) {
+            u32 channel = i;
+            if (!is_discrete) {
+                if ((flags & (OutputOrderBackThenSide | OutputOrderSideThenBack)) != 0) {
+                    channel = Output[channels - 1][i];
+                    if (channels == 8 && i >= 4 && (flags & OutputOrderSideThenBack) != 0) {
+                        channel = i - 1;
+                    }
+                }
+                channel = layout.mapping[channel];
+            }
+            head.push_back(static_cast<u8>(channel));
+        }
+        return head;
+    }
+
+    u32 flags;
+    u32 max_channels;
+    FFmpegDecoder decoder;
+    u32 num_channels{}; // 0 until it's initialized
+    u32 frame_samples{};
+    u32 frames_per_packet{};
 };
 
 // An MPEG audio header, from its lowest bits.
@@ -810,6 +982,8 @@ std::unique_ptr<Codec> CreateCodec(AjmCodecType type, u32 codec_flags, u32 max_c
         return std::make_unique<At9Codec>(codec_flags);
     case AjmCodecType::M4aacDec:
         return std::make_unique<AacCodec>(codec_flags, max_channels);
+    case AjmCodecType::OpusDec:
+        return std::make_unique<OpusCodec>(codec_flags, max_channels);
     default:
         return nullptr;
     }

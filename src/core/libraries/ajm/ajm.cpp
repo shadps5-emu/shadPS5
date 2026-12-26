@@ -48,7 +48,8 @@ constexpr u32 NumCodecs = 25;
 constexpr u32 WaitInfinite = 0xFFFFFFFF;
 
 bool IsSupported(u32 codec_type) {
-    return codec_type <= static_cast<u32>(AjmCodecType::M4aacDec);
+    return codec_type <= static_cast<u32>(AjmCodecType::M4aacDec) ||
+           codec_type == static_cast<u32>(AjmCodecType::OpusDec);
 }
 
 class Context {

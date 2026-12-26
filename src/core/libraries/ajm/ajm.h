@@ -21,6 +21,7 @@ enum class AjmCodecType : u32 {
     Mp3Dec = 0,
     At9Dec = 1,
     M4aacDec = 2,
+    OpusDec = 24,
 };
 
 struct AjmBatchInfo {

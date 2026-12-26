@@ -21,6 +21,7 @@ namespace Libraries::Ajm {
 constexpr u32 StatisticsInstance = 0x80000;
 
 // In a job's flags.
+constexpr u64 ControlCodecParameters = 1ull << 3;
 constexpr u64 RunCodecInfo = 1ull << 11;
 constexpr u64 RunMultipleFrames = 1ull << 12;
 constexpr u64 ControlReset = 1ull << 13;
