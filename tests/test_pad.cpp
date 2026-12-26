@@ -21,6 +21,7 @@
 
 #include "common/path_util.h"
 #include "core/libraries/audio/audioout.h"
+#include "core/libraries/audio/audioout2.h"
 #include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/pad/pad.h"
@@ -498,6 +499,89 @@ TEST_F(PadTest, VibrationPortsDriveTheMotors) {
     EXPECT_EQ(sceAudioOutClose(port), PROSPERO_OK);
     Libraries::AudioOut::Reset();
     EXPECT_EQ(motors, 0u);
+
+    controller->Disconnect(static_cast<int>(id));
+    SDL_CloseGamepad(gamepad);
+    SDL_DetachVirtualJoystick(id);
+    SDL_Quit();
+}
+
+// libSceAudioOut2's, as FMOD opens them: two ports of the user play on the same controller.
+TEST_F(PadTest, AudioOut2VibrationPortsDriveTheMotors) {
+    using namespace Libraries::AudioOut2;
+    ASSERT_TRUE(SDL_Init(SDL_INIT_GAMEPAD)) << SDL_GetError();
+    std::atomic<u32> motors{~0u};
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.userdata = &motors;
+    desc.Rumble = [](void* userdata, Uint16 low, Uint16 high) {
+        *static_cast<std::atomic<u32>*>(userdata) = low | u32{high} << 16;
+        return true;
+    };
+    const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+    ASSERT_NE(id, 0u) << SDL_GetError();
+    SDL_Gamepad* gamepad = SDL_OpenGamepad(id);
+    ASSERT_NE(gamepad, nullptr) << SDL_GetError();
+    auto* controller = Input::GetController(1);
+    controller->Connect(static_cast<int>(id));
+
+    ASSERT_EQ(sceAudioOut2Initialize(), PROSPERO_OK);
+    ProsperoAudioOut2ContextParam param;
+    ASSERT_EQ(sceAudioOut2ContextResetParam(&param), PROSPERO_OK);
+    param.max_ports = 8;
+    ProsperoAudioOut2ContextHandle context{};
+    ASSERT_EQ(sceAudioOut2ContextCreate(&param, nullptr, 0, &context), PROSPERO_OK);
+    ProsperoAudioOut2UserHandle user{};
+    ASSERT_EQ(sceAudioOut2UserCreate(Player1()->user_id, &user), PROSPERO_OK);
+    const ProsperoAudioOut2PortParam port_param{.port_type =
+                                                    PROSPERO_AUDIO_OUT2_PORT_TYPE_VIBRATION,
+                                                .data_format = 0x201,
+                                                .sampling_freq = 48000,
+                                                .user = user};
+    std::array<ProsperoAudioOut2PortHandle, 2> ports{};
+    for (auto& port : ports) {
+        ASSERT_EQ(sceAudioOut2PortCreate(context, &port_param, &port), PROSPERO_OK);
+    }
+    // One plays on the left, the other on the right, until the motors are at it.
+    const auto play = [&](size_t num_ports, s16 left, s16 right, u8 large, u8 small) {
+        std::array<std::array<s16, 512>, 2> samples{};
+        for (size_t i = 0; i < 512; i += 2) {
+            samples[0][i] = left;
+            samples[1][i + 1] = right;
+        }
+        const u32 expected = large * 0x101u | (small * 0x101u) << 16;
+        for (int i = 0; i < 200 && motors != expected; ++i) {
+            for (size_t port = 0; port < num_ports; ++port) {
+                const void* pcm = samples[port].data();
+                const ProsperoAudioOut2Attribute attribute{
+                    .attribute_id = PROSPERO_AUDIO_OUT2_PORT_ATTRIBUTE_PCM,
+                    .value = &pcm,
+                    .value_size = sizeof(pcm)};
+                EXPECT_EQ(sceAudioOut2PortSetAttributes(ports[port], &attribute, 1), PROSPERO_OK);
+            }
+            EXPECT_EQ(sceAudioOut2ContextAdvance(context), PROSPERO_OK);
+            EXPECT_EQ(sceAudioOut2ContextPush(context, 1), PROSPERO_OK);
+        }
+        return motors == expected;
+    };
+    EXPECT_TRUE(play(2, 16384, 4096, 255, 64));
+    // Without samples they're silent.
+    EXPECT_TRUE(play(0, 0, 0, 0, 0));
+    // The last port that's destroyed stops the motors.
+    EXPECT_TRUE(play(2, 16384, 16384, 255, 255));
+    EXPECT_EQ(sceAudioOut2PortDestroy(ports[1]), PROSPERO_OK);
+    EXPECT_TRUE(play(1, 16384, 0, 255, 0));
+    EXPECT_EQ(sceAudioOut2PortDestroy(ports[0]), PROSPERO_OK);
+    EXPECT_EQ(motors, 0u);
+    // And so does the context.
+    ASSERT_EQ(sceAudioOut2PortCreate(context, &port_param, &ports[0]), PROSPERO_OK);
+    EXPECT_TRUE(play(1, 16384, 0, 255, 0));
+    EXPECT_EQ(sceAudioOut2ContextDestroy(context), PROSPERO_OK);
+    EXPECT_EQ(motors, 0u);
+    Libraries::AudioOut::Reset();
 
     controller->Disconnect(static_cast<int>(id));
     SDL_CloseGamepad(gamepad);

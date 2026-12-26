@@ -3,12 +3,13 @@
 // History:
 //   2026-12-23  The part of libSceAudioOut2 that FMOD uses. A context's ports are mixed into one
 //               7.1 buffer, which goes to a main port of libSceAudioOut. Object ports are only
-//               panned left and right. Voice, personal, controller speaker, vibration and aux ports
-//               are silent. Error codes other than the two FMOD checks are libSceAudioOut's.
+//               panned left and right. Voice, personal and aux ports are silent. Error codes other
+//               than the two FMOD checks are libSceAudioOut's.
 //   2026-12-24  Ports of 16 bit samples. The controller speaker is mixed with the rest, at the
 //               level of libSceAudioOut's when the speaker has no device of its own.
 //   2026-12-24  sceAudioOut2ContextGetQueueLevel: the pushes the output has not taken yet.
 //   2026-12-25  sceAudioOut2PortGetState: every port goes to the main output at full volume.
+//   2026-12-26  The vibration ports of a user, mixed into one, play on the user's controller.
 
 #include <algorithm>
 #include <array>
@@ -23,6 +24,7 @@
 #include "common/logging/log.h"
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/audio/audioout2.h"
+#include "core/libraries/audio/audioout_backend.h"
 #include "core/libraries/audio/audioout_error.h"
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
@@ -39,6 +41,7 @@ namespace {
 struct Port {
     u64 context{};
     u16 type{};
+    s32 user_id{-1};
     u32 num_channels{};
     bool is_float{};
     // The next samples, until an advance takes them.
@@ -48,6 +51,9 @@ struct Port {
 
     bool IsObject() const {
         return type == PROSPERO_AUDIO_OUT2_PORT_TYPE_OBJECT;
+    }
+    bool IsVibration() const {
+        return type == PROSPERO_AUDIO_OUT2_PORT_TYPE_VIBRATION;
     }
     bool IsHeard() const {
         return IsObject() || type == PROSPERO_AUDIO_OUT2_PORT_TYPE_MAIN ||
@@ -67,12 +73,20 @@ struct Port {
     }
 };
 
+// A user's controller, which gets what all the vibration ports of the user in a context have.
+struct Vibration {
+    std::shared_ptr<AudioOut::PortBackend> output;
+    // What the last advance mixed: the left and the right actuator.
+    std::vector<float> mix;
+};
+
 struct Context {
     u32 num_grains{};
     u32 queue_depth{};
     s32 output{}; // libSceAudioOut's handle, or an error: then there's no sound
     // What the last advance mixed.
     std::vector<float> mix;
+    std::map<s32, Vibration> vibrations; // by user
 };
 
 } // namespace
@@ -115,6 +129,30 @@ static void MixPort(const Port& port, std::vector<float>& mix, u32 num_grains) {
         mix[u64{i} * NUM_CHANNELS] += sample * left;
         mix[u64{i} * NUM_CHANNELS + 1] += sample * right;
     }
+}
+
+// The first two channels, or one for both sides.
+static void MixVibration(const Port& port, std::vector<float>& mix, u32 num_grains) {
+    const u32 right = port.num_channels > 1 ? 1 : 0;
+    for (u32 i = 0; i < num_grains; i++) {
+        const u64 in = u64{i} * port.num_channels;
+        mix[u64{i} * 2] += port.Sample(in) * port.gain;
+        mix[u64{i} * 2 + 1] += port.Sample(in + right) * port.gain;
+    }
+}
+
+static std::shared_ptr<AudioOut::PortBackend> OpenVibration(s32 user_id, u32 num_grains) {
+    AudioOut::PortOut port{};
+    port.type = AudioOut::ProsperoAudioOutPort::Vibration;
+    port.format_info = {.is_float = true,
+                        .sample_size = sizeof(float),
+                        .num_channels = 2,
+                        .channel_layout = {0, 1},
+                        .is_std = false};
+    port.sample_rate = SAMPLE_RATE;
+    port.buffer_frames = num_grains;
+    port.userId = user_id;
+    return AudioOut::VibrationAudioOut{}.Open(port);
 }
 
 s32 PS5_SYSV_ABI sceAudioOut2Initialize() {
@@ -216,12 +254,19 @@ s32 PS5_SYSV_ABI sceAudioOut2ContextAdvance(ProsperoAudioOut2ContextHandle conte
     }
     auto& mix = it->second->mix;
     std::ranges::fill(mix, 0.0f);
+    auto& vibrations = it->second->vibrations;
+    for (auto& [user_id, vibration] : vibrations) {
+        std::ranges::fill(vibration.mix, 0.0f);
+    }
     for (auto& [handle, port] : ports) {
         if (port.context != context) {
             continue;
         }
         if (port.pcm && port.IsHeard()) {
             MixPort(port, mix, it->second->num_grains);
+        }
+        if (port.pcm && port.IsVibration()) {
+            MixVibration(port, vibrations.at(port.user_id).mix, it->second->num_grains);
         }
         // Played once: the game reuses the buffer.
         port.pcm = nullptr;
@@ -233,6 +278,7 @@ s32 PS5_SYSV_ABI sceAudioOut2ContextPush(ProsperoAudioOut2ContextHandle context,
     LOG_TRACE(Lib_AudioOut, "context = {:#x}, blocking = {}", context, blocking);
     std::shared_ptr<Context> pushed;
     std::vector<float> mix;
+    std::vector<Vibration> vibrations;
     {
         std::scoped_lock lock{mutex};
         const auto it = contexts.find(context);
@@ -241,6 +287,13 @@ s32 PS5_SYSV_ABI sceAudioOut2ContextPush(ProsperoAudioOut2ContextHandle context,
         }
         pushed = it->second;
         mix = pushed->mix;
+        for (const auto& [user_id, vibration] : pushed->vibrations) {
+            vibrations.push_back(vibration);
+        }
+    }
+    // These don't wait: the main output keeps the pace.
+    for (auto& vibration : vibrations) {
+        vibration.output->Output(vibration.mix.data());
     }
     // Waits for the samples before to be taken, also when the game asked not to wait.
     if (pushed->output < 0 || AudioOut::sceAudioOutOutput(pushed->output, mix.data()) < 0) {
@@ -303,7 +356,8 @@ s32 PS5_SYSV_ABI sceAudioOut2PortCreate(ProsperoAudioOut2ContextHandle context,
              context, param->port_type, param->data_format, param->sampling_freq, param->flags,
              param->user);
     std::scoped_lock lock{mutex};
-    if (!contexts.contains(context)) {
+    const auto it = contexts.find(context);
+    if (it == contexts.end()) {
         return PROSPERO_AUDIO_OUT_ERROR_INVALID_PORT;
     }
     Port created{};
@@ -321,7 +375,17 @@ s32 PS5_SYSV_ABI sceAudioOut2PortCreate(ProsperoAudioOut2ContextHandle context,
         LOG_ERROR(Lib_AudioOut, "Unsupported sampling_freq {}", param->sampling_freq);
         return PROSPERO_AUDIO_OUT_ERROR_INVALID_SAMPLE_FREQ;
     }
-    if (!created.IsHeard()) {
+    if (const auto user = users.find(param->user); user != users.end()) {
+        created.user_id = user->second;
+    }
+    if (created.IsVibration()) {
+        const u32 num_grains = it->second->num_grains;
+        auto& vibration = it->second->vibrations[created.user_id];
+        if (!vibration.output) {
+            vibration = {.output = OpenVibration(created.user_id, num_grains),
+                         .mix = std::vector<float>(u64{num_grains} * 2)};
+        }
+    } else if (!created.IsHeard()) {
         LOG_WARNING(Lib_AudioOut, "Ports of type {} aren't played yet", param->port_type);
     }
     *port = next_handle++;
@@ -331,8 +395,25 @@ s32 PS5_SYSV_ABI sceAudioOut2PortCreate(ProsperoAudioOut2ContextHandle context,
 
 s32 PS5_SYSV_ABI sceAudioOut2PortDestroy(ProsperoAudioOut2PortHandle port) {
     LOG_INFO(Lib_AudioOut, "port = {:#x}", port);
+    std::shared_ptr<AudioOut::PortBackend> unused; // closed outside the lock
     std::scoped_lock lock{mutex};
-    return ports.erase(port) != 0 ? PROSPERO_OK : PROSPERO_AUDIO_OUT_ERROR_INVALID_PORT;
+    const auto it = ports.find(port);
+    if (it == ports.end()) {
+        return PROSPERO_AUDIO_OUT_ERROR_INVALID_PORT;
+    }
+    const Port removed = it->second;
+    ports.erase(it);
+    // The user's last vibration port in the context stops the controller.
+    if (removed.IsVibration() && std::ranges::none_of(ports, [&](const auto& other) {
+            return other.second.IsVibration() && other.second.context == removed.context &&
+                   other.second.user_id == removed.user_id;
+        })) {
+        auto& vibrations = contexts.at(removed.context)->vibrations;
+        const auto vibration = vibrations.find(removed.user_id);
+        unused = std::move(vibration->second.output);
+        vibrations.erase(vibration);
+    }
+    return PROSPERO_OK;
 }
 
 s32 PS5_SYSV_ABI sceAudioOut2PortGetState(ProsperoAudioOut2PortHandle port,
