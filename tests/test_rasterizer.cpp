@@ -1304,6 +1304,105 @@ TEST_F(RasterizerTest, DispatchesOverATarget) {
 }
 
 // The GPU's draws compile their shaders on the rasterizer bound to it, as the game's do.
+// Loads by address: a table a shader carries after its code, and one a pointer in user data 0 and
+// 1 leads to, with the row in user data 2. The address is a pair of SGPRs with an offset in a VGPR,
+// or a pair of VGPRs with their own sum.
+TEST_F(RasterizerTest, LoadsByAddress) {
+    constexpr u32 TABLE_DW = 64;
+    // To the table, from after s_getpc_b64.
+    constexpr u32 TO_TABLE = TABLE_DW * 4 - 4;
+    const std::vector<u32> getpc = {
+        0xBEEA1F00,                       // s_getpc_b64 vcc
+        0x806AFF6A, TO_TABLE, 0x826B806B, // s_add_u32 vcc_lo, vcc_lo, ...; s_addc_u32 vcc_hi, .., 0
+    };
+    struct Case {
+        const char* name;
+        bool in_program;
+        std::vector<u32> code;
+        u32 offset; // in the pointer's memory
+    };
+    const Case cases[] = {
+        {"program, SGPRs",
+         true,
+         {0xD51A0003, 0x00000484,  // v_lshlrev_b32 v3, 4, s2
+          0xDC388000, 0x006A0003}, // global_load_dwordx4 v[0:3], v3, vcc
+         0},
+        {"program, VGPRs",
+         true,
+         {0xD51A0003, 0x00000484,  // v_lshlrev_b32 v3, 4, s2
+          0x7E0A026B,              // v_mov_b32 v5, vcc_hi
+          0xD70F0804, 0x0002066A,  // v_add_co_u32 v4, s[8:9], vcc_lo, v3
+          0xD5280805, 0x00220A80,  // v_add_co_ci_u32 v5, s[8:9], 0, v5, s[8:9]
+          0xDC388000, 0x007D0004}, // global_load_dwordx4 v[0:3], v[4:5]
+         0},
+        {"program, a 64-bit multiply and add",
+         true,
+         {0x7E060202,              // v_mov_b32 v3, s2
+          0xD5760804, 0x01A92103,  // v_mad_u64_u32 v[4:5], s[8:9], v3, 16, vcc
+          0xDC380000, 0x007D0004}, // flat_load_dwordx4 v[0:3], v[4:5]
+         0},
+        {"pointer, SGPRs",
+         false,
+         {0xD51A0003, 0x00000484,  // v_lshlrev_b32 v3, 4, s2
+          0xDC388010, 0x00000003}, // global_load_dwordx4 v[0:3], v3, s[0:1] offset:16
+         16},
+        {"pointer, VGPRs",
+         false,
+         {0xD51A0003, 0x00000484,  // v_lshlrev_b32 v3, 4, s2
+          0x7E0A0201,              // v_mov_b32 v5, s1
+          0xD70F6A04, 0x00020600,  // v_add_co_u32 v4, vcc, s0, v3
+          0x500A0A80,              // v_add_co_ci_u32 v5, vcc, 0, v5, vcc
+          0xDC388010, 0x007D0004}, // global_load_dwordx4 v[0:3], v[4:5] offset:16
+         16},
+        {"pointer, an offset back",
+         false,
+         {0xD51A0003, 0x00000484,  // v_lshlrev_b32 v3, 4, s2
+          0x4A0606A0,              // v_add_nc_u32 v3, 32, v3
+          0xDC388FF0, 0x00000003}, // global_load_dwordx4 v[0:3], v3, s[0:1] offset:-16
+         16},
+    };
+    constexpr float TABLE[4][4] = {{1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}, {1, 1, 0, 0}};
+    constexpr u32 COLORS[4] = {0xFF0000FF, 0xFF00FF00, 0xFFFF0000, 0x0000FFFF};
+    SetTarget();
+    SetVertexShader(VsTriangle, false);
+    // In the game's memory: the GPU reads the table there.
+    const u64 program_offset = VerticesOffset + 0x1000;
+    const u64 table_offset = VerticesOffset + 0x2000;
+    std::memset(At(table_offset), 0, 0x100);
+    u32 count = 0;
+    for (const auto& test : cases) {
+        SCOPED_TRACE(test.name);
+        const u64 at = program_offset + count++ * 0x200;
+        auto* program = At<u32>(at);
+        std::memset(program, 0, 0x200);
+        u32 size = 0;
+        const auto add = [&](std::span<const u32> code) {
+            std::ranges::copy(code, program + size);
+            size += static_cast<u32>(code.size());
+        };
+        if (test.in_program) {
+            add(getpc);
+            std::memcpy(program + TABLE_DW, TABLE, sizeof(TABLE));
+        } else {
+            std::memcpy(At(table_offset + test.offset), TABLE, sizeof(TABLE));
+        }
+        add(test.code);
+        constexpr u32 END[] = {0xF800180F, 0x03020100, 0xBF810000}; // exp mrt0 v0-v3; s_endpgm
+        add(END);
+        SetPixelShader({program, size}, 3, AmdGpu::ShaderExportFormat::ABGR_32);
+        Regs().num_interp = 0;
+        auto& user_data = Regs().ps_program.user_data;
+        user_data[0] = static_cast<u32>(guest + table_offset);
+        user_data[1] = static_cast<u32>((guest + table_offset) >> 32);
+        for (u32 row = 0; row < 4; row++) {
+            user_data[2] = row;
+            Submit(DrawAuto());
+            EXPECT_EQ(Pixel(30, 20), COLORS[row]) << "row " << row;
+        }
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 TEST_F(RasterizerTest, GpuDrawsCompileShaders) {
     SetTarget();
     SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);

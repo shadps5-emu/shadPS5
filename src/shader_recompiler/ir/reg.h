@@ -4,6 +4,7 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-24  The PS5 has 106 SGPRs: S104 and S105.
+//   2026-12-26  Buffer loads by address, the PS5's global and flat loads.
 
 #pragma once
 
@@ -65,6 +66,7 @@ union BufferInstInfo {
     BitField<21, 3, AmdGpu::NumberFormat> inst_num_fmt;
     BitField<24, 1, u64> sharp_source;
     BitField<25, 1, u64> format_x_op;
+    BitField<26, 1, u64> by_address; // the handle has an address to look for a base in
     BitField<32, 16, u64> pc;
     BitField<48, 16, u64> flatbuf_off_dw;
 };

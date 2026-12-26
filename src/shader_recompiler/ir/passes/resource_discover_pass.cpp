@@ -4,8 +4,12 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-24  A buffer the translator already gave its binding has no sharp to look for.
+//   2026-12-26  A load by address is one from a buffer at the address's base: the program itself or
+//               a pointer in memory or user data.
 
 #include "common/assert.h"
+#include "shader_recompiler/ir/ir_emitter.h"
+#include "shader_recompiler/ir/operand_helper.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/ir/passes/resource_pass.h"
 #include "shader_recompiler/ir/program.h"
@@ -93,6 +97,10 @@ InlineCbufResult CheckInlineCbufPattern(IR::Value value) {
     auto* inst = value.TryInst();
     if (!inst) {
         return {value, false};
+    }
+    // A load by address has the place already.
+    if (inst->GetOpcode() == IR::Opcode::GetPcLo && inst->Arg(0).IsImmediate()) {
+        return {inst->Arg(0), true};
     }
     if (inst->GetOpcode() != IR::Opcode::IAdd32 ||
         inst->Arg(0).IsImmediate() == inst->Arg(1).IsImmediate()) {
@@ -299,7 +307,154 @@ void MarkReadConstBufferSharpSources(const SharpReference& sharp) {
     }
 }
 
+using Addends = boost::container::small_vector<IR::Value, 8>;
+
+void CollectAddends(IR::IREmitter& ir, IR::Value value, bool high, Addends& addends);
+
+// What the low or the high dword of a 64-bit value sums. Carries into the high one are left out.
+void CollectAddends64(IR::IREmitter& ir, IR::Value value, bool high, Addends& addends) {
+    IR::Inst* inst = value.TryInst();
+    if (inst == nullptr) {
+        addends.push_back(ir.Imm32(static_cast<u32>(high ? value.U64() >> 32 : value.U64())));
+        return;
+    }
+    if (inst->GetOpcode() == IR::Opcode::IAdd64) {
+        CollectAddends64(ir, inst->Arg(0), high, addends);
+        CollectAddends64(ir, inst->Arg(1), high, addends);
+        return;
+    }
+    if (inst->GetOpcode() == IR::Opcode::PackUint2x32) {
+        IR::Inst* halves = inst->Arg(0).TryInst();
+        if (halves && halves->GetOpcode() == IR::Opcode::CompositeConstructU32x2) {
+            CollectAddends(ir, halves->Arg(high ? 1 : 0), high, addends);
+            return;
+        }
+    }
+    addends.push_back(
+        ir.CompositeExtract(ir.UnpackUint2x32(IR::U64{value}), static_cast<size_t>(high)));
+}
+
+// What a dword of an address sums.
+void CollectAddends(IR::IREmitter& ir, IR::Value value, bool high, Addends& addends) {
+    IR::Inst* inst = value.TryInst();
+    if (inst && inst->GetOpcode() == IR::Opcode::IAdd32) {
+        CollectAddends(ir, inst->Arg(0), high, addends);
+        CollectAddends(ir, inst->Arg(1), high, addends);
+        return;
+    }
+    if (inst && inst->GetOpcode() == IR::Opcode::ReadFirstLane) {
+        CollectAddends(ir, inst->Arg(0), high, addends);
+        return;
+    }
+    if (inst && inst->GetOpcode() == IR::Opcode::CompositeExtractU32x2 &&
+        inst->Arg(1).U32() == u32(high)) {
+        IR::Inst* halves = inst->Arg(0).TryInst();
+        if (halves && halves->GetOpcode() == IR::Opcode::UnpackUint2x32) {
+            CollectAddends64(ir, halves->Arg(0), high, addends);
+            return;
+        }
+    }
+    addends.push_back(value);
+}
+
+// Whether two values are the low and the high dword of one pointer.
+bool IsPointer(const IR::Value& low, const IR::Value& high) {
+    const IR::Inst* lo = low.TryInst();
+    const IR::Inst* hi = high.TryInst();
+    if (!lo || !hi || !IsSharpSource(lo) || lo->GetOpcode() != hi->GetOpcode()) {
+        return false;
+    }
+    if (lo->GetOpcode() == IR::Opcode::GetUserData) {
+        return static_cast<u32>(lo->Arg(0).ScalarReg()) + 1 ==
+               static_cast<u32>(hi->Arg(0).ScalarReg());
+    }
+    // Neighbours in the same memory.
+    const auto same_base = [&] {
+        if (lo->Arg(0) == hi->Arg(0)) {
+            return true;
+        }
+        const IR::Inst* lo_base = lo->Arg(0).TryInst();
+        const IR::Inst* hi_base = hi->Arg(0).TryInst();
+        if (!lo_base || !hi_base || lo_base->GetOpcode() != hi_base->GetOpcode() ||
+            lo_base->NumArgs() != hi_base->NumArgs()) {
+            return false;
+        }
+        for (size_t i = 0; i < lo_base->NumArgs(); i++) {
+            if (lo_base->Arg(i) != hi_base->Arg(i)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    return lo->Arg(1).IsImmediate() && hi->Arg(1).IsImmediate() &&
+           lo->Arg(1).U32() + 1 == hi->Arg(1).U32() && same_base();
+}
+
+// Splits the address of a load by address into the base of a buffer, a sharp's, and an offset.
+void SplitAddress(IR::Block& block, IR::Inst& inst) {
+    // The sizes of the buffers are guesses: an address has none. The data a program carries is
+    // small. Reads past the end are 0.
+    constexpr u32 PROGRAM_DATA_SIZE = 16 * 1024;
+    constexpr u32 POINTER_SIZE = 64 * 1024;
+
+    IR::Inst* handle = inst.Arg(0).Inst();
+    IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
+    Addends low, high;
+    CollectAddends(ir, handle->Arg(0), false, low);
+    CollectAddends(ir, handle->Arg(1), true, high);
+
+    IR::Value base_lo, base_hi;
+    size_t base_index = low.size();
+    for (size_t i = 0; i < low.size() && base_index == low.size(); i++) {
+        const IR::Inst* source = low[i].TryInst();
+        if (source && source->GetOpcode() == IR::Opcode::GetPcLo) {
+            base_index = i;
+            base_lo = low[i];
+            base_hi = ir.Imm32(0);
+            break;
+        }
+        for (const auto& candidate : high) {
+            if (IsPointer(low[i], candidate)) {
+                base_index = i;
+                base_lo = low[i];
+                base_hi = candidate;
+                break;
+            }
+        }
+    }
+    ASSERT_MSG(base_index != low.size(), "A load at pc {:#x} has no pointer in its address",
+               inst.Flags<IR::BufferInstInfo>().pc.Value());
+
+    const bool in_program = base_lo.Inst()->GetOpcode() == IR::Opcode::GetPcLo;
+    u32 constant = 0;
+    IR::U32 offset = IR::GetBufferVOffsetArg(&inst);
+    for (size_t i = 0; i < low.size(); i++) {
+        if (i == base_index) {
+            continue;
+        }
+        if (low[i].IsImmediate()) {
+            constant += low[i].U32();
+        } else {
+            offset = ir.IAdd(offset, IR::U32{low[i]});
+        }
+    }
+    if (in_program) {
+        // The data's place in the program.
+        base_lo = IR::Value{IR::U32{ir.GetPcLo(ir.Imm32(base_lo.Inst()->Arg(0).U32() + constant))}};
+    } else if (constant != 0) {
+        offset = ir.IAdd(offset, ir.Imm32(constant));
+    }
+    inst.SetArg(0, ir.CompositeConstruct(IR::U32{base_lo}, IR::U32{base_hi},
+                                         ir.Imm32(in_program ? PROGRAM_DATA_SIZE : POINTER_SIZE),
+                                         handle->Arg(3)));
+    inst.SetArg(1, ir.CompositeConstruct(ir.Imm32(0), offset, ir.Imm32(0)));
+}
+
 void DiscoverBufferSharp(IR::Block& block, IR::Inst& inst, ResourceDiscoveryList& resources) {
+    if (inst.GetOpcode() != IR::Opcode::ReadConstBuffer &&
+        inst.Flags<IR::BufferInstInfo>().by_address) {
+        SplitAddress(block, inst);
+    }
     IR::Inst* handle = inst.Arg(0).Inst();
     auto& resource = resources.emplace_back(&inst);
     auto& vsharp = resource.sharps[0];

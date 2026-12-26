@@ -6,6 +6,7 @@
 //   2026-12-18  The PS5 has 106 SGPRs. Its MIMG addresses, which needn't be in a row (NSA).
 //   2026-12-24  What the PS5's SMEM adds to an SGPR offset.
 //   2026-12-24  MTBUF has the PS5's one format. Read as the PS4's two, 32_FLOAT was 10_11_11 Snorm.
+//   2026-12-26  FLAT's own controls: its offset is signed, and it has a segment.
 //   2026-12-25  All of DPP's controls, with the PS5's row share, row xmask and FI.
 
 #pragma once
@@ -210,6 +211,16 @@ struct InstControlMUBUF {
     u64 size : 5;
 };
 
+// The PS5's FLAT, GLOBAL and SCRATCH.
+struct InstControlFLAT {
+    enum Segment : u64 { Flat = 0, Scratch = 1, Global = 2 };
+    s64 offset : 12;
+    u64 segment : 2;
+    u64 glc : 1;
+    u64 slc : 1;
+    u64 : 48;
+};
+
 struct InstControlMTBUF {
     u64 offset : 12;
     u64 offen : 1;
@@ -277,6 +288,7 @@ union InstControl {
     InstControlSMRD smrd;
     InstControlMUBUF mubuf;
     InstControlMTBUF mtbuf;
+    InstControlFLAT flat;
     InstControlMIMG mimg;
     InstControlDS ds;
     InstControlVINTRP vintrp;

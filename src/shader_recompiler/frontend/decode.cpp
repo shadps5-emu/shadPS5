@@ -1524,8 +1524,8 @@ void GcnDecodeContext::decodeInstructionDS(uint64_t hexInstruction) {
 
 void GcnDecodeContext::decodeInstructionFLAT(uint64_t hexInstruction) {
     // The PS5's FLAT, GLOBAL and SCRATCH: the address in VADDR, or SADDR and
-    // VADDR's offset, data in DATA, results in VDST, and the offset in the mubuf control.
-    u32 offset = bit::extract(hexInstruction, 11, 0);
+    // VADDR's offset, data in DATA and results in VDST.
+    const s32 offset = static_cast<s32>(bit::extract(hexInstruction, 11, 0) << 20) >> 20;
     u32 op = bit::extract(hexInstruction, 24, 18);
     u32 addr = bit::extract(hexInstruction, 39, 32);
     u32 data = bit::extract(hexInstruction, 47, 40);
@@ -1544,9 +1544,10 @@ void GcnDecodeContext::decodeInstructionFLAT(uint64_t hexInstruction) {
     m_instruction.dst[0].code = vdst;
     m_instruction.dst_count = 1;
 
-    m_instruction.control.mubuf.offset = offset;
-    m_instruction.control.mubuf.glc = bit::extract(hexInstruction, 16, 16);
-    m_instruction.control.mubuf.slc = bit::extract(hexInstruction, 17, 17);
+    m_instruction.control.flat.offset = offset;
+    m_instruction.control.flat.segment = bit::extract(hexInstruction, 15, 14);
+    m_instruction.control.flat.glc = bit::extract(hexInstruction, 16, 16);
+    m_instruction.control.flat.slc = bit::extract(hexInstruction, 17, 17);
 }
 
 void GcnDecodeContext::decodeInstructionEXP(uint64_t hexInstruction) {

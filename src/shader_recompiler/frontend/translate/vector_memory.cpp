@@ -7,6 +7,7 @@
 //               addresses, each in its own VGPR, are read where they are, not in a row from the
 //               first.
 //   2026-12-24  Typed buffer instructions take the PS5's formats.
+//   2026-12-26  Global and flat loads, as loads from a buffer at their address.
 
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "video_core/amdgpu/pixel_format.h"
@@ -57,6 +58,24 @@ void Translator::EmitVectorMemory(const GcnInst& inst) {
         return BUFFER_LOAD(3, false, false, inst);
     case Opcode::BUFFER_LOAD_DWORDX4:
         return BUFFER_LOAD(4, false, false, inst);
+
+        // Loads by address
+    case Opcode::FLAT_LOAD_UBYTE:
+        return FLAT_LOAD(1, inst, 8, false);
+    case Opcode::FLAT_LOAD_SBYTE:
+        return FLAT_LOAD(1, inst, 8, true);
+    case Opcode::FLAT_LOAD_USHORT:
+        return FLAT_LOAD(1, inst, 16, false);
+    case Opcode::FLAT_LOAD_SSHORT:
+        return FLAT_LOAD(1, inst, 16, true);
+    case Opcode::FLAT_LOAD_DWORD:
+        return FLAT_LOAD(1, inst);
+    case Opcode::FLAT_LOAD_DWORDX2:
+        return FLAT_LOAD(2, inst);
+    case Opcode::FLAT_LOAD_DWORDX3:
+        return FLAT_LOAD(3, inst);
+    case Opcode::FLAT_LOAD_DWORDX4:
+        return FLAT_LOAD(4, inst);
 
         // Buffer store operations
     case Opcode::BUFFER_STORE_FORMAT_X:
@@ -285,6 +304,66 @@ void Translator::BUFFER_LOAD(u32 num_dwords, bool is_inst_typed, bool is_buffer_
         for (u32 i = 0; i < num_dwords; i++) {
             ir.SetVectorReg(dst_reg + i, IR::U32{ir.CompositeExtract(value, i)});
         }
+    }
+}
+
+void Translator::FLAT_LOAD(u32 num_dwords, const GcnInst& inst, u32 scalar_width, bool is_signed) {
+    const auto& flat = inst.control.flat;
+    if (flat.segment == InstControlFLAT::Scratch) {
+        LogMissingOpcode(inst);
+        return;
+    }
+    // The address is VADDR's 64 bits, or SADDR's and VADDR's 32. NULL and EXEC_HI are no SADDR.
+    const u32 saddr = inst.src[2].code;
+    const IR::VectorReg vaddr{inst.src[0].code};
+    const bool has_saddr =
+        flat.segment == InstControlFLAT::Global && saddr != 0x7D && saddr != 0x7F;
+    IR::U32 address_lo, address_hi;
+    IR::U32 voffset = ir.Imm32(static_cast<u32>(flat.offset));
+    if (!has_saddr) {
+        address_lo = ir.GetVectorReg(vaddr);
+        address_hi = ir.GetVectorReg(vaddr + 1);
+    } else {
+        const bool is_vcc = saddr == static_cast<u32>(OperandField::VccLo);
+        address_lo = is_vcc ? ir.GetVccLo() : ir.GetScalarReg(IR::ScalarReg(saddr));
+        address_hi = is_vcc ? ir.GetVccHi() : ir.GetScalarReg(IR::ScalarReg(saddr + 1));
+        voffset = ir.IAdd(ir.GetVectorReg(vaddr), voffset);
+    }
+
+    // A buffer of bytes there. What its base is, and its size, is found once the address's
+    // values are known.
+    constexpr u32 RAW_FORMAT = 0x16FAC;
+    const IR::Value handle =
+        ir.CompositeConstruct(address_lo, address_hi, ir.Imm32(0), ir.Imm32(RAW_FORMAT));
+    const IR::Value address = ir.CompositeConstruct(ir.Imm32(0), voffset, ir.Imm32(0));
+    IR::BufferInstInfo buffer_info{};
+    buffer_info.voffset_enable.Assign(1);
+    buffer_info.globally_coherent.Assign(flat.glc);
+    buffer_info.system_coherent.Assign(flat.slc);
+    buffer_info.inst_data_fmt.Assign(AmdGpu::DataFormat::FormatInvalid);
+    buffer_info.by_address.Assign(1);
+    buffer_info.pc.Assign(pc);
+
+    const IR::VectorReg dst_reg{inst.dst[0].code};
+    if (scalar_width == 8) {
+        const IR::U8 value = ir.LoadBufferU8(handle, address, buffer_info);
+        ir.SetVectorReg(dst_reg,
+                        IR::U32{is_signed ? ir.SConvert(32, value) : ir.UConvert(32, value)});
+        return;
+    }
+    if (scalar_width == 16) {
+        const IR::U16 value = ir.LoadBufferU16(handle, address, buffer_info);
+        ir.SetVectorReg(dst_reg,
+                        IR::U32{is_signed ? ir.SConvert(32, value) : ir.UConvert(32, value)});
+        return;
+    }
+    const IR::Value value = ir.LoadBufferU32(num_dwords, handle, address, buffer_info);
+    if (num_dwords == 1) {
+        ir.SetVectorReg(dst_reg, IR::U32{value});
+        return;
+    }
+    for (u32 i = 0; i < num_dwords; i++) {
+        ir.SetVectorReg(dst_reg + i, IR::U32{ir.CompositeExtract(value, i)});
     }
 }
 

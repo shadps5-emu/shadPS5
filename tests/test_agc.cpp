@@ -107,7 +107,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 85u);
+    EXPECT_EQ(lib.exports.size(), 89u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -1203,6 +1203,43 @@ TEST(AgcTest, ReleaseMemAndDmaData) {
 
 using SetShRegistersFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, const volatile ShaderRegister*, u32);
 using DispatchFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, u32, u32, u32);
+
+// What Hades calls: one register, in the call itself, and the size of a wait before it's written.
+TEST(AgcTest, SetRegisterDirectAndWaitSizes) {
+    TestCommandBuffer cb{40};
+    const auto set_sh = Agc<u32*(PS5_SYSV_ABI*)(CommandBuffer*, ShaderRegister)>("pFLArOT53+w");
+    u32* cmd = set_sh(&cb.buf, {0x1'0123, 0xABCD});
+    ASSERT_EQ(cmd, cb.memory.data());
+    EXPECT_EQ(cmd[0], Header(3, 0x76));
+    EXPECT_EQ(cmd[1], 0x123u);
+    EXPECT_EQ(cmd[2], 0xABCDu);
+    EXPECT_EQ(cb.Used(), 3u);
+    EXPECT_EQ(set_sh(nullptr, {1, 2}), nullptr);
+
+    // A packet for each run of neighbours.
+    const auto set_uc = Agc<WriteIndirectFn>("03RZmELWWzw");
+    const ShaderRegister regs[] = {{0x242, 4}, {0x243, 5}, {0x250, 6}};
+    cmd = set_uc(&cb.buf, regs, 3);
+    ASSERT_EQ(cmd, cb.memory.data() + 3);
+    EXPECT_EQ(cmd[0], Header(4, 0x79));
+    EXPECT_EQ(cmd[1], 0x242u);
+    EXPECT_EQ(cmd[2], 4u);
+    EXPECT_EQ(cmd[3], 5u);
+    EXPECT_EQ(cmd[4], Header(3, 0x79));
+    EXPECT_EQ(cmd[5], 0x250u);
+    EXPECT_EQ(cmd[6], 6u);
+
+    const auto wait = Agc<WaitRegMemFn>("VmW0Tdpy420");
+    for (const char* nid : {"43WJ08sSugE", "idlaArvdXEs"}) {
+        const auto size = Agc<u64(PS5_SYSV_ABI*)(u8)>(nid);
+        for (u8 bits = 0; bits < 2; bits++) {
+            TestCommandBuffer waits{40};
+            ASSERT_NE(wait(&waits.buf, bits, 3, 0, 0, nullptr, 0, 0, 0), nullptr);
+            EXPECT_EQ(size(bits), waits.Used() * 4u) << nid;
+        }
+        EXPECT_EQ(size(2), 0u);
+    }
+}
 
 TEST(AgcTest, SetShRegistersDirectAndDispatch) {
     TestCommandBuffer cb{16};

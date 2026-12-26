@@ -52,6 +52,7 @@
 //               registers' packet.
 //   2026-12-25  AgcCreateInterpolantMapping2, which differs in 16-bit inputs in a high half.
 //   2026-12-25  The indirect draws and dispatches.
+//   2026-12-26  AgcDcbSetShRegisterDirect, AgcCbSetUcRegistersDirect and the size of a wait.
 //   2026-12-25  AgcGetFusedShaderSize and AgcFuseShaderHalves. A game drew with the registers of a
 //               shader these hadn't filled in.
 
@@ -737,8 +738,9 @@ u32* PS5_SYSV_ABI sceAgcCbSetShRegisterRangeDirect(CommandBuffer* buf, u32 offse
     return cmd;
 }
 
-u32* PS5_SYSV_ABI sceAgcCbSetShRegistersDirect(CommandBuffer* buf,
-                                               const volatile ShaderRegister* regs, u32 num_regs) {
+// Writes the registers into the command buffer, with the packet for their kind.
+static u32* SetRegistersDirect(CommandBuffer* buf, const volatile ShaderRegister* regs,
+                               u32 num_regs, u32 opcode) {
     LOG_TRACE(Lib_Agc, "regs = {}, num_regs = {}",
               fmt::ptr(const_cast<const ShaderRegister*>(regs)), num_regs);
     if (buf == nullptr || (regs == nullptr && num_regs != 0)) {
@@ -758,7 +760,7 @@ u32* PS5_SYSV_ABI sceAgcCbSetShRegistersDirect(CommandBuffer* buf,
         if (cmd == nullptr) {
             return nullptr;
         }
-        cmd[0] = Pm4Header(count + 2, Pm4::IT_SET_SH_REG, 0);
+        cmd[0] = Pm4Header(count + 2, opcode, 0);
         cmd[1] = regs[start].offset & 0xFFFF;
         for (u32 i = 0; i < count; ++i) {
             cmd[2 + i] = regs[start + i].value;
@@ -769,6 +771,20 @@ u32* PS5_SYSV_ABI sceAgcCbSetShRegistersDirect(CommandBuffer* buf,
         start = end;
     }
     return first;
+}
+
+u32* PS5_SYSV_ABI sceAgcCbSetShRegistersDirect(CommandBuffer* buf,
+                                               const volatile ShaderRegister* regs, u32 num_regs) {
+    return SetRegistersDirect(buf, regs, num_regs, Pm4::IT_SET_SH_REG);
+}
+
+u32* PS5_SYSV_ABI sceAgcCbSetUcRegistersDirect(CommandBuffer* buf,
+                                               const volatile ShaderRegister* regs, u32 num_regs) {
+    return SetRegistersDirect(buf, regs, num_regs, Pm4::IT_SET_UCONFIG_REG);
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbSetShRegisterDirect(CommandBuffer* buf, ShaderRegister reg) {
+    return SetRegistersDirect(buf, &reg, 1, Pm4::IT_SET_SH_REG);
 }
 
 // The shader's modifier can size the dispatch in threads, order its appends, and make its waves 32
@@ -1512,6 +1528,20 @@ u32* PS5_SYSV_ABI sceAgcDcbWaitRegMem(CommandBuffer* buf, u8 size, u8 compare_fu
     return cmd;
 }
 
+u64 PS5_SYSV_ABI sceAgcDcbWaitOnAddressGetSize(u8 size) {
+    // What AgcDcbWaitRegMem writes: 0 is 32 bits, 1 is 64.
+    if (size > 1) {
+        LOG_ERROR(Lib_Agc, "A wait of size {}: 0 is 32 bits, 1 is 64", size);
+        return 0;
+    }
+    const u32 wait_dw = size == 0 ? 7 : 9;
+    return u64{Pm4::WAIT_BEGIN_DW + wait_dw + Pm4::INTERNAL_DATA_PACKET_DW} * 4;
+}
+
+u64 PS5_SYSV_ABI sceAgcAcbWaitOnAddressGetSize(u8 size) {
+    return sceAgcDcbWaitOnAddressGetSize(size);
+}
+
 u32* PS5_SYSV_ABI sceAgcDcbPushMarker(CommandBuffer* buf, const char* str, u32 /*color*/) {
     LOG_TRACE(Lib_Agc, "str = {}", str ? str : "(null)");
     if (buf == nullptr) {
@@ -2141,6 +2171,10 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcCbSetShRegisterRangeDirect>("n2fD4A+pb+g");
     lib.Export<&sceAgcCbSetShRegisterRangeDirectGetSize>("bxGoVxpdSPQ");
     lib.Export<&sceAgcCbSetShRegistersDirect>("UZbQjYAwwXM");
+    lib.Export<&sceAgcCbSetUcRegistersDirect>("03RZmELWWzw");
+    lib.Export<&sceAgcDcbSetShRegisterDirect>("pFLArOT53+w");
+    lib.Export<&sceAgcDcbWaitOnAddressGetSize>("43WJ08sSugE");
+    lib.Export<&sceAgcAcbWaitOnAddressGetSize>("idlaArvdXEs");
     lib.Export<&sceAgcCbDispatch>("k3GhuSNmBLU");
     lib.Export<&sceAgcDcbResetQueue>("TRO721eVt4g");
     lib.Export<&sceAgcDcbSetCxRegistersIndirect>("ZvwO9euwYzc");
