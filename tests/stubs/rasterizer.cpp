@@ -17,6 +17,7 @@ public:
     void DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u32 size, u32 max_count,
                       VAddr count_address, u16 vertex_sgpr_offset, u16 instance_sgpr_offset);
     bool InvalidateMemory(VAddr addr, u64 size, bool assume_locks);
+    bool ReadMemory(VAddr addr, u64 size, bool assume_locks);
     void MapMemory(VAddr addr, u64 size);
     void RegisterMemory(VAddr addr, u64 size);
     void UnmapMemory(VAddr addr, u64 size);
@@ -32,6 +33,9 @@ void Rasterizer::DispatchDirect() {}
 void Rasterizer::DispatchIndirect(VAddr) {}
 void Rasterizer::DrawIndirect(bool, VAddr, u32, u32, u32, VAddr, u16, u16) {}
 bool Rasterizer::InvalidateMemory(VAddr, u64, bool) {
+    return false;
+}
+bool Rasterizer::ReadMemory(VAddr, u64, bool) {
     return false;
 }
 void Rasterizer::MapMemory(VAddr, u64) {}

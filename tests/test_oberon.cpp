@@ -424,6 +424,49 @@ TEST(OberonTest, Branches) {
     EXPECT_EQ(run(2, 4, &value, All, value, nullptr), Rest) << "nothing to go to";
 }
 
+// A jump for good, or to a buffer the GPU comes back from, and one that depends on a value.
+TEST(OberonTest, JumpsIfThePredicateSaysSo) {
+    using namespace Libraries::Agc;
+    for (const bool is_chain : {false, true}) {
+        for (const u64 value : {0ull, 1ull << 40}) {
+            for (const u8 runs_if_set : {0, 1}) {
+                SCOPED_TRACE(testing::Message()
+                             << is_chain << ", " << value << ", " << u32(runs_if_set));
+                alignas(16) const u64 predicate = value;
+                alignas(8) std::array<u32, 3> written{};
+                const auto write = [](CommandBuffer* cb, u32* to) {
+                    const u32 one = 1;
+                    ASSERT_NE(
+                        sceAgcDcbWriteData(cb, 5, 0, reinterpret_cast<u64>(to), &one, 1, 0, 0),
+                        nullptr);
+                };
+                std::array<u32, 64> target{};
+                CommandBuffer target_cb{};
+                target_cb.bottom = target_cb.cursor_up = target.data();
+                target_cb.top = target_cb.cursor_down = target.data() + target.size();
+                write(&target_cb, &written[0]);
+                std::array<u32, 64> main{};
+                CommandBuffer cb{};
+                cb.bottom = cb.cursor_up = main.data();
+                cb.top = cb.cursor_down = main.data() + main.size();
+                sceAgcDcbSetPredication(&cb, runs_if_set, 3, 0, &predicate, 0);
+                u32* jump = sceAgcDcbJump(&cb, is_chain, 0, target.data(),
+                                          static_cast<u32>(target_cb.cursor_up - target.data()));
+                sceAgcSetPacketPredication(jump, 1);
+                write(&cb, &written[1]);
+                sceAgcDcbSetPredication(&cb, 0, 0, 0, nullptr, 0);
+                sceAgcDcbStallCommandBufferParser(&cb);
+                Oberon gpu;
+                gpu.SubmitGfx({main.data(), static_cast<size_t>(cb.cursor_up - main.data())});
+                gpu.WaitGpuIdle();
+                const bool jumps = (value != 0) == (runs_if_set == 1);
+                EXPECT_EQ(written[0], jumps ? 1u : 0u);
+                EXPECT_EQ(written[1], jumps && is_chain ? 0u : 1u);
+            }
+        }
+    }
+}
+
 // Buffers that go on in each other, and a wait and an unfinished packet in the last.
 TEST(OberonTest, BranchesFromBufferToBuffer) {
     using namespace Libraries::Agc;

@@ -573,6 +573,41 @@ struct PM4CmdWaitRegMem64 {
     }
 };
 
+// Sends the GPU to another buffer, for good, or until its end.
+struct PM4CmdJump {
+    PM4Type3Header header;
+    u32 addr_lo;
+    u32 addr_hi;
+    union {
+        BitField<0, 20, u32> num_dw;
+        BitField<20, 1, u32> is_chain;
+        u32 raw;
+    };
+
+    std::span<const u32> Commands() const {
+        return {std::bit_cast<const u32*>(u64(addr_lo & ~0x3u) | (u64(addr_hi) << 32)),
+                num_dw.Value()};
+    }
+};
+
+// What the packets with their predicate bit set depend on.
+struct PM4CmdSetPredication {
+    enum class Operation : u32 { Clear = 0u, ZPass = 1u, Bool64 = 3u };
+
+    PM4Type3Header header;
+    union {
+        BitField<8, 1, u32> runs_if_set;
+        BitField<16, 3, Operation> operation;
+        u32 raw;
+    };
+    u32 addr_lo;
+    u32 addr_hi;
+
+    VAddr Address() const {
+        return u64(addr_lo & ~0xFu) | (u64(addr_hi) << 32);
+    }
+};
+
 // The PS5's: goes on in another buffer, if a 64-bit value in memory passes a comparison. This one
 // isn't returned to.
 struct PM4CmdBranch {

@@ -155,6 +155,10 @@ private:
         Handle handle;
     };
 
+    bool SyncMemory(VAddr address, u64 size);
+    bool CanRun(std::span<const u32> commands);
+    bool SkipsPredicated(const PM4CmdSetPredication& packet);
+
     // A buffer of either kind of queue: they have the same packets.
     Task ProcessPackets(std::span<const u32> dcb);
 

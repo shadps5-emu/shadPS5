@@ -35,6 +35,7 @@
 //               What was drawn goes to the host GPU when all of them wait. An end-of-pipe
 //               interrupt triggers the game's events.
 //   2026-12-25  shadPS4's indirect draws and dispatches.
+//   2026-12-26  The PS5's jumps, and the packets that depend on a predicate.
 
 #include <algorithm>
 #include <cstring>
@@ -417,14 +418,89 @@ void Oberon::DmaData(const PM4DmaData* dma_data) {
     }
 }
 
+// Brings what the GPU wrote to the memory. Returns false for memory it hasn't mapped.
+bool Oberon::SyncMemory(VAddr address, u64 size) {
+    std::scoped_lock lock{rasterizer_mutex};
+    if (!rasterizer) {
+        return address != 0;
+    }
+    return address != 0 && rasterizer->ReadMemory(address, size, true);
+}
+
+// Whether a jump's target has packets from its start to its end. The jump is left out if not.
+bool Oberon::CanRun(std::span<const u32> commands) {
+    using namespace Libraries::Agc;
+    const auto address = std::bit_cast<VAddr>(commands.data());
+    if (commands.empty() || !SyncMemory(address, commands.size_bytes())) {
+        LOG_ERROR(Render, "A jump to {} dwords at {:#x}, which isn't the GPU's memory, is left out",
+                  commands.size(), address);
+        return false;
+    }
+    for (size_t i = 0; i < commands.size();) {
+        const auto* header = reinterpret_cast<const PM4Header*>(&commands[i]);
+        const u32 size = header->type == 2 ? 1 : Pm4PacketSizeDw(header->raw);
+        if ((header->type != 2 && header->type != 3) || size > commands.size() - i) {
+            LOG_ERROR(Render,
+                      "A jump to {} dwords at {:#x} is left out: dword {}, {:#010x}, is no packet. "
+                      "It starts with {:08x}",
+                      commands.size(), address, i, header->raw,
+                      fmt::join(commands.first(std::min<size_t>(commands.size(), 16)), " "));
+            return false;
+        }
+        i += size;
+    }
+    return true;
+}
+
+// Whether the packets that depend on the predicate are left out.
+bool Oberon::SkipsPredicated(const PM4CmdSetPredication& packet) {
+    using Operation = PM4CmdSetPredication::Operation;
+    switch (packet.operation.Value()) {
+    case Operation::Clear:
+        return false;
+    case Operation::Bool64: {
+        const VAddr address = packet.Address();
+        if (!SyncMemory(address, sizeof(u64))) {
+            LOG_ERROR(Render,
+                      "A predicate at {:#x}, which isn't the GPU's: what depends on it runs",
+                      address);
+            return false;
+        }
+        const u64 value = std::atomic_ref<u64>{*std::bit_cast<u64*>(address)}.load();
+        return (value != 0) != (packet.runs_if_set == 1);
+    }
+    default: {
+        // TODO: how many pixels passed the depth test, which isn't counted yet: all are drawn.
+        static bool is_logged = false;
+        if (!std::exchange(is_logged, true)) {
+            LOG_WARNING(Render, "Predicate {} isn't implemented: what depends on it runs",
+                        static_cast<u32>(packet.operation.Value()));
+        }
+        return false;
+    }
+    }
+}
+
 Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
     using namespace Libraries::Agc;
     const auto* base = dcb.data();
     size_t size = dcb.size();
     PacketTrail trail;
     LastWrite last_write;
+    // Where the buffers that others jump to for a while go back to, and whether the packets that
+    // depend on the predicate are left out.
+    std::vector<std::span<const u32>> returns;
+    bool skips_predicated = false;
 
-    while (!dcb.empty()) {
+    while (!dcb.empty() || !returns.empty()) {
+        if (dcb.empty()) {
+            dcb = returns.back();
+            returns.pop_back();
+            base = dcb.data();
+            size = dcb.size();
+            trail = {};
+            continue;
+        }
         const auto* header = reinterpret_cast<const PM4Header*>(dcb.data());
         const u32 type = header->type;
         trail.Add(dcb.data() - base, header->raw);
@@ -451,6 +527,10 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
             if (count + 1 > dcb.size()) {
                 // NextPacket's error, before the packet is read.
                 trail.Log(dcb, size);
+                dcb = NextPacket(dcb, count + 1);
+                continue;
+            }
+            if (skips_predicated && (header->raw & 1) != 0) {
                 dcb = NextPacket(dcb, count + 1);
                 continue;
             }
@@ -686,6 +766,28 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::IndirectBuffer: {
+                if (count + 1 == Pm4::JUMP_PACKET_DW) {
+                    const auto* jump = reinterpret_cast<const PM4CmdJump*>(header);
+                    const auto target = jump->Commands();
+                    if (!CanRun(target)) {
+                        break;
+                    }
+                    // The first few show what a game jumps to.
+                    static std::atomic<u32> num_logged{};
+                    if (num_logged < 8 && num_logged++ < 8) {
+                        LOG_INFO(Render, "Jump to {} dwords at {}, chain = {}: {:08x}",
+                                 target.size(), fmt::ptr(target.data()), jump->is_chain.Value(),
+                                 fmt::join(target.first(std::min<size_t>(target.size(), 16)), " "));
+                    }
+                    if (jump->is_chain == 0) {
+                        returns.push_back(NextPacket(dcb, count + 1));
+                    }
+                    dcb = target;
+                    base = dcb.data();
+                    size = dcb.size();
+                    trail = {};
+                    continue;
+                }
                 ASSERT_MSG(count + 1 == Pm4::BRANCH_PACKET_DW, "IndirectBuffer of {} dwords",
                            count + 1);
                 const auto next = reinterpret_cast<const PM4CmdBranch*>(header)->Next();
@@ -701,6 +803,14 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 trail = {};
                 continue;
             }
+            case PM4ItOpcode::SetPredication: {
+                skips_predicated =
+                    SkipsPredicated(*reinterpret_cast<const PM4CmdSetPredication*>(header));
+                break;
+            }
+            case PM4ItOpcode::PfpSyncMe:
+                // The packets are run one after another as it is.
+                break;
             case PM4ItOpcode::ReleaseMem: {
                 const auto* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(header);
                 std::scoped_lock lock{rasterizer_mutex};

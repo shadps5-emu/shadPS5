@@ -197,6 +197,8 @@ const char* Pm4OpcodeName(u32 opcode);
 namespace Pm4 {
 constexpr u32 IT_NOP = 0x10;
 constexpr u32 IT_SET_BASE = 0x11;
+constexpr u32 IT_SET_PREDICATION = 0x20;
+constexpr u32 IT_PFP_SYNC_ME = 0x42;
 constexpr u32 IT_INDEX_BUFFER_SIZE = 0x13;
 constexpr u32 IT_DISPATCH_DIRECT = 0x15;
 constexpr u32 IT_DISPATCH_INDIRECT = 0x16;
@@ -249,6 +251,7 @@ constexpr u32 USERDATA_TAG_WAIT_END = 0xC8000000;
 constexpr u32 WAIT_BEGIN_DW = 4;
 // A branch is an INDIRECT_BUFFER of this size: a comparison and two targets.
 constexpr u32 BRANCH_PACKET_DW = 14;
+constexpr u32 JUMP_PACKET_DW = 4;
 // The driver's own data: a SET_UCONFIG_REG of a tag to USERDATA_2.
 constexpr u32 INTERNAL_DATA_PACKET_DW = 3;
 
@@ -339,6 +342,14 @@ u32* PS5_SYSV_ABI sceAgcCbBranch(CommandBuffer* buf, u8 mode, u8 compare_functio
                                  u8 else_cache_policy, const volatile u32* else_buffer,
                                  u32 else_dw);
 u64 PS5_SYSV_ABI sceAgcCbBranchGetSize();
+u32* PS5_SYSV_ABI sceAgcDcbJump(CommandBuffer* buf, u8 mode, u8 cache_policy,
+                                const volatile u32* target, u32 size_dw);
+u64 PS5_SYSV_ABI sceAgcDcbJumpGetSize();
+u32* PS5_SYSV_ABI sceAgcDcbSetPredication(CommandBuffer* buf, u8 condition, u8 operation,
+                                          u8 wait_operation, const volatile void* address,
+                                          u32 count);
+s32 PS5_SYSV_ABI sceAgcSetPacketPredication(u32* packet, u8 is_predicated);
+u32* PS5_SYSV_ABI sceAgcDcbStallCommandBufferParser(CommandBuffer* buf);
 u32* PS5_SYSV_ABI sceAgcCbReleaseMem(CommandBuffer* buf, u8 action, u16 gcr_cntl, u8 dst,
                                      u8 cache_policy, const volatile u64* address, u8 data_sel,
                                      u64 data, u16 gds_offset, u16 gds_size, u8 interrupt,

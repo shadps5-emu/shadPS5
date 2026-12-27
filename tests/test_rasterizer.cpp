@@ -534,6 +534,72 @@ TEST_F(RasterizerTest, DrawsCullingVertexShaders) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// A jump to a draw that depends on a value a compute shader has just written.
+TEST_F(RasterizerTest, JumpsByWhatTheGpuWrote) {
+    using namespace Libraries::Agc;
+    u32* commands = At<u32>(VerticesOffset + 0x2000);
+    u32* predicate = At<u32>(VerticesOffset + 0x3000);
+    const auto draw = DrawAuto();
+    std::ranges::copy(draw, commands);
+    // CsFill writes the value plus the thread's index.
+    for (const u32 first : {0u, 1u}) {
+        SCOPED_TRACE(first);
+        SetTarget();
+        SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+        Regs().num_interp = 0;
+        SetVertexShader(VsTriangle, false);
+        std::fill_n(Target(), Width * Height, 0u);
+        std::fill_n(predicate, 64, 0u);
+        std::array<u32, 5> ud{};
+        Put(ud, 0, MakeBuffer(predicate, 4, 1, Format32Float));
+        ud[4] = first;
+        Dispatch(CsFill, ud, 1, 0);
+        std::array<u32, 32> dcb{};
+        CommandBuffer cb{};
+        cb.bottom = cb.cursor_up = dcb.data();
+        cb.top = cb.cursor_down = dcb.data() + dcb.size();
+        sceAgcDcbSetPredication(&cb, 1, 3, 0, predicate, 0);
+        sceAgcSetPacketPredication(
+            sceAgcDcbJump(&cb, 0, 0, commands, static_cast<u32>(draw.size())), 1);
+        sceAgcDcbSetPredication(&cb, 0, 0, 0, nullptr, 0);
+        Submit({dcb.data(), static_cast<size_t>(cb.cursor_up - cb.bottom)});
+        EXPECT_EQ(Rgba(Pixel(30, 20))[0], first != 0 ? 0xFFu : 0u);
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// Jumps to memory the GPU doesn't have, or to what isn't packets, are left out.
+TEST_F(RasterizerTest, LeavesBrokenJumpsOut) {
+    using namespace Libraries::Agc;
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    SetVertexShader(VsTriangle, false);
+    u32* zeros = At<u32>(VerticesOffset + 0x2000);
+    std::fill_n(zeros, 8, 0u);
+    u32* cut = At<u32>(VerticesOffset + 0x2100);
+    const auto draw = DrawAuto();
+    std::ranges::copy(draw, cut);
+    const std::array<std::pair<const u32*, u32>, 4> targets = {{
+        {reinterpret_cast<const u32*>(0x7'0000'0000), 8},
+        {nullptr, 8},
+        {zeros, 8},
+        {cut, static_cast<u32>(draw.size()) - 1},
+    }};
+    std::array<u32, 32> dcb{};
+    CommandBuffer cb{};
+    cb.bottom = cb.cursor_up = dcb.data();
+    cb.top = cb.cursor_down = dcb.data() + dcb.size();
+    for (const auto& [target, size] : targets) {
+        ASSERT_NE(sceAgcDcbJump(&cb, 0, 0, target, size), nullptr);
+    }
+    Submit({dcb.data(), static_cast<size_t>(cb.cursor_up - cb.bottom)});
+    EXPECT_EQ(Pixel(30, 20), Cleared);
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Pixel(30, 20))[0], 0xFFu) << "the next is drawn";
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // A geometry shader's squares: 20 points, a whole group and a part of one, for two instances. A
 // square of null triangles isn't drawn, nor is anything between them.
 TEST_F(RasterizerTest, DrawsGeometryShaders) {

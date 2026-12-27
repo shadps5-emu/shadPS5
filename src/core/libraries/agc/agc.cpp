@@ -55,6 +55,8 @@
 //   2026-12-26  AgcDcbSetShRegisterDirect, AgcCbSetUcRegistersDirect and the size of a wait.
 //   2026-12-25  AgcGetFusedShaderSize and AgcFuseShaderHalves. A game drew with the registers of a
 //               shader these hadn't filled in.
+//   2026-12-26  AgcDcbJump, AgcDcbSetPredication, AgcSetPacketPredication and
+//               AgcDcbStallCommandBufferParser.
 
 #include <algorithm>
 #include <array>
@@ -1613,6 +1615,65 @@ u64 PS5_SYSV_ABI sceAgcCbBranchGetSize() {
     return u64{Pm4::BRANCH_PACKET_DW} * 4;
 }
 
+u32* PS5_SYSV_ABI sceAgcDcbJump(CommandBuffer* buf, u8 mode, u8 cache_policy,
+                                const volatile u32* target, u32 size_dw) {
+    LOG_TRACE(Lib_Agc, "mode = {}, target = {:#x} of {}", mode, reinterpret_cast<u64>(target),
+              size_dw);
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    u32* cmd = AllocateDW(buf, Pm4::JUMP_PACKET_DW);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    cmd[0] = Pm4Header(Pm4::JUMP_PACKET_DW, Pm4::IT_INDIRECT_BUFFER, 0);
+    WriteBranchTarget(cmd + 1, target, cache_policy, size_dw);
+    cmd[3] |= 0x0F200000u | ((mode & 0x1u) << 20);
+    return cmd;
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbJumpGetSize() {
+    return u64{Pm4::JUMP_PACKET_DW} * 4;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbSetPredication(CommandBuffer* buf, u8 condition, u8 operation,
+                                          u8 wait_operation, const volatile void* address,
+                                          u32 count) {
+    LOG_TRACE(Lib_Agc, "condition = {}, operation = {}, wait = {}, address = {:#x}, count = {}",
+              condition, operation, wait_operation, reinterpret_cast<u64>(address), count);
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    u32* cmd = AllocateDW(buf, 4);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    const auto addr = reinterpret_cast<u64>(address);
+    cmd[0] = Pm4Header(4, Pm4::IT_SET_PREDICATION, 0);
+    cmd[1] =
+        ((condition & 0x1u) << 8) | ((wait_operation & 0x1u) << 12) | ((operation & 0x7u) << 16);
+    cmd[2] = static_cast<u32>(addr) & ~0xFu;
+    cmd[3] = static_cast<u32>(addr >> 32);
+    return cmd;
+}
+
+s32 PS5_SYSV_ABI sceAgcSetPacketPredication(u32* packet, u8 is_predicated) {
+    LOG_TRACE(Lib_Agc, "packet = {}, is_predicated = {}", fmt::ptr(packet), is_predicated);
+    if (packet == nullptr) {
+        return PROSPERO_AGC_ERROR_INVALID_PACKET;
+    }
+    *packet = (*packet & ~1u) | (is_predicated == 1 ? 1u : 0u);
+    return PROSPERO_OK;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbStallCommandBufferParser(CommandBuffer* buf) {
+    LOG_TRACE(Lib_Agc, "called");
+    ASSERT_MSG(buf != nullptr, "No command buffer");
+    u32* cmd = AllocateDW(buf, 2);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    cmd[0] = Pm4Header(2, Pm4::IT_PFP_SYNC_ME, 0);
+    cmd[1] = 0;
+    return cmd;
+}
+
 u32* PS5_SYSV_ABI sceAgcDcbPopMarker(CommandBuffer* buf) {
     LOG_TRACE(Lib_Agc, "called");
     if (buf == nullptr) {
@@ -2207,6 +2268,11 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcCbNopGetSize>("t7PlZ9nt5Lc");
     lib.Export<&sceAgcCbBranch>("w1KFAHVqpaU");
     lib.Export<&sceAgcCbBranchGetSize>("uZW-mqsxkrM");
+    lib.Export<&sceAgcDcbJump>("xSAR0LTcRKM");
+    lib.Export<&sceAgcDcbJumpGetSize>("VEGu4dixjUg");
+    lib.Export<&sceAgcDcbSetPredication>("bbFueFP+J4k");
+    lib.Export<&sceAgcSetPacketPredication>("w6Dj1VJt5qY");
+    lib.Export<&sceAgcDcbStallCommandBufferParser>("u2T2DiA5hRI");
     lib.Export<&sceAgcCbReleaseMem>("wr23dPKyWc0");
     lib.Export<&sceAgcDcbDmaData>("WmAc2MEj6Io");
     lib.Export<&sceAgcDcbWriteData>("i1jyy49AjXU");

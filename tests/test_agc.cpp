@@ -107,7 +107,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 89u);
+    EXPECT_EQ(lib.exports.size(), 94u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -1012,6 +1012,31 @@ TEST(AgcTest, Branch) {
     EXPECT_EQ(branch(&cb.buf, 1, 0, nullptr, 0, 0, 0, at(0x1000), 1, 0, nullptr, 0), nullptr)
         << "no room";
     EXPECT_DEATH(branch(nullptr, 1, 0, nullptr, 0, 0, 0, at(0x1000), 1, 0, nullptr, 0), "");
+}
+
+TEST(AgcTest, JumpsAndPredicates) {
+    TestCommandBuffer cb{12};
+    const auto* target = reinterpret_cast<const volatile u32*>(0x2'0000'1000);
+    u32* cmd = sceAgcDcbJump(&cb.buf, 1, 3, target, 0x123);
+    ASSERT_EQ(cmd, cb.memory.data());
+    EXPECT_EQ(std::vector<u32>(cmd, cmd + 4),
+              (std::vector<u32>{Header(4, 0x3F), 0x1000, 2, 0x3F300123}));
+    EXPECT_EQ(sceAgcDcbJumpGetSize(), 16u);
+    EXPECT_EQ(sceAgcSetPacketPredication(cmd, 1), 0);
+    EXPECT_EQ(cmd[0], Header(4, 0x3F) | 1);
+    EXPECT_EQ(sceAgcSetPacketPredication(cmd, 0), 0);
+    EXPECT_EQ(cmd[0], Header(4, 0x3F));
+    EXPECT_LT(sceAgcSetPacketPredication(nullptr, 1), 0);
+
+    cmd = sceAgcDcbSetPredication(&cb.buf, 1, 3, 1, AsLabel(0x1'2345'6780), 0);
+    ASSERT_NE(cmd, nullptr);
+    EXPECT_EQ(std::vector<u32>(cmd, cmd + 4),
+              (std::vector<u32>{Header(4, 0x20), 0x31100, 0x23456780, 1}));
+    cmd = sceAgcDcbStallCommandBufferParser(&cb.buf);
+    ASSERT_NE(cmd, nullptr);
+    EXPECT_EQ(cmd[0], Header(2, 0x42));
+    EXPECT_EQ(cb.Used(), 10u);
+    EXPECT_EQ(sceAgcDcbJump(&cb.buf, 0, 0, target, 1), nullptr) << "no room";
 }
 
 TEST(AgcTest, SetIndexCount) {
