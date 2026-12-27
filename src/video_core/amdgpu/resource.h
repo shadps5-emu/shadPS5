@@ -506,8 +506,10 @@ struct Sampler {
     }
 
     bool Valid() const {
+        // Between the border color's pointer and type, gfx10 has nothing.
+        constexpr u64 RESERVED = 0x3FFFFULL << 44;
         return max_aniso.Value() <= AnisoRatio::Sixteen && filter_mode.Value() <= FilterMode::Max &&
-               mip_filter.Value() <= MipFilter::Linear;
+               mip_filter.Value() <= MipFilter::Linear && (raw1 & RESERVED) == 0;
     }
 
     bool operator==(const Sampler& other) const noexcept {

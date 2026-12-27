@@ -968,16 +968,16 @@ void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bin
 
     for (const auto& sampler : stage.samplers) {
         auto ssharp = sampler.GetSharp(stage);
-        if (!ssharp.Valid() || (ssharp.border_color_type.Value() == AmdGpu::BorderColor::Custom &&
-                                oberon->regs.ta_bc_base.Address() == 0)) {
-            LOG_WARNING(Render_Vulkan,
-                        "Rejecting invalid S# max_aniso={}, filter_mode={}, mip_filter={}, "
-                        "border_color_type={}, border_color_base={:#x}",
-                        static_cast<u32>(ssharp.max_aniso.Value()),
-                        static_cast<u32>(ssharp.filter_mode.Value()),
-                        static_cast<u32>(ssharp.mip_filter.Value()),
-                        static_cast<u32>(ssharp.border_color_type.Value()),
-                        oberon->regs.ta_bc_base.Address());
+        if (ssharp.border_color_type.Value() == AmdGpu::BorderColor::Custom &&
+            oberon->regs.ta_bc_base.Address() == 0) {
+            LOG_DEBUG(Render_Vulkan,
+                      "Rejecting invalid S# max_aniso={}, filter_mode={}, mip_filter={}, "
+                      "border_color_type={}, border_color_base={:#x}",
+                      static_cast<u32>(ssharp.max_aniso.Value()),
+                      static_cast<u32>(ssharp.filter_mode.Value()),
+                      static_cast<u32>(ssharp.mip_filter.Value()),
+                      static_cast<u32>(ssharp.border_color_type.Value()),
+                      oberon->regs.ta_bc_base.Address());
             ssharp = AmdGpu::Sampler{};
         }
         const auto vk_sampler =

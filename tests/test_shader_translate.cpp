@@ -1688,6 +1688,42 @@ TEST_F(ShaderCompileTest, ProgramsAndPermutationsAreCached) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// What a game left in the place of a texture and a sampler is a null one, which doesn't make a
+// permutation of the shader.
+TEST(ShaderResources, GarbageIsNull) {
+    struct {
+        std::array<u32, 12> flattened_ud_buf{};
+    } info;
+    Shader::SamplerResource sampler{};
+    sampler.sharp_fetch.summary = Shader::SharpFetch<AmdGpu::Sampler>::Summary::SingleLoad;
+    sampler.sharp_fetch.offsets[0] = 0;
+    // Trilinear, 16 times anisotropic, to a mip of 15.99, with a custom border at 0xFFF.
+    const std::array<u32, 4> good{0x00000892, 0x00FFF000, 0x09500000, 0xC0000FFF};
+    std::ranges::copy(good, info.flattened_ud_buf.begin());
+    auto sharp = sampler.GetSharp(info);
+    EXPECT_EQ(std::memcmp(&sharp, good.data(), sizeof(sharp)), 0);
+    for (const auto& bad : {
+             std::array<u32, 4>{0x60000000, 0, 0, 0},                   // a filter mode of 3
+             std::array<u32, 4>{0x00118C00, 0, 0, 0},                   // an anisotropy of 6
+             std::array<u32, 4>{0, 0, 0x0C000000, 0},                   // a mip filter of 3
+             std::array<u32, 4>{0x3F800000, 0x3F800000, 0, 0x3F800000}, // floats
+         }) {
+        std::ranges::copy(bad, info.flattened_ud_buf.begin());
+        EXPECT_FALSE(sampler.GetSharp(info)) << std::hex << bad[0];
+    }
+
+    Shader::ImageResource image{};
+    image.sharp_fetch.summary = Shader::SharpFetch<AmdGpu::Image>::Summary::SingleLoad;
+    image.sharp_fetch.offsets[0] = 0;
+    AmdGpu::Image texture = AmdGpu::Image::Null(false);
+    texture.base_address = 0x1234;
+    std::memcpy(info.flattened_ud_buf.data(), &texture, sizeof(texture));
+    EXPECT_TRUE(image.GetSharp(info));
+    texture.format = 0;
+    std::memcpy(info.flattened_ud_buf.data(), &texture, sizeof(texture));
+    EXPECT_FALSE(image.GetSharp(info));
+}
+
 TEST_F(ShaderCompileTest, UnknownProgramIsNotCompiled) {
     SetPixelShader(PsConstant, 0, u32(AmdGpu::ShaderExportFormat::ABGR_32));
     SetVertexTables();

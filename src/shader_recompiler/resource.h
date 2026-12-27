@@ -7,6 +7,7 @@
 //               it.
 //   2026-12-24  The buffers of a mesh shader's vertex attributes and indices, and its draw's
 //               parameters.
+//   2026-12-27  What isn't a T# or an S# is a null one, before it decides the permutation.
 
 #pragma once
 
@@ -164,7 +165,7 @@ struct ImageResource {
         } else if (post_op == SharpFetchPostOp::BitwiseAndDw1WithImm) {
             reinterpret_cast<u32*>(&image)[1] &= post_op_dw1_mask;
         }
-        if (!image.Valid()) {
+        if (!image.Valid() || image.GetDataFmt() == AmdGpu::DataFormat::FormatInvalid) {
             image = AmdGpu::Image::Null(is_depth);
         } else if (is_depth) {
             const auto data_fmt = image.GetDataFmt();
@@ -203,6 +204,11 @@ struct SamplerResource {
     constexpr AmdGpu::Sampler GetSharp(const auto& info) const noexcept {
         AmdGpu::Sampler sampler{};
         sharp_fetch.Fetch(info.flattened_ud_buf.data(), &sampler);
+        if (!sampler.Valid()) {
+            // A game can leave what's in the place of a sampler that its shader won't use: as many
+            // permutations of the shader as there are such values are of no use.
+            sampler = {};
+        }
         if (post_op == SharpFetchPostOp::DisableAnisoIfSingleLod) {
             const u32 tsharp_dw3 = info.flattened_ud_buf[post_op_tsharp_dw3_off];
             if (((tsharp_dw3 >> 12) & 0xff) == 0) {
