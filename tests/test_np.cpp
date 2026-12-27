@@ -3,12 +3,16 @@
 
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 #include <gtest/gtest.h>
 
+#include "common/singleton.h"
+#include "core/file_sys/fs.h"
 #include "core/libraries/app_content/app_content.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/np/np_entitlement_access.h"
@@ -644,6 +648,48 @@ TEST(AppContentTest, Parameters) {
     EXPECT_EQ(value, 77);
     EXPECT_EQ(sceAppContentAppParamGetInt(0, nullptr), PROSPERO_APP_CONTENT_ERROR_PARAMETER);
     SetUserDefinedParams({});
+}
+
+// What A Game About Digging A Hole keeps its settings in.
+TEST(AppContentTest, DataFolders) {
+    using namespace Libraries::AppContent;
+    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    const auto root = std::filesystem::path{testing::TempDir()} / "shadps5_app_content";
+    std::filesystem::remove_all(root);
+    ProsperoAppContentMountPoint point{"/none"};
+    EXPECT_EQ(sceAppContentTemporaryDataMount2(0, &point), PROSPERO_APP_CONTENT_ERROR_INTERNAL);
+    EXPECT_STREQ(point.data, "/none");
+
+    SetDataFolders(root / "download", root / "temp");
+    EXPECT_TRUE(mnt->IsDirectory("/download0"));
+    EXPECT_FALSE(mnt->Exists("/temp0"));
+    bool read_only = true;
+    EXPECT_EQ(mnt->GetHostPath("/download0/a.ini", &read_only), root / "download" / "a.ini");
+    EXPECT_FALSE(read_only);
+
+    EXPECT_EQ(sceAppContentTemporaryDataMount2(0, nullptr), PROSPERO_APP_CONTENT_ERROR_PARAMETER);
+    EXPECT_EQ(sceAppContentTemporaryDataMount2(0, &point), PROSPERO_OK);
+    EXPECT_STREQ(point.data, "/temp0");
+    EXPECT_TRUE(mnt->IsDirectory("/temp0"));
+    // Formatting it leaves the download data alone.
+    std::ofstream{root / "temp" / "kept"} << 1;
+    std::ofstream{root / "download" / "kept"} << 1;
+    EXPECT_EQ(sceAppContentTemporaryDataMount2(0, &point), PROSPERO_OK);
+    EXPECT_TRUE(std::filesystem::exists(root / "temp" / "kept"));
+    EXPECT_EQ(
+        sceAppContentTemporaryDataMount2(PROSPERO_APP_CONTENT_TEMPORARY_DATA_OPTION_FORMAT, &point),
+        PROSPERO_OK);
+    EXPECT_FALSE(std::filesystem::exists(root / "temp" / "kept"));
+    EXPECT_TRUE(mnt->IsDirectory("/temp0"));
+    EXPECT_TRUE(std::filesystem::exists(root / "download" / "kept"));
+
+    u64 space = 0;
+    EXPECT_EQ(sceAppContentDownloadDataGetAvailableSpaceKb(&point, &space), PROSPERO_OK);
+    EXPECT_EQ(space, 1048576u);
+    EXPECT_EQ(sceAppContentTemporaryDataGetAvailableSpaceKb(&point, nullptr),
+              PROSPERO_APP_CONTENT_ERROR_PARAMETER);
+    mnt->UnmountAll();
+    std::filesystem::remove_all(root);
 }
 
 TEST(EntitlementTest, NoAdditionalContent) {

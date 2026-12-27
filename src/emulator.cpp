@@ -448,6 +448,10 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         Input::LoadBindings(id);
         Libraries::Np::Trophies::Load();
         Libraries::AppContent::SetUserDefinedParams(m_param.user_defined_params);
+        // One folder for each game, never the one they're all in: formatting it would empty them.
+        const std::string data_name = id.empty() ? "unknown" : id;
+        Libraries::AppContent::SetDataFolders(Common::FS::GetPs5Path("/user/download") / data_name,
+                                              Common::FS::GetPs5Path("/user/temp") / data_name);
         auto& process = CurProc();
         Libraries::InitHLELibs(process.hle_modules);
         // execve: the eboot, libkernel and the stack. The game's other modules are loaded by
