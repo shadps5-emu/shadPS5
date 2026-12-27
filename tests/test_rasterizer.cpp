@@ -333,7 +333,7 @@ protected:
 
     // Dispatches CsFill over the buffer, from the value first on, or another program like it.
     void Fill(const AmdGpu::Buffer& buffer, u32 first, u32 size, u32 modifier,
-              std::span<const u32> code = CsFill, u32 shared_memory = 0, u32 hash = 0) {
+              std::span<const u32> code = CsFill, u32 shared_memory = 0, u64 hash = 0) {
         std::array<u32, 5> ud{};
         Put(ud, 0, buffer);
         ud[4] = first;
@@ -343,7 +343,7 @@ protected:
 
     // Dispatches a compute shader of groups of 64 threads, with its user data.
     void Dispatch(std::span<const u32> code, std::span<const u32> ud, u32 size, u32 modifier,
-                  u32 shared_memory = 0, u32 hash = 0) {
+                  u32 shared_memory = 0, u64 hash = 0) {
         const auto address = reinterpret_cast<VAddr>(code.data());
         AmdGpu::ShaderMapAdd(address, {.code_size_bytes = static_cast<u32>(code.size_bytes()),
                                        .hash = hash != 0 ? hash : 0x7000 + address % 0x1000});
@@ -851,6 +851,17 @@ TEST_F(RasterizerTest, DispatchesIntoTheGamesMemory) {
     Fill(MakeBuffer(data, 4, 100, Format32Float), 2000, 100, 0x21);
     for (u32 i = 0; i < Count + 64; ++i) {
         ASSERT_EQ(data[i], i < 100 ? 2000 + i : 7u) << i << ", 100 threads";
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// Nothing traces rays, so the trees for them aren't built.
+TEST_F(RasterizerTest, SkipsTheBuildersOfRayTrees) {
+    u32* data = At<u32>(VerticesOffset);
+    std::fill_n(data, 64, 7u);
+    Fill(MakeBuffer(data, 4, 64, Format32Float), 1000, 1, 0x1, CsFill, 0, 0x61DA896389C8F65F);
+    for (u32 i = 0; i < 64; ++i) {
+        ASSERT_EQ(data[i], 7u) << i;
     }
     EXPECT_TRUE(NoValidationErrors());
 }

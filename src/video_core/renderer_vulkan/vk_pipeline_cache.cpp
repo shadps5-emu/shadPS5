@@ -25,8 +25,10 @@
 //               vertex shader that keeps them.
 //   2026-12-26  A shader's two halves are joined into one program.
 //   2026-12-26  A compute shader that can't be translated has its dispatches skipped.
+//   2026-12-27  So have the ray tracing library's shaders that build its trees.
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <filesystem>
 #include <ranges>
@@ -423,6 +425,22 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     return it->second.get();
 }
 
+// The shaders of the ray tracing library that sort a scene's triangles and build the tree that rays
+// go through. Only shaders that trace rays read the tree, and those are skipped. Walking up a tree
+// with wrong links can keep the host's GPU busy until the device is lost.
+// TODO: they can run once rays are traced. Other versions of the library may have other hashes.
+static constexpr std::array<u64, 9> RayTreeBuilders = {
+    0x07359F0383CA0961, // the triangles' vertices
+    0x2E9433E4F8D41447, // the bounds of indexed triangles
+    0xF1BAC35241C314E9, // the bounds of vertices
+    0x8B946F6934CDA6D1, // the triangles' sort keys
+    0x4725F9F7DE8FB155, // sorts them
+    0x96894200BED955DA, // links the tree's nodes
+    0x61DA896389C8F65F, // the nodes' bounds, walking up from the leaves
+    0x213DFFE426B387DC, // makes nodes of four children out of nodes of two
+    0x2D8482F130EB45C7, // copies the triangles
+};
+
 const ComputePipeline* PipelineCache::GetComputePipeline() {
     const auto& cs_program = oberon->regs.cs_program;
     const auto params = GetParams(cs_program.Address<VAddr>(), cs_program.user_data);
@@ -432,7 +450,10 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
     }
     const auto [seen, is_new_program] = skipped_compute_programs.try_emplace(params->hash, false);
     if (is_new_program) {
-        if (const auto problem = Shader::FindUnsupported(params->code); !problem.empty()) {
+        const std::string_view problem = std::ranges::contains(RayTreeBuilders, params->hash)
+                                             ? std::string_view{"it builds a tree for ray tracing"}
+                                             : Shader::FindUnsupported(params->code);
+        if (!problem.empty()) {
             LOG_WARNING(Render_Vulkan, "Compute shader {:#x} can't run, as {}: it's skipped",
                         params->hash, problem);
             seen.value() = true;

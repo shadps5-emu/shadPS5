@@ -202,6 +202,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/aerolib/stubs.h
          src/core/exception_log.cpp
          src/core/exception_log.h
+         src/core/fiber_stacks.cpp
+         src/core/fiber_stacks.h
          src/core/kernel/address_space.cpp
          src/core/kernel/address_space.h
          src/core/kernel/blockpool.cpp

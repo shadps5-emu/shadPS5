@@ -178,6 +178,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
     ${CMAKE_SOURCE_DIR}/src/core/debug_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/exception_log.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/fiber_stacks.cpp
     ${CMAKE_SOURCE_DIR}/src/core/kernel/dynlib.cpp
     ${CMAKE_SOURCE_DIR}/src/core/kernel/dynlib_hle.cpp
     ${CMAKE_SOURCE_DIR}/src/core/kernel/exec.cpp

@@ -20,6 +20,7 @@
 #include "core/devtools/widget/module_list.h"
 #include "core/emulator_settings.h"
 #include "core/exception_log.h"
+#include "core/fiber_stacks.h"
 #include "core/file_sys/fs.h"
 #include "core/kernel/dynlib.h"
 #include "core/kernel/exec.h"
@@ -886,4 +887,83 @@ TEST_F(DynlibTest, ExceptionLog) {
     const auto line = log.substr(runtime_error, log.find('\n', runtime_error) - runtime_error);
     EXPECT_NE(line.find(" from eboot.bin+0x12 in thread"), std::string::npos) << line;
     EXPECT_EQ(log.find("unreadable"), std::string::npos) << "no access: " << log;
+}
+
+namespace {
+
+struct FakeFiber {
+    void* stack;
+    u64 size;
+    const void* option;
+    u32 flags;
+    u32 build_version;
+    s32 result;
+};
+
+s32 PS5_SYSV_ABI FakeInitialize(void* fiber, const char*, void*, u64, void* stack, u64 size,
+                                const void* option, u32 build_version) {
+    auto& fake = *static_cast<FakeFiber*>(fiber);
+    fake = {stack, size, option, 0, build_version, fake.result};
+    return fake.result;
+}
+
+s32 PS5_SYSV_ABI FakeInitializeWithFlags(void* fiber, const char*, void*, u64, void* stack,
+                                         u64 size, const void* option, u32 flags,
+                                         u32 build_version) {
+    auto& fake = *static_cast<FakeFiber*>(fiber);
+    fake = {stack, size, option, flags, build_version, fake.result};
+    return fake.result;
+}
+
+s32 PS5_SYSV_ABI FakeFinalize(void* fiber) {
+    return static_cast<FakeFiber*>(fiber)->result;
+}
+
+} // namespace
+
+// A fiber with a small stack gets a bigger one, until it's let go.
+TEST(FiberStacksTest, SmallStacksAreReplaced) {
+    using Core::FiberStacks::Hook;
+    const auto initialize = reinterpret_cast<decltype(&FakeInitialize)>(
+        Hook("hVYD7Ou2pCQ", reinterpret_cast<VAddr>(&FakeInitialize)));
+    const auto initialize_with_flags = reinterpret_cast<decltype(&FakeInitializeWithFlags)>(
+        Hook("7+OJIpko9RY", reinterpret_cast<VAddr>(&FakeInitializeWithFlags)));
+    const auto finalize = reinterpret_cast<decltype(&FakeFinalize)>(
+        Hook("JeNX5F-NzQU", reinterpret_cast<VAddr>(&FakeFinalize)));
+    EXPECT_EQ(Hook("a0LLrZWac0M", 0x1234), 0x1234u) << "not one that makes a fiber";
+    EXPECT_EQ(Hook("hVYD7Ou2pCQ", 0), 0u);
+
+    alignas(16) u8 small[0x2000];
+    FakeFiber fiber{};
+    ASSERT_EQ(initialize(&fiber, "small", nullptr, 0, small, sizeof(small), small, 7), 0);
+    EXPECT_NE(fiber.stack, small);
+    EXPECT_EQ(reinterpret_cast<u64>(fiber.stack) % 16, 0u);
+    EXPECT_EQ(fiber.size, sizeof(small) + 128 * 1024);
+    EXPECT_EQ(fiber.option, small);
+    EXPECT_EQ(fiber.build_version, 7u);
+    std::memset(fiber.stack, 0x5A, fiber.size);
+
+    // One that runs can't be let go, and keeps its stack.
+    fiber.result = -1;
+    EXPECT_EQ(finalize(&fiber), -1);
+    std::memset(fiber.stack, 0xA5, fiber.size);
+    fiber.result = 0;
+    EXPECT_EQ(finalize(&fiber), 0);
+    EXPECT_EQ(finalize(&fiber), 0) << "without a stack of ours";
+
+    ASSERT_EQ(initialize_with_flags(&fiber, "", nullptr, 0, small, 0x1000, nullptr, 3, 9), 0);
+    EXPECT_NE(fiber.stack, small);
+    EXPECT_EQ(fiber.flags, 3u);
+    EXPECT_EQ(fiber.build_version, 9u);
+
+    // A big stack, none, and what isn't one stay as they are.
+    initialize(&fiber, "", nullptr, 0, small, 128 * 1024, nullptr, 0);
+    EXPECT_EQ(fiber.stack, small);
+    initialize(&fiber, "", nullptr, 0, nullptr, 0, nullptr, 0);
+    EXPECT_EQ(fiber.stack, nullptr);
+    initialize(&fiber, "", nullptr, 0, small + 8, 0x1000, nullptr, 0);
+    EXPECT_EQ(fiber.stack, small + 8);
+    initialize(&fiber, "", nullptr, 0, small, 0x108, nullptr, 0);
+    EXPECT_EQ(fiber.size, 0x108u);
+    Core::FiberStacks::Reset();
 }

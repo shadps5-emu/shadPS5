@@ -23,6 +23,7 @@
 #include "core/aerolib/stubs.h"
 #include "core/emulator_settings.h"
 #include "core/exception_log.h"
+#include "core/fiber_stacks.h"
 #include "core/file_format/param.h"
 #include "core/file_sys/fs.h"
 #include "core/kernel/address_space.h"
@@ -108,6 +109,7 @@ void Emulator::ReleaseGame() {
     }
     // The wrappers that logged the last game's exceptions, once its imports are gone.
     Core::ExceptionLog::Reset();
+    Core::FiberStacks::Reset();
     // The GPU stops first, as it flips, then the last game's video out ports and vblank thread,
     // before the queues their events are in.
     Libraries::Agc::ResetGpu();

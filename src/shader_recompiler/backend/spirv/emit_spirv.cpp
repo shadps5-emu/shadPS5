@@ -5,7 +5,7 @@
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-24  The PS5's geometry shader as a mesh shader. GroupNonUniform for a shader that asks
 //               only for its subgroup.
-//   2026-12-27  A program's loops end after 65536 iterations, before the host's GPU gives up.
+//   2026-12-27  A program's loops end after 8192 iterations, before the host's GPU gives up.
 
 #include <algorithm>
 #include <mutex>
@@ -165,7 +165,7 @@ Id TypeId(const EmitContext& ctx, IR::Type type) {
 /// The iterations that all of a program's loops can have together. Real loops have far fewer. A
 /// walk over nodes in memory never ends when they lead back to each other, and the host's GPU then
 /// stops answering, which loses the device.
-constexpr u32 MaxLoopIterations = 0x10000;
+constexpr u32 MaxLoopIterations = 0x2000;
 
 /// Counts an iteration of a loop. Gives whether there can be another one.
 Id CountIteration(EmitContext& ctx) {

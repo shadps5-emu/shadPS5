@@ -22,6 +22,7 @@
 //   2026-12-18  With log_exceptions on, an object's PLT imports of the C++ throw functions are
 //               bound to wrappers that log their calls. The lazy PLT fault handler runs after the
 //               GPU's page tracking and the SRT walker.
+//   2026-12-27  libSceFiber's functions that make a fiber are given wrapped, for bigger stacks.
 
 #include <algorithm>
 #include <array>
@@ -45,6 +46,7 @@
 #include "core/devtools/widget/module_list.h"
 #include "core/emulator_settings.h"
 #include "core/exception_log.h"
+#include "core/fiber_stacks.h"
 #include "core/file_sys/fs.h"
 #include "core/kernel/dynlib.h"
 #include "core/kernel/kernel.h"
@@ -1295,15 +1297,16 @@ static std::optional<SymbolName> ParseSymbolName(const LibraryInfo& obj, std::st
 }
 
 // With log_exceptions on, a C++ throw function an object imports from a module is given to it
-// wrapped, to log its calls (core/exception_log.h).
+// wrapped, to log its calls (core/exception_log.h). A function that makes a fiber is wrapped to
+// give it a bigger stack (core/fiber_stacks.h).
 static u64 HookImport(const LibraryInfo& object, u32 symbol_index, u64 address) {
-    if (!EmulatorSettings.IsLogExceptions() || !object.rel_data || !object.rel_data->symbol_table ||
+    if (!object.rel_data || !object.rel_data->symbol_table ||
         symbol_index >= object.rel_data->symbol_table_total_size / sizeof(elf_symbol)) {
         return address;
     }
     const auto name = ParseSymbolName(
         object, object.ObjGetStr(object.rel_data->symbol_table[symbol_index].st_name));
-    return name ? ExceptionLog::Hook(name->nid, address) : address;
+    return name ? ExceptionLog::Hook(name->nid, FiberStacks::Hook(name->nid, address)) : address;
 }
 
 struct SymLook {
