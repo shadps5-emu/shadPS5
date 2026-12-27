@@ -81,6 +81,7 @@ struct ImageInfo {
         VAddr cmask_addr;
         VAddr fmask_addr;
         VAddr htile_addr;
+        VAddr dcc_addr; // of the color target or texture it was made from, if it's compressed
         s32 htile_clear_mask = -1;
     } meta_info{};
 

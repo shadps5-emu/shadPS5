@@ -89,6 +89,7 @@ ImageInfo::ImageInfo(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint)
     resources.layers = props.is_volume ? 1 : buffer.NumSlices();
     meta_info.cmask_addr = buffer.info.fast_clear ? buffer.CmaskAddress() : 0;
     meta_info.fmask_addr = buffer.info.compression ? buffer.FmaskAddress() : 0;
+    meta_info.dcc_addr = buffer.info.dcc_enable ? buffer.DccAddress() : 0;
 
     guest_address = buffer.Address();
     const u32 bytes = num_bits / 8;
@@ -173,11 +174,14 @@ ImageInfo::ImageInfo(const AmdGpu::Image& sharp, const Shader::ImageResource& de
     size.height = image.height + 1;
     size.depth = props.is_volume ? image.depth + 1 : 1;
     pitch = image.Pitch();
-    resources.levels = image.NumLevels();
+    // Where a level is depends on how many the texture has, though the T# is of the first ones
+    // only, as a storage image of one level is.
+    resources.levels = image.NumResourceLevels();
     resources.layers = image.NumLayers();
     num_samples = image.NumSamples();
     num_bits = NumBitsPerBlock(data_fmt);
     guest_address = image.Address();
+    meta_info.dcc_addr = image.compression_en && !is_depth ? VAddr(image.meta_address) << 8 : 0;
     UpdateSize();
 }
 
@@ -204,7 +208,10 @@ void ImageInfo::UpdateSize() noexcept {
             MipInfo{static_cast<u32>(mip_layout.size), mip_layout.pitch * texel_dim,
                     mip_layout.height * texel_dim, static_cast<u32>(mip_layout.offset)};
     }
-    if (!props.is_tiled) {
+    // A tiled texture's rows are whole blocks too, as a target's are, or the texture isn't taken
+    // for the target at its address. A block has fewer texels with more samples, which isn't known
+    // here.
+    if (!props.is_tiled || num_samples == 1) {
         pitch = mips_layout[0].pitch;
     }
     layer_stride = static_cast<u32>(layout.slice_size);

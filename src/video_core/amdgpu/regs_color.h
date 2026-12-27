@@ -258,6 +258,10 @@ struct ColorBuffer : ColorBufferRegs {
         return VAddr(fmask_base_address_ext & 0xff) << 40 | VAddr(fmask_base_address) << 8;
     }
 
+    VAddr DccAddress() const {
+        return VAddr(dcc_base_address_ext & 0xff) << 40 | VAddr(dcc_base_address) << 8;
+    }
+
     u32 NumSamples() const {
         return 1 << attrib.num_fragments_log2;
     }

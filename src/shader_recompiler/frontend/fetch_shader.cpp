@@ -14,6 +14,7 @@
 #include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/frontend/opcodes.h"
+#include "video_core/amdgpu/pixel_format.h"
 
 namespace Shader::Gcn {
 
@@ -73,6 +74,14 @@ AmdGpu::Buffer VertexAttribute::GetSharp(const Shader::Info& info) const noexcep
             u32(components > 3 ? AmdGpu::CompSwizzle::Alpha : AmdGpu::CompSwizzle::One);
     }
     buffer.base_address += attrib_offset;
+    if (buffer.stride == 0) {
+        // Its records are counted in bytes, but one is all of a value: the same one for every
+        // vertex, like the first of a draw's instances.
+        const u32 value_size = AmdGpu::NumBitsPerBlock(buffer.GetDataFmt()) / 8;
+        if (buffer.num_records != 0 && buffer.num_records < value_size) {
+            buffer.num_records = value_size;
+        }
+    }
     return buffer;
 }
 

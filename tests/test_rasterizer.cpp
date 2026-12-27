@@ -331,6 +331,19 @@ protected:
         Put(ud, 12, MakeBuffer(constants, 0, 32, Format32Float));
     }
 
+    // The same, of the memory at the address, whatever is in it: a 64x64 texture of 32 bits a
+    // texel. Its T# is of levels from 0 to last_level.
+    void SetTextureAt(VAddr address, u32 format, u32 swizzle_mode, u32 last_level = 0) {
+        SetTexture(0);
+        std::span<u32> ud{Regs().ps_program.user_data};
+        std::array<u32, 8> tsharp{};
+        tsharp[0] = static_cast<u32>(address >> 8);
+        tsharp[1] = static_cast<u32>(address >> 40) | (format << 20) | (3u << 30);
+        tsharp[2] = 15u | (63u << 14) | (1u << 31);
+        tsharp[3] = 0xFAC | (last_level << 16) | (swizzle_mode << 20) | (9u << 28);
+        Put(ud, 0, tsharp);
+    }
+
     // Dispatches CsFill over the buffer, from the value first on, or another program like it.
     void Fill(const AmdGpu::Buffer& buffer, u32 first, u32 size, u32 modifier,
               std::span<const u32> code = CsFill, u32 shared_memory = 0, u64 hash = 0) {
@@ -1451,6 +1464,216 @@ TEST_F(RasterizerTest, WritesMultisampledImages) {
         EXPECT_EQ(data[Count], 8u);
         EXPECT_EQ(data[Count + 1], 8u);
         EXPECT_EQ(data[Count + 2], is_array ? 2u : 0u);
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A game clears a target by filling its compression data (DCC): each byte says what 256 bytes of
+// the target are. The draw after it writes red and green only.
+TEST_F(RasterizerTest, ClearsTargetsByTheirCompressionData) {
+    constexpr u64 DccOffset = 3_MB;
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    SetVertexShader(VsTriangle, false);
+    const VAddr dcc = guest + DccOffset;
+    Regs().color_buffers[0].info.dcc_enable = 1;
+    Regs().color_buffers[0].dcc_base_address = static_cast<u32>(dcc >> 8);
+    Regs().color_dcc_base_address_ext[0] = static_cast<u32>(dcc >> 40);
+    Regs().color_target_mask.raw = 0x3;
+    const auto fill = [&](u32 value) {
+        u32* constant = At<u32>(ConstantsOffset);
+        *constant = value;
+        std::array<u32, 8> ud{};
+        Put(ud, 0, MakeBuffer(At(DccOffset), 4, 64, Format32Float));
+        Put(ud, 4, MakeBuffer(constant, 0, 16, Format32Float));
+        Dispatch(CsClear, ud, 1, 0x1);
+    };
+    const std::pair<u32, std::array<u32, 2>> cases[] = {{0xC0C0C0C0, {0xFF, 0xFF}},
+                                                        {0x40404040, {0, 0xFF}},
+                                                        {0x80808080, {0xFF, 0}},
+                                                        {0x00000000, {0, 0}}};
+    for (const auto& [value, blue_alpha] : cases) {
+        SCOPED_TRACE(testing::Message() << std::hex << value);
+        fill(value);
+        Submit(DrawAuto());
+        const auto rgba = Rgba(Pixel(30, 20));
+        EXPECT_EQ(rgba[0], 0xFFu) << "drawn after the clear";
+        EXPECT_EQ(rgba[2], blue_alpha[0]);
+        EXPECT_EQ(rgba[3], blue_alpha[1]);
+    }
+
+    // A clear is for one use: what's drawn after it stays.
+    fill(0xC0C0C0C0);
+    Submit(DrawAuto());
+    Regs().color_target_mask.raw = 0x4;
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Pixel(30, 20))[0], 0xFFu);
+    EXPECT_EQ(Rgba(Pixel(30, 20))[2], 0u);
+    EXPECT_EQ(Rgba(Pixel(30, 20))[3], 0xFFu);
+
+    // Filled with "not compressed" after a clear, the target keeps its texels.
+    fill(0x00000000);
+    fill(0xFFFFFFFF);
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Pixel(30, 20))[3], 0xFFu);
+    // And without compression, the clear isn't the target's.
+    fill(0x00000000);
+    Regs().color_buffers[0].info.dcc_enable = 0;
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Pixel(30, 20))[3], 0xFFu);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A texture cleared by its compression data is sampled cleared, with no draw to it between.
+TEST_F(RasterizerTest, SamplesTexturesClearedByTheirCompressionData) {
+    constexpr u64 DccOffset = 3_MB;
+    SetTarget();
+    SetPixelShader(PsTexture, 16, AmdGpu::ShaderExportFormat::ABGR_FP16);
+    SetTexture(0x40302010);
+    const VAddr dcc = guest + DccOffset;
+    auto& ud = Regs().ps_program.user_data;
+    // The texture's compression, and the address of its data.
+    ud[6] = (1u << 21) | static_cast<u32>(dcc >> 8 << 24);
+    ud[7] = static_cast<u32>(dcc >> 16);
+    constexpr std::array<float, 9> Screen = {-1.0f, -1.0f, 0.0f, 3.0f, -1.0f,
+                                             0.0f,  -1.0f, 3.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Screen);
+    Submit(DrawAuto());
+    EXPECT_EQ(Pixel(5, 5), 0x40302010u);
+    rasterizer->FillBuffer(dcc, 256, 0x40404040, false);
+    Submit(DrawAuto());
+    EXPECT_EQ(Pixel(5, 5), 0xFF000000u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// Depth is read back as a texture whose width isn't of whole blocks: 64, and a block's is 128.
+TEST_F(RasterizerTest, SamplesDepthTargets) {
+    constexpr std::array<float, 9> Near = {-1.0f, -1.0f, 0.75f, 3.0f, -1.0f,
+                                           0.75f, -1.0f, 3.0f,  0.75f};
+    constexpr std::array<float, 9> Far = {-1.0f, -1.0f, 0.25f, 3.0f, -1.0f,
+                                          0.25f, -1.0f, 3.0f,  0.25f};
+    constexpr u32 Depth64KB = 24;
+    const VAddr address = guest + 3_MB;
+    std::memset(At(3_MB), 0, 64_KB);
+    auto& regs = Regs();
+    for (const auto& [positions, expected] : {std::pair{Near, 0xBFu}, std::pair{Far, 0x40u}}) {
+        SetTarget();
+        SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+        regs.num_interp = 0;
+        SetVertexShader(VsFetch, true, positions);
+        regs.color_target_mask.raw = 0;
+        regs.depth_buffer.z_info.format = AmdGpu::DepthBuffer::ZFormat::Z32Float;
+        regs.depth_buffer.z_info.sw_mode = Depth64KB;
+        regs.depth_buffer.z_read_base = static_cast<u32>(address >> 8);
+        regs.depth_buffer.z_read_base_hi = static_cast<u32>(address >> 40);
+        regs.depth_buffer.z_write_base = regs.depth_buffer.z_read_base;
+        regs.depth_buffer.z_write_base_hi = regs.depth_buffer.z_read_base_hi;
+        regs.depth_size_xy.x_max = Width - 1;
+        regs.depth_size_xy.y_max = Height - 1;
+        regs.depth_control.depth_enable = 1;
+        regs.depth_control.depth_write_enable = 1;
+        regs.depth_control.depth_func = AmdGpu::CompareFunc::Always;
+        Submit(DrawAuto());
+
+        regs.depth_control = {};
+        SetTarget();
+        SetPixelShader(PsTexture, 16, AmdGpu::ShaderExportFormat::ABGR_FP16);
+        SetTextureAt(address, Format32Float, Depth64KB);
+        SetVertexShader(VsFetch, true, Near);
+        Submit(DrawAuto());
+        EXPECT_NEAR(Rgba(Pixel(30, 20))[0], expected, 1u);
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A game clears the stencil by filling its memory, and the next draws' stencil tests see it.
+TEST_F(RasterizerTest, ClearsStencilByFillingIt) {
+    constexpr u32 Depth64KB = 24;
+    const VAddr depth = guest + 3_MB;
+    const VAddr stencil = depth + 64_KB;
+    std::memset(At(3_MB), 0, 128_KB);
+    auto& regs = Regs();
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    regs.num_interp = 0;
+    SetVertexShader(VsTriangle, false);
+    regs.depth_buffer.z_info.format = AmdGpu::DepthBuffer::ZFormat::Z32Float;
+    regs.depth_buffer.z_info.sw_mode = Depth64KB;
+    regs.depth_buffer.stencil_info.format = AmdGpu::DepthBuffer::StencilFormat::Stencil8;
+    regs.depth_buffer.stencil_info.sw_mode = Depth64KB;
+    regs.depth_buffer.z_read_base = static_cast<u32>(depth >> 8);
+    regs.depth_buffer.z_read_base_hi = static_cast<u32>(depth >> 40);
+    regs.depth_buffer.z_write_base = regs.depth_buffer.z_read_base;
+    regs.depth_buffer.z_write_base_hi = regs.depth_buffer.z_read_base_hi;
+    regs.depth_buffer.stencil_read_base = static_cast<u32>(stencil >> 8);
+    regs.depth_buffer.stencil_read_base_hi = static_cast<u32>(stencil >> 40);
+    regs.depth_buffer.stencil_write_base = regs.depth_buffer.stencil_read_base;
+    regs.depth_buffer.stencil_write_base_hi = regs.depth_buffer.stencil_read_base_hi;
+    regs.depth_size_xy.x_max = Width - 1;
+    regs.depth_size_xy.y_max = Height - 1;
+    regs.depth_control.stencil_enable = 1;
+    regs.stencil_ref_front.stencil_mask = 0xFF;
+    regs.stencil_ref_front.stencil_write_mask = 0xFF;
+
+    // The first draw writes 5 to the stencil, and no color.
+    regs.color_target_mask.raw = 0;
+    regs.stencil_ref_front.stencil_test_val = 5;
+    regs.depth_control.stencil_ref_func = AmdGpu::CompareFunc::Always;
+    regs.stencil_control.stencil_zpass_front = AmdGpu::StencilFunc::ReplaceTest;
+    Submit(DrawAuto());
+
+    // The others are drawn where it's 0xA5.
+    regs.color_target_mask.raw = 0xF;
+    regs.stencil_ref_front.stencil_test_val = 0xA5;
+    regs.depth_control.stencil_ref_func = AmdGpu::CompareFunc::Equal;
+    regs.stencil_control.stencil_zpass_front = AmdGpu::StencilFunc::Keep;
+    Submit(DrawAuto());
+    EXPECT_EQ(Pixel(30, 20), Cleared);
+    rasterizer->FillBuffer(stencil, 64_KB, 0xA5A5A5A5, false);
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Pixel(30, 20))[0], 0xFFu);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A V# with no stride and one record gives every vertex the same value, all of it.
+TEST_F(RasterizerTest, FetchesValuesWithoutAStride) {
+    if (!instance->IsMeshShaderSupported()) {
+        GTEST_SKIP() << "no mesh shaders";
+    }
+    SetTarget();
+    constexpr std::array<u32, 1> Colors = {0xFF40FF00};
+    SetGeometryShader(SquareGrid(1), Colors);
+    const auto colors = MakeBuffer(At(VerticesOffset + 0xC00), 0, 1, Format32Float);
+    std::memcpy(At(TablesOffset + 0x110), &colors, sizeof(colors));
+    Submit(DrawAuto(1));
+    EXPECT_EQ(Square(0), Colors[0]);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A target that's then sampled as a texture with more levels keeps what was drawn.
+TEST_F(RasterizerTest, KeepsTargetsWithMoreLevels) {
+    constexpr u32 RenderTarget64KB = 27;
+    const VAddr address = guest + 3_MB;
+    std::memset(At(3_MB), 0, 64_KB);
+    auto& regs = Regs();
+    SetTarget(RenderTarget64KB);
+    regs.color_buffers[0].base_address = static_cast<u32>(address >> 8);
+    regs.color_base_address_ext[0] = static_cast<u32>(address >> 40);
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    regs.num_interp = 0;
+    SetVertexShader(VsTriangle, false);
+    Submit(DrawAuto());
+
+    constexpr std::array<float, 9> Screen = {-1.0f, -1.0f, 0.0f, 3.0f, -1.0f,
+                                             0.0f,  -1.0f, 3.0f, 0.0f};
+    for (const u32 last_level : {1u, 2u}) {
+        SetTarget();
+        SetPixelShader(PsTexture, 16, AmdGpu::ShaderExportFormat::ABGR_FP16);
+        SetTextureAt(address, Format8_8_8_8Unorm, RenderTarget64KB, last_level);
+        SetVertexShader(VsFetch, true, Screen);
+        Submit(DrawAuto());
+        EXPECT_EQ(Rgba(Pixel(30, 20))[0], 0xFFu) << last_level;
     }
     EXPECT_TRUE(NoValidationErrors());
 }

@@ -126,6 +126,17 @@ private:
     void DepthStencilCopy(bool is_depth, bool is_stencil);
     void EliminateFastClear();
 
+    /// Remembers a fill of memory that can be a color image's compression data (DCC), or the
+    /// stencil of a depth image.
+    void RecordFill(VAddr address, u64 size, u32 value);
+    void RecordFill(const Pipeline* pipeline, const std::array<u32, 3>& groups);
+
+    /// Clears an image that's about to be used if its compression data was filled with a clear.
+    void ApplyDccClear(VideoCore::ImageId image_id, const VideoCore::TextureCache::ImageDesc& desc);
+
+    /// Clears the stencil of a depth image that's about to be used if its memory was filled.
+    void ApplyStencilFill(VideoCore::ImageId image_id);
+
     void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed) const;
     void UpdateViewportScissorState() const;
     void UpdateDepthStencilState() const;
@@ -186,6 +197,12 @@ private:
         u32 num_set_writes;
     };
     boost::container::static_vector<StageImageWrites, Shader::MaxStageTypes> stage_image_writes;
+
+    struct Fill {
+        u64 size;
+        u8 value; // of each byte
+    };
+    tsl::robin_map<VAddr, Fill> fills;
 
     std::array<ImageBinding, AmdGpu::NUM_COLOR_BUFFERS> cb_descs;
     ImageBinding db_desc;

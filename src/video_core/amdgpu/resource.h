@@ -313,6 +313,18 @@ struct Image {
         return std::min<u32>(last_level + 1, max_levels);
     }
 
+    // The levels of the whole texture, when the T# is of its first ones.
+    u32 NumResourceLevels() const {
+        const u32 levels = NumLevels();
+        if (GetType() == ImageType::Color2DMsaa || GetType() == ImageType::Color2DMsaaArray) {
+            return levels;
+        }
+        const u32 mip_depth = GetType() == ImageType::Color3D ? depth + 1 : 1;
+        const u32 max_levels =
+            std::bit_width(std::max(std::max(Width() + 1, u32(height) + 1), mip_depth));
+        return std::max(levels, std::min<u32>(max_mip + 1, max_levels));
+    }
+
     u32 NumSamples() const {
         if (GetType() == ImageType::Color2DMsaa || GetType() == ImageType::Color2DMsaaArray) {
             return 1u << last_level;

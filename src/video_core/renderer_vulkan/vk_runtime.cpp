@@ -656,6 +656,24 @@ void Runtime::ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRang
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
 }
 
+void Runtime::ClearStencil(VideoCore::Image* dst, u8 value) {
+    scheduler.EndRendering();
+
+    if (Transit(dst, vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits2::eClear,
+                vk::AccessFlagBits2::eTransferWrite)) {
+        FlushBarriers();
+    }
+
+    const vk::ImageSubresourceRange range = {
+        .aspectMask = vk::ImageAspectFlagBits::eStencil,
+        .levelCount = VK_REMAINING_MIP_LEVELS,
+        .layerCount = VK_REMAINING_ARRAY_LAYERS,
+    };
+    const vk::ClearDepthStencilValue clear_value = {.stencil = value};
+    scheduler.CommandBuffer().clearDepthStencilImage(
+        dst->GetImage(), vk::ImageLayout::eTransferDstOptimal, clear_value, range);
+}
+
 void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool copy_backing) {
     auto& backing = image->backing;
     const auto& info = image->info;

@@ -1,0 +1,53 @@
+diff --git a/src/shader_recompiler/frontend/fetch_shader.cpp b/src/shader_recompiler/frontend/fetch_shader.cpp
+index 623d5cf..cfbeac9 100644
+--- a/src/shader_recompiler/frontend/fetch_shader.cpp
++++ b/src/shader_recompiler/frontend/fetch_shader.cpp
+@@ -14,6 +14,7 @@
+ #include "shader_recompiler/frontend/decode.h"
+ #include "shader_recompiler/frontend/fetch_shader.h"
+ #include "shader_recompiler/frontend/opcodes.h"
++#include "video_core/amdgpu/pixel_format.h"
+ 
+ namespace Shader::Gcn {
+ 
+@@ -73,6 +74,14 @@ AmdGpu::Buffer VertexAttribute::GetSharp(const Shader::Info& info) const noexcep
+             u32(components > 3 ? AmdGpu::CompSwizzle::Alpha : AmdGpu::CompSwizzle::One);
+     }
+     buffer.base_address += attrib_offset;
++    if (buffer.stride == 0) {
++        // Its records are counted in bytes, but one is all of a value: the same one for every
++        // vertex, like the first of a draw's instances.
++        const u32 value_size = AmdGpu::NumBitsPerBlock(buffer.GetDataFmt()) / 8;
++        if (buffer.num_records != 0 && buffer.num_records < value_size) {
++            buffer.num_records = value_size;
++        }
++    }
+     return buffer;
+ }
+ 
+diff --git a/tests/test_rasterizer.cpp b/tests/test_rasterizer.cpp
+index 721d362..33448f2 100644
+--- a/tests/test_rasterizer.cpp
++++ b/tests/test_rasterizer.cpp
+@@ -1636,6 +1636,21 @@ TEST_F(RasterizerTest, ClearsStencilByFillingIt) {
+     EXPECT_TRUE(NoValidationErrors());
+ }
+ 
++// A V# with no stride and one record gives every vertex the same value, all of it.
++TEST_F(RasterizerTest, FetchesValuesWithoutAStride) {
++    if (!instance->IsMeshShaderSupported()) {
++        GTEST_SKIP() << "no mesh shaders";
++    }
++    SetTarget();
++    constexpr std::array<u32, 1> Colors = {0xFF40FF00};
++    SetGeometryShader(SquareGrid(1), Colors);
++    const auto colors = MakeBuffer(At(VerticesOffset + 0xC00), 0, 1, Format32Float);
++    std::memcpy(At(TablesOffset + 0x110), &colors, sizeof(colors));
++    Submit(DrawAuto(1));
++    EXPECT_EQ(Square(0), Colors[0]);
++    EXPECT_TRUE(NoValidationErrors());
++}
++
+ // A target that's then sampled as a texture with more levels keeps what was drawn.
+ TEST_F(RasterizerTest, KeepsTargetsWithMoreLevels) {
+     constexpr u32 RenderTarget64KB = 27;

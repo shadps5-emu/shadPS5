@@ -693,6 +693,19 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         if (exact_fmt && info.pixel_format != image_resolved.info.pixel_format) {
             // Cannot reuse this image as we need the exact requested format.
             image_id = {};
+        } else if (const auto& cached = image_resolved.info;
+                   !cached.resources.Contains(info.resources) && cached.size == info.size &&
+                   cached.type == info.type && cached.num_bits == info.num_bits &&
+                   cached.num_samples == 1 && info.num_samples == 1 && !cached.props.is_depth &&
+                   !info.props.is_depth && cached.props.is_block == info.props.is_block) {
+            // The same image with more levels or layers: it keeps what the GPU wrote.
+            ImageInfo new_info = info;
+            new_info.resources.levels = std::max(info.resources.levels, cached.resources.levels);
+            new_info.resources.layers = std::max(info.resources.layers, cached.resources.layers);
+            if (new_info.resources != info.resources) {
+                new_info.UpdateSize();
+            }
+            image_id = ExpandImage(new_info, image_id);
         } else if (!image_resolved.info.resources.Contains(info.resources)) {
             // The image was clearly picked up wrong.
             FreeImage(image_id);

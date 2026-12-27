@@ -243,6 +243,7 @@ void Rasterizer::EliminateFastClear() {
     VideoCore::TextureCache::ImageDesc desc(col_buf, oberon->last_cb_extent[0]);
     const auto image_id = texture_cache.FindImage(desc);
     const auto& image_view = texture_cache.FindRenderTarget(image_id, desc);
+    ApplyDccClear(image_id, desc);
     if (!texture_cache.IsMetaCleared(col_buf.CmaskAddress(), col_buf.view.slice_start)) {
         return;
     }
@@ -256,6 +257,127 @@ void Rasterizer::EliminateFastClear() {
                                  col_buf.CmaskAddress()));
     runtime.ClearImage(&image, desc.view_info.range, clear_value);
     ScopeMarkerEnd();
+}
+
+// A byte of DCC is for 256 bytes of the image. These say that they're cleared to a color that needs
+// no register: bit 7 is the first three channels', 0 or 1, and bit 6 the last one's.
+static bool IsDccClear(u8 code) {
+    return code == 0x00 || code == 0x40 || code == 0x80 || code == 0xC0;
+}
+
+void Rasterizer::RecordFill(VAddr address, u64 size, u32 value) {
+    const u8 byte = static_cast<u8>(value);
+    if (address == 0 || address % 256 != 0) {
+        return;
+    }
+    if (value != byte * 0x01010101u) {
+        // An image that was cleared by the last fill isn't any more.
+        fills.erase(address);
+        return;
+    }
+    if (fills.size() >= 4096) {
+        // Most fills are of other things, and are never looked up.
+        fills.clear();
+    }
+    fills.insert_or_assign(address, Fill{size, byte});
+}
+
+void Rasterizer::RecordFill(const Pipeline* pipeline, const std::array<u32, 3>& groups) {
+    const auto& info = pipeline->GetStage(Shader::SwStage::Compute);
+    const auto& fill = info.buffer_fill;
+    if (fill.dst >= info.buffers.size()) {
+        return;
+    }
+    u32 value = fill.value_or_offset;
+    if (fill.src != Shader::BufferFill::None) {
+        if (fill.src >= info.buffers.size()) {
+            return;
+        }
+        const auto constants = info.buffers[fill.src].GetSharp(info);
+        const VAddr address = constants.base_address + u64{fill.value_or_offset} * sizeof(u32);
+        if ((u64{fill.value_or_offset} + 1) * sizeof(u32) > constants.GetSize() ||
+            !IsMapped(address, sizeof(u32)) ||
+            buffer_cache.IsRegionGpuModified(address, sizeof(u32))) {
+            fills.erase(info.buffers[fill.dst].GetSharp(info).base_address);
+            return;
+        }
+        std::memcpy(&value, std::bit_cast<const void*>(address), sizeof(value));
+    }
+    const auto& cs_program = oberon->regs.cs_program;
+    const u64 threads = u64{groups[0]} * groups[1] * groups[2] * cs_program.num_thread_x.full *
+                        cs_program.num_thread_y.full * cs_program.num_thread_z.full;
+    const auto dst = info.buffers[fill.dst].GetSharp(info);
+    RecordFill(dst.base_address,
+               std::min<u64>(dst.GetSize(), threads * fill.num_dwords * sizeof(u32)), value);
+}
+
+void Rasterizer::ApplyDccClear(VideoCore::ImageId image_id,
+                               const VideoCore::TextureCache::ImageDesc& desc) {
+    const VAddr address = desc.info.meta_info.dcc_addr;
+    if (address == 0 || fills.empty()) {
+        return;
+    }
+    const auto it = fills.find(address);
+    if (it == fills.end()) {
+        return;
+    }
+    const auto [size, code] = it->second;
+    auto& image = texture_cache.GetImage(image_id);
+    if (image.info.props.is_depth || image.info.props.is_block) {
+        return;
+    }
+    fills.erase(it);
+    if (!IsDccClear(code)) {
+        return;
+    }
+
+    const auto number_fmt = vk::componentName(image.info.pixel_format, 0) == nullptr
+                                ? std::string_view{}
+                                : vk::componentNumericFormat(image.info.pixel_format, 0);
+    const bool is_integer = number_fmt == "UINT" || number_fmt == "SINT";
+    // TODO: clear some of the slices or mips when the fill is of theirs only.
+    const bool is_whole = size * 256 >= image.info.guest_size;
+    const bool is_applied = is_whole && (code == 0 || !is_integer);
+    static std::atomic<u32> num_logged{};
+    if (num_logged < 16 && num_logged++ < 16) {
+        LOG_INFO(Render_Vulkan, "A clear by DCC, {}: {:#x} {} {}x{}, code = {:#x}, size = {:#x}",
+                 is_applied ? "applied" : "ignored", image.info.guest_address,
+                 vk::to_string(image.info.pixel_format), image.info.size.width,
+                 image.info.size.height, code, size);
+    }
+    if (!is_applied) {
+        return;
+    }
+    const float color = (code & 0x80) != 0 ? 1.0f : 0.0f;
+    const float alpha = (code & 0x40) != 0 ? 1.0f : 0.0f;
+    texture_cache.UpdateImage(image_id);
+    runtime.ClearImage(
+        &image, VideoCore::SubresourceRange{.base = {}, .extent = image.info.resources},
+        vk::ClearValue{.color = vk::ClearColorValue{std::array{color, color, color, alpha}}});
+}
+
+void Rasterizer::ApplyStencilFill(VideoCore::ImageId image_id) {
+    auto& image = texture_cache.GetImage(image_id);
+    if (!image.info.props.has_stencil || fills.empty()) {
+        return;
+    }
+    const auto it = fills.find(image.info.stencil_addr);
+    if (it == fills.end()) {
+        return;
+    }
+    const auto [size, value] = it->second;
+    fills.erase(it);
+    // TODO: clear some of the slices when the fill is of theirs only.
+    if (size < image.info.stencil_size) {
+        return;
+    }
+    static std::atomic<u32> num_logged{};
+    if (num_logged < 4 && num_logged++ < 4) {
+        LOG_INFO(Render_Vulkan, "A stencil clear by a fill: {:#x} {}x{}, value = {:#x}",
+                 image.info.stencil_addr, image.info.size.width, image.info.size.height, value);
+    }
+    texture_cache.UpdateImage(image_id);
+    runtime.ClearStencil(&image, value);
 }
 
 void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
@@ -478,6 +600,7 @@ void Rasterizer::DispatchDirect() {
     if (!pipeline || !BindResources(pipeline)) {
         return;
     }
+    RecordFill(pipeline, groups);
 
     if (needs_barrier) {
         runtime.FlushBarriers();
@@ -1036,6 +1159,8 @@ void Rasterizer::BindTextures(u32 num_images) {
             image.binding = {};
             image_id = texture_cache.FindImage(desc);
         }
+        ApplyDccClear(image_id, desc);
+        ApplyStencilFill(image_id);
     }
 
     for (u32 i = 0; i < num_images; ++i) {
@@ -1148,6 +1273,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         }
         texture_cache.UpdateImage(image_id);
         runtime.SetBackingSamples(image, key.color_samples[cb]);
+        ApplyDccClear(image_id, desc);
         const auto& image_view = texture_cache.FindRenderTarget(image_id, desc);
         const auto slice = image_view.info.range.base.layer;
         const auto mip = image_view.info.range.base.level;
@@ -1200,6 +1326,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         auto& desc = db_desc.desc;
         const auto htile_address = regs.depth_htile_data_base.GetAddress();
         const auto& image_view = texture_cache.FindDepthTarget(image_id, desc);
+        ApplyStencilFill(image_id);
         auto& image = texture_cache.GetImage(image_id);
 
         const auto slice = image_view.info.range.base.layer;
@@ -1320,6 +1447,7 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
                "FillBuffer address and size must be a multiple of 4 bytes");
     if (!is_gds) {
         texture_cache.ClearMeta(address);
+        RecordFill(address, num_bytes, value);
         if (!buffer_cache.IsRegionGpuModified(address, num_bytes)) {
             u32* buffer = std::bit_cast<u32*>(address);
             std::fill(buffer, buffer + (num_bytes / sizeof(u32)), value);

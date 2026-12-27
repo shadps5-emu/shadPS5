@@ -230,6 +230,17 @@ alignas(256) constexpr std::array<u32, 6> CsFill = {
     0xBF810000,             // s_endpgm
 };
 
+// A compute shader of 64 threads that fills the buffer at s0 to s3 with the first dword of the
+// constant buffer at s4 to s7. Its thread group's in s8.
+alignas(256) constexpr std::array<u32, 9> CsClear = {
+    0xD7460001, 0x04010C08, // v_lshl_add_u32 v1, s8, 6, v0
+    0xF4201A82, 0xFA000000, // s_buffer_load_dword vcc_lo, s[4:7], 0
+    0xBF8CC07F,             // s_waitcnt lmcnt(0)
+    0x7E04026A,             // v_mov_b32 v2, vcc_lo
+    0xE0702000, 0x80000201, // buffer_store_dword v2, v1, s[0:3], 0 idxen
+    0xBF810000,             // s_endpgm
+};
+
 // The PS5's scalar instructions on user data s0 to s3, exported.
 alignas(256) constexpr std::array<u32, 13> PsScalarAlu = {
     0x98940100,             // s_lshl4_add_u32 s20, s0, s1

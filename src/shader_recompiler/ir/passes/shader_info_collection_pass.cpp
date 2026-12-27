@@ -4,6 +4,9 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 
+#include <bit>
+#include <optional>
+
 #include "core/emulator_settings.h"
 #include "shader_recompiler/ir/passes/resource_pass.h"
 #include "shader_recompiler/ir/program.h"
@@ -270,6 +273,140 @@ void Visit(Info& info, const IR::Inst& inst, Profile const& profile) {
     }
 }
 
+// The scalar that a component of a vector was made with.
+static IR::Value ResolveComponent(IR::Value vector, u32 component) {
+    while (!vector.IsImmediate()) {
+        const IR::Inst* inst = vector.Inst();
+        switch (inst->GetOpcode()) {
+        case IR::Opcode::CompositeConstructU32x2:
+        case IR::Opcode::CompositeConstructU32x3:
+        case IR::Opcode::CompositeConstructU32x4:
+        case IR::Opcode::CompositeConstructF32x2:
+        case IR::Opcode::CompositeConstructF32x3:
+        case IR::Opcode::CompositeConstructF32x4:
+            return inst->Arg(component);
+        case IR::Opcode::CompositeShuffleU32x2:
+        case IR::Opcode::CompositeShuffleF32x2:
+        case IR::Opcode::CompositeShuffleU32x3:
+        case IR::Opcode::CompositeShuffleF32x3:
+        case IR::Opcode::CompositeShuffleU32x4:
+        case IR::Opcode::CompositeShuffleF32x4: {
+            // Both vectors have as many components as the result.
+            const u32 size = static_cast<u32>(inst->NumArgs()) - 2;
+            const u32 from = inst->Arg(2 + component).U32();
+            vector = inst->Arg(from < size ? 0 : 1);
+            component = from % size;
+            break;
+        }
+        default:
+            return {};
+        }
+    }
+    return {};
+}
+
+// The constant, or the constant buffer's dword, that a scalar is.
+static std::optional<BufferFill> ResolveFill(IR::Value value) {
+    while (!value.IsEmpty() && !value.IsImmediate()) {
+        const IR::Inst* inst = value.Inst();
+        switch (inst->GetOpcode()) {
+        case IR::Opcode::BitCastF32U32:
+        case IR::Opcode::BitCastU32F32:
+            value = inst->Arg(0);
+            break;
+        case IR::Opcode::CompositeExtractU32x2:
+        case IR::Opcode::CompositeExtractU32x3:
+        case IR::Opcode::CompositeExtractU32x4:
+        case IR::Opcode::CompositeExtractF32x2:
+        case IR::Opcode::CompositeExtractF32x3:
+        case IR::Opcode::CompositeExtractF32x4:
+            if (!inst->Arg(1).IsImmediate()) {
+                return std::nullopt;
+            }
+            value = ResolveComponent(inst->Arg(0), inst->Arg(1).U32());
+            break;
+        case IR::Opcode::ReadConstBuffer:
+            if (!inst->Arg(0).IsImmediate() || !inst->Arg(1).IsImmediate()) {
+                return std::nullopt;
+            }
+            return BufferFill{.src = static_cast<u8>(inst->Arg(0).U32()),
+                              .value_or_offset = inst->Arg(1).U32()};
+        default:
+            return std::nullopt;
+        }
+    }
+    if (value.IsEmpty()) {
+        return std::nullopt;
+    }
+    if (value.Type() == IR::Type::U32) {
+        return BufferFill{.value_or_offset = value.U32()};
+    }
+    if (value.Type() == IR::Type::F32) {
+        return BufferFill{.value_or_offset = std::bit_cast<u32>(value.F32())};
+    }
+    return std::nullopt;
+}
+
+// Whether all that a compute shader does is to store one dword over a buffer.
+static BufferFill FindBufferFill(const IR::Program& program) {
+    const Info& info = program.info;
+    if (info.sw_stage != SwStage::Compute || !info.images.empty() || info.has_bitwise_xor) {
+        return {};
+    }
+    BufferFill result{};
+    for (const IR::Block* const block : program.post_order_blocks) {
+        for (const IR::Inst& inst : block->Instructions()) {
+            u32 components = 0;
+            switch (inst.GetOpcode()) {
+            case IR::Opcode::StoreBufferU32:
+            case IR::Opcode::StoreBufferF32:
+                components = 1;
+                break;
+            case IR::Opcode::StoreBufferU32x2:
+            case IR::Opcode::StoreBufferF32x2:
+                components = 2;
+                break;
+            case IR::Opcode::StoreBufferU32x3:
+            case IR::Opcode::StoreBufferF32x3:
+                components = 3;
+                break;
+            case IR::Opcode::StoreBufferU32x4:
+            case IR::Opcode::StoreBufferF32x4:
+                components = 4;
+                break;
+            default:
+                // A value's bookkeeping, and the wave's setup, have no effect of their own.
+                if (inst.MayHaveSideEffects() && inst.GetOpcode() != IR::Opcode::Prologue &&
+                    inst.GetOpcode() != IR::Opcode::Epilogue) {
+                    return {};
+                }
+                continue;
+            }
+            // A second store would be of another part of the buffer.
+            if (!inst.Arg(0).IsImmediate() || result.dst != BufferFill::None) {
+                return {};
+            }
+            BufferFill stored{};
+            for (u32 i = 0; i < components; ++i) {
+                auto fill =
+                    ResolveFill(components == 1 ? inst.Arg(2) : ResolveComponent(inst.Arg(2), i));
+                if (!fill) {
+                    return {};
+                }
+                if (i != 0 &&
+                    (stored.src != fill->src || stored.value_or_offset != fill->value_or_offset)) {
+                    return {};
+                }
+                stored = *fill;
+            }
+            stored.dst = static_cast<u8>(inst.Arg(0).U32());
+            stored.num_dwords = static_cast<u8>(components);
+            result = stored;
+        }
+    }
+    return result;
+}
+
 void CollectShaderInfoPass(IR::Program& program, const Profile& profile) {
     Info& info = program.info;
     for (IR::Block* const block : program.post_order_blocks) {
@@ -277,6 +414,7 @@ void CollectShaderInfoPass(IR::Program& program, const Profile& profile) {
             Visit(info, inst, profile);
         }
     }
+    info.buffer_fill = FindBufferFill(program);
 
     if (!EmulatorSettings.IsDirectMemoryAccessEnabled() || !profile.support_bda) {
         info.uses_dma = false;
