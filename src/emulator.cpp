@@ -34,6 +34,8 @@
 #include "core/libraries/app_content/app_content.h"
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/dialogs/common_dialog.h"
+#include "core/libraries/dialogs/error_dialog.h"
+#include "core/libraries/dialogs/error_dialog_ui.h"
 #include "core/libraries/dialogs/message_dialog.h"
 #include "core/libraries/dialogs/message_dialog_ui.h"
 #include "core/libraries/dialogs/save_data_dialog_ui.h"
@@ -114,6 +116,7 @@ void Emulator::ReleaseGame() {
     // before the queues their events are in.
     Libraries::Agc::ResetGpu();
     Libraries::VideoOut::Reset();
+    Libraries::ErrorDialog::Reset();
     Libraries::MsgDialog::Reset();
     Libraries::SaveDataDialog::Reset();
     Libraries::CommonDialog::Reset();
@@ -607,11 +610,13 @@ bool Emulator::OpenWindow() {
     // And the trophies the players get.
     static Libraries::Np::Trophies::TrophyUI trophy_ui;
     // And what the game tells or asks them, also about its saves, under the other two.
+    static Libraries::ErrorDialog::ErrorDialogUi error_dialog;
     static Libraries::MsgDialog::MsgDialogUi message_dialog;
     static Libraries::SaveDataDialog::SaveDataDialogLayer save_data_dialog;
     static const bool layers_added =
-        (ImGui::Layer::AddLayer(&message_dialog), ImGui::Layer::AddLayer(&save_data_dialog),
-         ImGui::Layer::AddLayer(&user_picker), ImGui::Layer::AddLayer(&trophy_ui), true);
+        (ImGui::Layer::AddLayer(&error_dialog), ImGui::Layer::AddLayer(&message_dialog),
+         ImGui::Layer::AddLayer(&save_data_dialog), ImGui::Layer::AddLayer(&user_picker),
+         ImGui::Layer::AddLayer(&trophy_ui), true);
     (void)layers_added;
     Libraries::Np::Trophies::SetUnlockListener([](const auto& trophy) { trophy_ui.Show(trophy); });
     return true;

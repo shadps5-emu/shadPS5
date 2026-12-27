@@ -27,6 +27,7 @@
 //               libSceAjm.native and libSceAjmi, which the first decodes with, are HLE dummies.
 //   2026-12-25  libSceAjm.native decodes.
 //   2026-12-27  libSceRandom loads as LLE.
+//   2026-12-27  libSceErrorDialog is HLE.
 
 #include <algorithm>
 #include <array>
@@ -37,6 +38,7 @@
 #include "core/libraries/app_content/app_content.h"
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/dialogs/common_dialog.h"
+#include "core/libraries/dialogs/error_dialog.h"
 #include "core/libraries/dialogs/message_dialog.h"
 #include "core/libraries/dialogs/save_data_dialog.h"
 #include "core/libraries/kernel/kernel.h"
@@ -69,6 +71,7 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libSceAudioOut.sprx", Libraries::AudioOut::RegisterLib},
     {"libSceCommonDialog.sprx", Libraries::CommonDialog::RegisterLib},
     {"libSceLibcInternal.sprx", Libraries::LibcInternal::RegisterLib},
+    {"libSceErrorDialog.sprx", Libraries::ErrorDialog::RegisterLib},
     {"libSceMsgDialog.native.sprx", Libraries::MsgDialog::RegisterLib},
     {"libSceNet.sprx", Libraries::Net::RegisterLib},
     {"libSceNetCtl.sprx", Libraries::NetCtl::RegisterLib},

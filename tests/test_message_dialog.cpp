@@ -7,6 +7,8 @@
 #include <gtest/gtest.h>
 
 #include "core/libraries/dialogs/common_dialog.h"
+#include "core/libraries/dialogs/error_dialog.h"
+#include "core/libraries/dialogs/error_dialog_ui.h"
 #include "core/libraries/dialogs/message_dialog.h"
 #include "core/libraries/dialogs/message_dialog_ui.h"
 #include "core/user_settings.h"
@@ -36,6 +38,14 @@ protected:
         CommonDialog::Reset();
         UserSettingsImpl::SetInstance(nullptr);
     }
+
+    // The dialogs' window, which lets go of the gamepad as the test ends.
+    struct Ui {
+        MsgDialogUi window;
+        ~Ui() {
+            window.OnShutdown();
+        }
+    };
 
     static void Initialize() {
         ASSERT_EQ(CommonDialog::sceCommonDialogInitialize(), Error::OK);
@@ -145,7 +155,8 @@ TEST_F(MsgDialogTest, TheWindowTakesTheGamepad) {
     using ImGui::Core::IsGamepadInputCaptured;
     Initialize();
     TestImGui::Session session;
-    MsgDialogUi ui;
+    Ui owner;
+    MsgDialogUi& ui = owner.window;
     const auto draw = [&] { ui.Draw(); };
     session.Frame(draw);
     EXPECT_FALSE(IsGamepadInputCaptured());
@@ -280,7 +291,8 @@ TEST_F(MsgDialogTest, ProgressBar) {
               Error::PARAM_INVALID);
     EXPECT_EQ(sceMsgDialogProgressBarSetMsg(ProgressBarTarget::DEFAULT, "still"), Error::OK);
     TestImGui::Session session;
-    MsgDialogUi ui;
+    Ui owner;
+    MsgDialogUi& ui = owner.window;
     const auto text = session.Frame([&] { ui.Draw(); });
     EXPECT_NE(text.find("still"), std::string::npos) << text;
     EXPECT_NE(text.find("42%"), std::string::npos) << text;
@@ -302,7 +314,8 @@ TEST_F(MsgDialogTest, ProgressBar) {
 TEST_F(MsgDialogTest, TheWindowsButtons) {
     Initialize();
     TestImGui::Session session;
-    MsgDialogUi ui;
+    Ui owner;
+    MsgDialogUi& ui = owner.window;
     const auto draw = [&] { ui.Draw(); };
     const auto click = [&](ImVec2 pos) { session.Click(pos, draw); };
     constexpr float ButtonsY = 360.0f + 150.0f - 25.0f;
@@ -368,7 +381,8 @@ TEST_F(MsgDialogTest, TheFirstFocus) {
         return std::pair{result.result, result.buttonId};
     };
     using Answered = std::pair<Result, ButtonId>;
-    MsgDialogUi ui;
+    Ui owner;
+    MsgDialogUi& ui = owner.window;
     ASSERT_EQ(OpenUser(ButtonType::YESNO, "Sure?"), Error::OK);
     EXPECT_EQ(press(ui), (Answered{Result::OK, ButtonId::YES}));
     ASSERT_EQ(OpenUser(ButtonType::YESNO_FOCUS_NO, "Sure?"), Error::OK);
@@ -389,7 +403,8 @@ TEST_F(MsgDialogTest, TheFirstFocus) {
 // The keyboard and the pad press the focused button.
 TEST_F(MsgDialogTest, KeysAnswer) {
     Initialize();
-    MsgDialogUi ui;
+    Ui owner;
+    MsgDialogUi& ui = owner.window;
     const auto draw = [&] { ui.Draw(); };
     for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_Space, ImGuiKey_GamepadFaceDown}) {
         TestImGui::Session session;
@@ -408,4 +423,47 @@ TEST_F(MsgDialogTest, KeysAnswer) {
         EXPECT_EQ(sceMsgDialogTerminate(), Error::OK);
         EXPECT_EQ(sceMsgDialogInitialize(), Error::OK);
     }
+}
+
+TEST(ErrorDialogTest, OpensAndIsDismissed) {
+    using namespace Libraries::ErrorDialog;
+    using Libraries::ErrorDialog::GetOpenDialog;
+    Libraries::ErrorDialog::Reset();
+    CommonDialog::Reset();
+    Libraries::ErrorDialog::Param param{.size = sizeof(param),
+                                        .error_code = static_cast<s32>(0x80020002)};
+    EXPECT_EQ(sceErrorDialogUpdateStatus(), Status::NONE);
+    EXPECT_EQ(sceErrorDialogOpen(&param), Error::INVALID_STATE);
+    EXPECT_EQ(sceErrorDialogTerminate(), Error::NOT_INITIALIZED);
+    EXPECT_EQ(sceErrorDialogInitialize(), Error::OK);
+    EXPECT_EQ(sceErrorDialogInitialize(), Error::ALREADY_INITIALIZED);
+    EXPECT_EQ(sceErrorDialogUpdateStatus(), Status::INITIALIZED);
+    EXPECT_EQ(sceErrorDialogClose(), Error::NOT_RUNNING);
+    EXPECT_EQ(sceErrorDialogOpen(nullptr), Error::ARG_NULL);
+    param.size = 8;
+    EXPECT_EQ(sceErrorDialogOpen(&param), Error::PARAM_INVALID);
+    param.size = sizeof(param);
+
+    TestImGui::Session session;
+    ErrorDialogUi ui;
+    const auto draw = [&] { ui.Draw(); };
+    EXPECT_FALSE(ui.ShouldKeepDrawing());
+    ASSERT_EQ(sceErrorDialogOpen(&param), Error::OK);
+    EXPECT_EQ(sceErrorDialogOpen(&param), Error::INVALID_STATE) << "one at a time";
+    EXPECT_TRUE(CommonDialog::IsOpen());
+    const auto text = session.Frame(draw);
+    EXPECT_NE(text.find("80020002"), std::string::npos) << text;
+    EXPECT_TRUE(ImGui::Core::IsGamepadInputCaptured());
+    session.Click({640.0f, 360.0f + 150.0f - 25.0f}, draw);
+    EXPECT_EQ(sceErrorDialogUpdateStatus(), Status::FINISHED);
+    EXPECT_FALSE(CommonDialog::IsOpen());
+    session.Frame(draw);
+    EXPECT_FALSE(ImGui::Core::IsGamepadInputCaptured());
+
+    // Again, and ended by the game.
+    ASSERT_EQ(sceErrorDialogOpen(&param), Error::OK);
+    EXPECT_EQ(sceErrorDialogTerminate(), Error::OK);
+    EXPECT_FALSE(CommonDialog::IsOpen());
+    EXPECT_EQ(sceErrorDialogGetStatus(), Status::NONE);
+    EXPECT_FALSE(GetOpenDialog());
 }
