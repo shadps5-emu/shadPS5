@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-27  A parameter that the draw doesn't set up is zero.
 
 #include "common/assert.h"
 #include "core/emulator_settings.h"
@@ -77,6 +78,10 @@ Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, u32 comp, u32 index) {
     if (IR::IsParam(attr)) {
         const u32 param_index{u32(attr) - u32(IR::Attribute::Param0)};
         const auto& param{ctx.input_params.at(param_index)};
+        if (!Sirit::ValidId(param.id)) {
+            // The draw doesn't set this input up.
+            return ctx.f32_zero_value;
+        }
         const Id value = [&] {
             if (param.is_array) {
                 ASSERT(param.num_components > 1);

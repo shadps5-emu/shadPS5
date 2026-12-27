@@ -126,6 +126,36 @@ bool Rasterizer::FilterDraw() {
         regs.depth_render_override.force_stencil_valid && regs.GetDepthBuffer().StencilValid() &&
         regs.GetDepthBuffer().StencilWriteValid() &&
         regs.GetDepthBuffer().StencilAddress() != regs.GetDepthBuffer().StencilWriteAddress();
+    const bool writes_color =
+        !cb_disabled && (regs.color_target_mask.raw & regs.color_shader_mask.raw) != 0;
+    if (regs.depth_render_control.Decompresses() && !depth_copy && !stencil_copy) {
+        const bool clears = regs.depth_render_control.depth_clear_enable ||
+                            regs.depth_render_control.stencil_clear_enable;
+        // A game can also draw its depth without compression. A decompression is a rectangle.
+        const bool writes_depth =
+            (regs.depth_control.depth_enable && regs.depth_control.depth_write_enable) ||
+            regs.depth_control.stencil_enable;
+        const bool is_rect = AmdGpu::IsRectList(regs.primitive_type);
+        const bool skipped = !writes_color && !clears && (is_rect || !writes_depth);
+        // TODO: log less once it's known how games set these draws up.
+        static std::atomic<u32> num_logged{};
+        if (num_logged < 16 && num_logged++ < 16) {
+            LOG_INFO(Render_Vulkan,
+                     "A depth decompression, {}: render control = {:#x}, depth control = {:#x}, "
+                     "color mode = {}, color mask = {:#x}, primitive = {}, vertices = {}, "
+                     "inputs = {}",
+                     skipped ? "skipped" : "drawn", std::bit_cast<u32>(regs.depth_render_control),
+                     std::bit_cast<u32>(regs.depth_control),
+                     static_cast<u32>(regs.color_control.mode),
+                     regs.color_target_mask.raw & regs.color_shader_mask.raw,
+                     static_cast<u32>(regs.primitive_type), regs.num_indices, u32(regs.num_interp));
+        }
+        if (skipped) {
+            // The host's surfaces have no HTILE. The pixel shader can be the last draw's.
+            ScopedMarkerInsert("DepthDecompress");
+            return false;
+        }
+    }
     if (cb_disabled && (depth_copy || stencil_copy)) {
         // Games may disable color buffer and enable force depth/stencil dirty and valid to
         // do a copy from one depth-stencil surface to another, without a pixel shader.

@@ -119,6 +119,11 @@ struct DepthRenderControl {
     u32 copy_centroid : 1;
     u32 copy_sample : 1;
     u32 decompress_enable : 1;
+
+    // Whether the draws write the surface as it is without HTILE, in place.
+    bool Decompresses() const {
+        return depth_compress_disable || stencil_compress_disable || decompress_enable;
+    }
 };
 
 struct DepthView {

@@ -921,6 +921,48 @@ TEST_F(RasterizerTest, DispatchesIntoTheGamesMemory) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// A pixel shader that reads a parameter the draw doesn't set up reads zeros.
+TEST_F(RasterizerTest, ParametersWithoutInputsAreZero) {
+    SetTarget();
+    SetVertexShader(VsTriangle, false);
+    SetPixelShader(PsParameter, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Pixel(30, 20))[0], 0u);
+    EXPECT_NE(Pixel(30, 20), Cleared) << "it's drawn";
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A draw that only decompresses the depth surface has nothing to do here. The pixel shader is the
+// last draw's.
+TEST_F(RasterizerTest, SkipsDepthDecompressions) {
+    SetTarget();
+    SetVertexShader(VsTriangle, false);
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    const auto color_mask = Regs().color_target_mask;
+    Regs().color_target_mask.raw = 0;
+    Regs().depth_render_control.depth_compress_disable = 1;
+    Submit(DrawAuto());
+    EXPECT_EQ(Pixel(30, 20), Cleared);
+
+    // A rectangle that would write depth is one too.
+    const auto primitive_type = Regs().primitive_type;
+    Regs().primitive_type = AmdGpu::PrimitiveType::RectList2D;
+    Regs().depth_control.depth_enable = 1;
+    Regs().depth_control.depth_write_enable = 1;
+    Submit(DrawAuto());
+    EXPECT_EQ(Pixel(30, 20), Cleared);
+    Regs().primitive_type = primitive_type;
+    Regs().depth_control = {};
+
+    // One that writes colors is drawn.
+    Regs().color_target_mask = color_mask;
+    Submit(DrawAuto());
+    EXPECT_EQ(Rgba(Pixel(30, 20))[0], 0xFFu);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // Nothing traces rays, so the trees for them aren't built.
 TEST_F(RasterizerTest, SkipsTheBuildersOfRayTrees) {
     u32* data = At<u32>(VerticesOffset);
