@@ -712,6 +712,60 @@ TEST_F(PadTest, TriggerEffectsReachADualSense) {
     SDL_Quit();
 }
 
+// Where the triggers are in the effects the game gave them, for any device.
+TEST_F(PadTest, TriggerEffectStates) {
+    using namespace Libraries::Pad;
+    using Input::TriggerState;
+    using Mode = ProsperoPadTriggerEffectMode;
+    const auto get = Pad<int(PS5_SYSV_ABI*)(s32, ProsperoPadTriggerEffectState*)>("znaWI0gpuo8");
+    ASSERT_NE(get, nullptr);
+    ProsperoPadTriggerEffectState state{{9, 9}};
+    EXPECT_EQ(get(1, &state), PROSPERO_PAD_ERROR_NOT_INITIALIZED);
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    const s32 handle = Open()(Player1()->user_id, 0, 0, nullptr);
+    ASSERT_GT(handle, 0);
+    EXPECT_EQ(get(handle, nullptr), PROSPERO_PAD_ERROR_INVALID_ARG);
+    EXPECT_EQ(get(handle + 1, &state), PROSPERO_PAD_ERROR_INVALID_HANDLE);
+    EXPECT_EQ(state.state[0], 9);
+
+    auto* controller = Input::GetController(1);
+    controller->Connect(Input::HOST_INPUT_CONTROLLER_ID);
+    // The states with R2 pressed so far. L2 has no effect.
+    const auto r2 = [&](int value) {
+        Input::PadInputState input{};
+        input.axes[std::to_underlying(Input::Axis::TriggerRight)] = value;
+        controller->SetWholeState(input);
+        EXPECT_EQ(get(handle, &state), PROSPERO_OK);
+        EXPECT_EQ(state.state[0], 0);
+        return static_cast<TriggerState>(state.state[1]);
+    };
+    ProsperoPadTriggerEffectParam param{.triggerMask = 2};
+    const auto set = [&](Mode mode, std::initializer_list<u8> data) {
+        param.command[1] = {.mode = mode};
+        std::ranges::copy(data, param.command[1].data);
+        EXPECT_EQ(scePadSetTriggerEffect(handle, &param), PROSPERO_OK);
+    };
+    EXPECT_EQ(r2(255), TriggerState::Off);
+    set(Mode::Feedback, {4, 8});
+    EXPECT_EQ(r2(0), TriggerState::FeedbackStandby);
+    EXPECT_EQ(r2(255), TriggerState::FeedbackActive);
+    set(Mode::Vibration, {4, 8, 30});
+    EXPECT_EQ(r2(0), TriggerState::VibrationStandby);
+    EXPECT_EQ(r2(200), TriggerState::VibrationActive);
+    r2(0);
+    set(Mode::Weapon, {2, 5, 8});
+    EXPECT_EQ(r2(0), TriggerState::WeaponStandby);
+    EXPECT_EQ(r2(100), TriggerState::WeaponPulling);
+    EXPECT_EQ(r2(200), TriggerState::WeaponFired);
+    EXPECT_EQ(r2(100), TriggerState::WeaponFired) << "until it's let go";
+    set(Mode::Weapon, {2, 5, 8});
+    EXPECT_EQ(r2(100), TriggerState::WeaponFired) << "the same effect again";
+    EXPECT_EQ(r2(10), TriggerState::WeaponStandby);
+    set(Mode::Off, {});
+    EXPECT_EQ(r2(255), TriggerState::Off);
+    controller->Disconnect(Input::HOST_INPUT_CONTROLLER_ID);
+}
+
 // A game's release lets go of the handles and the initialisation.
 TEST_F(PadTest, ResetForgetsTheHandles) {
     ASSERT_EQ(Init()(), PROSPERO_OK);

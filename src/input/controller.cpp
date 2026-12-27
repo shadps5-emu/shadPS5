@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdlib>
 #include <memory>
@@ -193,6 +194,49 @@ void GameController::SetWholeState(const PadInputState& in) {
     m_state.time = Now();
     m_state.buttons = in.buttons;
     std::copy_n(in.axes, std::to_underlying(Axis::AxisMax), m_state.axes);
+    // At each input, as a weapon stays fired though the game asks once the trigger's on its way
+    // back.
+    UpdateTriggerStates();
+}
+
+void GameController::UpdateTriggerStates() {
+    for (std::size_t i = 0; i < m_trigger_states.size(); ++i) {
+        const auto& effect = m_trigger_effects[i];
+        const int value = m_state.axes[std::to_underlying(Axis::TriggerLeft) + i];
+        // The zone it's pressed to: the first and the last are its ends.
+        const int zone = value <= 0 ? 0 : value >= 255 ? 9 : 1 + value / 32;
+        const u32 zones = effect[1] | effect[2] << 8;
+        const bool is_active = (zones >> zone & 1) != 0;
+        auto& state = m_trigger_states[i];
+        switch (effect[0]) {
+        case TriggerFeedback:
+            state = is_active ? TriggerState::FeedbackActive : TriggerState::FeedbackStandby;
+            break;
+        case TriggerVibration:
+            state = is_active ? TriggerState::VibrationActive : TriggerState::VibrationStandby;
+            break;
+        case TriggerWeapon: {
+            // The zones where it gets hard, and where it gives.
+            const int start = std::countr_zero(zones);
+            const int end = std::bit_width(zones) - 1;
+            if (value < start * 32) {
+                state = TriggerState::WeaponStandby;
+            } else if (state != TriggerState::WeaponFired) {
+                state = value >= std::min(end * 32, 254) ? TriggerState::WeaponFired
+                                                         : TriggerState::WeaponPulling;
+            }
+            break;
+        }
+        default:
+            state = TriggerState::Off;
+            break;
+        }
+    }
+}
+
+std::array<TriggerState, 2> GameController::GetTriggerStates() {
+    std::scoped_lock lock{m_mutex};
+    return m_trigger_states;
 }
 
 void GameController::ReleaseHostPads() {
@@ -238,6 +282,15 @@ void GameController::SetTriggerEffect(const std::optional<TriggerEffect>& l2,
     }
     std::scoped_lock lock{m_mutex};
     m_has_trigger_effect = true;
+    // Games set the same one every frame, which doesn't start it again.
+    for (std::size_t i = 0; i < m_trigger_effects.size(); ++i) {
+        const auto& effect = i == 0 ? l2 : r2;
+        if (effect && *effect != m_trigger_effects[i]) {
+            m_trigger_effects[i] = *effect;
+            m_trigger_states[i] = TriggerState::Off;
+        }
+    }
+    UpdateTriggerStates();
     for (const auto id : m_connected_ids) {
         if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
             SetHostPadTriggers(pad, l2, r2);
@@ -250,6 +303,8 @@ void GameController::ReleaseTriggers() {
     if (!std::exchange(m_has_trigger_effect, false)) {
         return;
     }
+    m_trigger_effects.fill({TriggerOff});
+    m_trigger_states = {};
     for (const auto id : m_connected_ids) {
         if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
             ReleaseHostPadTriggers(pad);

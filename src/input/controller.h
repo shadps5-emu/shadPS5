@@ -21,6 +21,7 @@
 //   2026-12-24  shadPS4's SetVibration.
 //   2026-12-25  SetTriggerEffect and ReleaseTriggers, for a DualSense.
 //   2026-12-25  SetVibration for a time, and GetActiveId, for the audio library's vibration ports.
+//   2026-12-27  GetTriggerStates.
 
 #pragma once
 
@@ -76,6 +77,24 @@ struct PadInputState {
 /// What a DualSense's trigger does, as its reports have it: the effect, then its values.
 using TriggerEffect = std::array<u8, 11>;
 
+/// The effects.
+constexpr u8 TriggerOff = 0x05;
+constexpr u8 TriggerFeedback = 0x21;
+constexpr u8 TriggerWeapon = 0x25;
+constexpr u8 TriggerVibration = 0x26;
+
+/// How far a trigger is into its effect, as the guest reads it.
+enum class TriggerState : s32 {
+    Off = 0,
+    FeedbackStandby = 1,
+    FeedbackActive = 2,
+    WeaponStandby = 3,
+    WeaponPulling = 4,
+    WeaponFired = 5,
+    VibrationStandby = 6,
+    VibrationActive = 7,
+};
+
 class GameController {
 public:
     GameController() = default;
@@ -96,6 +115,8 @@ public:
     /// other gamepads have no such triggers.
     void SetTriggerEffect(const std::optional<TriggerEffect>& l2,
                           const std::optional<TriggerEffect>& r2);
+    /// Where L2 and R2 are in their effects. Any gamepad's, or the keyboard's, triggers have them.
+    std::array<TriggerState, 2> GetTriggerStates();
     /// Lets go of the triggers, if they have an effect.
     void ReleaseTriggers();
     /// Turns off the SDL gamepads' light bars and closes them.
@@ -108,6 +129,7 @@ public:
 
 private:
     void CheckActive();
+    void UpdateTriggerStates();
 
     std::mutex m_mutex;
     std::vector<int> m_connected_ids;
@@ -116,6 +138,8 @@ private:
     int m_connected_count = 0;
     Colour m_light_bar = g_user_colours[0];
     bool m_has_trigger_effect = false;
+    std::array<TriggerEffect, 2> m_trigger_effects{{{TriggerOff}, {TriggerOff}}};
+    std::array<TriggerState, 2> m_trigger_states{};
     ControllerState m_state;
 };
 

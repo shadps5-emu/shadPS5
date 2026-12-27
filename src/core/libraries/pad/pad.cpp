@@ -118,11 +118,10 @@ u8 AtIntensity(u8 motor, s32 intensity) {
     }
 }
 
-// The DualSense's own effects, as its reports have them.
-constexpr u8 TriggerOff = 0x05;
-constexpr u8 TriggerFeedback = 0x21;
-constexpr u8 TriggerWeapon = 0x25;
-constexpr u8 TriggerVibration = 0x26;
+using Input::TriggerFeedback;
+using Input::TriggerOff;
+using Input::TriggerVibration;
+using Input::TriggerWeapon;
 
 // How far a trigger is pressed is in ten zones, each with a strength of 0, none, to 8.
 constexpr std::size_t TriggerZones = 10;
@@ -526,6 +525,25 @@ int PS5_SYSV_ABI scePadSetTriggerEffect(s32 handle, const ProsperoPadTriggerEffe
     return PROSPERO_OK;
 }
 
+int PS5_SYSV_ABI scePadGetTriggerEffectState(s32 handle, ProsperoPadTriggerEffectState* pState) {
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_PAD_ERROR_NOT_INITIALIZED;
+    }
+    if (pState == nullptr) {
+        return PROSPERO_PAD_ERROR_INVALID_ARG;
+    }
+    const auto it = g_pads.find(handle);
+    if (it == g_pads.end()) {
+        return PROSPERO_PAD_ERROR_INVALID_HANDLE;
+    }
+    const auto states = it->second.controller->GetTriggerStates();
+    for (u32 i = 0; i < states.size(); ++i) {
+        pState->state[i] = static_cast<s32>(states[i]);
+    }
+    return PROSPERO_OK;
+}
+
 void Reset() {
     std::scoped_lock lock{g_mutex};
     // The pads' controllers may be gone already.
@@ -555,6 +573,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&scePadSetVibration>("yFVnOdGxvZY");
     lib.Export<&scePadSetVibrationMode>("W2G-yoyMF5U");
     lib.Export<&scePadSetTriggerEffect>("2JgFB2n9oUM");
+    lib.Export<&scePadGetTriggerEffectState>("znaWI0gpuo8");
 }
 
 } // namespace Libraries::Pad
