@@ -3,6 +3,8 @@
 
 // libkernel's functions that only the games' libc.prx and libSceLibcInternal call.
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <string_view>
@@ -209,4 +211,24 @@ TEST(LibcKernelTest, Exports) {
     EXPECT_EQ(find("D4yla3vx4tY"), HleFunctionAddress<&sceKernelError>());
     EXPECT_EQ(find("k+AXqu2-eBc"), HleFunctionAddress<&posix_getpagesize>());
     EXPECT_EQ(find("7NwggrWJ5cA"), HleFunctionAddress<&__sys_regmgr_call>());
+}
+
+// The firmware's libSceRandom, which loads as LLE, gets its random numbers with this.
+TEST(LibcKernelTest, SysctlbynameHasRandomNumbers) {
+    EXPECT_TRUE(Libraries::IsSystemModuleLleAllowed("libSceRandom.sprx"));
+    std::array<u8, 64> buf{};
+    u64 length = buf.size();
+    EXPECT_EQ(posix_sysctlbyname("kern.rng_pseudo", buf.data(), &length, nullptr, 0), 0);
+    EXPECT_EQ(length, buf.size());
+    EXPECT_GT(std::ranges::count_if(buf, [](u8 value) { return value != 0; }), 32);
+    // Nothing past the size asked for.
+    buf = {};
+    length = 5;
+    EXPECT_EQ(posix_sysctlbyname("kern.rng_pseudo", buf.data(), &length, nullptr, 0), 0);
+    EXPECT_TRUE(
+        std::ranges::all_of(buf.begin() + 5, buf.end(), [](u8 value) { return value == 0; }));
+    EXPECT_EQ(posix_sysctlbyname("kern.rng_pseudo", nullptr, nullptr, nullptr, 0), -1);
+    EXPECT_EQ(*__Error(), POSIX_EFAULT);
+    EXPECT_EQ(posix_sysctlbyname("kern.nothing", buf.data(), &length, nullptr, 0), -1);
+    EXPECT_EQ(*__Error(), POSIX_ENOENT);
 }

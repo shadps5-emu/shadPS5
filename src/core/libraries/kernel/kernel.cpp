@@ -17,9 +17,14 @@
 //   2026-12-24  What the firmware's libSceLibcInternal calls: shadPS4's sceKernelError,
 //               getpagesize and __sys_regmgr_call, and the process's kind. The system version
 //               libSceHttp puts in its user agent, as shadPS4's sceKernelGetSystemSwVersion.
+//   2026-12-27  sysctlbyname, with what the firmware's libSceRandom reads.
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstring>
+#include <random>
+#include <string_view>
 #include "common/assert.h"
 #include "common/elf_info.h"
 #include "common/logging/log.h"
@@ -133,6 +138,36 @@ s32 PS5_SYSV_ABI __sys_regmgr_call(u32 op, u32 key, void* result, void* value, u
     return PROSPERO_OK;
 }
 
+s32 PS5_SYSV_ABI posix_sysctlbyname(const char* name, void* oldp, u64* oldlenp, const void* newp,
+                                    u64 newlen) {
+    if (name == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+    LOG_TRACE(Lib_Kernel, "name = {}", name);
+    // Random bytes, as many as there's room for: where the firmware's libSceRandom gets its.
+    if (std::string_view{name} == "kern.rng_pseudo") {
+        if (newp != nullptr || newlen != 0) {
+            *__Error() = POSIX_EPERM;
+            return -1;
+        }
+        if (oldp == nullptr || oldlenp == nullptr) {
+            *__Error() = POSIX_EFAULT;
+            return -1;
+        }
+        std::random_device device;
+        auto* out = static_cast<u8*>(oldp);
+        for (u64 at = 0; at < *oldlenp; at += sizeof(u32)) {
+            const u32 value = device();
+            std::memcpy(out + at, &value, std::min<u64>(*oldlenp - at, sizeof(value)));
+        }
+        return 0;
+    }
+    LOG_ERROR(Lib_Kernel, "No {}", name);
+    *__Error() = POSIX_ENOENT;
+    return -1;
+}
+
 s32 PS5_SYSV_ABI sceKernelGetAppCategoryType(s32 pid, s32* category) {
     LOG_DEBUG(Lib_Kernel, "pid = {:#x}", pid);
     if (category == nullptr) {
@@ -194,6 +229,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceKernelError>("D4yla3vx4tY");
     lib.Export<&posix_getpagesize>("k+AXqu2-eBc");
     lib.Export<&__sys_regmgr_call>("7NwggrWJ5cA");
+    lib.Export<&posix_sysctlbyname>("MhC53TKmjVA");
     lib.Export<&sceKernelGetAppCategoryType>("+xy9ORMbd8U");
     lib.Export<&sceKernelIsPs4Process>("Yrwoq3bti3c");
     lib.Export<&sceKernelGetProsperoSystemSwVersion>("aML18Z0J0t0");

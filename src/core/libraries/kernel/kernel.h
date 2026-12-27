@@ -24,6 +24,8 @@ s32 ErrnoToSceKernelError(s32 e);
 s32* PS5_SYSV_ABI __Error();
 // Sets the guest's errno from the host's.
 void SetPosixErrno(s32 e);
+s32 PS5_SYSV_ABI posix_sysctlbyname(const char* name, void* oldp, u64* oldlenp, const void* newp,
+                                    u64 newlen);
 s32 NativeToPosixErrno(s32 const e);
 
 // The system software's version: 0x06020000 is 6.02.
