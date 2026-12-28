@@ -287,8 +287,8 @@ TEST(LibcInternalTest, ExitFunctions) {
         Imported<s32(PS5_SYSV_ABI*)(Function, void*, void*)>("libSceLibcInternal", "tsvEmnenz48");
     const auto finalize = Imported<void(PS5_SYSV_ABI*)(void*)>("libSceLibcInternal", "H2e8t5ScQGc");
     static std::string called;
-    const Function function =
-        +[](void* argument) PS5_SYSV_ABI { called += *static_cast<const char*>(argument); };
+    const Function function = [](void* argument)
+                                  PS5_SYSV_ABI { called += *static_cast<const char*>(argument); };
     std::array<char, 3> names{'a', 'b', 'c'};
     std::array<int, 2> modules{};
     EXPECT_EQ(atexit(function, &names[0], &modules[0]), 0);
