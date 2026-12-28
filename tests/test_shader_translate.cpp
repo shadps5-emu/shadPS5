@@ -1539,7 +1539,7 @@ TEST_F(ShaderCompileTest, RunsClassesShiftsAndShortCompares) {
         }
     }
     struct alignas(256) Code {
-        std::array<u32, 10> words;
+        std::array<u32, 12> words;
     };
     std::vector<Code> programs;
     for (const auto& test : cases) {

@@ -10,6 +10,8 @@
 //   2026-12-18  Boost's containers, as in shadPS4.
 //   2026-12-18  A texel buffer that reads a tiled image gets it tiled by the tile manager, as in
 //               shadPS4.
+//   2026-12-27  AddCopy and DownloadCopies: what a DMA packet copies is written to memory at the
+//               next fence, as games read the GPU's results that way.
 
 #include <algorithm>
 #include <vector>
@@ -18,6 +20,7 @@
 
 #include "common/alignment.h"
 #include "core/debug_state.h"
+#include "core/emulator_settings.h"
 #include "core/kernel/kernel.h"
 #include "video_core/amdgpu/oberon.h"
 #include "video_core/buffer_cache/buffer.h"
@@ -233,6 +236,67 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
     } else {
         scheduler.Finish();
         write_data();
+    }
+}
+
+void BufferCache::AddCopy(VAddr device_addr, u64 size) {
+    // Larger ones are the GPU's own data, which the CPU hardly reads.
+    constexpr u64 MaxSize = 1_MB;
+    // With precise readbacks the CPU's reads of it fault, and get it then.
+    if (size <= MaxSize && EmulatorSettings.GetReadbacksMode() != GpuReadbacksMode::Precise) {
+        copied_ranges.Add(device_addr, size);
+    }
+}
+
+void BufferCache::DownloadCopies() {
+    struct Download {
+        VAddr address;
+        u64 size;
+        Vulkan::StagingBufferRef staging;
+    };
+    boost::container::small_vector<Download, 4> downloads;
+    copied_ranges.ForEach([&](VAddr copy_start, VAddr copy_end) {
+        // Only these bytes: the CPU may have written others of their pages since.
+        gpu_modified_ranges.ForEachInRange(
+            copy_start, copy_end - copy_start, [&](VAddr start, VAddr end) {
+                const u64 size = end - start;
+                const auto* arena = GetArena(start >> block_shift, (end - 1) >> block_shift);
+                const auto staging =
+                    staging_pool.Request(size, VideoCore::MemoryType::HostCached, 16, true);
+                const vk::BufferCopy copy{
+                    .srcOffset = arena->Offset(start), .dstOffset = staging.offset, .size = size};
+                runtime.CopyBuffer(arena, staging.buffer, std::span{&copy, 1});
+                downloads.push_back({start, size, staging});
+            });
+    });
+    copied_ranges.Clear();
+    if (downloads.empty()) {
+        return;
+    }
+    scheduler.Finish();
+    for (const auto& [address, size, staging] : downloads) {
+        staging.Invalidate();
+        memory->TryWriteBacking(std::bit_cast<u8*>(address), staging.mapped, size);
+        staging_pool.FreeDeferred(staging);
+        gpu_modified_ranges.Subtract(address, size);
+        // The first and the last page may have other data of the GPU's.
+        const auto has_others = [this](VAddr page) {
+            bool result = false;
+            gpu_modified_ranges.ForEachInRange(page, BYTES_PER_PAGE,
+                                               [&](VAddr, VAddr) { result = true; });
+            return result;
+        };
+        VAddr start = Common::AlignDown(address, BYTES_PER_PAGE);
+        VAddr end = Common::AlignUp(address + size, BYTES_PER_PAGE);
+        if (has_others(start)) {
+            start += BYTES_PER_PAGE;
+        }
+        if (start < end && has_others(end - BYTES_PER_PAGE)) {
+            end -= BYTES_PER_PAGE;
+        }
+        if (start < end) {
+            memory_tracker->UnmarkRegionAsGpuModified(start, end - start, false);
+        }
     }
 }
 

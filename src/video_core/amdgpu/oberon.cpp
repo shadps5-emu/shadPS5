@@ -816,6 +816,11 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 std::scoped_lock lock{rasterizer_mutex};
                 if (rasterizer) {
                     rasterizer->OnFence();
+                    // The CPU reads what was copied for it once the fence is signalled.
+                    if (release_mem->data_sel != DataSelect::None ||
+                        release_mem->int_sel != InterruptSelect::None) {
+                        rasterizer->DownloadCopies();
+                    }
                 }
                 release_mem->SignalFence(
                     [this, header] {

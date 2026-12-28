@@ -999,6 +999,57 @@ TEST_F(RasterizerTest, DispatchesManyThreads) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// What a DMA packet copies of the GPU's results is in memory once the next fence is signalled, as
+// a game reads it then. What the CPU wrote next to it in its page stays.
+TEST_F(RasterizerTest, WritesCopiesToMemoryAtFences) {
+    using namespace Libraries::Agc;
+    constexpr u32 Count = 3000;
+    constexpr u32 Start = 100;
+    u32* data = At<u32>(VerticesOffset);
+    u32* copy = At<u32>(TextureOffset);
+    alignas(8) u64 label = 0;
+    const auto buffer = MakeBuffer(data, 4, Count, Format32Float);
+    const auto run = [&](u32 first, bool fence) {
+        std::array<u32, 5> ud{};
+        Put(ud, 0, buffer);
+        ud[4] = first;
+        Dispatch(CsFill, ud, Count, 0x21);
+        std::array<u32, 32> dcb{};
+        CommandBuffer cb{};
+        cb.bottom = cb.cursor_up = dcb.data();
+        cb.top = cb.cursor_down = dcb.data() + dcb.size();
+        ASSERT_NE(sceAgcDcbDmaData(&cb, 0, 0, 0, reinterpret_cast<u64>(copy + Start), 0, 0,
+                                   reinterpret_cast<u64>(data), Count * 4, 0, 0, 1),
+                  nullptr);
+        if (fence) {
+            ASSERT_NE(sceAgcCbReleaseMem(&cb, 0x28, 0, 0, 0, &label, 2, first, 0, 0, 0, 0),
+                      nullptr);
+        }
+        Submit({dcb.data(), static_cast<size_t>(cb.cursor_up - cb.bottom)});
+    };
+    std::fill_n(copy, Count + 2 * Start, 7u);
+    // Without a fence nothing waits for the GPU.
+    run(1000, false);
+    EXPECT_EQ(copy[Start], 7u);
+    copy[0] = 8;
+    copy[Count + 2 * Start - 1] = 9;
+    for (const u32 first : {2000u, 3000u}) {
+        SCOPED_TRACE(first);
+        run(first, true);
+        EXPECT_EQ(label, first);
+        EXPECT_EQ(copy[0], 8u);
+        EXPECT_EQ(copy[Start - 1], 7u);
+        for (u32 i = 0; i < Count; ++i) {
+            ASSERT_EQ(copy[Start + i], first + i) << i;
+        }
+        EXPECT_EQ(copy[Start + Count], 7u);
+        EXPECT_EQ(copy[Count + 2 * Start - 1], 9u);
+        // The game takes the results, as the CPU can write there again.
+        std::fill_n(copy + Start, Count, 0u);
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // A thread group's waves have 64 lanes or 32, as the dispatch says.
 TEST_F(RasterizerTest, DispatchesWavesOf32Lanes) {
     constexpr u32 Count = 64;

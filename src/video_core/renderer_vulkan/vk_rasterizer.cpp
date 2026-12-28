@@ -1496,6 +1496,13 @@ void Rasterizer::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, b
         .size = num_bytes,
     };
     runtime.CopyBuffer(src_buffer, dst_buffer, std::span{&copy, 1});
+    if (!dst_gds) {
+        buffer_cache.AddCopy(dst, num_bytes);
+    }
+}
+
+void Rasterizer::DownloadCopies() {
+    buffer_cache.DownloadCopies();
 }
 
 u32 Rasterizer::ReadDataFromGds(u32 gds_offset) {

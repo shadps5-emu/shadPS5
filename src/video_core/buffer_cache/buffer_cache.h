@@ -106,6 +106,12 @@ public:
     /// Flushes GPU modified ranges of the uncovered part of the edge pages of an image.
     void ReadEdgeImagePages(const Image& image);
 
+    /// Keeps a range the GPU copies data to, for DownloadCopies.
+    void AddCopy(VAddr device_addr, u64 size);
+
+    /// Waits for the copies kept since the last call, and writes their data to CPU memory.
+    void DownloadCopies();
+
     /// Finds a buffer for the specified region.
     [[nodiscard]] std::pair<const Buffer*, u64> ObtainBuffer(
         VAddr device_addr, u32 size, ObtainBufferFlags flags = ObtainBufferFlags::None);
@@ -166,6 +172,7 @@ private:
     Buffer gds_buffer;
     std::unique_ptr<Buffer> null_index_buffer;
     RangeSet gpu_modified_ranges;
+    RangeSet copied_ranges;
 
     std::unique_ptr<Buffer> bda_pagetable_buffer;
 

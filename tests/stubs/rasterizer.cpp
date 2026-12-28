@@ -24,6 +24,7 @@ public:
     u64 Flush();
     void OnSubmit();
     void OnFence();
+    void DownloadCopies();
     void FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds);
     void CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, bool src_gds);
 };
@@ -46,6 +47,7 @@ u64 Rasterizer::Flush() {
 }
 void Rasterizer::OnSubmit() {}
 void Rasterizer::OnFence() {}
+void Rasterizer::DownloadCopies() {}
 void Rasterizer::FillBuffer(VAddr, u32, u32, bool) {}
 void Rasterizer::CopyBuffer(VAddr, VAddr, u32, bool, bool) {}
 
