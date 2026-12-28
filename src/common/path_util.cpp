@@ -10,6 +10,7 @@
 //   2026-12-19  shadPS4's HomeDir, where the users' directories are: the PS5's /user/home.
 //   2026-12-24  ShaderDumpDir, from shader_dump, and MakeShaderDumpDir: all the shader dumps go to
 //               the game's folder.
+//   2026-12-29  shadPS4's CustomConfigs, for the games' own settings.
 
 #include <fstream>
 #include <system_error>
@@ -98,6 +99,7 @@ static auto UserPaths = [] {
     create_path(PathType::LogDir, user_dir / LOG_DIR);
     create_path(PathType::CacheDir, user_dir / CACHE_DIR);
     create_path(PathType::ShaderDir, user_dir / SHADER_DIR);
+    create_path(PathType::CustomConfigs, user_dir / CUSTOM_CONFIGS);
     CreatePs5Folders(user_dir / PS5_DIR);
     create_path(PathType::Ps5Dir, user_dir / PS5_DIR);
     create_path(PathType::HomeDir, (user_dir / PS5_DIR / HOME_DIR).make_preferred());

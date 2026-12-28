@@ -3,10 +3,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  The input settings are loaded and saved.
+//   2026-12-29  LoadGameSettings and SaveGameSettings.
 
 #include <algorithm>
 #include <fstream>
 #include <iomanip>
+#include <tuple>
+#include <type_traits>
 
 #include "common/logging/log.h"
 #include "common/path_util.h"
@@ -59,6 +62,80 @@ void SaveGroup(const Group& group, json& root, const char* key) {
     } else {
         root[key] = values;
     }
+}
+
+// Calls func with the key and the setting of each one that a game can have its own value of.
+template <typename Group, typename Func>
+void ForEachGameSetting(Group& group, Func&& func) {
+    std::apply([&](const auto&... setting) { (func(setting.key, group.*setting.member), ...); },
+               std::remove_const_t<Group>::GameSettings());
+}
+
+template <typename Group>
+void ClearGameGroup(Group& group) {
+    ForEachGameSetting(group, [](const char*, auto& setting) { setting.reset_game_specific(); });
+}
+
+// Reads the game's own values from a section of its file. A bad value is skipped, on its own: the
+// global one is used.
+template <typename Group>
+void LoadGameGroup(Group& group, const json& root, const char* key) {
+    if (!root.contains(key)) {
+        return;
+    }
+    const auto& section = root.at(key);
+    if (!section.is_object()) {
+        LOG_WARNING(Config, "Ignoring {} in the game's settings: not an object", key);
+        return;
+    }
+    ForEachGameSetting(group, [&](const char* name, auto& setting) {
+        const auto it = section.find(name);
+        if (it == section.end()) {
+            return;
+        }
+        try {
+            setting.set(it->template get<std::remove_cvref_t<decltype(setting.value)>>(),
+                        /*game_specific=*/true);
+            LOG_INFO(Config, "The game's own {}.{}: {}", key, name, it->dump());
+        } catch (const std::exception& e) {
+            LOG_WARNING(Config, "Ignoring {}.{} in the game's settings: {}", key, name, e.what());
+        }
+    });
+}
+
+// Writes the game's own values into a section of its file, and removes those it no longer has.
+template <typename Group>
+void SaveGameGroup(const Group& group, json& root, const char* key) {
+    json section = json::object();
+    if (root.contains(key) && root[key].is_object()) {
+        section = root[key];
+    }
+    ForEachGameSetting(group, [&](const char* name, const auto& setting) {
+        if (setting.game_specific_value.has_value()) {
+            section[name] = *setting.game_specific_value;
+        } else {
+            section.erase(name);
+        }
+    });
+    if (section.empty()) {
+        root.erase(key);
+    } else {
+        root[key] = std::move(section);
+    }
+}
+
+// The game's settings file. The title ID is the game's param.json's, so it isn't trusted to be a
+// file name. Empty if it can't be one.
+fs::path GameConfigPath(std::string_view title_id) {
+    const auto is_allowed = [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+               c == '_' || c == '-';
+    };
+    if (title_id.empty() || !std::ranges::all_of(title_id, is_allowed)) {
+        return {};
+    }
+    return Common::FS::GetUserPath(Common::FS::PathType::CustomConfigs) /
+           (std::string{title_id} + ".json");
 }
 
 } // namespace
@@ -164,6 +241,87 @@ bool EmulatorSettingsImpl::Save() {
     }
 }
 
+bool EmulatorSettingsImpl::LoadGameSettings(std::string_view title_id) {
+    ClearGameSpecificOverrides();
+
+    const auto path = GameConfigPath(title_id);
+    std::error_code ec;
+    if (path.empty() || !fs::exists(path, ec)) {
+        return false;
+    }
+    try {
+        std::ifstream in{path};
+        if (!in) {
+            LOG_ERROR(Config, "Can't open {}", Common::FS::PathToUTF8String(path));
+            return false;
+        }
+        const json root = json::parse(in);
+        if (!root.is_object()) {
+            LOG_ERROR(Config, "{} is not a JSON object", Common::FS::PathToUTF8String(path));
+            return false;
+        }
+
+        LoadGameGroup(m_general, root, GENERAL_KEY);
+        LoadGameGroup(m_log, root, LOG_KEY);
+        LoadGameGroup(m_debug, root, DEBUG_KEY);
+        LoadGameGroup(m_input, root, INPUT_KEY);
+        LoadGameGroup(m_audio, root, AUDIO_KEY);
+        LoadGameGroup(m_gpu, root, GPU_KEY);
+        LoadGameGroup(m_vulkan, root, VULKAN_KEY);
+        return true;
+    } catch (const std::exception& e) {
+        LOG_ERROR(Config, "Error loading {}: {}", Common::FS::PathToUTF8String(path), e.what());
+        return false;
+    }
+}
+
+bool EmulatorSettingsImpl::SaveGameSettings(std::string_view title_id) const {
+    const auto path = GameConfigPath(title_id);
+    if (path.empty()) {
+        LOG_ERROR(Config, "Can't save the settings of a game with the title ID \"{}\"", title_id);
+        return false;
+    }
+    try {
+        json root = json::object();
+        const bool exists = fs::exists(path);
+        if (exists) {
+            std::ifstream in{path};
+            root = json::parse(in, nullptr, /*allow_exceptions=*/false);
+            if (!root.is_object()) {
+                LOG_WARNING(Config, "Replacing unreadable {}", Common::FS::PathToUTF8String(path));
+                root = json::object();
+            }
+        }
+
+        SaveGameGroup(m_general, root, GENERAL_KEY);
+        SaveGameGroup(m_log, root, LOG_KEY);
+        SaveGameGroup(m_debug, root, DEBUG_KEY);
+        SaveGameGroup(m_input, root, INPUT_KEY);
+        SaveGameGroup(m_audio, root, AUDIO_KEY);
+        SaveGameGroup(m_gpu, root, GPU_KEY);
+        SaveGameGroup(m_vulkan, root, VULKAN_KEY);
+
+        if (root.empty()) {
+            if (exists) {
+                fs::remove(path);
+            }
+            return true;
+        }
+        fs::create_directories(path.parent_path());
+        std::ofstream out{path};
+        if (!out) {
+            LOG_ERROR(Config, "Can't write {}", Common::FS::PathToUTF8String(path));
+            return false;
+        }
+        out << std::setw(2) << root << '\n';
+        out.flush();
+        return static_cast<bool>(out);
+    } catch (const std::exception& e) {
+        LOG_ERROR(Config, "Error saving {}: {}", Common::FS::PathToUTF8String(path), e.what());
+        return false;
+    }
+}
+
 void EmulatorSettingsImpl::SetDefaultValues() {
     m_general = GeneralSettings{};
     m_log = LogSettings{};
@@ -175,13 +333,13 @@ void EmulatorSettingsImpl::SetDefaultValues() {
 }
 
 void EmulatorSettingsImpl::ClearGameSpecificOverrides() {
-    m_general.ResetGameSpecific();
-    m_log.ResetGameSpecific();
-    m_debug.ResetGameSpecific();
-    m_input.ResetGameSpecific();
-    m_audio.ResetGameSpecific();
-    m_gpu.ResetGameSpecific();
-    m_vulkan.ResetGameSpecific();
+    ClearGameGroup(m_general);
+    ClearGameGroup(m_log);
+    ClearGameGroup(m_debug);
+    ClearGameGroup(m_input);
+    ClearGameGroup(m_audio);
+    ClearGameGroup(m_gpu);
+    ClearGameGroup(m_vulkan);
 }
 
 // --- Game folders ------------------------------------------------------------

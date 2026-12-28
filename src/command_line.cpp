@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-07  --headless: the game runs without a window.
+//   2026-12-29  shadPS4's --config-global and --config-clean.
 
 #include <iostream>
 #include <CLI/CLI.hpp>
@@ -73,6 +74,11 @@ std::variant<CommandLine, int> ParseCommandLine(const std::vector<std::string>& 
     app.add_flag("--log-append", result.log_append,
                  "Add to the game's log instead of replacing it");
     app.add_flag("--headless", result.headless, "Run the game without a window");
+    auto* config_global =
+        app.add_flag("--config-global", result.config_global, "Ignore the game's own settings");
+    app.add_flag("--config-clean", result.config_clean,
+                 "Ignore all saved settings and use the defaults")
+        ->excludes(config_global);
     app.add_option("--add-game-folder", add_game_folder,
                    "Add a folder to search when a game is given by ID, then exit")
         ->check(CLI::ExistingDirectory);

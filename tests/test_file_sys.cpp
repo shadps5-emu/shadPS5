@@ -1740,6 +1740,30 @@ TEST_F(RunTest, OnlyPlayerOneIsLoggedIn) {
     UserSettingsImpl::SetInstance(nullptr);
 }
 
+// The game's own settings are read before its log starts, and the next game doesn't keep them.
+TEST_F(RunTest, GamesOwnSettings) {
+    const auto saved_custom = Common::FS::GetUserPath(Common::FS::PathType::CustomConfigs);
+    fs::create_directories(root / "custom_configs");
+    Common::FS::SetUserPath(Common::FS::PathType::CustomConfigs, root / "custom_configs");
+    const auto own = root / "custom_configs" / "PPSA99901.json";
+    const std::string json = R"({"Log": {"separate": true}, "GPU": {"window_width": 1920}})";
+    WriteFile(own, {json.begin(), json.end()});
+
+    ASSERT_TRUE(emulator->Run(folder, {}));
+    EXPECT_EQ(EmulatorSettings.GetWindowWidth(), 1920u);
+    Common::Log::Flush();
+    std::ifstream in{root / "log" / "PPSA99901.log"};
+    const std::string log{std::istreambuf_iterator<char>(in), {}};
+    EXPECT_NE(log.find("Game's own settings: true"), std::string::npos) << log;
+
+    fs::remove(own);
+    NewEmulator();
+    ASSERT_TRUE(emulator->Run(folder, {}));
+    EXPECT_EQ(EmulatorSettings.GetWindowWidth(), 1280u);
+    EXPECT_NE(GameLog().find("Game's own settings: false"), std::string::npos);
+    Common::FS::SetUserPath(Common::FS::PathType::CustomConfigs, saved_custom);
+}
+
 // The shaders a game creates are dumped in a folder named for its title ID.
 TEST_F(RunTest, ShaderDumpsGoInTheGamesFolder) {
     ASSERT_TRUE(emulator->Run(folder, {}));

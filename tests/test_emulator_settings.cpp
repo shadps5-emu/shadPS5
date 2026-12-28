@@ -21,6 +21,8 @@ using Common::FS::PathType;
 
 namespace {
 
+constexpr const char* GAME_ID = "PPSA01234";
+
 // Points the user folder (where config.json lives) at an empty temporary folder, and gives
 // each test fresh settings.
 class SettingsTest : public ::testing::Test {
@@ -34,10 +36,16 @@ protected:
         saved_user = Common::FS::GetUserPath(PathType::UserDir);
         Common::FS::SetUserPath(PathType::UserDir, root);
         config = root / "config.json";
+
+        saved_custom = Common::FS::GetUserPath(PathType::CustomConfigs);
+        fs::create_directories(root / "custom_configs");
+        Common::FS::SetUserPath(PathType::CustomConfigs, root / "custom_configs");
+        game_config = root / "custom_configs" / (std::string{GAME_ID} + ".json");
     }
 
     void TearDown() override {
         Common::FS::SetUserPath(PathType::UserDir, saved_user);
+        Common::FS::SetUserPath(PathType::CustomConfigs, saved_custom);
         std::error_code ec;
         fs::remove_all(root, ec);
     }
@@ -61,6 +69,15 @@ protected:
         return json::parse(ReadConfigText());
     }
 
+    void WriteGameConfig(const json& j) const {
+        std::ofstream{game_config} << j.dump(2);
+    }
+
+    json ReadGameConfig() const {
+        std::ifstream in{game_config};
+        return json::parse(in);
+    }
+
     // A config.json with the current version, so Load doesn't rewrite it.
     json CurrentConfig(json content = json::object()) const {
         content["Debug"]["config_version"] = std::string{Common::g_scm_rev};
@@ -70,6 +87,8 @@ protected:
     fs::path root;
     fs::path config;
     fs::path saved_user;
+    fs::path game_config;
+    fs::path saved_custom;
     EmulatorSettingsImpl settings;
 };
 
@@ -539,6 +558,111 @@ TEST_F(SettingsTest, GameValuesAreNotSavedAndLoadClearsThem) {
 
     ASSERT_TRUE(settings.Load());
     EXPECT_TRUE(settings.IsLogSync());
+}
+
+TEST_F(SettingsTest, GameSettingsOverTheGlobalOnes) {
+    settings.SetLogFilter("global");
+    settings.SetWindowWidth(1920);
+    WriteGameConfig(
+        {{"General", {{"trophy_notification_duration", 2.5}, {"time_zone", "Asia/Tokyo"}}},
+         {"Log", {{"filter", "game"}, {"size_limit", 5'000'000'000ULL}}},
+         {"Debug", {{"aslr", true}}},
+         {"Input", {{"cursor_state", 2}}},
+         {"Audio", {{"audio_backend", 1}}},
+         {"GPU", {{"null_gpu", true}}},
+         {"Vulkan", {{"gpu_id", 1}}}});
+    ASSERT_TRUE(settings.LoadGameSettings(GAME_ID));
+    EXPECT_EQ(settings.GetTrophyNotificationDuration(), 2.5);
+    EXPECT_EQ(settings.GetTimeZone(), "Asia/Tokyo");
+    EXPECT_EQ(settings.GetLogFilter(), "game");
+    EXPECT_EQ(settings.GetLogSizeLimit(), 5'000'000'000ULL);
+    EXPECT_TRUE(settings.IsAslr());
+    EXPECT_EQ(settings.GetCursorState(), HideCursorState::Always);
+    EXPECT_EQ(settings.GetAudioBackend(), AudioBackend::OpenAL);
+    EXPECT_TRUE(settings.IsNullGPU());
+    EXPECT_EQ(settings.GetGpuId(), 1);
+    EXPECT_EQ(settings.GetWindowWidth(), 1920u) << "not in the game's file";
+
+    settings.SetConfigMode(ConfigMode::Global);
+    EXPECT_EQ(settings.GetLogFilter(), "global");
+    EXPECT_FALSE(settings.IsNullGPU());
+}
+
+TEST_F(SettingsTest, GameWithoutSettingsDropsTheLastGames) {
+    settings.SetNullGPU(true, /*specific=*/true);
+    EXPECT_FALSE(settings.LoadGameSettings(GAME_ID)) << "no file";
+    EXPECT_FALSE(settings.IsNullGPU());
+    EXPECT_FALSE(fs::exists(game_config)) << "not made by loading";
+    settings.SetNullGPU(true, /*specific=*/true);
+    EXPECT_FALSE(settings.LoadGameSettings("")) << "no title ID";
+    EXPECT_FALSE(settings.IsNullGPU());
+}
+
+TEST_F(SettingsTest, BadGameSettingsAreIgnored) {
+    std::ofstream{game_config} << "{ broken";
+    EXPECT_FALSE(settings.LoadGameSettings(GAME_ID));
+    WriteGameConfig(json::array({1}));
+    EXPECT_FALSE(settings.LoadGameSettings(GAME_ID));
+
+    // Only the bad values are.
+    WriteGameConfig({{"GPU", {{"window_width", "wide"}, {"window_height", 1080}}}, {"Log", 5}});
+    EXPECT_TRUE(settings.LoadGameSettings(GAME_ID));
+    EXPECT_EQ(settings.GetWindowWidth(), 1280u);
+    EXPECT_EQ(settings.GetWindowHeight(), 1080u);
+}
+
+TEST_F(SettingsTest, GameSettingsLeaveOutTheEmulatorsOwn) {
+    settings.AddGameInstallDir(root);
+    settings.SetConfigVersion("global");
+    WriteGameConfig(
+        {{"General", {{"install_dirs", json::array()}}}, {"Debug", {{"config_version", "game"}}}});
+    ASSERT_TRUE(settings.LoadGameSettings(GAME_ID));
+    EXPECT_EQ(settings.GetGameInstallDirs().size(), 1u);
+    EXPECT_EQ(settings.GetConfigVersion(), "global");
+}
+
+TEST_F(SettingsTest, SaveGameSettingsWritesOnlyTheGames) {
+    settings.SetWindowWidth(1920);
+    settings.SetNullGPU(true, /*specific=*/true);
+    ASSERT_TRUE(settings.SaveGameSettings(GAME_ID));
+    EXPECT_EQ(ReadGameConfig(), (json{{"GPU", {{"null_gpu", true}}}}));
+    EXPECT_FALSE(fs::exists(config)) << "the global settings aren't saved";
+
+    // So a later change of a global setting reaches the game.
+    settings.SetWindowWidth(2560);
+    ASSERT_TRUE(settings.LoadGameSettings(GAME_ID));
+    EXPECT_TRUE(settings.IsNullGPU());
+    EXPECT_EQ(settings.GetWindowWidth(), 2560u);
+
+    // A game's value that's the same as the global one is still the game's.
+    settings.SetWindowWidth(2560, /*specific=*/true);
+    ASSERT_TRUE(settings.SaveGameSettings(GAME_ID));
+    EXPECT_EQ(ReadGameConfig().at("GPU").at("window_width"), 2560);
+}
+
+TEST_F(SettingsTest, SaveGameSettingsRemovesWhatIsLeftOut) {
+    WriteGameConfig({{"GPU", {{"null_gpu", true}, {"future", 1}}}, {"Log", {{"sync", false}}}});
+    ASSERT_TRUE(settings.LoadGameSettings(GAME_ID));
+    settings.ClearGameSpecificOverrides();
+    ASSERT_TRUE(settings.SaveGameSettings(GAME_ID));
+    EXPECT_EQ(ReadGameConfig(), (json{{"GPU", {{"future", 1}}}})) << "unknown keys are kept";
+
+    WriteGameConfig({{"GPU", {{"null_gpu", true}}}});
+    ASSERT_TRUE(settings.SaveGameSettings(GAME_ID));
+    EXPECT_FALSE(fs::exists(game_config)) << "nothing left";
+    EXPECT_TRUE(settings.SaveGameSettings(GAME_ID)) << "and nothing to remove";
+}
+
+TEST_F(SettingsTest, TitleIdIsNotAPath) {
+    settings.SetNullGPU(true, /*specific=*/true);
+    for (const char* id : {"", "..", "../config", "a/b", "a\\b", "C:x", "a.b"}) {
+        EXPECT_FALSE(settings.SaveGameSettings(id)) << id;
+    }
+    EXPECT_TRUE(fs::is_empty(root / "custom_configs"));
+    // config.json is there to be found by "../config".
+    WriteConfig({{"GPU", {{"null_gpu", true}}}});
+    EXPECT_FALSE(settings.LoadGameSettings("../config"));
+    EXPECT_FALSE(settings.IsNullGPU());
 }
 
 // --- The shared instance -----------------------------------------------------

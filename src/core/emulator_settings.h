@@ -17,6 +17,8 @@
 //               trophy_notification_side.
 //   2026-12-28  date_format, time_format, time_zone and summertime_auto.
 //   2026-12-28  shadPS4's redzone_patches, but on by default.
+//   2026-12-29  The games' own settings, as shadPS4's custom_configs, but only the values that a
+//               game has are in its file.
 
 #pragma once
 
@@ -25,6 +27,8 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <vector>
 #include <nlohmann/json.hpp>
 
@@ -113,6 +117,17 @@ void from_json(const nlohmann::json& j, Setting<T>& s) {
     s.value = j.get<T>();
 }
 
+// A setting that a game can have its own value of, by its key in the settings files.
+template <typename Group, typename T>
+struct GameSetting {
+    const char* key;
+    Setting<T> Group::* member;
+};
+#define GAME_SETTING(Group, field)                                                                 \
+    GameSetting<Group, decltype(Group::field.value)> {                                             \
+        #field, &Group::field                                                                      \
+    }
+
 // -------------------------------
 // Support types
 // -------------------------------
@@ -149,19 +164,21 @@ struct GeneralSettings {
     // overwritten when the GPU's memory is accessed. Loading takes longer with it.
     Setting<bool> redzone_patches{true}; // specific
 
-    void ResetGameSpecific() {
-        install_dirs.reset_game_specific();
-        show_fps_counter.reset_game_specific();
-        console_language.reset_game_specific();
-        date_format.reset_game_specific();
-        time_format.reset_game_specific();
-        time_zone.reset_game_specific();
-        summertime_auto.reset_game_specific();
-        volume_slider.reset_game_specific();
-        trophy_popup_disabled.reset_game_specific();
-        trophy_notification_duration.reset_game_specific();
-        trophy_notification_side.reset_game_specific();
-        redzone_patches.reset_game_specific();
+    // Not install_dirs: they're where the games are found.
+    static constexpr auto GameSettings() {
+        return std::tuple{
+            GAME_SETTING(GeneralSettings, show_fps_counter),
+            GAME_SETTING(GeneralSettings, console_language),
+            GAME_SETTING(GeneralSettings, date_format),
+            GAME_SETTING(GeneralSettings, time_format),
+            GAME_SETTING(GeneralSettings, time_zone),
+            GAME_SETTING(GeneralSettings, summertime_auto),
+            GAME_SETTING(GeneralSettings, volume_slider),
+            GAME_SETTING(GeneralSettings, trophy_popup_disabled),
+            GAME_SETTING(GeneralSettings, trophy_notification_duration),
+            GAME_SETTING(GeneralSettings, trophy_notification_side),
+            GAME_SETTING(GeneralSettings, redzone_patches),
+        };
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GeneralSettings, install_dirs, show_fps_counter,
@@ -188,19 +205,21 @@ struct LogSettings {
     Setting<std::string> type{"wincolor"};
 #endif
 
-    void ResetGameSpecific() {
-        append.reset_game_specific();
-        enable.reset_game_specific();
-        filter.reset_game_specific();
-        flush_level.reset_game_specific();
-        max_skip_duration.reset_game_specific();
-        separate.reset_game_specific();
-        size_limit.reset_game_specific();
-        skip_duplicate.reset_game_specific();
-        sync.reset_game_specific();
+    static constexpr auto GameSettings() {
+        return std::tuple{
 #ifdef _WIN32
-        type.reset_game_specific();
+            GAME_SETTING(LogSettings, type),
 #endif
+            GAME_SETTING(LogSettings, append),
+            GAME_SETTING(LogSettings, enable),
+            GAME_SETTING(LogSettings, filter),
+            GAME_SETTING(LogSettings, flush_level),
+            GAME_SETTING(LogSettings, max_skip_duration),
+            GAME_SETTING(LogSettings, separate),
+            GAME_SETTING(LogSettings, size_limit),
+            GAME_SETTING(LogSettings, skip_duplicate),
+            GAME_SETTING(LogSettings, sync),
+        };
     }
 };
 #ifdef _WIN32
@@ -227,12 +246,14 @@ struct DebugSettings {
     // Not 0: the seed to use, such as an earlier run's from its log, for that run's addresses.
     Setting<u32> aslr_seed{0}; // specific
 
-    void ResetGameSpecific() {
-        config_version.reset_game_specific();
-        log_exceptions.reset_game_specific();
-        shader_collect.reset_game_specific();
-        aslr.reset_game_specific();
-        aslr_seed.reset_game_specific();
+    // Not config_version, which is config.json's.
+    static constexpr auto GameSettings() {
+        return std::tuple{
+            GAME_SETTING(DebugSettings, log_exceptions),
+            GAME_SETTING(DebugSettings, shader_collect),
+            GAME_SETTING(DebugSettings, aslr),
+            GAME_SETTING(DebugSettings, aslr_seed),
+        };
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(DebugSettings, config_version, log_exceptions, shader_collect,
@@ -248,10 +269,12 @@ struct InputSettings {
     // Circle confirms and cross cancels, as on Japanese consoles.
     Setting<bool> is_circle_enter{false}; // specific
 
-    void ResetGameSpecific() {
-        cursor_state.reset_game_specific();
-        cursor_hide_timeout.reset_game_specific();
-        is_circle_enter.reset_game_specific();
+    static constexpr auto GameSettings() {
+        return std::tuple{
+            GAME_SETTING(InputSettings, cursor_state),
+            GAME_SETTING(InputSettings, cursor_hide_timeout),
+            GAME_SETTING(InputSettings, is_circle_enter),
+        };
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(InputSettings, cursor_state, cursor_hide_timeout,
@@ -273,14 +296,16 @@ struct AudioSettings {
     Setting<u32> openal_hrtf{OpenALHrtfMode::HrtfAuto};
     Setting<u32> openal_output_mode{OpenALOutputMode::OutputAuto};
 
-    void ResetGameSpecific() {
-        audio_backend.reset_game_specific();
-        sdl_main_output_device.reset_game_specific();
-        sdl_padSpk_output_device.reset_game_specific();
-        openal_main_output_device.reset_game_specific();
-        openal_padSpk_output_device.reset_game_specific();
-        openal_hrtf.reset_game_specific();
-        openal_output_mode.reset_game_specific();
+    static constexpr auto GameSettings() {
+        return std::tuple{
+            GAME_SETTING(AudioSettings, audio_backend),
+            GAME_SETTING(AudioSettings, sdl_main_output_device),
+            GAME_SETTING(AudioSettings, sdl_padSpk_output_device),
+            GAME_SETTING(AudioSettings, openal_main_output_device),
+            GAME_SETTING(AudioSettings, openal_padSpk_output_device),
+            GAME_SETTING(AudioSettings, openal_hrtf),
+            GAME_SETTING(AudioSettings, openal_output_mode),
+        };
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(AudioSettings, audio_backend, sdl_main_output_device,
@@ -320,20 +345,22 @@ struct GPUSettings {
     // The draws after which the rasterizer submits its work; 0 submits it only at the end.
     Setting<u32> submit_draw_interval{0};
 
-    void ResetGameSpecific() {
-        window_width.reset_game_specific();
-        window_height.reset_game_specific();
-        null_gpu.reset_game_specific();
-        full_screen.reset_game_specific();
-        full_screen_mode.reset_game_specific();
-        present_mode.reset_game_specific();
-        dump_shaders.reset_game_specific();
-        direct_memory_access_enabled.reset_game_specific();
-        inline_fetch_shader.reset_game_specific();
-        readbacks_mode.reset_game_specific();
-        readback_linear_images_enabled.reset_game_specific();
-        userfaultfd.reset_game_specific();
-        submit_draw_interval.reset_game_specific();
+    static constexpr auto GameSettings() {
+        return std::tuple{
+            GAME_SETTING(GPUSettings, window_width),
+            GAME_SETTING(GPUSettings, window_height),
+            GAME_SETTING(GPUSettings, null_gpu),
+            GAME_SETTING(GPUSettings, full_screen),
+            GAME_SETTING(GPUSettings, full_screen_mode),
+            GAME_SETTING(GPUSettings, present_mode),
+            GAME_SETTING(GPUSettings, dump_shaders),
+            GAME_SETTING(GPUSettings, direct_memory_access_enabled),
+            GAME_SETTING(GPUSettings, inline_fetch_shader),
+            GAME_SETTING(GPUSettings, readbacks_mode),
+            GAME_SETTING(GPUSettings, readback_linear_images_enabled),
+            GAME_SETTING(GPUSettings, userfaultfd),
+            GAME_SETTING(GPUSettings, submit_draw_interval),
+        };
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GPUSettings, window_width, window_height, null_gpu, full_screen,
@@ -354,15 +381,19 @@ struct VulkanSettings {
     // Labels the guest's command buffers for graphics debuggers.
     Setting<bool> vkguest_markers{false};
 
-    void ResetGameSpecific() {
-        gpu_id.reset_game_specific();
-        vkvalidation_enabled.reset_game_specific();
-        vkhost_markers.reset_game_specific();
-        vkguest_markers.reset_game_specific();
+    static constexpr auto GameSettings() {
+        return std::tuple{
+            GAME_SETTING(VulkanSettings, gpu_id),
+            GAME_SETTING(VulkanSettings, vkvalidation_enabled),
+            GAME_SETTING(VulkanSettings, vkhost_markers),
+            GAME_SETTING(VulkanSettings, vkguest_markers),
+        };
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(VulkanSettings, gpu_id, vkvalidation_enabled, vkhost_markers,
                                    vkguest_markers)
+
+#undef GAME_SETTING
 
 // -------------------------------
 // Main manager
@@ -380,6 +411,16 @@ public:
     // Writes <user folder>/config.json, keeping keys it doesn't know about.
     bool Save();
     void SetDefaultValues();
+
+    // The game's own settings, in <user folder>/custom_configs/<title ID>.json. It has the groups
+    // and keys of config.json, but only those that the game has its own value of.
+
+    // Replaces the last game's own values with this one's. False if it has no settings file, or one
+    // that can't be read: then the game has the global values.
+    bool LoadGameSettings(std::string_view title_id);
+    // Writes the game's own values, keeping keys it doesn't know about. Without any left, the file
+    // is removed.
+    bool SaveGameSettings(std::string_view title_id) const;
 
     // Config mode
     ConfigMode GetConfigMode() const {

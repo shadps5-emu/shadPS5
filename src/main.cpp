@@ -30,6 +30,11 @@ int main(int argc, char** argv) {
     LOG_INFO(Loader, "Command line: {}", cli.full_line);
 
     EmulatorSettings.Load();
+    if (cli.config_clean) {
+        EmulatorSettings.SetConfigMode(ConfigMode::Clean);
+    } else if (cli.config_global) {
+        EmulatorSettings.SetConfigMode(ConfigMode::Global);
+    }
     UserSettings.Load();
     Common::Log::ApplySettings();
 

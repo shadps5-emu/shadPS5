@@ -140,7 +140,8 @@ TEST(UserPathDefaultsTest, LogFolderInsideUserFolder) {
 }
 
 TEST(UserPathDefaultsTest, StringMatchesPath) {
-    for (const auto type : {PathType::UserDir, PathType::LogDir, PathType::Ps5Dir}) {
+    for (const auto type :
+         {PathType::UserDir, PathType::LogDir, PathType::Ps5Dir, PathType::CustomConfigs}) {
         EXPECT_EQ(Common::FS::GetUserPathString(type),
                   Common::FS::PathToUTF8String(Common::FS::GetUserPath(type)));
     }

@@ -300,7 +300,9 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
     // Default to the firmware version if the SDK version is not given.
     const u32 sdk_version = m_param.sdk_ver != 0 ? m_param.sdk_ver : fw_version;
 
-    // TODO: load the game's own settings once settings can be loaded per game.
+    // Before the log is switched, as the game can have its own log settings.
+    const bool has_game_settings = EmulatorSettings.LoadGameSettings(id);
+    Common::Log::ApplySettings();
 
     if (EmulatorSettings.IsLogSeparate() && !id.empty()) {
         Common::Log::Switch(id + ".log", append_log);
@@ -315,6 +317,10 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
     LOG_INFO(Loader, "Remote {} ({})", Common::g_scm_remote_name, Common::g_scm_remote_url);
     LOG_INFO(Loader, "Built {}", Common::g_scm_date);
 
+    LOG_INFO(Config, "Game's own settings: {}{}", has_game_settings,
+             has_game_settings && EmulatorSettings.GetConfigMode() != ConfigMode::Default
+                 ? " (ignored, by the command line)"
+                 : "");
     LOG_INFO(Config, "Log filter: {}", EmulatorSettings.GetLogFilter());
     LOG_INFO(Config, "Separate log per game: {}", EmulatorSettings.IsLogSeparate());
 

@@ -137,6 +137,16 @@ TEST(ParseTest, Headless) {
     EXPECT_FALSE(ParseOk({GAME_ID, "--", "--headless"}).headless) << "the game's";
 }
 
+TEST(ParseTest, ConfigModes) {
+    const auto none = ParseOk({GAME_ID});
+    EXPECT_FALSE(none.config_global);
+    EXPECT_FALSE(none.config_clean);
+    EXPECT_TRUE(ParseOk({GAME_ID, "--config-global"}).config_global);
+    EXPECT_TRUE(ParseOk({GAME_ID, "--config-clean"}).config_clean);
+    EXPECT_FALSE(ParseOk({GAME_ID, "--", "--config-clean"}).config_clean) << "the game's";
+    EXPECT_GT(ExitCode({GAME_ID, "--config-global", "--config-clean"}), 0) << "one or the other";
+}
+
 // --- Arguments after "--" ----------------------------------------------------
 
 TEST(ParseTest, ArgumentsAfterDoubleDashGoToTheGame) {
