@@ -128,6 +128,9 @@ bool Swapchain::AcquireNextImage() {
         needs_recreation = true;
         break;
     default:
+        if (result == vk::Result::eErrorDeviceLost) {
+            instance.LogDeviceLost();
+        }
         LOG_CRITICAL(Render_Vulkan, "Swapchain acquire returned unknown result {}",
                      vk::to_string(result));
         UNREACHABLE();
@@ -150,6 +153,9 @@ bool Swapchain::Present() {
     if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR) {
         needs_recreation = true;
     } else {
+        if (result == vk::Result::eErrorDeviceLost) {
+            instance.LogDeviceLost();
+        }
         ASSERT_MSG(result == vk::Result::eSuccess, "Swapchain presentation failed: {}",
                    vk::to_string(result));
     }

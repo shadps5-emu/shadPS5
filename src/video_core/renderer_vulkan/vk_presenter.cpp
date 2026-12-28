@@ -329,6 +329,9 @@ bool Presenter::DrawFrame(bool flipped) {
     const vk::Device device = instance->GetDevice();
     SwapFrame& frame = frames[frame_index];
     const auto wait_result = device.waitForFences(frame.fence, true, UINT64_MAX);
+    if (wait_result == vk::Result::eErrorDeviceLost) {
+        instance->LogDeviceLost();
+    }
     ASSERT_MSG(wait_result == vk::Result::eSuccess, "Failed to wait for the frame: {}",
                vk::to_string(wait_result));
 
@@ -534,6 +537,9 @@ bool Presenter::DrawFrame(bool flipped) {
         },
         frame.fence);
     fence_lock.unlock();
+    if (submit_result == vk::Result::eErrorDeviceLost) {
+        instance->LogDeviceLost();
+    }
     ASSERT_MSG(submit_result == vk::Result::eSuccess, "Failed to submit the frame: {}",
                vk::to_string(submit_result));
 
@@ -649,6 +655,9 @@ Frame* Presenter::GetRenderFrame() {
                 break;
             }
             const vk::Result result = device.getFenceStatus(frame->present_done);
+            if (result == vk::Result::eErrorDeviceLost) {
+                instance->LogDeviceLost();
+            }
             ASSERT_MSG(result != vk::Result::eErrorDeviceLost,
                        "Device lost during waiting for a frame");
             if (result == vk::Result::eSuccess) {

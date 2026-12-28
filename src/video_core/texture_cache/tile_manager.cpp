@@ -351,6 +351,7 @@ void TileManager::Dispatch(const ImageInfo& info, bool is_tiler, const Buffer* t
 
     const u32 groups = Common::DivCeil(params.num_texels, GROUP_SIZE);
     const u32 groups_x = std::min(groups, MAX_GROUPS_X);
+    instance.SetCheckpoint(cmdbuf, is_tiler ? "tiling" : "detiling", {}, {groups, 1, 1});
     cmdbuf.dispatch(groups_x, Common::DivCeil(groups, groups_x), 1);
 }
 

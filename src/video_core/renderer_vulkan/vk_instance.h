@@ -14,10 +14,13 @@
 //   2026-12-23  IsSubgroupSize32Supported.
 //   2026-12-24  VK_EXT_mesh_shader: IsMeshShaderSupported, GetMeshShaderProperties and
 //               IsMeshSubgroupSizeSupported.
+//   2026-12-27  SetCheckpoint and LogDeviceLost.
 
 #pragma once
 
+#include <array>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -370,6 +373,14 @@ public:
         return supports_memory_budget;
     }
 
+    /// Marks a place in the commands, that LogDeviceLost gives if the GPU stops there.
+    /// It has what runs there, its shaders' hashes and its size.
+    void SetCheckpoint(vk::CommandBuffer cmdbuf, std::string_view kind, std::array<u64, 2> hashes,
+                       std::array<u32, 3> size) const;
+
+    /// Logs what the driver knows about why the device was lost, once.
+    void LogDeviceLost() const;
+
     /// Returns the amount of memory used.
     [[nodiscard]] u64 GetDeviceMemoryUsage() const;
 
@@ -586,6 +597,20 @@ private:
     bool image_view_min_lod{};
     bool shader_clock{};
     bool mesh_shader{};
+    bool device_fault{};
+    bool checkpoints{};
+    mutable std::mutex device_lost_mutex;
+    mutable bool is_device_lost_logged{};
+    struct Checkpoint {
+        u64 index;
+        std::string_view kind;
+        std::array<u64, 2> hashes;
+        std::array<u32, 3> size;
+    };
+    static constexpr u64 MaxLoggedCheckpoints = 100;
+    /// The last checkpoints that were recorded. The GPU can be some thousands behind.
+    mutable std::array<Checkpoint, 0x10000> recent_checkpoints{};
+    mutable u64 num_checkpoints{};
     bool supports_memory_budget{};
     bool supports_block_texel_view{};
     u64 total_memory_budget{};

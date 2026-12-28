@@ -18,6 +18,7 @@
 //               threads. No image copy or clear detection yet.
 //   2026-12-24  Geometry shaders are drawn as mesh shaders.
 //   2026-12-25  shadPS4's DispatchIndirect. One sized in threads has its size read by the CPU.
+//   2026-12-27  Checkpoints with the shader's hash, for a lost device.
 
 #include "common/div_ceil.h"
 #include "core/debug_state.h"
@@ -50,6 +51,18 @@ static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
     push_data.yoffset = regs.viewport_control.yoffset_enable ? regs.viewports[0].yoffset : 0.f;
     push_data.yscale = regs.viewport_control.yscale_enable ? regs.viewports[0].yscale : 1.f;
     return push_data;
+}
+
+/// What Instance::LogDeviceLost gives for a pipeline: the hash of its compute shader, or those of
+/// its vertex and pixel shaders.
+static std::array<u64, 2> GetCheckpoint(const Pipeline* pipeline) {
+    std::array<u64, 2> hashes{};
+    for (const auto* stage : pipeline->GetStages()) {
+        if (stage != nullptr) {
+            hashes[stage->sw_stage == Shader::SwStage::Fragment ? 1 : 0] = stage->pgm_hash;
+        }
+    }
+    return hashes;
 }
 
 Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime& runtime_,
@@ -427,6 +440,8 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
 
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
+    instance.SetCheckpoint(cmdbuf, "draw", GetCheckpoint(pipeline),
+                           {regs.num_indices, regs.num_instances.NumInstances(), 1});
 
     if (pipeline->IsMesh()) {
         DrawMesh(pipeline);
@@ -519,6 +534,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
 
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
+    instance.SetCheckpoint(cmdbuf, "indirect draw", GetCheckpoint(pipeline), {max_count, 1, 1});
 
     if (is_indexed) {
         ASSERT(sizeof(VkDrawIndexedIndirectCommand) == stride);
@@ -611,6 +627,7 @@ void Rasterizer::DispatchDirect() {
 
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->Handle());
+    instance.SetCheckpoint(cmdbuf, "dispatch", GetCheckpoint(pipeline), groups);
     cmdbuf.dispatch(groups[0], groups[1], groups[2]);
 
     ResetBindings(true);
@@ -656,6 +673,7 @@ void Rasterizer::DispatchIndirect(VAddr address) {
 
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->Handle());
+    instance.SetCheckpoint(cmdbuf, "indirect dispatch", GetCheckpoint(pipeline), {});
     cmdbuf.dispatchIndirect(buffer->Handle(), base);
 
     ResetBindings(true);

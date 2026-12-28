@@ -18,9 +18,12 @@
 //               stopping if VMA can't start.
 //   2026-12-18  Boost's containers, as in shadPS4.
 //   2026-12-24  VK_EXT_mesh_shader, where the device has it.
+//   2026-12-27  LogDeviceLost, with VK_EXT_device_fault and VK_NV_device_diagnostic_checkpoints.
 
 #include <algorithm>
+#include <bit>
 #include <tuple>
+#include <utility>
 #include <SDL3/SDL_vulkan.h>
 #include <boost/container/static_vector.hpp>
 #include <fmt/format.h>
@@ -256,7 +259,7 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceShaderAtomicFloat2FeaturesEXT,
         vk::PhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR,
         vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT, vk::PhysicalDeviceShaderClockFeaturesKHR,
-        vk::PhysicalDeviceMeshShaderFeaturesEXT>();
+        vk::PhysicalDeviceMeshShaderFeaturesEXT, vk::PhysicalDeviceFaultFeaturesEXT>();
     features = feature_chain.get().features;
 
     const vk::StructureChain properties_chain = physical_device.getProperties2<
@@ -404,6 +407,9 @@ bool Instance::CreateDevice() {
     }
     mesh_shader = feature_chain.get<vk::PhysicalDeviceMeshShaderFeaturesEXT>().meshShader &&
                   add_extension(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+    device_fault = feature_chain.get<vk::PhysicalDeviceFaultFeaturesEXT>().deviceFault &&
+                   add_extension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+    checkpoints = add_extension(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
 
     const auto family_properties = physical_device.getQueueFamilyProperties();
     if (family_properties.empty()) {
@@ -593,6 +599,9 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceMeshShaderFeaturesEXT{
             .meshShader = true,
         },
+        vk::PhysicalDeviceFaultFeaturesEXT{
+            .deviceFault = true,
+        },
     };
 
     if (!custom_border_color) {
@@ -650,6 +659,9 @@ bool Instance::CreateDevice() {
     if (!mesh_shader) {
         device_chain.unlink<vk::PhysicalDeviceMeshShaderFeaturesEXT>();
     }
+    if (!device_fault) {
+        device_chain.unlink<vk::PhysicalDeviceFaultFeaturesEXT>();
+    }
 
     auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
     if (device_result != vk::Result::eSuccess) {
@@ -663,6 +675,84 @@ bool Instance::CreateDevice() {
     graphics_queue = device->getQueue(queue_family_index, 0);
     present_queue = device->getQueue(queue_family_index, 0);
     return CreateAllocator();
+}
+
+void Instance::SetCheckpoint(vk::CommandBuffer cmdbuf, std::string_view kind,
+                             std::array<u64, 2> hashes, std::array<u32, 3> size) const {
+    if (!checkpoints) {
+        return;
+    }
+    std::scoped_lock lock{device_lost_mutex};
+    const u64 index = ++num_checkpoints;
+    recent_checkpoints[index % recent_checkpoints.size()] = {index, kind, hashes, size};
+    cmdbuf.setCheckpointNV(std::bit_cast<const void*>(index));
+}
+
+void Instance::LogDeviceLost() const {
+    // More than one thread can find that the device is lost.
+    std::scoped_lock lock{device_lost_mutex};
+    if (std::exchange(is_device_lost_logged, true)) {
+        return;
+    }
+    LOG_ERROR(Render_Vulkan, "The device is lost");
+    if (supports_memory_budget) {
+        LOG_ERROR(Render_Vulkan, "GPU memory: {} MiB used of a budget of {} MiB",
+                  GetDeviceMemoryUsage() / 1_MB, total_memory_budget / 1_MB);
+    }
+    if (checkpoints) {
+        // The top of the pipe is the last draw or dispatch that the GPU read. The one that hangs
+        // can be that, one of the emulator's own right after it, or a dispatch before it that the
+        // GPU still ran beside the others.
+        u64 last{};
+        for (const auto& checkpoint : graphics_queue.getCheckpointDataNV()) {
+            const u64 index = std::bit_cast<u64>(checkpoint.pCheckpointMarker);
+            LOG_ERROR(Render_Vulkan, "GPU checkpoint at {}: {}", vk::to_string(checkpoint.stage),
+                      index);
+            last = std::max(last, index);
+        }
+        const u64 first = last > MaxLoggedCheckpoints ? last - MaxLoggedCheckpoints : 0;
+        for (u64 index = first + 1; index <= last; ++index) {
+            const auto& recent = recent_checkpoints[index % recent_checkpoints.size()];
+            if (recent.index == index) {
+                LOG_ERROR(Render_Vulkan, "GPU work {}: {} {:#x} {:#x}, {}x{}x{}", index,
+                          recent.kind, recent.hashes[0], recent.hashes[1], recent.size[0],
+                          recent.size[1], recent.size[2]);
+            }
+        }
+    }
+    if (!device_fault) {
+        return;
+    }
+    vk::DeviceFaultCountsEXT counts{};
+    if (const auto result = device->getFaultInfoEXT(&counts, nullptr);
+        result != vk::Result::eSuccess) {
+        LOG_ERROR(Render_Vulkan, "No fault information: {}", vk::to_string(result));
+        return;
+    }
+    std::vector<vk::DeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
+    std::vector<vk::DeviceFaultVendorInfoEXT> vendor_infos(counts.vendorInfoCount);
+    counts.vendorBinarySize = 0;
+    vk::DeviceFaultInfoEXT info{
+        .pAddressInfos = addresses.data(),
+        .pVendorInfos = vendor_infos.data(),
+    };
+    const auto result = device->getFaultInfoEXT(&counts, &info);
+    if (result != vk::Result::eSuccess && result != vk::Result::eIncomplete) {
+        LOG_ERROR(Render_Vulkan, "No fault information: {}", vk::to_string(result));
+        return;
+    }
+    LOG_ERROR(Render_Vulkan, "GPU fault: {}", info.description.data());
+    addresses.resize(counts.addressInfoCount);
+    vendor_infos.resize(counts.vendorInfoCount);
+    for (const auto& address : addresses) {
+        LOG_ERROR(Render_Vulkan, "GPU fault address: {} {:#x}, precision {:#x}",
+                  vk::to_string(address.addressType), address.reportedAddress,
+                  address.addressPrecision);
+    }
+    for (const auto& vendor : vendor_infos) {
+        LOG_ERROR(Render_Vulkan, "GPU fault: {}, code {:#x}, data {:#x}", vendor.description.data(),
+                  vendor.vendorFaultCode, vendor.vendorFaultData);
+    }
 }
 
 bool Instance::CreateAllocator() {
