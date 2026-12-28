@@ -23,6 +23,9 @@
 //   2026-12-13  Registered as HLE exports, for the new linker.
 //   2026-12-23  getrusage's times, by which the games' libc.prx has clock().
 //   2026-12-26  The TSC's ratio is for the guest's own rdtsc too.
+//   2026-12-28  sceKernelConvertLocaltimeToUtc as libc's mktime calls it, after shadPS4's #5848: it
+//               takes tm_isdst and fills in a ProsperoKernelTimesec. The daylight saving time that
+//               both conversions return is the timezone's, also while it isn't in effect.
 
 #include <algorithm>
 #include <array>
@@ -724,8 +727,9 @@ LocalOffsets HostOffsets(s64 utc) {
     const auto t = static_cast<std::time_t>(utc);
     std::tm local{};
 #ifdef _WIN64
+    // One before 1970 has no local time here: it's standard time.
     if (localtime_s(&local, &t) != 0) {
-        return {};
+        local.tm_isdst = 0;
     }
     _tzset();
     long west = 0;
@@ -743,10 +747,21 @@ LocalOffsets HostOffsets(s64 utc) {
 #endif
 }
 
+// The timezone's daylight saving time around the UTC time, also if it isn't in effect then.
+s64 DaylightSaving(s64 utc) {
+    constexpr s64 HalfYear = 182 * 86400;
+    for (const s64 time : {utc, utc + HalfYear, utc - HalfYear}) {
+        if (const s64 dst = HostOffsets(time).dst; dst != 0) {
+            return dst;
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 s32 PS5_SYSV_ABI sceKernelConvertUtcToLocaltime(s64 time, s64* local_time,
-                                                ProsperoKernelTimesec* st, u64* dst_sec) {
+                                                ProsperoKernelTimesec* st, s32* dst_sec) {
     const auto offsets = HostOffsets(time);
     if (local_time != nullptr) {
         *local_time = time + offsets.standard + offsets.dst;
@@ -757,27 +772,33 @@ s32 PS5_SYSV_ABI sceKernelConvertUtcToLocaltime(s64 time, s64* local_time,
         st->dst_sec = static_cast<u32>(offsets.dst);
     }
     if (dst_sec != nullptr) {
-        *dst_sec = static_cast<u64>(offsets.dst);
+        *dst_sec = static_cast<s32>(DaylightSaving(time));
     }
     return PROSPERO_OK;
 }
 
-s32 PS5_SYSV_ABI sceKernelConvertLocaltimeToUtc(s64 local_time, s64 /*reserved*/, s64* utc_time,
-                                                ProsperoKernelTimezone* tz, s32* dst_seconds) {
-    if (tz == nullptr) {
-        return PROSPERO_KERNEL_ERROR_EINVAL;
-    }
-    // The offsets at the UTC time the local time is about, found from the standard offset.
-    const auto guess = HostOffsets(local_time);
-    const auto offsets = HostOffsets(local_time - guess.standard);
-    // As sceKernelGettimezone gives it.
-    tz->tz_minuteswest = static_cast<s32>(offsets.standard / 60);
-    tz->tz_dsttime = static_cast<s32>(offsets.dst / 60);
+s32 PS5_SYSV_ABI sceKernelConvertLocaltimeToUtc(s64 local_time, s32 is_dst, s64* utc_time,
+                                                ProsperoKernelTimesec* st, s32* dst_seconds) {
+    const s64 standard_utc = local_time - HostOffsets(local_time).standard;
+    const s64 saving = DaylightSaving(standard_utc);
+    const s64 dst_utc = standard_utc - saving;
+    // When the clocks go back an hour is there twice, and is_dst says which it is. When they go
+    // forward one is missing, which counts as standard time.
+    const bool is_standard_valid = HostOffsets(standard_utc).dst == 0;
+    const bool is_dst_valid = saving != 0 && HostOffsets(dst_utc).dst != 0;
+    const bool use_dst = is_dst_valid && (!is_standard_valid || is_dst > 0);
+    const s64 utc = use_dst ? dst_utc : standard_utc;
     if (utc_time != nullptr) {
-        *utc_time = local_time - offsets.standard - offsets.dst;
+        *utc_time = utc;
     }
+    if (st != nullptr) {
+        st->t = utc;
+        st->west_sec = static_cast<u32>(HostOffsets(utc).standard);
+        st->dst_sec = static_cast<u32>(use_dst ? saving : 0);
+    }
+    // mktime takes this off for a time in winter that is_dst says is daylight saving time.
     if (dst_seconds != nullptr) {
-        *dst_seconds = static_cast<s32>(offsets.dst);
+        *dst_seconds = static_cast<s32>(saving);
     }
     return PROSPERO_OK;
 }

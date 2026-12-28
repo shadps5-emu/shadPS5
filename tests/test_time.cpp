@@ -65,22 +65,24 @@ void ExpectConversions() {
     for (const s64 utc : TIMES) {
         s64 local = 0;
         ProsperoKernelTimesec st{};
-        u64 dst = 99;
+        s32 dst = 99;
         ASSERT_EQ(sceKernelConvertUtcToLocaltime(utc, &local, &st, &dst), PROSPERO_OK);
         ExpectLocalTime(utc, local);
         EXPECT_EQ(st.t, utc);
         EXPECT_EQ(local - utc, static_cast<s32>(st.west_sec) + static_cast<s64>(st.dst_sec));
-        EXPECT_EQ(dst, st.dst_sec);
-        EXPECT_EQ(dst, Local(utc).tm_isdst > 0 ? 3600u : 0u) << utc;
+        EXPECT_EQ(st.dst_sec, Local(utc).tm_isdst > 0 ? 3600u : 0u) << utc;
+        // The timezone's, also in winter.
+        if (st.dst_sec != 0) {
+            EXPECT_EQ(dst, static_cast<s32>(st.dst_sec));
+        }
 
         s64 back = 0;
-        ProsperoKernelTimezone tz{};
-        s32 dst_seconds = 99;
-        ASSERT_EQ(sceKernelConvertLocaltimeToUtc(local, 0, &back, &tz, &dst_seconds), PROSPERO_OK);
+        ProsperoKernelTimesec back_st{};
+        ASSERT_EQ(sceKernelConvertLocaltimeToUtc(local, -1, &back, &back_st, nullptr), PROSPERO_OK);
         EXPECT_EQ(back, utc);
-        EXPECT_EQ(tz.tz_minuteswest * 60, static_cast<s32>(st.west_sec));
-        EXPECT_EQ(tz.tz_dsttime * 60, static_cast<s32>(st.dst_sec));
-        EXPECT_EQ(dst_seconds, static_cast<s32>(st.dst_sec));
+        EXPECT_EQ(back_st.t, utc);
+        EXPECT_EQ(back_st.west_sec, st.west_sec);
+        EXPECT_EQ(back_st.dst_sec, st.dst_sec);
     }
 }
 
@@ -100,17 +102,47 @@ TEST(TimeTest, ConvertsWithDaylightSavingTime) {
 
     s64 winter = 0;
     s64 summer = 0;
-    u64 dst = 0;
+    s32 dst = 0;
     ProsperoKernelTimesec st{};
     EXPECT_EQ(sceKernelConvertUtcToLocaltime(1700000000, &winter, &st, &dst), PROSPERO_OK);
     EXPECT_EQ(winter, 1700000000 - 5 * 3600);
     EXPECT_EQ(static_cast<s32>(st.west_sec), -5 * 3600);
-    EXPECT_EQ(dst, 0u);
+    EXPECT_EQ(st.dst_sec, 0u);
+    EXPECT_EQ(dst, 3600);
     EXPECT_EQ(sceKernelConvertUtcToLocaltime(1690000000, &summer, &st, &dst), PROSPERO_OK);
     EXPECT_EQ(summer, 1690000000 - 4 * 3600);
     EXPECT_EQ(static_cast<s32>(st.west_sec), -5 * 3600);
-    EXPECT_EQ(dst, 3600u);
+    EXPECT_EQ(dst, 3600);
     ExpectConversions();
+
+    const auto to_utc = [&](s64 local, s32 is_dst, s32 expected_dst) {
+        s64 utc = 0;
+        s32 dst_seconds = 99;
+        EXPECT_EQ(sceKernelConvertLocaltimeToUtc(local, is_dst, &utc, &st, &dst_seconds),
+                  PROSPERO_OK);
+        EXPECT_EQ(static_cast<s32>(st.dst_sec), expected_dst);
+        // The timezone's, whether it's in effect or not.
+        EXPECT_EQ(dst_seconds, 3600);
+        return utc;
+    };
+    // 2023-11-05 01:30, which is there twice.
+    EXPECT_EQ(to_utc(1699147800, 0, 0), 1699147800 + 5 * 3600);
+    EXPECT_EQ(to_utc(1699147800, 1, 3600), 1699147800 + 4 * 3600);
+    // 2023-03-12 02:30, which isn't: standard time.
+    EXPECT_EQ(to_utc(1678588200, 0, 0), 1678588200 + 5 * 3600);
+    EXPECT_EQ(to_utc(1678588200, 1, 0), 1678588200 + 5 * 3600);
+    // Winter and summer, whatever tm_isdst says.
+    EXPECT_EQ(to_utc(winter, 1, 0), 1700000000);
+    EXPECT_EQ(to_utc(summer, 0, 3600), 1690000000);
+
+    // One that has none.
+    setenv("TZ", "JST-9", 1);
+    tzset();
+    s64 utc = 0;
+    EXPECT_EQ(sceKernelConvertLocaltimeToUtc(1700000000, 1, &utc, &st, &dst), PROSPERO_OK);
+    EXPECT_EQ(utc, 1700000000 - 9 * 3600);
+    EXPECT_EQ(static_cast<s32>(st.west_sec), 9 * 3600);
+    EXPECT_EQ(dst, 0);
 
     if (saved) {
         setenv("TZ", saved->c_str(), 1);
@@ -121,17 +153,10 @@ TEST(TimeTest, ConvertsWithDaylightSavingTime) {
 }
 #endif
 
-TEST(TimeTest, LocaltimeToUtcNeedsTheTimezone) {
-    s64 utc = 7;
-    EXPECT_EQ(sceKernelConvertLocaltimeToUtc(1700000000, 0, &utc, nullptr, nullptr),
-              PROSPERO_KERNEL_ERROR_EINVAL);
-    EXPECT_EQ(utc, 7);
-}
-
 TEST(TimeTest, OutputsAreOptional) {
     EXPECT_EQ(sceKernelConvertUtcToLocaltime(1700000000, nullptr, nullptr, nullptr), PROSPERO_OK);
-    ProsperoKernelTimezone tz{};
-    EXPECT_EQ(sceKernelConvertLocaltimeToUtc(1700000000, 0, nullptr, &tz, nullptr), PROSPERO_OK);
+    EXPECT_EQ(sceKernelConvertLocaltimeToUtc(1700000000, 0, nullptr, nullptr, nullptr),
+              PROSPERO_OK);
 }
 
 TEST(TimeTest, TscCountsAtThePs5sFrequency) {

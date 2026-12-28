@@ -99,9 +99,9 @@ s32 PS5_SYSV_ABI sceKernelClockGettime(u32 clock_id, ProsperoKernelTimespec* tp)
 s32 PS5_SYSV_ABI sceKernelGettimezone(ProsperoKernelTimezone* tz);
 s32 PS5_SYSV_ABI sceKernelUsleep(u32 microseconds);
 s32 PS5_SYSV_ABI sceKernelConvertUtcToLocaltime(s64 time, s64* local_time,
-                                                ProsperoKernelTimesec* st, u64* dst_sec);
-s32 PS5_SYSV_ABI sceKernelConvertLocaltimeToUtc(s64 local_time, s64 reserved, s64* utc_time,
-                                                ProsperoKernelTimezone* tz, s32* dst_seconds);
+                                                ProsperoKernelTimesec* st, s32* dst_sec);
+s32 PS5_SYSV_ABI sceKernelConvertLocaltimeToUtc(s64 local_time, s32 is_dst, s64* utc_time,
+                                                ProsperoKernelTimesec* st, s32* dst_seconds);
 s32 PS5_SYSV_ABI posix_clock_gettime(u32 clock_id, ProsperoKernelTimespec* ts);
 s32 PS5_SYSV_ABI posix_getrusage(s32 who, ProsperoKernelRusage* usage);
 
