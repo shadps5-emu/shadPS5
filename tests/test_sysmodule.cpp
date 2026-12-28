@@ -252,27 +252,27 @@ TEST_F(SysmoduleTest, CountsLoadsAndUnloads) {
     EXPECT_EQ(unload(0), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(unload(0x9999), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
 
-    // libSceErrorDialog (0xac): no file and no HLE, so it counts as
+    // libSceBemp2sys (0xc1): no file and no HLE, so it counts as
     // loaded.
     s32 handle = -1;
-    EXPECT_EQ(is_loaded(0xac), PROSPERO_SYSMODULE_ERROR_UNLOADED);
-    EXPECT_EQ(handle_of(0xac, &handle), PROSPERO_SYSMODULE_ERROR_UNLOADED);
-    EXPECT_EQ(load(0xac), PROSPERO_OK);
-    EXPECT_EQ(is_loaded(0xac), PROSPERO_OK);
-    EXPECT_EQ(handle_of(0xac, &handle), PROSPERO_OK);
+    EXPECT_EQ(is_loaded(0xc1), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    EXPECT_EQ(handle_of(0xc1, &handle), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    EXPECT_EQ(load(0xc1), PROSPERO_OK);
+    EXPECT_EQ(is_loaded(0xc1), PROSPERO_OK);
+    EXPECT_EQ(handle_of(0xc1, &handle), PROSPERO_OK);
     EXPECT_EQ(handle, 100) << "the first that counts as loaded";
-    EXPECT_EQ(handle_of(0xac, nullptr), PROSPERO_OK);
+    EXPECT_EQ(handle_of(0xc1, nullptr), PROSPERO_OK);
     EXPECT_EQ(handle_of(0, &handle), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(handle_of(0x80000000, &handle), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(NumModules(), modules) << "nothing loaded";
 
     // Loaded twice, so unloaded twice.
-    EXPECT_EQ(load(0xac), PROSPERO_OK);
-    EXPECT_EQ(unload(0xac), PROSPERO_OK);
-    EXPECT_EQ(is_loaded(0xac), PROSPERO_OK);
-    EXPECT_EQ(unload(0xac), PROSPERO_OK);
-    EXPECT_EQ(is_loaded(0xac), PROSPERO_SYSMODULE_ERROR_UNLOADED);
-    EXPECT_EQ(unload(0xac), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    EXPECT_EQ(load(0xc1), PROSPERO_OK);
+    EXPECT_EQ(unload(0xc1), PROSPERO_OK);
+    EXPECT_EQ(is_loaded(0xc1), PROSPERO_OK);
+    EXPECT_EQ(unload(0xc1), PROSPERO_OK);
+    EXPECT_EQ(is_loaded(0xc1), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    EXPECT_EQ(unload(0xc1), PROSPERO_SYSMODULE_ERROR_UNLOADED);
 
     // libSceNgs2.native (0xb) loads libSceAjmi (internal 0x8000007e) first.
     EXPECT_EQ(is_loaded_internal(0x8000007e), PROSPERO_SYSMODULE_ERROR_UNLOADED);
@@ -308,29 +308,29 @@ TEST_F(SysmoduleTest, CountsLoadsAndUnloads) {
 
     // With arguments: the last must be 0, and the result is the module's.
     s32 result = -1;
-    EXPECT_EQ(load_with_arg(0xac, 0, nullptr, 1, &result), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
+    EXPECT_EQ(load_with_arg(0xc1, 0, nullptr, 1, &result), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(result, -1);
-    EXPECT_EQ(load_with_arg(0xac, 0, nullptr, 0, &result), PROSPERO_OK);
+    EXPECT_EQ(load_with_arg(0xc1, 0, nullptr, 0, &result), PROSPERO_OK);
     EXPECT_EQ(result, PROSPERO_OK);
     result = -1;
-    EXPECT_EQ(unload_with_arg(0xac, 0, nullptr, 1, &result),
+    EXPECT_EQ(unload_with_arg(0xc1, 0, nullptr, 1, &result),
               PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(unload_with_arg(0x80000000, 0, nullptr, 0, &result),
               PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
     EXPECT_EQ(result, -1);
     // Nothing is unloaded for a module that only counts as loaded: no result.
-    EXPECT_EQ(unload_with_arg(0xac, 0, nullptr, 0, &result), PROSPERO_OK);
+    EXPECT_EQ(unload_with_arg(0xc1, 0, nullptr, 0, &result), PROSPERO_OK);
     EXPECT_EQ(result, -1);
     EXPECT_EQ(load_with_arg(0, 0, nullptr, 0, &result), PROSPERO_SYSMODULE_ERROR_INVALID_VALUE);
 
     EXPECT_EQ(camera(), 0);
 
     // A game's end: nothing counts as loaded, and handles start over.
-    EXPECT_EQ(load(0xac), PROSPERO_OK);
+    EXPECT_EQ(load(0xc1), PROSPERO_OK);
     SysModule::Reset();
-    EXPECT_EQ(is_loaded(0xac), PROSPERO_SYSMODULE_ERROR_UNLOADED);
-    EXPECT_EQ(load(0xac), PROSPERO_OK);
-    EXPECT_EQ(handle_of(0xac, &handle), PROSPERO_OK);
+    EXPECT_EQ(is_loaded(0xc1), PROSPERO_SYSMODULE_ERROR_UNLOADED);
+    EXPECT_EQ(load(0xc1), PROSPERO_OK);
+    EXPECT_EQ(handle_of(0xc1, &handle), PROSPERO_OK);
     EXPECT_EQ(handle, 100);
 }
 
@@ -356,8 +356,8 @@ TEST_F(SysmoduleTest, LoadsSystemModulesFromTheFolder) {
     EXPECT_EQ(started, 1u) << "only counted";
 
     // A module that isn't allowed isn't loaded from the folder, even when it's there.
-    Write(sys / "libSceErrorDialog.sprx", SystemModule("libSceErrorDialog"));
-    EXPECT_EQ(load(0xac), PROSPERO_OK);
+    Write(sys / "libSceBemp2sys.sprx", SystemModule("libSceBemp2sys"));
+    EXPECT_EQ(load(0xc1), PROSPERO_OK);
     EXPECT_EQ(NumModules(), modules + 2);
 
     // An allowed one that isn't there counts as loaded, with nothing in its place.
@@ -413,11 +413,11 @@ TEST_F(SysmoduleTest, LoadsSystemModulesFromTheFolder) {
     EXPECT_EQ(load(0x17), PROSPERO_KERNEL_ERROR_EINVAL);
 
     // The library refuses a load past its count's limit.
-    Row(0xac).is_loaded = 0x7fffffff;
-    EXPECT_EQ(load(0xac), PROSPERO_SYSMODULE_ERROR_FATAL);
-    Row(0xac).is_loaded = 0x7ffffffe;
-    EXPECT_EQ(load(0xac), PROSPERO_OK);
-    EXPECT_EQ(Row(0xac).is_loaded, 0x7fffffff);
+    Row(0xc1).is_loaded = 0x7fffffff;
+    EXPECT_EQ(load(0xc1), PROSPERO_SYSMODULE_ERROR_FATAL);
+    Row(0xc1).is_loaded = 0x7ffffffe;
+    EXPECT_EQ(load(0xc1), PROSPERO_OK);
+    EXPECT_EQ(Row(0xc1).is_loaded, 0x7fffffff);
 }
 
 TEST_F(SysmoduleTest, UnloadsWhatItLoaded) {
@@ -716,12 +716,12 @@ TEST_F(SysmoduleTest, NeededSystemModules) {
 }
 
 TEST_F(SysmoduleTest, NeededModulesThatMayNotLoadFromTheFolder) {
-    // libSceErrorDialog isn't allowed from /system/common/lib, so it's left to stubs even
+    // libSceBemp2sys isn't allowed from /system/common/lib, so it's left to stubs even
     // when it's there.
-    Write(sys / "libSceErrorDialog.sprx", SystemModule("libSceErrorDialog"));
-    ASSERT_EQ(Start({"libSceErrorDialog.prx"}), KernelError::Ok);
-    EXPECT_EQ(Find("libSceErrorDialog.sprx"), nullptr);
-    EXPECT_NE(Log().find("Left to HLE: libSceErrorDialog.prx"), std::string::npos);
+    Write(sys / "libSceBemp2sys.sprx", SystemModule("libSceBemp2sys"));
+    ASSERT_EQ(Start({"libSceBemp2sys.prx"}), KernelError::Ok);
+    EXPECT_EQ(Find("libSceBemp2sys.sprx"), nullptr);
+    EXPECT_NE(Log().find("Left to HLE: libSceBemp2sys.prx"), std::string::npos);
 }
 
 TEST_F(SysmoduleTest, NeededNativeModulesAreHle) {
@@ -820,7 +820,7 @@ TEST_F(SysmoduleTest, TellsItsModulesAddresses) {
 
     Write(sys / "libSceJson2.sprx", SystemModule("libSceJson2"));
     EXPECT_EQ(load(0xe7), PROSPERO_OK);
-    EXPECT_EQ(load(0xac), PROSPERO_OK) << "counts as loaded";
+    EXPECT_EQ(load(0xc1), PROSPERO_OK) << "counts as loaded";
     s32 handle = -1;
     ASSERT_EQ(handle_of(0xe7, &handle), PROSPERO_OK);
     const auto* json = dl().FindObjByHandle(handle);

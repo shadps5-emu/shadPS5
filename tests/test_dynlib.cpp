@@ -720,8 +720,10 @@ void PS5_SYSV_ABI FakeThrow(u64 a0, u64 a1, u64 a2) {
 using ThrowFn = void(PS5_SYSV_ABI*)(u64, u64, u64);
 
 // As the game calls it. A guest-ABI caller: MinGW's GCC can't make this call from a test.
-PS5_SYSV_ABI void CallAsTheGame(VAddr function, u64 a0, u64 a1, u64 a2) {
+// The call stays in here, as the log is checked for where it came from.
+__attribute__((noinline)) PS5_SYSV_ABI void CallAsTheGame(VAddr function, u64 a0, u64 a1, u64 a2) {
     reinterpret_cast<ThrowFn>(function)(a0, a1, a2);
+    asm volatile(""); // not a tail call
 }
 
 // An Itanium type_info: a vtable, then the mangled name.
