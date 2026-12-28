@@ -78,6 +78,24 @@ TEST_F(SystemTest, TheLanguageIsTheSettings) {
     EXPECT_EQ(Param(400), 4);
 }
 
+TEST_F(SystemTest, TheDateAndTimeFormatsAreTheSettings) {
+    for (const s32 format : {0, 1, 2}) {
+        EmulatorSettings.SetDateFormat(format);
+        EXPECT_EQ(Param(2), format);
+    }
+    for (const s32 format : {0, 1}) {
+        EmulatorSettings.SetTimeFormat(format);
+        EXPECT_EQ(Param(3), format);
+    }
+    // The default for one that a game wouldn't know.
+    for (const s32 format : {-1, 3}) {
+        EmulatorSettings.SetDateFormat(format);
+        EmulatorSettings.SetTimeFormat(format);
+        EXPECT_EQ(Param(2), 1);
+        EXPECT_EQ(Param(3), 1);
+    }
+}
+
 // A game gets another language in place of one its SDK is older than.
 TEST_F(SystemTest, TheLanguagesTheSdkKnows) {
     auto& dynlib = Core::CurProc().p_dynlib;

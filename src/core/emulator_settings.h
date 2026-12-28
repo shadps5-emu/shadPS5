@@ -15,6 +15,7 @@
 //   2026-12-22  Debug aslr and aslr_seed, for the guest's address randomization.
 //   2026-12-23  shadPS4's trophy_popup_disabled, trophy_notification_duration and
 //               trophy_notification_side.
+//   2026-12-28  date_format and time_format.
 
 #pragma once
 
@@ -128,6 +129,10 @@ struct GeneralSettings {
     Setting<bool> show_fps_counter{false};
     // The system language, as sceSystemServiceParamGetInt gives it: 1 is English (US).
     Setting<int> console_language{1};
+    // How games write dates and times, as sceSystemServiceParamGetInt gives them. The date: 0 is
+    // YYYY/MM/DD, 1 is DD/MM/YYYY and 2 is MM/DD/YYYY. The time: 0 is 12 hours and 1 is 24.
+    Setting<int> date_format{1};
+    Setting<int> time_format{1};
     // The game's sound volume, in percent.
     Setting<int> volume_slider{100};
     // The notice of a trophy: its time in seconds, and where it comes from: "right", "left",
@@ -140,6 +145,8 @@ struct GeneralSettings {
         install_dirs.reset_game_specific();
         show_fps_counter.reset_game_specific();
         console_language.reset_game_specific();
+        date_format.reset_game_specific();
+        time_format.reset_game_specific();
         volume_slider.reset_game_specific();
         trophy_popup_disabled.reset_game_specific();
         trophy_notification_duration.reset_game_specific();
@@ -147,8 +154,9 @@ struct GeneralSettings {
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GeneralSettings, install_dirs, show_fps_counter,
-                                   console_language, volume_slider, trophy_popup_disabled,
-                                   trophy_notification_duration, trophy_notification_side)
+                                   console_language, date_format, time_format, volume_slider,
+                                   trophy_popup_disabled, trophy_notification_duration,
+                                   trophy_notification_side)
 
 // -------------------------------
 // Log settings
@@ -417,6 +425,8 @@ public:
     // General settings
     SETTING_FORWARD_BOOL(m_general, ShowFpsCounter, show_fps_counter)
     SETTING_FORWARD(m_general, ConsoleLanguage, console_language)
+    SETTING_FORWARD(m_general, DateFormat, date_format)
+    SETTING_FORWARD(m_general, TimeFormat, time_format)
     SETTING_FORWARD(m_general, VolumeSlider, volume_slider)
     SETTING_FORWARD_BOOL(m_general, TrophyPopupDisabled, trophy_popup_disabled)
     SETTING_FORWARD(m_general, TrophyNotificationDuration, trophy_notification_duration)

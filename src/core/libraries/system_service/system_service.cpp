@@ -11,6 +11,7 @@
 //   2026-12-23  sceSystemServiceReceiveEvent, which has none.
 //   2026-12-23  sceSystemServiceParamGetString, for the console's name.
 //   2026-12-23  shadPS4's sceSystemServiceGetDisplaySafeAreaInfo.
+//   2026-12-28  The date's and the time's formats are settings.
 
 #include <algorithm>
 #include <atomic>
@@ -57,6 +58,22 @@ s32 TimeZoneMinutes() {
     const long summertime = local.tm_isdst > 0 ? 3600 : 0;
     return static_cast<s32>((local.tm_gmtoff - summertime) / 60);
 #endif
+}
+
+// The settings, or the default for a value that isn't a format.
+s32 DateFormat() {
+    using enum ProsperoSystemParamDateFormat;
+    const auto format =
+        static_cast<ProsperoSystemParamDateFormat>(EmulatorSettings.GetDateFormat());
+    const bool is_known = format == FmtYYYYMMDD || format == FmtDDMMYYYY || format == FmtMMDDYYYY;
+    return static_cast<s32>(is_known ? format : FmtDDMMYYYY);
+}
+
+s32 TimeFormat() {
+    using enum ProsperoSystemParamTimeFormat;
+    const auto format =
+        static_cast<ProsperoSystemParamTimeFormat>(EmulatorSettings.GetTimeFormat());
+    return static_cast<s32>(format == Fmt12Hour ? Fmt12Hour : Fmt24Hour);
 }
 
 // The console's language, or the one the game gets in its place when its SDK is older than it.
@@ -142,10 +159,10 @@ s32 PS5_SYSV_ABI sceSystemServiceParamGetInt(ProsperoSystemServiceParamId param_
         *value = EmulatorSettings.GetConsoleLanguage();
         break;
     case ProsperoSystemServiceParamId::DateFormat:
-        *value = static_cast<s32>(ProsperoSystemParamDateFormat::FmtDDMMYYYY);
+        *value = DateFormat();
         break;
     case ProsperoSystemServiceParamId::TimeFormat:
-        *value = static_cast<s32>(ProsperoSystemParamTimeFormat::Fmt24Hour);
+        *value = TimeFormat();
         break;
     case ProsperoSystemServiceParamId::TimeZone:
         *value = TimeZoneMinutes();
