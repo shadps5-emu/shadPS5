@@ -38,6 +38,10 @@
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/texture_cache.h"
 
+#include <array>
+#include <atomic>
+#include <cstring>
+#include <fmt/ranges.h>
 #include <vulkan/vulkan_format_traits.hpp>
 
 namespace Vulkan {
@@ -1094,6 +1098,24 @@ void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bin
                         "data_format={}, num_format={}",
                         tsharp.Address(), tsharp.Width() + 1, static_cast<u32>(data_fmt),
                         static_cast<u32>(num_fmt));
+            image_bindings[num_images++].image_id = {};
+            write_image_descriptor(image_idx, 1, image_desc.is_written);
+            continue;
+        }
+
+        if (!OberonToVK::HasSurfaceFormat(data_fmt, num_fmt)) {
+            static std::atomic<u32> num_logged{};
+            if (num_logged < 16 && num_logged++ < 16) {
+                std::array<u32, 8> words;
+                static_assert(sizeof(words) == sizeof(tsharp));
+                std::memcpy(words.data(), &tsharp, sizeof(words));
+                LOG_ERROR(Render_Vulkan,
+                          "Image {} of {} shader {:#x} has a format that isn't supported, {} {}: "
+                          "it's left out. Its descriptor: {:08x}, user data: {:08x}",
+                          image_idx, stage.hw_stage, stage.pgm_hash, static_cast<u32>(data_fmt),
+                          static_cast<u32>(num_fmt), fmt::join(words, " "),
+                          fmt::join(stage.user_data, " "));
+            }
             image_bindings[num_images++].image_id = {};
             write_image_descriptor(image_idx, 1, image_desc.is_written);
             continue;

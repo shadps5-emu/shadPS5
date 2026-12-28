@@ -827,6 +827,22 @@ TEST_F(RasterizerTest, SamplesTexturesFromTheGamesMemory) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// A broken descriptor's texture is left out: Vulkan doesn't have the format.
+TEST_F(RasterizerTest, LeavesTexturesOfUnknownFormatsOut) {
+    SetTarget();
+    SetPixelShader(PsTexture, 16, AmdGpu::ShaderExportFormat::ABGR_FP16);
+    SetTexture(0x40302010);
+    // 10_11_11_UNORM, in the second word.
+    u32& word = Regs().ps_program.user_data[1];
+    word = (word & ~(0x1FFu << 20)) | 30u << 20;
+    constexpr std::array<float, 9> Screen = {-1.0f, -1.0f, 0.0f, 3.0f, -1.0f,
+                                             0.0f,  -1.0f, 3.0f, 0.0f};
+    SetVertexShader(VsFetch, true, Screen);
+    Submit(DrawAuto());
+    EXPECT_NE(Pixel(5, 5), 0x40302010u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // The game's writes to the target between draws are seen: the second draw, over the top left
 // half, leaves the game's zeros in the rest.
 void RasterizerTest::DrawThenWriteTheVertices() {
@@ -1076,6 +1092,40 @@ TEST_F(RasterizerTest, DownloadsKeepWhatTheGameWroteLater) {
         EXPECT_EQ(data[Count], 6u);
         EXPECT_EQ(data[Count + 1], 7u);
     }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The game reuses a part of a page that the GPU has written, as for a texture's descriptor. A read
+// of what the GPU wrote elsewhere on the page leaves that alone.
+TEST_F(RasterizerTest, DownloadsKeepTheGamesPartsOfAPage) {
+    u32* page = At<u32>(Common::AlignUp(VerticesOffset, 4_KB));
+    std::fill_n(page, 1024, 7u);
+    const auto fill = [&](u32 at, u32 count, u32 first) {
+        std::array<u32, 5> ud{};
+        Put(ud, 0, MakeBuffer(page + at, 4, count, Format32Float));
+        ud[4] = first;
+        Dispatch(CsFill, ud, count, 0x21);
+    };
+    const auto check = [&](u32 at, u32 count, u32 first, u32 step) {
+        for (u32 i = 0; i < count; ++i) {
+            ASSERT_EQ(page[at + i], first + i * step) << at + i;
+        }
+    };
+    fill(64, 64, 1000);
+    fill(256, 64, 2000);
+    fill(512, 64, 3000);
+    std::fill_n(page + 256, 64, 5u);
+    rasterizer->ReadMemory(reinterpret_cast<VAddr>(page + 64), 16);
+    check(0, 64, 7, 0);
+    check(64, 64, 1000, 1);
+    check(256, 64, 5, 0);
+    check(512, 64, 3000, 1);
+    // The GPU writes after the game again.
+    fill(256, 64, 4000);
+    page[0] = 8;
+    rasterizer->ReadMemory(reinterpret_cast<VAddr>(page + 256), 16);
+    check(256, 64, 4000, 1);
+    EXPECT_EQ(page[0], 8u);
     EXPECT_TRUE(NoValidationErrors());
 }
 

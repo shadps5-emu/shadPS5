@@ -14,9 +14,12 @@
 //               next fence, as games read the GPU's results that way.
 //   2026-12-28  A download leaves the pages alone that the CPU has written after the GPU. The GPU's
 //               old data could replace commands that the game had just written there.
+//   2026-12-28  The same for a part of a page, by a hash of what it had before the GPU wrote it.
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <ranges>
 #include <vector>
 #include <magic_enum/magic_enum.hpp>
 #include <xxhash.h>
@@ -159,6 +162,7 @@ void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_lock
 void BufferCache::UnmarkRegionAsGpuModified(VAddr device_addr, u64 size, bool is_write) {
     memory_tracker->UnmarkRegionAsGpuModified(device_addr, size, is_write);
     gpu_modified_ranges.Subtract(device_addr, size);
+    RemoveSharedParts(device_addr, size);
 }
 
 void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool async,
@@ -186,6 +190,85 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
     } else {
         oberon->SendCommand<true>(std::move(flush_request));
     }
+}
+
+void BufferCache::AddSharedParts(VAddr device_addr, u64 size) {
+    const VAddr range_end = device_addr + size;
+    const auto add = [this](VAddr start, VAddr end) {
+        constexpr size_t MaxParts = 64;
+        std::array<u8, BYTES_PER_PAGE> data;
+        memory->CopySparseMemory(start, data.data(), end - start);
+        auto& parts = shared_parts[Common::AlignDown(start, BYTES_PER_PAGE)];
+        // This one is the newest wherever it overlaps others.
+        std::erase_if(parts, [&](const auto& p) { return p.start >= start && p.end <= end; });
+        if (parts.size() == MaxParts) {
+            parts.erase(parts.begin());
+        }
+        parts.push_back({start, end, XXH3_64bits(data.data(), end - start)});
+    };
+    const VAddr head_end = std::min<VAddr>(Common::AlignUp(device_addr, BYTES_PER_PAGE), range_end);
+    if (device_addr < head_end) {
+        add(device_addr, head_end);
+    }
+    const VAddr tail = std::max<VAddr>(Common::AlignDown(range_end, BYTES_PER_PAGE), head_end);
+    if (tail < range_end) {
+        add(tail, range_end);
+    }
+}
+
+void BufferCache::RemoveSharedParts(VAddr device_addr, u64 size) {
+    const VAddr range_end = device_addr + size;
+    const auto remove = [&](VAddr page) {
+        const auto it = shared_parts.find(page);
+        if (it == shared_parts.end()) {
+            return;
+        }
+        std::erase_if(it->second,
+                      [&](const auto& p) { return p.start < range_end && device_addr < p.end; });
+        if (it->second.empty()) {
+            shared_parts.erase(it);
+        }
+    };
+    const VAddr first = Common::AlignDown(device_addr, BYTES_PER_PAGE);
+    if (size / BYTES_PER_PAGE > shared_parts.size()) {
+        for (auto it = shared_parts.begin(); it != shared_parts.end();) {
+            const VAddr page = (it++)->first;
+            if (page >= first && page < range_end) {
+                remove(page);
+            }
+        }
+        return;
+    }
+    for (VAddr page = first; page < range_end; page += BYTES_PER_PAGE) {
+        remove(page);
+    }
+}
+
+void BufferCache::ForEachNewerPart(VAddr page, auto&& func) {
+    RangeSet remaining;
+    gpu_modified_ranges.ForEachInRange(
+        page, BYTES_PER_PAGE, [&](VAddr start, VAddr end) { remaining.Add(start, end - start); });
+    if (const auto it = shared_parts.find(page); it != shared_parts.end()) {
+        for (const auto& part : it->second | std::views::reverse) {
+            const u64 size = part.end - part.start;
+            if (!remaining.Intersects(part.start, size)) {
+                continue;
+            }
+            std::array<u8, BYTES_PER_PAGE> data;
+            memory->CopySparseMemory(part.start, data.data(), size);
+            if (XXH3_64bits(data.data(), size) == part.hash) {
+                remaining.ForEachInRange(part.start, size, func);
+            } else {
+                static std::atomic<u32> num_logged{};
+                if (num_logged < 8 && num_logged++ < 8) {
+                    LOG_INFO(Render, "The game's data at {:#x} - {:#x} is newer than the GPU's",
+                             part.start, part.end);
+                }
+            }
+            remaining.Subtract(part.start, size);
+        }
+    }
+    remaining.ForEach(func);
 }
 
 void BufferCache::WriteDownload(VAddr device_addr, const u8* data, u64 size) {
@@ -265,11 +348,14 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                 continue;
             }
             // The game's data and the GPU's share the page. The GPU's is lost if the page is
-            // uploaded before this.
-            gpu_modified_ranges.ForEachInRange(page, BYTES_PER_PAGE, add_download);
+            // uploaded before this. But some may be the game's again.
+            ForEachNewerPart(page, add_download);
             gpu_modified_ranges.Subtract(page, BYTES_PER_PAGE);
             done.emplace_back(page, BYTES_PER_PAGE);
         }
+    }
+    for (const auto& [address, size] : done) {
+        RemoveSharedParts(address, size);
     }
     auto unmark = [this, done = std::move(done)] {
         for (const auto& [address, size] : done) {
@@ -349,6 +435,7 @@ void BufferCache::DownloadCopies() {
         WriteDownload(address, staging.mapped, size);
         staging_pool.FreeDeferred(staging);
         gpu_modified_ranges.Subtract(address, size);
+        RemoveSharedParts(address, size);
         // The first and the last page may have other data of the GPU's.
         const auto has_others = [this](VAddr page) {
             bool result = false;
@@ -393,6 +480,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
     SynchronizeMemory(arena, device_addr, size, is_written, is_texel_buffer);
     if (is_written) {
         gpu_modified_ranges.Add(device_addr, size);
+        AddSharedParts(device_addr, size);
     }
     return {arena, arena->Offset(device_addr)};
 }

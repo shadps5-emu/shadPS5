@@ -10,6 +10,8 @@
 #pragma once
 
 #include <deque>
+#include <unordered_map>
+#include <vector>
 #include <boost/container/small_vector.hpp>
 
 #include "common/enum.h"
@@ -154,6 +156,16 @@ private:
 
     void DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size, bool async);
 
+    /// Keeps what the memory has where the GPU will write to a part of a page.
+    void AddSharedParts(VAddr device_addr, u64 size);
+
+    /// Forgets the parts that have been downloaded.
+    void RemoveSharedParts(VAddr device_addr, u64 size);
+
+    /// Calls func for what the GPU has modified of a page that the CPU has written too, but for
+    /// what the game has written after the GPU.
+    void ForEachNewerPart(VAddr page, auto&& func);
+
     /// Writes the GPU's data to memory, but for the whole pages of it that the CPU has written
     /// since.
     void WriteDownload(VAddr device_addr, const u8* data, u64 size);
@@ -177,6 +189,17 @@ private:
     std::unique_ptr<Buffer> null_index_buffer;
     RangeSet gpu_modified_ranges;
     RangeSet copied_ranges;
+
+    /// A part of a page that the GPU was given to write, and a hash of what the memory had there
+    /// then. As the GPU's data isn't in the memory yet, another hash means that the game has
+    /// written there since.
+    struct SharedPart {
+        VAddr start;
+        VAddr end;
+        u64 hash;
+    };
+    /// By page, the oldest first. Whole pages aren't here.
+    std::unordered_map<VAddr, std::vector<SharedPart>> shared_parts;
 
     std::unique_ptr<Buffer> bda_pagetable_buffer;
 

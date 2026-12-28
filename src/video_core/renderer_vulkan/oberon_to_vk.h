@@ -99,6 +99,15 @@ constexpr size_t GetSurfaceFormatTableIndex(AmdGpu::DataFormat data_format,
     return result;
 }
 
+/// Whether Vulkan has the format. A game doesn't use others but by a broken descriptor.
+constexpr bool HasSurfaceFormat(AmdGpu::DataFormat data_format,
+                                AmdGpu::NumberFormat num_format) noexcept {
+    return u32(data_format) < 1 << amd_gpu_data_format_bit_size &&
+           u32(num_format) < 1 << amd_gpu_number_format_bit_size &&
+           surface_format_table[GetSurfaceFormatTableIndex(data_format, num_format)] !=
+               vk::Format::eUndefined;
+}
+
 constexpr vk::Format SurfaceFormat(AmdGpu::DataFormat data_format,
                                    AmdGpu::NumberFormat num_format) noexcept {
     vk::Format result = surface_format_table[GetSurfaceFormatTableIndex(data_format, num_format)];
