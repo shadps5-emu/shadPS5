@@ -8,6 +8,7 @@
 //   2026-12-05  The trampoline area.
 //   2026-12-26  PatchTscReads.
 //   2026-12-26  FindTcbAccesses.
+//   2026-12-28  FindBitFieldInstructions.
 
 #pragma once
 
@@ -32,6 +33,10 @@ u64 PrePatchInstructions(u64 segment_addr, u64 segment_size);
 /// Where code may have an instruction on fs:[disp], inside the TCB. They're looked for by their
 /// bytes, so what's there has to be checked.
 std::vector<u64> FindTcbAccesses(std::span<const u8> code);
+
+/// Where code may have an extrq or insertq whose length and index are constants. They're looked for
+/// by their bytes too.
+std::vector<u64> FindBitFieldInstructions(std::span<const u8> code);
 
 /// Makes the rdtsc and rdtscp in a registered module's code read the host's TSC scaled by
 /// multiplier, a 32.32 fixed point ratio, as sceKernelReadTsc scales it. Before the code runs, and

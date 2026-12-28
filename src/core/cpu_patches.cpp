@@ -22,6 +22,10 @@
 //   One
 //               that faults takes more stack than a fiber may have: Windows puts the exception on
 //               the stack, and the handler runs there. The others are still patched then.
+//   2026-12-28  SSE4a, which only AMD's CPUs have. extrq and insertq with constants are patched
+//               ahead of time, and the others are executed when they fault. shadPS4 patches the
+//               former with SSE; here they keep the flags and the registers' upper halves. movntss
+//               and movntsd become plain stores.
 
 #include <algorithm>
 #include <array>
@@ -35,6 +39,7 @@
 #include <Zydis/Zydis.h>
 #include <fmt/format.h>
 #include <xbyak/xbyak.h>
+#include <xbyak/xbyak_util.h>
 #ifdef _MSC_VER
 #include <intrin.h>
 #else
@@ -337,6 +342,101 @@ static void GenerateTcbStore(void* /* address */, const ZydisDecodedInstruction&
 using PatchFilter = bool (*)(const ZydisDecodedOperand*);
 using InstructionGenerator = void (*)(void*, const ZydisDecodedInstruction&,
                                       const ZydisDecodedOperand*, Xbyak::CodeGenerator&);
+static bool HostHasSse4a() {
+    static const bool has = Cpu{}.has(Cpu::tSSE4a);
+    return has;
+}
+
+// The bits that extrq takes from a register and insertq puts in one, from the low 6 bits of the
+// length and of the index. A length of 0 is 64.
+static u64 BitFieldMask(u64 length, u64 index) {
+    length &= 0x3F;
+    const u64 bits = length == 0 ? ~u64{0} : (u64{1} << length) - 1;
+    return bits << (index & 0x3F);
+}
+
+static u64 ExtractBits(u64 value, u64 length, u64 index) {
+    return (value & BitFieldMask(length, index)) >> (index & 0x3F);
+}
+
+static u64 InsertBits(u64 value, u64 bits, u64 length, u64 index) {
+    const u64 mask = BitFieldMask(length, index);
+    return (value & ~mask) | ((bits << (index & 0x3F)) & mask);
+}
+
+static Xbyak::Xmm ToXmm(const ZydisDecodedOperand& operand) {
+    return Xbyak::Xmm(operand.reg.value - ZYDIS_REGISTER_XMM0);
+}
+
+static bool FilterExtrq(const ZydisDecodedOperand* operands) {
+    return !HostHasSse4a() && operands[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
+}
+
+static bool FilterInsertq(const ZydisDecodedOperand* operands) {
+    return !HostHasSse4a() && operands[2].type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
+}
+
+static bool FilterMovnts(const ZydisDecodedOperand* /* operands */) {
+    return !HostHasSse4a();
+}
+
+// The guest uses the 128 bytes below its stack pointer.
+constexpr s32 RedZoneSize = 128;
+
+// These leave the flags alone, as the instructions do: pext, pdep, mov and lea don't set them. Like
+// AMD's CPUs, they clear the upper 64 bits of the register.
+static void GenerateExtrq(void* /* address */, const ZydisDecodedInstruction& /* instruction */,
+                          const ZydisDecodedOperand* operands, Xbyak::CodeGenerator& c) {
+    const Xbyak::Xmm dst = ToXmm(operands[0]);
+    c.lea(rsp, ptr[rsp - RedZoneSize]);
+    c.push(rax);
+    c.push(rcx);
+    c.mov(rax, BitFieldMask(operands[1].imm.value.u, operands[2].imm.value.u));
+    c.movq(rcx, dst);
+    c.pext(rcx, rcx, rax);
+    c.movq(dst, rcx);
+    c.pop(rcx);
+    c.pop(rax);
+    c.lea(rsp, ptr[rsp + RedZoneSize]);
+}
+
+static void GenerateInsertq(void* /* address */, const ZydisDecodedInstruction& /* instruction */,
+                            const ZydisDecodedOperand* operands, Xbyak::CodeGenerator& c) {
+    const Xbyak::Xmm dst = ToXmm(operands[0]);
+    const Xbyak::Xmm src = ToXmm(operands[1]);
+    const u64 mask = BitFieldMask(operands[2].imm.value.u, operands[3].imm.value.u);
+    c.lea(rsp, ptr[rsp - RedZoneSize]);
+    c.push(rax);
+    c.push(rcx);
+    c.push(rdx);
+    // The bits that stay: gathered, and put back where they were.
+    c.mov(rax, ~mask);
+    c.movq(rcx, dst);
+    c.pext(rcx, rcx, rax);
+    c.pdep(rcx, rcx, rax);
+    // The new ones.
+    c.mov(rax, mask);
+    c.movq(rdx, src);
+    c.pdep(rdx, rdx, rax);
+    c.lea(rcx, ptr[rcx + rdx]);
+    c.movq(dst, rcx);
+    c.pop(rdx);
+    c.pop(rcx);
+    c.pop(rax);
+    c.lea(rsp, ptr[rsp + RedZoneSize]);
+}
+
+// movntss and movntsd only tell the CPU not to cache what they store. movss and movsd have the same
+// encoding but for the opcode's last byte.
+static void GenerateMovnts(void* address, const ZydisDecodedInstruction& instruction,
+                           const ZydisDecodedOperand* /* operands */, Xbyak::CodeGenerator& c) {
+    std::array<u8, ZYDIS_MAX_INSTRUCTION_LENGTH> bytes;
+    std::memcpy(bytes.data(), address, instruction.length);
+    // No prefix is 0x0F.
+    *(std::ranges::find(bytes, 0x0F) + 1) = 0x11;
+    c.db(bytes.data(), instruction.length);
+}
+
 struct PatchInfo {
     /// Filter for more granular patch conditions past just the instruction mnemonic.
     PatchFilter filter;
@@ -368,6 +468,11 @@ static const std::unordered_map<ZydisMnemonic, std::vector<PatchInfo>> Patches =
       {FilterTcbStore, GenerateTcbStore, need_tcb_trampoline}}},
     {ZYDIS_MNEMONIC_CMP, {{FilterTcbAccess, GenerateTcbCompare, need_tcb_trampoline}}},
 #endif
+    // SSE4a
+    {ZYDIS_MNEMONIC_EXTRQ, {{FilterExtrq, GenerateExtrq, true}}},
+    {ZYDIS_MNEMONIC_INSERTQ, {{FilterInsertq, GenerateInsertq, true}}},
+    {ZYDIS_MNEMONIC_MOVNTSS, {{FilterMovnts, GenerateMovnts, false}}},
+    {ZYDIS_MNEMONIC_MOVNTSD, {{FilterMovnts, GenerateMovnts, false}}},
 };
 
 static std::once_flag init_flag;
@@ -651,12 +756,56 @@ static bool TryReadTsc(void* context) {
     return true;
 }
 
-static bool PatchesIllegalInstructionHandler(void* context) {
-    if (TryReadTsc(context)) {
-        return true;
+// Carries out an extrq or insertq that isn't patched: those whose length and index are in a
+// register are too short for a jump, and the others may find no room for a trampoline.
+static bool TryExecuteSse4a(void* context) {
+    if (HostHasSse4a()) {
+        return false;
     }
-    // TODO: SSE4a's 4-byte EXTRQ and INSERTQ, executed instead of patched.
-    return TryPatchJit(Common::GetRip(context));
+    ZydisDecodedInstruction instruction;
+    ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+    if (!ZYAN_SUCCESS(Common::Decoder::Instance()->decodeInstruction(instruction, operands,
+                                                                     Common::GetRip(context)))) {
+        return false;
+    }
+    const bool is_extrq = instruction.mnemonic == ZYDIS_MNEMONIC_EXTRQ;
+    if (!is_extrq && instruction.mnemonic != ZYDIS_MNEMONIC_INSERTQ) {
+        return false;
+    }
+    using Xmm = std::array<u64, 2>;
+    const auto xmm = [context](const ZydisDecodedOperand& operand) {
+        return Common::GetXmmPointer(context, operand.reg.value - ZYDIS_REGISTER_XMM0);
+    };
+    Xmm dst;
+    std::memcpy(&dst, xmm(operands[0]), sizeof(dst));
+    // The length and the index, if they're constants: insertq's are after its source.
+    const auto* const field = is_extrq ? &operands[1] : &operands[2];
+    const bool is_constant = instruction.operand_count_visible > (is_extrq ? 1 : 2) &&
+                             field->type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
+    Xmm src{};
+    if (!is_extrq || !is_constant) {
+        std::memcpy(&src, xmm(operands[1]), sizeof(src));
+    }
+    u64 length;
+    u64 index;
+    if (is_constant) {
+        length = field[0].imm.value.u;
+        index = field[1].imm.value.u;
+    } else {
+        // In extrq's source, and in the upper half of insertq's.
+        length = src[is_extrq ? 0 : 1];
+        index = length >> 8;
+    }
+    dst[0] =
+        is_extrq ? ExtractBits(dst[0], length, index) : InsertBits(dst[0], src[0], length, index);
+    dst[1] = 0;
+    std::memcpy(xmm(operands[0]), &dst, sizeof(dst));
+    Common::IncrementRip(context, instruction.length);
+    return true;
+}
+
+static bool PatchesIllegalInstructionHandler(void* context) {
+    return TryReadTsc(context) || TryPatchJit(Common::GetRip(context)) || TryExecuteSse4a(context);
 }
 
 static void PatchesInit() {
@@ -907,7 +1056,48 @@ std::vector<u64> FindTcbAccesses(std::span<const u8> code) {
     return found;
 }
 
-u64 PrePatchInstructions([[maybe_unused]] u64 segment_addr, [[maybe_unused]] u64 segment_size) {
+std::vector<u64> FindBitFieldInstructions(std::span<const u8> code) {
+    // The prefix, maybe a REX one, the opcode, a ModRM byte with two registers, the length and the
+    // index.
+    std::vector<u64> found;
+    for (u64 at = 0; at < code.size(); ++at) {
+        const u8* const opcode =
+            static_cast<const u8*>(std::memchr(code.data() + at, 0x78, code.size() - at));
+        if (opcode == nullptr) {
+            break;
+        }
+        at = opcode - code.data();
+        if (at < 2 || code.size() - at < 4 || code[at - 1] != 0x0F) {
+            continue;
+        }
+        const u64 start = (code[at - 2] & 0xF0) == 0x40 && at >= 3 ? at - 3 : at - 2;
+        const bool is_extrq = code[start] == 0x66 && (code[at + 1] & 0xF8) == 0xC0;
+        const bool is_insertq = code[start] == 0xF2 && code[at + 1] >= 0xC0;
+        const u32 length = code[at + 2] == 0 ? 64 : code[at + 2];
+        // More than the register's bits is undefined.
+        if ((is_extrq || is_insertq) && length + code[at + 3] <= 64) {
+            found.push_back(start);
+            at += 3;
+        }
+    }
+    return found;
+}
+
+// Patches the instructions at offsets of a segment, until the trampolines take this much space.
+[[maybe_unused]] static u64 PatchFound(PatchModule* module, u8* code,
+                                       const std::vector<u64>& offsets, size_t space) {
+    u64 patched = 0;
+    for (const u64 offset : offsets) {
+        if (module->trampoline_gen.getSize() >= space) {
+            break;
+        }
+        patched += TryPatch(code + offset, module).first ? 1 : 0;
+    }
+    return patched;
+}
+
+static u64 PrePatchTcbAccesses([[maybe_unused]] u64 segment_addr,
+                               [[maybe_unused]] u64 segment_size) {
 #ifdef PATCH_FS_AHEAD_OF_TIME
     // Linux and others have an FS segment pointing to valid memory, so continue to do full
     // ahead-of-time patching for now until a better solution is worked out.
@@ -925,16 +1115,31 @@ u64 PrePatchInstructions([[maybe_unused]] u64 segment_addr, [[maybe_unused]] u64
     const u64 size = std::min<u64>(segment_size, module->end - code);
     // Half of the trampolines' space is left for what is patched later.
     const size_t space = module->trampoline_size / 2;
-    u64 patched = 0;
-    for (const u64 offset : FindTcbAccesses({code, size})) {
-        if (module->trampoline_gen.getSize() >= space) {
-            break;
-        }
-        patched += TryPatch(code + offset, module).first ? 1 : 0;
-    }
-    return patched;
+    return PatchFound(module, code, FindTcbAccesses({code, size}), space);
 #endif
     return 0;
+}
+
+static u64 PrePatchSse4a(u64 segment_addr, u64 segment_size) {
+    if (HostHasSse4a()) {
+        return 0;
+    }
+    auto* code = reinterpret_cast<u8*>(segment_addr);
+    std::scoped_lock modules_lock{modules_mutex};
+    auto* module = GetModule(code);
+    if (module == nullptr) {
+        return 0;
+    }
+    std::unique_lock lock{module->mutex};
+    const u64 size = std::min<u64>(segment_size, module->end - code);
+    // The fs accesses that are patched later need the rest.
+    const size_t space = module->trampoline_size / 4 * 3;
+    return PatchFound(module, code, FindBitFieldInstructions({code, size}), space);
+}
+
+u64 PrePatchInstructions(u64 segment_addr, u64 segment_size) {
+    const u64 patched = PrePatchTcbAccesses(segment_addr, segment_size);
+    return patched + PrePatchSse4a(segment_addr, segment_size);
 }
 
 } // namespace Core

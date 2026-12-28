@@ -3,7 +3,9 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <ctime>
 #include <optional>
@@ -11,6 +13,7 @@
 #include <thread>
 #include <vector>
 #include <xbyak/xbyak.h>
+#include <xbyak/xbyak_util.h>
 
 #include "core/cpu_patches.h"
 #include "core/libraries/kernel/process.h"
@@ -278,6 +281,153 @@ TEST(TimeTest, ProcessTimeCounterCountsLikeTheTsc) {
 }
 
 // The fs accesses in libSceFiber's code and libc's, and what looks like one.
+// SSE4a's instructions do on every CPU what AMD's do: patched ahead of time, patched when they
+// fault, or executed then.
+TEST(CpuPatchesTest, RunsSse4a) {
+    using namespace Xbyak::util;
+    constexpr size_t ModuleSize = 0x10000;
+    constexpr u64 Field = 0x0123456789ABCDEF;
+    constexpr u64 Other = 0xFEDCBA9876543210;
+    constexpr u64 RedZone = 0x1122334455667788;
+    enum class Mode { AheadOfTime, WhenItFaults, Executed };
+    struct Output {
+        // The register, with its upper half.
+        std::array<u64, 4> ymm;
+        std::array<u64, 4> registers;
+        u64 red_zone;
+        u64 carry;
+        // What movntss and movntsd store.
+        std::array<u64, 2> stored;
+    };
+    struct Case {
+        std::vector<u8> code;
+        u64 expected;
+        std::array<u64, 2> stored{};
+        // xmm9 and xmm12 instead of xmm0 and xmm1
+        bool high{};
+        bool is_store{};
+        // The length and the index, in a register.
+        std::optional<u64> field{};
+    };
+    const std::vector<Case> cases = {
+        {.code = {0x66, 0x0F, 0x78, 0xC0, 24, 8}, .expected = 0x89ABCD},
+        {.code = {0x66, 0x0F, 0x78, 0xC0, 0, 0}, .expected = Field},
+        {.code = {0x66, 0x41, 0x0F, 0x78, 0xC1, 1, 63}, .expected = 0, .high = true},
+        {.code = {0x66, 0x41, 0x0F, 0x78, 0xC1, 60, 4}, .expected = Field >> 4, .high = true},
+        // insertq xmm0, xmm1, 0x18, 0x00, a game's
+        {.code = {0xF2, 0x0F, 0x78, 0xC1, 0x18, 0}, .expected = 0x0123456789543210},
+        {.code = {0xF2, 0x0F, 0x78, 0xC1, 8, 56}, .expected = 0x1023456789ABCDEF},
+        {.code = {0xF2, 0x0F, 0x78, 0xC1, 32, 16}, .expected = 0x012376543210CDEF},
+        {.code = {0xF2, 0x0F, 0x78, 0xC1, 0, 0}, .expected = Other},
+        {.code = {0xF2, 0x45, 0x0F, 0x78, 0xCC, 4, 4},
+         .expected = Field & ~u64{0xF0},
+         .high = true},
+        // extrq xmm0, xmm1 and insertq xmm0, xmm1
+        {.code = {0x66, 0x0F, 0x79, 0xC1}, .expected = 0x9ABC, .field = 0x0C10},
+        {.code = {0xF2, 0x0F, 0x79, 0xC1}, .expected = 0x01234567893210EF, .field = 0x0810},
+        {.code = {0xF2, 0x45, 0x0F, 0x79, 0xCC}, .expected = Other, .high = true, .field = 0},
+        // movntsd [r8], xmm0; movntss [r8 + 8], xmm9
+        {.code = {0xF2, 0x41, 0x0F, 0x2B, 0x00},
+         .expected = Field,
+         .stored = {Field, 0},
+         .is_store = true},
+        {.code = {0xF3, 0x45, 0x0F, 0x2B, 0x48, 0x08},
+         .expected = Field,
+         .stored = {0, Field & 0xFFFFFFFF},
+         .high = true,
+         .is_store = true},
+    };
+    const bool host_has_sse4a = Xbyak::util::Cpu{}.has(Xbyak::util::Cpu::tSSE4a);
+    for (const Mode mode : {Mode::AheadOfTime, Mode::WhenItFaults, Mode::Executed}) {
+        SCOPED_TRACE(static_cast<int>(mode));
+        Xbyak::CodeGenerator c{ModuleSize * 2};
+        std::vector<const u8*> functions;
+        for (const Case& test : cases) {
+            c.align(16);
+            functions.push_back(c.getCurr());
+            const Xbyak::Ymm dst(test.high ? 9 : 0);
+            const Xbyak::Xmm src(test.high ? 12 : 1);
+            // rdi and rsi: the registers' values, rdx: the output
+            c.mov(r10, rdx);
+            c.lea(r8, ptr[r10 + offsetof(Output, stored)]);
+            c.vmovdqu(dst, ptr[rdi]);
+            c.vmovdqu(src, ptr[rsi]);
+            c.mov(rax, RedZone);
+            c.mov(ptr[rsp - 8], rax);
+            c.mov(eax, 1);
+            c.mov(ecx, 2);
+            c.mov(edx, 3);
+            c.stc();
+            c.db(test.code.data(), test.code.size());
+            c.mov(ptr[r10 + offsetof(Output, registers)], rax);
+            c.mov(ptr[r10 + offsetof(Output, registers) + 8], rcx);
+            c.mov(ptr[r10 + offsetof(Output, registers) + 16], rdx);
+            c.mov(eax, 0);
+            c.setc(al);
+            c.mov(ptr[r10 + offsetof(Output, carry)], rax);
+            c.mov(rax, ptr[rsp - 8]);
+            c.mov(ptr[r10 + offsetof(Output, red_zone)], rax);
+            c.vmovdqu(ptr[r10 + offsetof(Output, ymm)], dst);
+            c.vzeroupper();
+            c.ret();
+        }
+        c.nop(ModuleSize - c.getSize());
+        auto* const module = const_cast<u8*>(c.getCode());
+        Core::RegisterPatchModule(module, ModuleSize, module + ModuleSize,
+                                  mode == Mode::Executed ? 8 : ModuleSize);
+        if (mode == Mode::AheadOfTime) {
+            const u64 patched =
+                Core::PrePatchInstructions(reinterpret_cast<u64>(module), ModuleSize);
+            // Linux goes through all the code, and finds the stores too.
+            if (host_has_sse4a) {
+                EXPECT_EQ(patched, 0u);
+            } else {
+                EXPECT_GE(patched, 9u);
+            }
+        }
+        // Twice, as one that faults is patched for the next time.
+        for (int time = 0; time < 2; ++time) {
+            for (size_t i = 0; i < cases.size(); ++i) {
+                SCOPED_TRACE(testing::Message() << "case " << i << ", time " << time);
+                const Case& test = cases[i];
+                const std::array<u64, 4> dst{Field, 5, 6, 7};
+                std::array<u64, 2> src{Other, test.field.value_or(8)};
+                if (test.field && test.code[0] == 0x66) {
+                    src = {*test.field, 8};
+                }
+                Output output{};
+                reinterpret_cast<void(PS5_SYSV_ABI*)(const u64*, const u64*, Output*)>(
+                    reinterpret_cast<uintptr_t>(functions[i]))(dst.data(), src.data(), &output);
+                EXPECT_EQ(output.ymm[0], test.expected) << std::hex << output.ymm[0];
+                EXPECT_EQ(output.ymm[1], test.is_store ? 5u : 0u);
+                EXPECT_EQ(output.ymm[2], 6u);
+                EXPECT_EQ(output.ymm[3], 7u);
+                EXPECT_EQ(output.registers, (std::array<u64, 4>{1, 2, 3, 0}));
+                EXPECT_EQ(output.red_zone, RedZone);
+                EXPECT_EQ(output.carry, 1u);
+                EXPECT_EQ(output.stored, test.stored);
+            }
+        }
+        Core::UnregisterPatchModule(module);
+    }
+}
+
+TEST(CpuPatchesTest, FindsBitFieldInstructions) {
+    const std::vector<u8> code{
+        0x0F, 0x78,                          // cut at the start
+        0x66, 0x0F, 0x78, 0xC0, 24,   8,     // extrq xmm0, 24, 8
+        0xF2, 0x45, 0x0F, 0x78, 0xCC, 4,  4, // insertq xmm9, xmm12, 4, 4
+        0x66, 0x0F, 0x78, 0xC8, 24,   8,     // another opcode
+        0xF2, 0x0F, 0x78, 0x01, 24,   8,     // memory
+        0xF2, 0x0F, 0x78, 0xC1, 24,   48,    // more than 64 bits
+        0x0F, 0x78, 0xC1, 24,   8,           // without a prefix
+        0xF2, 0x0F, 0x78, 0xC1, 0,    0,     // insertq xmm0, xmm1, 0, 0
+        0xF2, 0x0F, 0x78, 0xC1, 24,          // cut
+    };
+    EXPECT_EQ(Core::FindBitFieldInstructions(code), (std::vector<u64>{2, 8, 38}));
+    EXPECT_TRUE(Core::FindBitFieldInstructions({}).empty());
+}
+
 TEST(CpuPatchesTest, FindsTcbAccesses) {
     const std::vector<u8> code{
         0x90,                                                 // nop

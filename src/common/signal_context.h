@@ -5,6 +5,7 @@
 //   2026-11-24  From shadPS4's signal_context.h, without GetXmmPointer. GetRegisters is
 //               shadPS5's, for crash reports.
 //   2026-12-26  SetTsc.
+//   2026-12-28  GetXmmPointer, from shadPS4's.
 
 #pragma once
 
@@ -13,6 +14,9 @@
 namespace Common {
 
 void* GetRip(void* ctx);
+
+/// The 16 bytes of an xmm register, which the thread continues with.
+void* GetXmmPointer(void* ctx, u32 index);
 
 void IncrementRip(void* ctx, u64 length);
 

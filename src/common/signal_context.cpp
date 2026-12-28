@@ -5,6 +5,7 @@
 //   2026-11-24  From shadPS4's signal_context.cpp, with IncrementRip from its cpu_patches.cpp.
 //               GetRegisters is shadPS5's, for crash reports.
 //   2026-12-26  SetTsc.
+//   2026-12-28  GetXmmPointer, from shadPS4's.
 
 #include "common/arch.h"
 #include "common/signal_context.h"
@@ -31,6 +32,21 @@ void* GetRip(void* ctx) {
     return (void*)((ucontext_t*)ctx)->uc_mcontext.mc_rip;
 #elif defined(ARCH_X86_64)
     return (void*)((ucontext_t*)ctx)->uc_mcontext.gregs[REG_RIP];
+#else
+#error "Unsupported architecture"
+#endif
+}
+
+void* GetXmmPointer(void* ctx, u32 index) {
+#if defined(_WIN32)
+    return &((EXCEPTION_POINTERS*)ctx)->ContextRecord->Xmm0 + index;
+#elif defined(__APPLE__) && defined(ARCH_X86_64)
+    return &((ucontext_t*)ctx)->uc_mcontext->__fs.__fpu_xmm0 + index;
+#elif defined(__FreeBSD__)
+    auto* fpu = reinterpret_cast<savefpu*>(((ucontext_t*)ctx)->uc_mcontext.mc_fpstate);
+    return &fpu->sv_xmm[index];
+#elif defined(ARCH_X86_64)
+    return &((ucontext_t*)ctx)->uc_mcontext.fpregs->_xmm[index];
 #else
 #error "Unsupported architecture"
 #endif
