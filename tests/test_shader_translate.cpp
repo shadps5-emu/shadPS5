@@ -152,6 +152,13 @@ TEST(Ps5Descriptors, ImageLayout) {
     EXPECT_FALSE(null_color.IsTiled());
     EXPECT_EQ(AmdGpu::Image::Null(true).GetDataFmt(), DataFormat::Format32);
     EXPECT_EQ(AmdGpu::Image::Null(true).GetNumberFmt(), NumberFormat::Float);
+
+    // A cube's depth is its last face: this one has 6 layers.
+    image.type = static_cast<u64>(AmdGpu::ImageType::Cube);
+    image.depth = 5;
+    image.base_array = 0;
+    EXPECT_EQ(image.NumLayers(), 6u);
+    EXPECT_EQ(image.NumViewLayers(true), 6u);
 }
 
 TEST(Ps5Descriptors, ShaderProgramUserData) {

@@ -6,6 +6,7 @@
 //   2026-12-18  The PS5's V# and T#, gfx10's, as the PS5 lays them out, with shadPS4's names and
 //               methods: one format field that Gfx10Format splits, a 48-bit buffer address, a T#
 //               width over two dwords and no PS4 tiling. The S# is the PS4's.
+//   2026-12-28  A cube T#'s depth is its last face, not its last cube: a cube had 36 layers.
 
 #pragma once
 
@@ -284,15 +285,11 @@ struct Image {
     }
 
     [[nodiscard]] u32 NumLayers() const noexcept {
-        // Depth is the number of layers for Array images.
+        // Depth is the last layer for Array images, and the last face for Cube images.
         u32 slices = depth + 1;
-        const auto image_type = GetType();
-        if (image_type == ImageType::Color3D) {
+        if (GetType() == ImageType::Color3D) {
             // Depth is the actual texture depth for 3D images.
             slices = 1;
-        } else if (image_type == ImageType::Cube) {
-            // Depth is the number of full cubes for Cube images.
-            slices *= 6;
         }
         if (pow2pad) {
             slices = std::bit_ceil(slices);
