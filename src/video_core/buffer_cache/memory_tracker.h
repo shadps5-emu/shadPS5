@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-28  ForEachCpuState.
 
 #pragma once
 
@@ -109,6 +110,31 @@ public:
         IteratePages(cpu_addr, size, [&func](RegionManager* manager, u64 offset, u64 size) {
             manager->template ForEachModifiedRange<Type::GPU, StateOp::None, gpu_op>(offset, size,
                                                                                      func);
+        });
+    }
+
+    /// Calls func for the parts of a range, with whether the CPU has modified their pages. The CPU
+    /// can't modify others until func returns, as that faults and waits. func mustn't use the
+    /// tracker.
+    void ForEachCpuState(VAddr cpu_addr, u64 size, auto&& func) {
+        const VAddr range_end = cpu_addr + size;
+        IteratePages<true>(cpu_addr, size, [&](RegionManager* manager, u64 offset, u64 size) {
+            const auto bounds = RegionManager::GetBounds(offset, size);
+            manager->Lock(bounds);
+            const VAddr region = manager->GetCpuAddress();
+            const auto is_modified = [&](u64 page) {
+                return manager->template IsRegionModified<Type::CPU>(page * BYTES_PER_PAGE, 1);
+            };
+            for (u64 page = bounds.start_page; page <= bounds.end_page;) {
+                const u64 first = page;
+                const bool state = is_modified(page);
+                while (++page <= bounds.end_page && is_modified(page) == state) {
+                }
+                const VAddr start = std::max(cpu_addr, region + first * BYTES_PER_PAGE);
+                const VAddr end = std::min(range_end, region + page * BYTES_PER_PAGE);
+                func(start, end - start, state);
+            }
+            manager->Unlock(bounds);
         });
     }
 

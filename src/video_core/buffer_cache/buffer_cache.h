@@ -154,6 +154,10 @@ private:
 
     void DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size, bool async);
 
+    /// Writes the GPU's data to memory, but for the whole pages of it that the CPU has written
+    /// since.
+    void WriteDownload(VAddr device_addr, const u8* data, u64 size);
+
     bool SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size, bool is_written,
                            bool is_texel_buffer);
 

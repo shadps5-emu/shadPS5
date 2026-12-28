@@ -12,8 +12,11 @@
 //               shadPS4.
 //   2026-12-27  AddCopy and DownloadCopies: what a DMA packet copies is written to memory at the
 //               next fence, as games read the GPU's results that way.
+//   2026-12-28  A download leaves the pages alone that the CPU has written after the GPU. The GPU's
+//               old data could replace commands that the game had just written there.
 
 #include <algorithm>
+#include <atomic>
 #include <vector>
 #include <magic_enum/magic_enum.hpp>
 #include <xxhash.h>
@@ -185,28 +188,96 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
     }
 }
 
+void BufferCache::WriteDownload(VAddr device_addr, const u8* data, u64 size) {
+    memory_tracker->ForEachCpuState(
+        device_addr, size, [&](VAddr address, u64 part_size, bool is_cpu_modified) {
+            const auto write = [&](VAddr start, VAddr end) {
+                if (start < end) {
+                    memory->TryWriteBacking(std::bit_cast<u8*>(start), data + (start - device_addr),
+                                            end - start);
+                }
+            };
+            const VAddr end = address + part_size;
+            if (!is_cpu_modified) {
+                write(address, end);
+                return;
+            }
+            // The pages at the ends have others' data too, which the CPU may have written.
+            write(address, std::min<VAddr>(Common::AlignUp(address, BYTES_PER_PAGE), end));
+            write(std::max<VAddr>(Common::AlignDown(end, BYTES_PER_PAGE),
+                                  Common::AlignUp(address, BYTES_PER_PAGE)),
+                  end);
+        });
+}
+
 void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size, bool async) {
     boost::container::small_vector<vk::BufferCopy, 1> copies;
     u64 total_size_bytes = 0;
     const VAddr arena_base = arena->cpu_addr;
-    memory_tracker->ForEachDownloadRange<false>(device_addr, size, [&](u64 address, u64 size) {
-        const auto add_download = [&](VAddr start, VAddr end) {
-            const u64 new_offset = start - arena_base;
-            const u64 new_size = end - start;
-            copies.push_back(vk::BufferCopy{
-                .srcOffset = new_offset,
-                .dstOffset = total_size_bytes,
-                .size = new_size,
-            });
-            // Align up to avoid cache conflicts
-            constexpr u64 align = 64ULL;
-            constexpr u64 mask = ~(align - 1ULL);
-            total_size_bytes += (new_size + align - 1) & mask;
-        };
-        gpu_modified_ranges.ForEachInRange(address, size, add_download);
-        gpu_modified_ranges.Subtract(address, size);
-    });
+    const auto add_download = [&](VAddr start, VAddr end) {
+        const u64 new_offset = start - arena_base;
+        const u64 new_size = end - start;
+        copies.push_back(vk::BufferCopy{
+            .srcOffset = new_offset,
+            .dstOffset = total_size_bytes,
+            .size = new_size,
+        });
+        // Align up to avoid cache conflicts
+        constexpr u64 align = 64ULL;
+        constexpr u64 mask = ~(align - 1ULL);
+        total_size_bytes += (new_size + align - 1) & mask;
+    };
+
+    struct Pages {
+        VAddr address;
+        u64 size;
+        bool is_cpu_modified;
+    };
+    boost::container::small_vector<std::pair<VAddr, u64>, 8> gpu_pages;
+    memory_tracker->ForEachDownloadRange<false>(
+        device_addr, size, [&](VAddr address, u64 size) { gpu_pages.emplace_back(address, size); });
+    boost::container::small_vector<Pages, 8> pages;
+    for (const auto& [address, size] : gpu_pages) {
+        memory_tracker->ForEachCpuState(address, size,
+                                        [&](VAddr address, u64 size, bool is_cpu_modified) {
+                                            pages.emplace_back(address, size, is_cpu_modified);
+                                        });
+    }
+    // The pages that have nothing more of the GPU's once this is done.
+    boost::container::small_vector<std::pair<VAddr, u64>, 8> done;
+    for (const auto& [address, size, is_cpu_modified] : pages) {
+        if (!is_cpu_modified) {
+            gpu_modified_ranges.ForEachInRange(address, size, add_download);
+            gpu_modified_ranges.Subtract(address, size);
+            done.emplace_back(address, size);
+            continue;
+        }
+        // The CPU has written here after the GPU, without the GPU's data having been read back.
+        for (VAddr page = address; page < address + size; page += BYTES_PER_PAGE) {
+            if (gpu_modified_ranges.Contains(page, BYTES_PER_PAGE)) {
+                // The memory is the game's again, with other data: that's the newer.
+                static std::atomic<u32> num_logged{};
+                if (num_logged < 8 && num_logged++ < 8) {
+                    LOG_INFO(Render, "The game's data at {:#x} is newer than the GPU's", page);
+                }
+                gpu_modified_ranges.Subtract(page, BYTES_PER_PAGE);
+                done.emplace_back(page, BYTES_PER_PAGE);
+                continue;
+            }
+            // The game's data and the GPU's share the page. The GPU's is lost if the page is
+            // uploaded before this.
+            gpu_modified_ranges.ForEachInRange(page, BYTES_PER_PAGE, add_download);
+            gpu_modified_ranges.Subtract(page, BYTES_PER_PAGE);
+            done.emplace_back(page, BYTES_PER_PAGE);
+        }
+    }
+    auto unmark = [this, done = std::move(done)] {
+        for (const auto& [address, size] : done) {
+            memory_tracker->UnmarkRegionAsGpuModified(address, size, false);
+        }
+    };
     if (total_size_bytes == 0) {
+        unmark();
         return;
     }
     const auto download =
@@ -216,15 +287,14 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
     }
     runtime.CopyBuffer(arena, download.buffer, copies);
 
-    const auto write_data = [this, arena_base, device_addr, size, download, async,
+    const auto write_data = [this, arena_base, download, async, unmark = std::move(unmark),
                              copies = std::move(copies)] {
         download.Invalidate();
         for (const auto& copy : copies) {
-            auto* dst_addr = std::bit_cast<u8*>(arena_base + copy.srcOffset);
-            memory->TryWriteBacking(dst_addr, download.mapped + (copy.dstOffset - download.offset),
-                                    copy.size);
+            WriteDownload(arena_base + copy.srcOffset,
+                          download.mapped + (copy.dstOffset - download.offset), copy.size);
         }
-        memory_tracker->UnmarkRegionAsGpuModified(device_addr, size, false);
+        unmark();
 
         if (async) {
             staging_pool.FreeDeferred(download);
@@ -276,7 +346,7 @@ void BufferCache::DownloadCopies() {
     scheduler.Finish();
     for (const auto& [address, size, staging] : downloads) {
         staging.Invalidate();
-        memory->TryWriteBacking(std::bit_cast<u8*>(address), staging.mapped, size);
+        WriteDownload(address, staging.mapped, size);
         staging_pool.FreeDeferred(staging);
         gpu_modified_ranges.Subtract(address, size);
         // The first and the last page may have other data of the GPU's.

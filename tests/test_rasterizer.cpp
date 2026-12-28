@@ -1050,6 +1050,35 @@ TEST_F(RasterizerTest, WritesCopiesToMemoryAtFences) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// The game writes its own data where the GPU wrote before, without having read that. A read of what
+// the GPU wrote next to it leaves the game's alone, but still gets the GPU's, also where the two
+// share a page.
+TEST_F(RasterizerTest, DownloadsKeepWhatTheGameWroteLater) {
+    constexpr u32 PageDwords = 4_KB / sizeof(u32);
+    // The last page is the GPU's only up to here.
+    constexpr u32 Shared = 100;
+    constexpr u32 Count = 3 * PageDwords + Shared;
+    u32* data = At<u32>(Common::AlignUp(VerticesOffset, 4_KB));
+    const auto buffer = MakeBuffer(data, 4, Count, Format32Float);
+    for (const u32 first : {1000u, 9000u}) {
+        SCOPED_TRACE(first);
+        std::fill_n(data, 4 * PageDwords, 7u);
+        std::array<u32, 5> ud{};
+        Put(ud, 0, buffer);
+        ud[4] = first;
+        Dispatch(CsFill, ud, Count, 0x21);
+        std::fill_n(data + PageDwords, PageDwords, 5u);
+        data[Count] = 6;
+        rasterizer->ReadMemory(reinterpret_cast<VAddr>(data), 16);
+        for (u32 i = 0; i < Count; ++i) {
+            ASSERT_EQ(data[i], i / PageDwords == 1 ? 5u : first + i) << i;
+        }
+        EXPECT_EQ(data[Count], 6u);
+        EXPECT_EQ(data[Count + 1], 7u);
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // A thread group's waves have 64 lanes or 32, as the dispatch says.
 TEST_F(RasterizerTest, DispatchesWavesOf32Lanes) {
     constexpr u32 Count = 64;
@@ -1133,13 +1162,18 @@ TEST_F(RasterizerTest, DispatchesLanesThatReadOthers) {
     std::vector<Code> programs;
     for (const auto& test : cases) {
         programs.push_back({{
-            0xD7650002, 0x000100C1, // v_mbcnt_lo_u32_b32 v2, -1, 0
-            0x4A0204FF, 0x00000064, // v_add_nc_u32 v1, 100, v2
-            0x7E060287,             // v_mov_b32 v3, 7
-            test.instruction[0], test.instruction[1], 0xD76F0002,
-            0x04091103,             // v_lshl_or_b32 v2, v3, 8, v2
-            0xE0702000, 0x80000200, // buffer_store_dword v2, v0, s[0:3], 0 idxen
-            0xBF810000,             // s_endpgm
+            0xD7650002,
+            0x000100C1, // v_mbcnt_lo_u32_b32 v2, -1, 0
+            0x4A0204FF,
+            0x00000064, // v_add_nc_u32 v1, 100, v2
+            0x7E060287, // v_mov_b32 v3, 7
+            test.instruction[0],
+            test.instruction[1],
+            0xD76F0002,
+            0x04091103, // v_lshl_or_b32 v2, v3, 8, v2
+            0xE0702000,
+            0x80000200, // buffer_store_dword v2, v0, s[0:3], 0 idxen
+            0xBF810000, // s_endpgm
         }});
     }
     u32* data = At<u32>(VerticesOffset);
@@ -1752,8 +1786,10 @@ TEST_F(RasterizerTest, LoadsByAddress) {
     // To the table, from after s_getpc_b64.
     constexpr u32 TO_TABLE = TABLE_DW * 4 - 4;
     const std::vector<u32> getpc = {
-        0xBEEA1F00,                       // s_getpc_b64 vcc
-        0x806AFF6A, TO_TABLE, 0x826B806B, // s_add_u32 vcc_lo, vcc_lo, ...; s_addc_u32 vcc_hi, .., 0
+        0xBEEA1F00, // s_getpc_b64 vcc
+        0x806AFF6A,
+        TO_TABLE,
+        0x826B806B, // s_add_u32 vcc_lo, vcc_lo, ...; s_addc_u32 vcc_hi, .., 0
     };
     struct Case {
         const char* name;
