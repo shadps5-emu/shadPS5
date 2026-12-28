@@ -8,6 +8,7 @@
 //               clears the window's handle, as in Dear ImGui, so the context can be destroyed.
 //   2026-12-08  Text input is started and stopped on the main thread without waiting for it:
 //               the main thread may be waiting for the frame's lock to pass on an event.
+//   2026-12-26  The frame rate is DebugState's.
 
 // Based on imgui_impl_sdl3.cpp from Dear ImGui repository
 
@@ -55,11 +56,6 @@ struct SdlData {
     ImVector<SDL_Gamepad*> gamepads{};
     GamepadMode gamepad_mode{};
     bool want_update_gamepads_list{};
-
-    // Framerate counting (based on ImGui impl)
-    std::array<float, 60> framerateSecPerFrame;
-    int framerateSecPerFrameIdx{};
-    float framerateSecPerFrameAcc{};
 };
 
 // Backend data stored in io.BackendPlatformUserData to allow support for multiple Dear ImGui
@@ -832,15 +828,6 @@ void NewFrame(bool is_reusing_frame) {
                 : 1.0f / 60.0f;
         bd->nonReusedtime = current_time;
         DebugState.FrameDeltaTime = deltaTime;
-
-        int& frameIdx = bd->framerateSecPerFrameIdx;
-        float& framerateSec = bd->framerateSecPerFrame[frameIdx];
-        float& acc = bd->framerateSecPerFrameAcc;
-        int count = bd->framerateSecPerFrame.size();
-        acc += deltaTime - framerateSec;
-        framerateSec = deltaTime;
-        frameIdx = (frameIdx + 1) % count;
-        DebugState.Framerate = acc > 0.0f ? 1.0f / (acc / (float)count) : FLT_MAX;
     }
 
     if (bd->mouse_pending_leave_frame && bd->mouse_pending_leave_frame >= ImGui::GetFrameCount() &&

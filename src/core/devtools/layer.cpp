@@ -8,6 +8,7 @@
 //               dumps, shaders, options or volume yet.
 //   2026-12-18  ShadPS4's shader list, under GPU Tools. A shader's window opens its code in the
 //               memory viewer.
+//   2026-12-26  The FPS counter shows the game's flips of the last second.
 
 #include "layer.h"
 
@@ -113,7 +114,7 @@ void L::DrawAdvanced() {
 }
 
 void L::DrawSimple() {
-    const float frameRate = DebugState.Framerate;
+    const float frameRate = DebugState.GetFramerate();
     if (frameRate < 10) {
         PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.0f, 0.0f, 1.0f)); // Red
     } else if (frameRate >= 10 && frameRate < 20) {
@@ -121,7 +122,8 @@ void L::DrawSimple() {
     } else {
         PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f)); // White
     }
-    Text("%d FPS (%.1f ms)", static_cast<int>(std::round(frameRate)), 1000.0f / frameRate);
+    Text("%d FPS (%.1f ms)", static_cast<int>(std::round(frameRate)),
+         frameRate > 0.0f ? 1000.0f / frameRate : 0.0f);
     PopStyleColor();
 }
 

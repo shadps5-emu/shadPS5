@@ -11,10 +11,15 @@
 //   2026-12-18  shadPS4's draw call count, which the command processor counts, and its average,
 //               taken at each flip. No dispatch count yet.
 //   2026-12-18  A shader dump keeps its instructions as text, once shown, for the shader list.
+//   2026-12-26  The frame rate is the game's flips of the last second, instead of an average of 60
+//               frames, which a single long one held down for seconds.
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -42,6 +47,39 @@ struct ShaderDump {
     std::string cache_isa_disasm{}; // its instructions as text, once shown
 };
 
+// The rate of the game's flips, over about the last second.
+class FlipRate {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    void Add(Clock::time_point now) {
+        std::scoped_lock lock{mutex};
+        flips.push_back(now);
+        // The last two stay however old they are, for a game that flips less than once a second.
+        while (flips.size() > 2 && now - flips.front() > std::chrono::seconds{1}) {
+            flips.pop_front();
+        }
+    }
+
+    // 0 before the second flip. Goes down while the game doesn't flip.
+    float Get(Clock::time_point now) {
+        std::scoped_lock lock{mutex};
+        if (flips.size() < 2) {
+            return 0.0f;
+        }
+        using Seconds = std::chrono::duration<float>;
+        const float frames = static_cast<float>(flips.size() - 1);
+        const float rate = frames / std::max(Seconds{flips.back() - flips.front()}.count(), 1e-6f);
+        const float since_last = Seconds{now - flips.back()}.count();
+        // A late frame counts once it's later than half a second.
+        return since_last > 0.5f ? std::min(rate, 1.0f / since_last) : rate;
+    }
+
+private:
+    std::mutex mutex;
+    std::deque<Clock::time_point> flips;
+};
+
 class DebugStateImpl {
     friend class Core::Devtools::Layer;
     friend class Core::Devtools::Widget::FrameGraph;
@@ -51,9 +89,9 @@ class DebugStateImpl {
     // per frame count changes too fast to read while playing, so only the average is shown.
     std::atomic_int32_t draw_call_count = 0;
     std::atomic<float> draw_call_count_avg = 0.0f;
+    FlipRate flip_rate;
 
 public:
-    float Framerate = 1.0f / 60.0f;
     float FrameDeltaTime;
 
     std::pair<u32, u32> output_resolution{};
@@ -76,6 +114,11 @@ public:
         draw_call_count_avg.store(draws_avg + (float(draws) - draws_avg) * smoothing,
                                   std::memory_order_relaxed);
         ++flip_frame_count;
+        flip_rate.Add(FlipRate::Clock::now());
+    }
+
+    [[nodiscard]] float GetFramerate() {
+        return flip_rate.Get(FlipRate::Clock::now());
     }
 
     void IncDrawCall() noexcept {

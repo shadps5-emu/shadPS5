@@ -902,6 +902,29 @@ TEST(FrameGraphTest, DrawCalls) {
         << text;
 }
 
+// One long frame, as when shaders are compiled, is over a second later, and a game that stops
+// goes down.
+TEST(FlipRateTest, CountsTheLastSecond) {
+    using namespace std::chrono_literals;
+    DebugStateType::FlipRate rate;
+    DebugStateType::FlipRate::Clock::time_point now{};
+    const auto flip = [&](std::chrono::milliseconds time, int count) {
+        for (int i = 0; i < count; ++i) {
+            now += time;
+            rate.Add(now);
+        }
+        return rate.Get(now);
+    };
+    EXPECT_EQ(rate.Get(now), 0.0f);
+    EXPECT_EQ(flip(20ms, 1), 0.0f);
+    EXPECT_NEAR(flip(20ms, 100), 50.0f, 0.1f);
+    EXPECT_NEAR(flip(5000ms, 1), 0.2f, 0.01f);
+    EXPECT_NEAR(flip(20ms, 52), 50.0f, 0.1f);
+    EXPECT_NEAR(flip(100ms, 20), 10.0f, 0.1f);
+    EXPECT_NEAR(rate.Get(now + 100ms), 10.0f, 0.1f);
+    EXPECT_NEAR(rate.Get(now + 4s), 0.25f, 0.01f);
+}
+
 // --- The shader list --------------------------------------------------------------
 
 TEST(ShaderListTest, Window) {
