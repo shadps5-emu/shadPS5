@@ -26,6 +26,7 @@
 //               ahead of time, and the others are executed when they fault. shadPS4 patches the
 //               former with SSE; here they keep the flags and the registers' upper halves. movntss
 //               and movntsd become plain stores.
+//   2026-12-28  ProtectRedZones.
 
 #include <algorithm>
 #include <array>
@@ -33,7 +34,6 @@
 #include <limits>
 #include <map>
 #include <mutex>
-#include <set>
 #include <unordered_map>
 #include <vector>
 #include <Zydis/Zydis.h>
@@ -487,8 +487,8 @@ struct PatchModule {
     /// End of the module.
     u8* end;
 
-    /// Tracker for patched code locations.
-    std::set<u8*> patched;
+    /// Tracker for patched code locations, and how much code each replaced.
+    std::map<u8*, u32> patched;
 
     /// The reads of the TSC that trap, and whether each is an rdtscp.
     std::map<u8*, bool> trapped_tsc_reads;
@@ -615,7 +615,7 @@ static std::pair<bool, u64> TryPatch(u8* code, PatchModule* module, bool allow_t
                     // Fill remaining space with nops.
                     patch_gen.nop(instruction.length - patch_size);
 
-                    module->patched.insert(code);
+                    module->patched.emplace(code, instruction.length);
                     LOG_DEBUG(Core, "Patched instruction '{}' at: {}",
                               ZydisMnemonicGetString(instruction.mnemonic), fmt::ptr(code));
                     return std::make_pair(true, instruction.length);
@@ -712,7 +712,7 @@ static bool TryPatchJit(void* code_address) {
     std::unique_lock lock{module->mutex};
 
     // Return early if already patched, in case multiple threads signaled at the same time.
-    if (std::ranges::find(module->patched, code) != module->patched.end()) {
+    if (module->patched.contains(code)) {
         return true;
     }
 
@@ -964,7 +964,7 @@ u64 PatchTscReads(u64 segment_addr, u64 segment_size, u64 multiplier) {
     // among the others would make time jump.
     const auto trap = [&](const TscRead& read) {
         module->trapped_tsc_reads.emplace(code, read.is_rdtscp);
-        module->patched.insert(code);
+        module->patched.emplace(code, read.is_rdtscp ? 3 : 2);
         code[0] = 0x0F; // ud2
         code[1] = 0x0B;
         LOG_DEBUG(Core, "The read of the TSC at {} traps", fmt::ptr(code));
@@ -1015,7 +1015,7 @@ u64 PatchTscReads(u64 segment_addr, u64 segment_size, u64 multiplier) {
         patch_gen.setSize(code - patch_gen.getCode());
         patch_gen.jmp(trampoline, Xbyak::CodeGenerator::LabelType::T_NEAR);
         patch_gen.nop(read.length - NearJumpSize);
-        module->patched.insert(code);
+        module->patched.emplace(code, static_cast<u32>(read.length));
         LOG_DEBUG(Core, "Patched the read of the TSC at {}", fmt::ptr(code));
         code += read.length;
         ++patched;
@@ -1140,6 +1140,22 @@ static u64 PrePatchSse4a(u64 segment_addr, u64 segment_size) {
 u64 PrePatchInstructions(u64 segment_addr, u64 segment_size) {
     const u64 patched = PrePatchTcbAccesses(segment_addr, segment_size);
     return patched + PrePatchSse4a(segment_addr, segment_size);
+}
+
+RedZone::Result ProtectRedZones(u64 segment_addr, u64 segment_size, std::span<const u64> functions,
+                                std::span<const std::span<const u8>> segments) {
+    auto* code = reinterpret_cast<u8*>(segment_addr);
+    std::scoped_lock modules_lock{modules_mutex};
+    auto* module = GetModule(code);
+    if (module == nullptr) {
+        return {};
+    }
+    std::unique_lock lock{module->mutex};
+    const u64 size = std::min<u64>(segment_size, module->end - code);
+    // The fs accesses that are patched later need the rest.
+    const size_t space = module->trampoline_size / 8 * 7;
+    return RedZone::Protect({code, size}, functions, module->patched, segments,
+                            module->trampoline_gen, space);
 }
 
 } // namespace Core

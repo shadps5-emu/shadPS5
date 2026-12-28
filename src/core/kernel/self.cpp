@@ -633,6 +633,7 @@ static KernelError LoadSelfImage(Image& obj, SelfImageKind kind, bool wire = fal
 
 #ifdef ARCH_X86_64
     std::vector<std::pair<VAddr, u64>> executable_segments;
+    std::vector<std::span<const u8>> loaded_segments;
 #endif
     for (u16 i = 0; i < elf_header.e_phnum; i++) {
         const auto header_type = obj.elf.ElfPheaderTypeStr(elf_pheader[i].p_type);
@@ -651,6 +652,8 @@ static KernelError LoadSelfImage(Image& obj, SelfImageKind kind, bool wire = fal
                 obj.relro_size = segment_memory_size;
             }
 #ifdef ARCH_X86_64
+            loaded_segments.emplace_back(reinterpret_cast<const u8*>(segment_addr),
+                                         segment_file_size);
             if (elf_pheader[i].p_flags & PF_EXEC) {
                 SelfPatches::TrackExecutableSegment(segment_addr, segment_file_size,
                                                     executable_segments);
@@ -767,7 +770,8 @@ static KernelError LoadSelfImage(Image& obj, SelfImageKind kind, bool wire = fal
         unmap_image();
         return error;
     }
-    SelfPatches::ApplyPatches(obj.name, executable_segments);
+    SelfPatches::ApplyPatches(obj.name, executable_segments, loaded_segments, obj.eh_frame_hdr_addr,
+                              obj.eh_frame_hdr_size);
 #endif
     if (const KernelError error = ProtectFinalSegments(*obj.memory, obj.elf, obj.relocbase);
         error != KernelError::Ok) {

@@ -234,6 +234,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/kernel/vm_object.h
          src/core/cpu_patches.cpp
          src/core/cpu_patches.h
+         src/core/red_zone.cpp
+         src/core/red_zone.h
          src/core/debug_state.cpp
          src/core/debug_state.h
          src/core/devtools/guest_code.cpp

@@ -148,6 +148,7 @@ TEST_F(SettingsTest, OverlayDefaults) {
     EXPECT_FALSE(settings.IsTrophyPopupDisabled());
     EXPECT_EQ(settings.GetTrophyNotificationDuration(), 6.0);
     EXPECT_EQ(settings.GetTrophyNotificationSide(), "right");
+    EXPECT_TRUE(settings.IsRedZonePatchingEnabled());
     EXPECT_EQ(settings.GetCursorState(), HideCursorState::Idle);
     EXPECT_EQ(settings.GetCursorHideTimeout(), 5);
     EXPECT_FALSE(settings.IsCircleEnter());
@@ -165,7 +166,8 @@ TEST_F(SettingsTest, OverlayLoadAndSave) {
           {"summertime_auto", false},
           {"trophy_popup_disabled", true},
           {"trophy_notification_duration", 2.5},
-          {"trophy_notification_side", "top"}}},
+          {"trophy_notification_side", "top"},
+          {"redzone_patches", false}}},
         {"Input", {{"cursor_state", 2}, {"cursor_hide_timeout", 9}, {"is_circle_enter", true}}},
         {"Vulkan", {{"vkhost_markers", true}}},
     }));
@@ -179,6 +181,7 @@ TEST_F(SettingsTest, OverlayLoadAndSave) {
     EXPECT_TRUE(settings.IsTrophyPopupDisabled());
     EXPECT_EQ(settings.GetTrophyNotificationDuration(), 2.5);
     EXPECT_EQ(settings.GetTrophyNotificationSide(), "top");
+    EXPECT_FALSE(settings.IsRedZonePatchingEnabled());
     EXPECT_EQ(settings.GetCursorState(), HideCursorState::Always);
     EXPECT_EQ(settings.GetCursorHideTimeout(), 9);
     EXPECT_TRUE(settings.IsCircleEnter());
@@ -197,6 +200,7 @@ TEST_F(SettingsTest, OverlayLoadAndSave) {
     EXPECT_EQ(j.at("General").at("time_zone"), "Asia/Tokyo");
     EXPECT_EQ(j.at("General").at("summertime_auto"), false);
     EXPECT_EQ(j.at("General").at("trophy_notification_side"), "top");
+    EXPECT_EQ(j.at("General").at("redzone_patches"), false);
     EXPECT_EQ(j.at("Vulkan").at("vkhost_markers"), true);
 
     settings.SetDefaultValues();

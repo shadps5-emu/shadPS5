@@ -7,9 +7,15 @@
 //               or guest rdtsc patching yet.
 //   2026-12-26  The guest's rdtsc reads the TSC that sceKernelReadTsc returns. Before, a game that
 //               reads it itself ran as much too fast as the host's TSC is faster than the PS5's.
+//   2026-12-28  Windows overwrites what the guest has in its red zone when a memory access faults,
+//               so those accesses are moved to where they can't do that. redzone_patches in the
+//               settings turns it off.
+
+#include <chrono>
 
 #include "common/logging/log.h"
 #include "core/cpu_patches.h"
+#include "core/emulator_settings.h"
 #include "core/kernel/address_space.h"
 #include "core/kernel/self_patches.h"
 #include "core/kernel/vm_map.h"
@@ -51,8 +57,9 @@ void TrackExecutableSegment(VAddr segment_addr, u64 segment_size,
 }
 
 void ApplyPatches(std::string_view name,
-                  const std::vector<std::pair<VAddr, u64>>& executable_segments) {
-    // TODO: static patching from the EH frame's function starts.
+                  const std::vector<std::pair<VAddr, u64>>& executable_segments,
+                  [[maybe_unused]] std::span<const std::span<const u8>> segments,
+                  [[maybe_unused]] VAddr eh_frame_hdr, [[maybe_unused]] u64 eh_frame_hdr_size) {
     u64 patched_instructions = 0;
     u64 tsc_reads = 0;
     for (const auto& [segment_addr, segment_size] : executable_segments) {
@@ -69,6 +76,34 @@ void ApplyPatches(std::string_view name,
         LOG_INFO(Core_Linker, "{}: {} instructions patched for the host", name,
                  patched_instructions);
     }
+#ifdef _WIN32
+    // The other hosts' signals leave the red zone alone.
+    if (!EmulatorSettings.IsRedZonePatchingEnabled()) {
+        LOG_INFO(Core_Linker, "{}: red zones aren't protected, as redzone_patches is off", name);
+        return;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const auto functions = RedZone::FindFunctions(eh_frame_hdr, eh_frame_hdr_size);
+    if (functions.empty()) {
+        LOG_WARNING(Core_Linker, "{}: no table of functions, so their red zones aren't protected",
+                    name);
+        return;
+    }
+    RedZone::Result total;
+    for (const auto& [segment_addr, segment_size] : executable_segments) {
+        const auto result = ProtectRedZones(segment_addr, segment_size, functions, segments);
+        total.functions += result.functions;
+        total.is_protected += result.is_protected;
+        total.missed += result.missed;
+    }
+    const auto time = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+    LOG_INFO(Core_Linker,
+             "{}: {} of {} functions use the red zone, {} of their memory accesses protected, {} "
+             "not, in {} ms",
+             name, total.functions, functions.size(), total.is_protected, total.missed,
+             time.count());
+#endif
 }
 #endif
 

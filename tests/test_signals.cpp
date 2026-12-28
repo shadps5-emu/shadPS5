@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <regex>
@@ -15,6 +16,7 @@
 #include <thread>
 #include <vector>
 #include <fmt/format.h>
+#include <xbyak/xbyak.h>
 
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -27,6 +29,7 @@
 #include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/libs.h"
+#include "core/red_zone.h"
 #include "core/signals.h"
 #include "core/tls.h"
 #include "elf_builder.h"
@@ -34,6 +37,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <sys/mman.h>
+#include <ucontext.h>
 #include <unistd.h>
 #endif
 
@@ -456,4 +461,181 @@ TEST_F(SignalsTest, OtherInterruptsAreNotFatalErrors) {
     EXPECT_FALSE(Has(log, "PS5 fatal error")) << log;
     EXPECT_TRUE(Has(log, "Unhandled")) << "an access violation on Linux and Windows\n" << log;
     EXPECT_TRUE(Has(log, "eboot.bin+0x1a: int 0x44")) << log;
+}
+
+namespace {
+
+// A page for each of the game's writes, each of which faults once.
+constexpr size_t FAULTING_PAGES = 16;
+constexpr size_t FAULTING_PAGE_SIZE = 0x1000;
+alignas(FAULTING_PAGE_SIZE) std::array<u8, FAULTING_PAGES * FAULTING_PAGE_SIZE> g_faulting_pages;
+std::atomic<int> g_page_faults = 0;
+
+void SetWritable(u8* start, size_t size, bool is_writable) {
+#ifdef _WIN32
+    DWORD old;
+    ASSERT_TRUE(VirtualProtect(start, size, is_writable ? PAGE_READWRITE : PAGE_READONLY, &old));
+#else
+    ASSERT_EQ(mprotect(start, size, is_writable ? PROT_READ | PROT_WRITE : PROT_READ), 0);
+#endif
+}
+
+bool MakePageWritable(void* context, void* fault_address) {
+    const auto offset = static_cast<u8*>(fault_address) - g_faulting_pages.data();
+    if (offset < 0 || static_cast<size_t>(offset) >= g_faulting_pages.size()) {
+        return false;
+    }
+    ++g_page_faults;
+    SetWritable(g_faulting_pages.data() + offset / FAULTING_PAGE_SIZE * FAULTING_PAGE_SIZE,
+                FAULTING_PAGE_SIZE, true);
+    // What Windows does itself before this is called.
+#ifdef __linux__
+    const auto rsp = static_cast<ucontext_t*>(context)->uc_mcontext.gregs[REG_RSP];
+    std::memset(reinterpret_cast<void*>(rsp - 128), 0xEE, 128);
+#elif defined(__APPLE__)
+    const auto rsp = static_cast<ucontext_t*>(context)->uc_mcontext->__ss.__rsp;
+    std::memset(reinterpret_cast<void*>(rsp - 128), 0xEE, 128);
+#endif
+    return true;
+}
+
+} // namespace
+
+// The functions keep data below their stack pointers while they write to pages that fault, as the
+// game's do that write to memory that the GPU has cached.
+TEST(RedZoneTest, KeepsTheDataWhenAWriteFaults) {
+    using namespace Xbyak::util;
+    constexpr size_t CodeSize = 0x1000;
+    Xbyak::CodeGenerator c{CodeSize * 2};
+    std::vector<VAddr> functions;
+    const auto add = [&] {
+        c.align(16);
+        functions.push_back(reinterpret_cast<VAddr>(c.getCurr()));
+    };
+    const auto step = static_cast<u32>(FAULTING_PAGE_SIZE);
+
+    // rdi: the pages, rsi: how many. Each returns the sum of 0 to rsi - 1, times 3.
+    // A write too short for a jump, right at the loop's start.
+    add();
+    Xbyak::Label loop;
+    c.mov(qword[rsp - 0x48], 0);
+    c.vpcmpeqd(ymm0, ymm0, ymm0);
+    c.vmovdqu(ptr[rsp - 0x28], ymm0);
+    c.xor_(ecx, ecx);
+    c.L(loop);
+    c.mov(ptr[rdi], cl);
+    c.lea(rax, ptr[rcx + rcx * 2]);
+    c.add(ptr[rsp - 0x48], rax);
+    c.vpand(ymm0, ymm0, ptr[rsp - 0x28]);
+    c.add(rdi, step);
+    c.inc(rcx);
+    c.cmp(rcx, rsi);
+    c.jb(loop);
+    c.vmovmskps(edx, ymm0);
+    c.xor_(eax, eax);
+    c.cmp(edx, 0xFF);
+    c.cmove(rax, ptr[rsp - 0x48]);
+    c.vzeroupper();
+    c.ret();
+
+    // The data is found from the frame pointer, and a switch has a case for each value modulo 3.
+    add();
+    Xbyak::Label loop2, table, next, done;
+    std::array<Xbyak::Label, 3> cases;
+    c.push(rbp);
+    c.mov(rbp, rsp);
+    c.push(rbx);
+    c.mov(qword[rbp - 0x40], 0);
+    c.xor_(ecx, ecx);
+    c.L(loop2);
+    c.mov(rax, rcx);
+    c.xor_(edx, edx);
+    c.mov(ebx, 3);
+    c.div(rbx);
+    c.lea(r8, ptr[rip + table]);
+    c.movsxd(rax, dword[r8 + rdx * 4]);
+    c.add(rax, r8);
+    c.jmp(rax);
+    c.L(cases[0]);
+    c.mov(ptr[rdi], rcx);
+    c.add(ptr[rbp - 0x40], rcx);
+    c.jmp(next);
+    c.L(cases[1]);
+    c.add(ptr[rbp - 0x40], rcx);
+    c.mov(ptr[rdi + 8], ecx);
+    c.jmp(next);
+    c.L(cases[2]);
+    c.mov(byte[rdi + 0x400], 1);
+    c.add(ptr[rbp - 0x40], rcx);
+    c.L(next);
+    c.add(rdi, step);
+    c.inc(rcx);
+    c.cmp(rcx, rsi);
+    c.jb(loop2);
+    c.mov(rax, ptr[rbp - 0x40]);
+    c.lea(rax, ptr[rax + rax * 2]);
+    c.pop(rbx);
+    c.pop(rbp);
+    c.ret();
+    // Not in the table of functions: what isn't code isn't changed.
+    c.align(16);
+    const size_t zeros = c.getSize();
+    c.dq(0);
+    c.dq(0);
+    c.align(4);
+    c.L(table);
+    const VAddr table_address = reinterpret_cast<VAddr>(c.getCurr());
+    for (const auto& label : cases) {
+        c.dd(static_cast<u32>(reinterpret_cast<VAddr>(label.getAddress()) - table_address));
+    }
+
+    // One with a call has no red zone.
+    add();
+    const size_t caller = c.getSize();
+    c.mov(ptr[rsp - 0x10], rax);
+    c.mov(ptr[rdi], rcx);
+    c.mov(rax, ptr[rsp - 0x10]);
+    c.call(reinterpret_cast<const void*>(functions[0]));
+    c.ret();
+    c.align(16);
+    const size_t size = c.getSize();
+
+    auto* const code = const_cast<u8*>(c.getCode());
+    const std::vector<u8> original(code, code + size);
+    Xbyak::CodeGenerator trampolines{CodeSize, code + CodeSize};
+    const std::array<std::span<const u8>, 1> segments{std::span<const u8>{code, size}};
+    const auto result =
+        RedZone::Protect({code, size}, functions, {}, segments, trampolines, CodeSize - 0x100);
+    EXPECT_EQ(result.functions, 2u);
+    // The writes, and the read of the switch's table.
+    EXPECT_EQ(result.is_protected, 5u);
+    EXPECT_EQ(result.missed, 0u);
+    EXPECT_TRUE(std::equal(original.begin() + zeros, original.begin() + zeros + 16, code + zeros));
+    EXPECT_TRUE(std::equal(original.begin() + caller, original.end(), code + caller));
+
+    Signals::Instance()->RegisterAccessViolationHandler(MakePageWritable, 0);
+    for (size_t i = 0; i < 2; ++i) {
+        SCOPED_TRACE(i);
+        g_page_faults = 0;
+        SetWritable(g_faulting_pages.data(), g_faulting_pages.size(), false);
+        const u64 sum = reinterpret_cast<u64(PS5_SYSV_ABI*)(u8*, u64)>(functions[i])(
+            g_faulting_pages.data(), FAULTING_PAGES);
+        SetWritable(g_faulting_pages.data(), g_faulting_pages.size(), true);
+        EXPECT_EQ(sum, FAULTING_PAGES * (FAULTING_PAGES - 1) / 2 * 3);
+        EXPECT_EQ(g_page_faults, static_cast<int>(FAULTING_PAGES));
+    }
+}
+
+TEST(RedZoneTest, FindsFunctions) {
+    // The header, and three entries: each a function's start and its frame's address.
+    alignas(4) std::array<s32, 9> header{0x3B031B01, 0x100, 3, 0x2000, 1, -0x40, 2, 0x2000, 3};
+    const auto address = reinterpret_cast<VAddr>(header.data());
+    EXPECT_EQ(RedZone::FindFunctions(address, sizeof(header)),
+              (std::vector<VAddr>{address - 0x40, address + 0x2000}));
+    // Cut after one.
+    EXPECT_EQ(RedZone::FindFunctions(address, 20), (std::vector<VAddr>{address + 0x2000}));
+    EXPECT_TRUE(RedZone::FindFunctions(address, 8).empty());
+    EXPECT_TRUE(RedZone::FindFunctions(0, 0).empty());
+    header[0] = 0x3B031B02;
+    EXPECT_TRUE(RedZone::FindFunctions(address, sizeof(header)).empty());
 }

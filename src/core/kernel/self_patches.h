@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-13  From shadPS4's self_patches.h, without static patching.
+//   2026-12-28  ApplyPatches gets where the functions start, for their red zones.
 
 #pragma once
 
+#include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -32,7 +34,9 @@ void UnregisterPatchModule(VAddr image_base);
 void TrackExecutableSegment(VAddr segment_addr, u64 segment_size,
                             std::vector<std::pair<VAddr, u64>>& executable_segments);
 void ApplyPatches(std::string_view name,
-                  const std::vector<std::pair<VAddr, u64>>& executable_segments);
+                  const std::vector<std::pair<VAddr, u64>>& executable_segments,
+                  std::span<const std::span<const u8>> segments, VAddr eh_frame_hdr,
+                  u64 eh_frame_hdr_size);
 #else
 static constexpr u64 TrampolineSize = 0;
 #endif

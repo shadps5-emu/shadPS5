@@ -16,6 +16,7 @@
 //   2026-12-23  shadPS4's trophy_popup_disabled, trophy_notification_duration and
 //               trophy_notification_side.
 //   2026-12-28  date_format, time_format, time_zone and summertime_auto.
+//   2026-12-28  shadPS4's redzone_patches, but on by default.
 
 #pragma once
 
@@ -144,6 +145,9 @@ struct GeneralSettings {
     Setting<bool> trophy_popup_disabled{false};
     Setting<double> trophy_notification_duration{6.0};
     Setting<std::string> trophy_notification_side{"right"};
+    // Only for Windows: keeps the data that games have below their stack pointers from being
+    // overwritten when the GPU's memory is accessed. Loading takes longer with it.
+    Setting<bool> redzone_patches{true}; // specific
 
     void ResetGameSpecific() {
         install_dirs.reset_game_specific();
@@ -157,12 +161,14 @@ struct GeneralSettings {
         trophy_popup_disabled.reset_game_specific();
         trophy_notification_duration.reset_game_specific();
         trophy_notification_side.reset_game_specific();
+        redzone_patches.reset_game_specific();
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GeneralSettings, install_dirs, show_fps_counter,
                                    console_language, date_format, time_format, time_zone,
                                    summertime_auto, volume_slider, trophy_popup_disabled,
-                                   trophy_notification_duration, trophy_notification_side)
+                                   trophy_notification_duration, trophy_notification_side,
+                                   redzone_patches)
 
 // -------------------------------
 // Log settings
@@ -439,6 +445,7 @@ public:
     SETTING_FORWARD_BOOL(m_general, TrophyPopupDisabled, trophy_popup_disabled)
     SETTING_FORWARD(m_general, TrophyNotificationDuration, trophy_notification_duration)
     SETTING_FORWARD(m_general, TrophyNotificationSide, trophy_notification_side)
+    SETTING_FORWARD_BOOL(m_general, RedZonePatchingEnabled, redzone_patches)
 
     // Log settings
     SETTING_FORWARD_BOOL(m_log, LogAppend, append)

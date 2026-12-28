@@ -9,6 +9,7 @@
 //   2026-12-26  PatchTscReads.
 //   2026-12-26  FindTcbAccesses.
 //   2026-12-28  FindBitFieldInstructions.
+//   2026-12-28  ProtectRedZones.
 
 #pragma once
 
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "common/types.h"
+#include "core/red_zone.h"
 
 namespace Core {
 
@@ -42,5 +44,11 @@ std::vector<u64> FindBitFieldInstructions(std::span<const u8> code);
 /// multiplier, a 32.32 fixed point ratio, as sceKernelReadTsc scales it. Before the code runs, and
 /// while it's writable. Returns how many it patched.
 u64 PatchTscReads(u64 segment_addr, u64 segment_size, u64 multiplier);
+
+/// Keeps what a registered module's functions have below their stack pointers from being
+/// overwritten when they access memory that faults: see RedZone::Protect. After the other patches,
+/// before the code runs, and while it's writable. segments is what's loaded of the module.
+RedZone::Result ProtectRedZones(u64 segment_addr, u64 segment_size, std::span<const u64> functions,
+                                std::span<const std::span<const u8>> segments);
 
 } // namespace Core
