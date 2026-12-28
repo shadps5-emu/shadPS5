@@ -206,6 +206,11 @@ private:
 
     std::jthread process_thread{};
     std::atomic<u32> num_submits{};
+    // For the log, if the game stops: what the GPU's thread has done.
+    u64 num_finished{};
+    u64 num_interrupts{};
+    u32 last_interrupt_id{};
+    u32 last_interrupt_context{};
     std::atomic<u32> num_commands{};
     std::queue<Common::UniqueFunction<void>> command_queue{};
     std::mutex submit_mutex;

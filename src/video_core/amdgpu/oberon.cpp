@@ -37,6 +37,7 @@
 //   2026-12-25  shadPS4's indirect draws and dispatches.
 //   2026-12-26  The PS5's jumps, and the packets that depend on a predicate.
 //   2026-12-28  Zeros in place of packets are logged with what's before them, and skipped.
+//   2026-12-28  A wait that takes 2 s is logged, and a GPU with nothing to do for 5 s.
 
 #include <algorithm>
 #include <atomic>
@@ -100,6 +101,34 @@ struct PacketTrail {
         LOG_ERROR(Render, "  the rest: {:#010x}",
                   fmt::join(rest.first(std::min<size_t>(rest.size(), 16)), " "));
     }
+};
+
+// Logs a wait in the commands that takes unusually long, and when it's over: a queue whose wait
+// never passes looks like a game that hangs.
+class LongWait {
+public:
+    // Before each retry. describe says what's waited for.
+    template <typename Describe>
+    void Check(u32 queue, Describe&& describe) {
+        using namespace std::chrono_literals;
+        if (!is_logged && std::chrono::steady_clock::now() - start >= 2s) {
+            is_logged = true;
+            LOG_WARNING(Render, "Queue {} has waited 2 s for {}", queue, describe());
+        }
+    }
+
+    void Finish(u32 queue) const {
+        if (is_logged) {
+            LOG_WARNING(Render, "Queue {}'s wait passed after {} ms", queue,
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - start)
+                            .count());
+        }
+    }
+
+private:
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    bool is_logged{};
 };
 
 // The dwords at the start of commands that are 0, which is no packet. If there are any, the game
@@ -184,7 +213,16 @@ void Oberon::Process(std::stop_token stoken) {
     while (!stoken.stop_requested()) {
         {
             std::unique_lock lk{submit_mutex};
-            submit_cv.wait(lk, stoken, [this] { return num_commands || num_submits; });
+            const auto has_commands = [this] { return num_commands || num_submits; };
+            if (!submit_cv.wait_for(lk, stoken, std::chrono::seconds{5}, has_commands) &&
+                !stoken.stop_requested()) {
+                LOG_WARNING(Render,
+                            "The GPU has had nothing to do for 5 s, after {} submits and {} "
+                            "interrupts. The last was id {:#x}, context {:#x}",
+                            num_finished, num_interrupts, last_interrupt_id,
+                            last_interrupt_context);
+                submit_cv.wait(lk, stoken, has_commands);
+            }
         }
         if (stoken.stop_requested()) {
             break;
@@ -257,6 +295,7 @@ bool Oberon::RunQueue(u32 index) {
     if (task.done()) {
         // An empty buffer is progress too.
         has_progressed = true;
+        ++num_finished;
         task.destroy();
 
         std::scoped_lock lock{queue.m_access};
@@ -794,9 +833,23 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 if (written && wait_reg_mem->Test(*written)) {
                     break;
                 }
+                LongWait wait;
                 while (!wait_reg_mem->Test(regs.reg_array)) {
+                    wait.Check(current_queue, [&] {
+                        const bool is_memory =
+                            wait_reg_mem->mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory;
+                        const u32 value = is_memory ? *wait_reg_mem->Address()
+                                                    : regs.reg_array[wait_reg_mem->Reg()];
+                        return fmt::format(
+                            "{} {:#x}: value {:#x}, mask {:#x}, reference {:#x}, function {}",
+                            is_memory ? "memory" : "register",
+                            is_memory ? wait_reg_mem->Address<VAddr>() : wait_reg_mem->Reg(), value,
+                            wait_reg_mem->mask, wait_reg_mem->ref,
+                            static_cast<u32>(wait_reg_mem->function.Value()));
+                    });
                     co_yield {};
                 }
+                wait.Finish(current_queue);
                 break;
             }
             case PM4ItOpcode::WaitRegMem64: {
@@ -806,9 +859,20 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 if (written && wait_reg_mem->Test(*written)) {
                     break;
                 }
+                LongWait wait;
                 while (!wait_reg_mem->Test()) {
+                    wait.Check(current_queue, [&] {
+                        return fmt::format(
+                            "64 bits of memory {}: value {:#x}, mask {:#x}, reference {:#x}, "
+                            "function {}",
+                            fmt::ptr(wait_reg_mem->Address()), *wait_reg_mem->Address(),
+                            wait_reg_mem->mask_lo | u64(wait_reg_mem->mask_hi) << 32,
+                            wait_reg_mem->ref_lo | u64(wait_reg_mem->ref_hi) << 32,
+                            static_cast<u32>(wait_reg_mem->function.Value()));
+                    });
                     co_yield {};
                 }
+                wait.Finish(current_queue);
                 break;
             }
             case PM4ItOpcode::IndirectBuffer: {
@@ -871,9 +935,11 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 release_mem->SignalFence(
                     [this, header] {
                         // The PS5's: the context id is the packet's last dword.
-                        Libraries::Agc::SignalInterrupt(
-                            current_queue == 0 ? 0 : FirstComputeQueue + current_queue - 1,
-                            reinterpret_cast<const u32*>(header)[7]);
+                        last_interrupt_id =
+                            current_queue == 0 ? 0 : FirstComputeQueue + current_queue - 1;
+                        last_interrupt_context = reinterpret_cast<const u32*>(header)[7];
+                        ++num_interrupts;
+                        Libraries::Agc::SignalInterrupt(last_interrupt_id, last_interrupt_context);
                     },
                     [this](VAddr dst, u16 gds_index, u16 num_dwords) {
                         if (rasterizer) {
