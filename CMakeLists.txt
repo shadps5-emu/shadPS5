@@ -361,6 +361,7 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/threads/spinlock.cpp
          src/core/libraries/kernel/threads/stack.cpp
          src/core/libraries/kernel/threads/stack_asm.cpp
+         src/core/libraries/kernel/threads/sync_on_address.cpp
          src/core/libraries/kernel/threads/tcb.cpp
          src/core/libraries/kernel/threads/tcb.h
          src/core/libraries/kernel/threads/thread_state.cpp

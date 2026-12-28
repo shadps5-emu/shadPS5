@@ -215,6 +215,7 @@ void RegisterLib(HleModuleDefinition& module) {
     Libraries::Kernel::RegisterSemaphore(module);
     Libraries::Kernel::RegisterEventFlag(module);
     Libraries::Kernel::RegisterSpec(module);
+    Libraries::Kernel::RegisterSyncOnAddress(module);
     Libraries::Kernel::RegisterException(module);
     Libraries::Kernel::RegisterTime(module);
     Libraries::Kernel::RegisterFileSystem(module);

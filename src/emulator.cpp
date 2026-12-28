@@ -142,6 +142,8 @@ void Emulator::ReleaseGame() {
     Libraries::SysModule::Reset();
     // The kernel semaphores the last game made.
     Libraries::Kernel::ResetSemaphores();
+    // Its threads that wait for a value to change.
+    Libraries::Kernel::ResetSyncOnAddress();
     // And its event flags.
     Libraries::Kernel::ResetEventFlags();
     // The files it read with APR.

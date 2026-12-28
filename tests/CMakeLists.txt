@@ -207,6 +207,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/spinlock.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/stack.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/stack_asm.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/sync_on_address.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/tcb.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/threads/thread_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/kernel/time.cpp

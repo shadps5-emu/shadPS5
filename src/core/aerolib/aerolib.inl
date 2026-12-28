@@ -4,6 +4,7 @@
 // History:
 //   2026-11-24  Copied from shadPS4 Emulator Project
 //   2026-12-07  Eight libSceAgc functions Dreaming Sarah imports, named by their NIDs.
+//   2026-12-24  sceKernelSyncOnAddressWait and Wake, which Unity's games import.
 // generated using ps4_names2stubs.py
 
 STUB("++-URPJNZ18", _ZN9Inspector17ScriptDebugServer23removeBreakpointActionsEm)
@@ -35082,6 +35083,7 @@ STUB("B2ZbqV9geCM", tgammaf)
 STUB(
     "B2aPBKk-lR0",
     _ZN3sce2Np9CppWebApi6Common6VectorINS2_12IntrusivePtrINS1_7Matches2V113ChildActivityEEEE6insertENS2_13ConstIteratorIS8_EERKS8_RSB_)
+STUB("B2n8aDorSH4", sceKernelSyncOnAddressWait32)
 STUB(
     "B2omeKs6CsM",
     _ZN3sce2Np9CppWebApi17TitleCloudStorage2V17DataApi37ParameterToGetMultiDataStatusesByUser9setoffsetEi)
@@ -52532,6 +52534,7 @@ STUB(
 STUB(
     "Hc3B+uBBKlo",
     _ZNK3sce2Np9CppWebApi6Common6VectorINS2_12IntrusivePtrINS1_14SessionManager2V136GetFriendsPlayerSessionsResponseBodyEEEE8capacityEv)
+STUB("Hc4CaR6JBL0", sceKernelSyncOnAddressWait)
 STUB(
     "HcB443FVfXs",
     _ZNK3sce2Np9CppWebApi6Common6VectorINS2_12IntrusivePtrINS1_14SessionManager2V133PostGameSessionsSearchRequestBodyEEEE3endEv)
@@ -73863,6 +73866,7 @@ STUB("PZKgT9x9Pqg", _ZN3sce7Toolkit2NP2V23TUS7Request19AddToAndGetVariableC1Ev)
 STUB(
     "PZQafG8P7oI",
     _ZN3sce2Np9CppWebApi6Common6VectorINS2_12IntrusivePtrINS1_14SessionManager2V118RequestGameSessionEEEE21intrusive_ptr_add_refEPS9_)
+STUB("PZQhiiLXRFs", sceKernelSyncOnAddressWait64)
 STUB("PZQidcQkPQA", _ZNK3WTF7SecondsmiERKNS_24TimeWithDynamicClockTypeE)
 STUB("PZReJzJ09L4", _ZN3sce7Toolkit2NP2V24Core7Request11MemoryPools20NET_MEM_DEFAULT_SIZEE)
 STUB("PZSoY8j0Pko", scePadGetFeatureReport)
@@ -95655,6 +95659,7 @@ STUB("XgSP7YfpXs4", _ZN3sce2Np9CppWebApi13InGameCatalog2V55ErrorC1EPNS1_6Common1
 STUB(
     "XgTZbDTvQio",
     _ZNK3sce2Np9CppWebApi6Common13ConstIteratorINS2_12IntrusivePtrINS1_11UserProfile2V112BasicProfileEEEEdeEv)
+STUB("XgVs4jRehcY", sceKernelSyncOnAddressWait16)
 STUB("XgW5an9l9X8", delegate_virtual_invoke_imt_19)
 STUB("Xgc4BXQGhqA",
      _ZN3sce2Np9CppWebApi6Common12IntrusivePtrINS2_6VectorINS1_11UserProfile2V110AvatarSizeEEEED2Ev)
@@ -110345,6 +110350,7 @@ STUB(
     "dFnWy8NeFeE",
     _ZNK3sce2Np9CppWebApi6Common12IntrusivePtrINS1_14SessionManager2V131ResponseGameSessionMemberPlayerEE3getEv)
 STUB("dFuIkGWGshc", sceBufferDup)
+STUB("dFym5b41JLU", sceKernelSyncOnAddressWait8)
 STUB(
     "dG-XAy1D+9w",
     _ZNK3sce2Np9CppWebApi6Common13ConstIteratorINS2_12IntrusivePtrINS1_11Matchmaking2V113PlayerForReadEEEEneERKS9_)
@@ -144839,6 +144845,7 @@ STUB(
     "q2riJZgEHLQ",
     _ZN3sce2Np9CppWebApi6Common6VectorINS2_12IntrusivePtrINS1_21AdvancedPlayerProfile2V129FrequentlyMutedInPartyMetricsEEEE5eraseENS2_13ConstIteratorIS8_EERSB_)
 STUB("q2tsVO3lM4A", sceNpCondInit)
+STUB("q2y-wDIVWZA", sceKernelSyncOnAddressWake)
 STUB("q2yvLSzfNHg", JSDebuggerStart)
 STUB(
     "q32ZB4cii7k",

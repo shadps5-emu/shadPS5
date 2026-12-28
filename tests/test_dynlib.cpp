@@ -27,6 +27,7 @@
 #include "core/kernel/kernel.h"
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/process.h"
+#include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/libs.h"
 #include "elf_builder.h"
 #include "imgui_text.h"
@@ -389,6 +390,29 @@ TEST_F(DynlibTest, Relocations) {
     const auto get_proc_param = reinterpret_cast<GetProcParam>(Read(base + Ps5Module::PLTGOT));
     EXPECT_EQ(reinterpret_cast<VAddr>(get_proc_param()), base + Ps5Module::RODATA);
     EXPECT_EQ(Read(base + Ps5Module::PLTGOT + 8), AeroLib::GetStub("missingNid0"));
+}
+
+// As Unity's games import them: from libkernel, in a library of their own.
+TEST_F(DynlibTest, ImportsSyncOnAddress) {
+    auto module = Eboot();
+    module.import_libraries.push_back({"libkernel_sync_on_address", 3});
+    module.symbols = {{"Hc4CaR6JBL0", 3, 1}, {"q2y-wDIVWZA", 3, 1}};
+    module.jmprels = {
+        {Ps5Module::PLTGOT, TestElf::R_JUMP_SLOT, 1},
+        {Ps5Module::PLTGOT + 8, TestElf::R_JUMP_SLOT, 2},
+    };
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    ASSERT_EQ(Link(), KernelError::Ok);
+    const VAddr got = dl().libprogram->relocbase + Ps5Module::PLTGOT;
+    ASSERT_NE(Read(got), AeroLib::GetStub("Hc4CaR6JBL0"));
+    ASSERT_NE(Read(got + 8), AeroLib::GetStub("q2y-wDIVWZA"));
+    using Wait = s32(PS5_SYSV_ABI*)(const void*, u32, u32*, const char*);
+    using Wake = s32(PS5_SYSV_ABI*)(const void*, s32);
+    const u32 word = 5;
+    u32 timeout = 1000;
+    EXPECT_EQ(reinterpret_cast<Wait>(Read(got))(&word, 5, &timeout, "word"),
+              PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    EXPECT_EQ(reinterpret_cast<Wake>(Read(got + 8))(&word, 1), 0);
 }
 
 TEST_F(DynlibTest, GnuRelroIsReadOnlyOnceRelocated) {

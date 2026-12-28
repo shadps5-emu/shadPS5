@@ -27,6 +27,7 @@
 //   2026-12-22  A kernel semaphore's handle is 64 bits in the game's memory.
 //   2026-12-22  A thread's CPU affinity.
 //   2026-12-22  Barriers and spinlocks registered, and the kernel semaphores opened by name.
+//   2026-12-24  sceKernelSyncOnAddressWait* and Wake.
 
 #pragma once
 
@@ -519,5 +520,24 @@ s32 PS5_SYSV_ABI sceKernelCancelEventFlag(ProsperoKernelEventFlag ef, u64 setPat
 // Deletes every event flag, waking its waiters, for the next game.
 void ResetEventFlags();
 void RegisterEventFlag(HleModuleDefinition& module);
+
+// Waits while the value at address is the expected one, for a wake or until the timeout, in
+// microseconds. The time left is written back. The name is for debuggers.
+s32 PS5_SYSV_ABI sceKernelSyncOnAddressWait(const void* address, u32 expected, u32* timeout,
+                                            const char* name);
+s32 PS5_SYSV_ABI sceKernelSyncOnAddressWait8(const void* address, u8 expected, u32* timeout,
+                                             const char* name);
+s32 PS5_SYSV_ABI sceKernelSyncOnAddressWait16(const void* address, u16 expected, u32* timeout,
+                                              const char* name);
+s32 PS5_SYSV_ABI sceKernelSyncOnAddressWait32(const void* address, u32 expected, u32* timeout,
+                                              const char* name);
+s32 PS5_SYSV_ABI sceKernelSyncOnAddressWait64(const void* address, u64 expected, u32* timeout,
+                                              const char* name);
+// Wakes up to count of the threads waiting on address, oldest first, and returns how many.
+s32 PS5_SYSV_ABI sceKernelSyncOnAddressWake(const void* ptr, s32 count);
+
+// Wakes every thread waiting on an address, for the next game.
+void ResetSyncOnAddress();
+void RegisterSyncOnAddress(HleModuleDefinition& module);
 
 } // namespace Libraries::Kernel

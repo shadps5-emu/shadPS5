@@ -211,6 +211,7 @@ protected:
             return;
         }
         ResetSemaphores();
+        ResetSyncOnAddress();
         ResetEventFlags();
         ThrState::Instance()->Reset();
         CurProc().p_dynlib.AbortExec();
@@ -3706,4 +3707,161 @@ TEST_F(PthreadTest, NamedSems) {
     PthreadSem unnamed{};
     ASSERT_EQ(SemInit(&unnamed, 0, 0), PROSPERO_OK);
     EXPECT_EQ(close(&unnamed), -1);
+}
+
+namespace {
+
+using SyncWaitFn = s32(PS5_SYSV_ABI*)(const void*, u32, u32*, const char*);
+using SyncWakeFn = s32(PS5_SYSV_ABI*)(const void*, s32);
+
+SyncWaitFn SyncWait() {
+    return Libkernel<SyncWaitFn>("Hc4CaR6JBL0", "libkernel_sync_on_address");
+}
+SyncWakeFn SyncWake() {
+    return Libkernel<SyncWakeFn>("q2y-wDIVWZA", "libkernel_sync_on_address");
+}
+
+// A guest thread waiting for a word to change.
+struct AddressWait {
+    std::atomic<u32>* word = nullptr;
+    u32* timeout = nullptr;
+    std::atomic<s32> result{1};
+    std::atomic<int>* order = nullptr;
+    int woke_as = -1;
+};
+
+void* PS5_SYSV_ABI WaitOnWord(void* arg) {
+    auto& wait = *static_cast<AddressWait*>(arg);
+    const s32 result = SyncWait()(wait.word, wait.word->load(), wait.timeout, "word");
+    if (wait.order != nullptr) {
+        wait.woke_as = (*wait.order)++;
+    }
+    wait.result = result;
+    return nullptr;
+}
+
+PthreadT StartAddressWait(AddressWait& wait) {
+    PthreadT thread = nullptr;
+    EXPECT_EQ(posix_pthread_create_name_np(&thread, nullptr, WaitOnWord, &wait, nullptr), 0);
+    // Into the wait.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    return thread;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, SyncOnAddressChecks) {
+    using namespace std::chrono;
+    std::atomic<u32> word{5};
+    u32 timeout = 2000;
+    EXPECT_EQ(SyncWait()(&word, 4, &timeout, "word"), PROSPERO_KERNEL_ERROR_EAGAIN);
+    EXPECT_EQ(SyncWait()(&word, 4, nullptr, nullptr), PROSPERO_KERNEL_ERROR_EAGAIN);
+    EXPECT_EQ(SyncWait()(nullptr, 0, &timeout, "word"), PROSPERO_KERNEL_ERROR_EFAULT);
+    EXPECT_EQ(timeout, 2000u) << "untouched";
+    const auto start = steady_clock::now();
+    EXPECT_EQ(SyncWait()(&word, 5, &timeout, "word"), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    EXPECT_GE(steady_clock::now() - start, microseconds(1900));
+    EXPECT_EQ(timeout, 0u);
+    EXPECT_EQ(SyncWait()(&word, 5, &timeout, "word"), PROSPERO_KERNEL_ERROR_ETIMEDOUT);
+    EXPECT_EQ(SyncWake()(&word, 1), 0) << "the waits that timed out are gone";
+}
+
+TEST_F(PthreadTest, SyncOnAddressComparesItsSize) {
+    alignas(8) const u64 value = 0x1122334455667788;
+    u32 timeout = 1000;
+    const auto times_out = [&](s32 result) {
+        timeout = 1000;
+        return result == PROSPERO_KERNEL_ERROR_ETIMEDOUT;
+    };
+    EXPECT_TRUE(times_out(sceKernelSyncOnAddressWait8(&value, 0x88, &timeout, nullptr)));
+    EXPECT_TRUE(times_out(sceKernelSyncOnAddressWait16(&value, 0x7788, &timeout, nullptr)));
+    EXPECT_TRUE(times_out(sceKernelSyncOnAddressWait32(&value, 0x55667788, &timeout, nullptr)));
+    EXPECT_TRUE(times_out(sceKernelSyncOnAddressWait(&value, 0x55667788, &timeout, nullptr)));
+    EXPECT_TRUE(times_out(sceKernelSyncOnAddressWait64(&value, value, &timeout, nullptr)));
+    EXPECT_EQ(sceKernelSyncOnAddressWait64(&value, 0x55667788, &timeout, nullptr),
+              PROSPERO_KERNEL_ERROR_EAGAIN);
+}
+
+TEST_F(PthreadTest, SyncOnAddressWakesOldestFirst) {
+    std::atomic<u32> word{0};
+    std::atomic<u32> other{0};
+    std::atomic<int> order{0};
+    std::array<AddressWait, 5> waits;
+    std::array<PthreadT, 5> threads;
+    for (size_t i = 0; i < waits.size(); i++) {
+        waits[i].word = &word;
+        waits[i].order = &order;
+        threads[i] = StartAddressWait(waits[i]);
+    }
+    EXPECT_EQ(SyncWake()(&other, 1), 0);
+    EXPECT_EQ(order, 0);
+    // 0, less and 1 wake one thread each.
+    const std::array<s32, 3> counts{0, -1, 1};
+    for (size_t i = 0; i < counts.size(); i++) {
+        EXPECT_EQ(SyncWake()(&word, counts[i]), 1);
+        Join(threads[i]);
+        EXPECT_EQ(waits[i].woke_as, static_cast<int>(i));
+        EXPECT_EQ(waits[i].result, PROSPERO_OK);
+    }
+    EXPECT_EQ(SyncWake()(&word, 0x7FFFFFFF), 2) << "the rest";
+    Join(threads[3]);
+    Join(threads[4]);
+    EXPECT_EQ(SyncWake()(&word, 1), 0);
+}
+
+TEST_F(PthreadTest, SyncOnAddressGivesTheTimeLeft) {
+    std::atomic<u32> word{0};
+    u32 timeout = 10'000'000;
+    AddressWait wait{.word = &word, .timeout = &timeout};
+    const auto thread = StartAddressWait(wait);
+    EXPECT_EQ(SyncWake()(&word, 1), 1);
+    Join(thread);
+    EXPECT_EQ(wait.result, PROSPERO_OK);
+    EXPECT_GT(timeout, 0u);
+    EXPECT_LT(timeout, 10'000'000u);
+}
+
+TEST_F(PthreadTest, SyncOnAddressWaitersWakeForTheNextGame) {
+    std::atomic<u32> word{0};
+    AddressWait wait{.word = &word};
+    const auto thread = StartAddressWait(wait);
+    ResetSyncOnAddress();
+    Join(thread);
+    EXPECT_EQ(wait.result, PROSPERO_OK);
+}
+
+// A lock made of them, as Unity's: 0 is free, 1 held, 2 held with threads waiting. A wake that got
+// lost would leave a thread asleep for good.
+TEST_F(PthreadTest, SyncOnAddressMakesALock) {
+    struct State {
+        std::atomic<u32> lock{0};
+        u64 total = 0;
+        SyncWaitFn wait = SyncWait();
+        SyncWakeFn wake = SyncWake();
+    } state;
+    constexpr int Rounds = 20000;
+    const auto run = [](void* arg) PS5_SYSV_ABI -> void* {
+        auto& s = *static_cast<State*>(arg);
+        for (int i = 0; i < Rounds; i++) {
+            u32 seen = 0;
+            if (!s.lock.compare_exchange_strong(seen, 1)) {
+                while (s.lock.exchange(2) != 0) {
+                    s.wait(&s.lock, 2, nullptr, "lock");
+                }
+            }
+            s.total++;
+            if (s.lock.exchange(0) == 2) {
+                s.wake(&s.lock, 1);
+            }
+        }
+        return nullptr;
+    };
+    std::array<PthreadT, 6> threads;
+    for (auto& thread : threads) {
+        ASSERT_EQ(posix_pthread_create_name_np(&thread, nullptr, run, &state, nullptr), 0);
+    }
+    for (auto* thread : threads) {
+        Join(thread);
+    }
+    EXPECT_EQ(state.total, threads.size() * Rounds);
 }
