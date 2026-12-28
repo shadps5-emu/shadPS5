@@ -15,6 +15,8 @@
 //               detiling of 32-bit render targets. One the tile manager can't do is left cleared,
 //               with one warning for each address.
 //   2026-12-24  The garbage collector dropped multisampled images the GPU had written.
+//   2026-12-28  A lock for the page table, which threads whose writes fault read while the GPU's
+//               thread changes it.
 
 #include <algorithm>
 #include <limits>
@@ -228,8 +230,11 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
     const auto pages_end = PageManager::GetNextPageAddr(addr + size - 1);
 
     SmallVector<ImageId, 8> image_ids;
-    ForEachImageInRegion(pages_start, pages_end - pages_start,
-                         [&](ImageId image_id, Image&) { image_ids.push_back(image_id); });
+    {
+        std::scoped_lock lk{page_table_mutex};
+        ForEachImageInRegion(pages_start, pages_end - pages_start,
+                             [&](ImageId image_id, Image&) { image_ids.push_back(image_id); });
+    }
 
     for (const auto image_id : image_ids) {
         Image& image = slot_images[image_id];
@@ -1003,6 +1008,7 @@ void TextureCache::RegisterImage(ImageId image_id) {
     image_lru_cache.Insert(image, gc_tick);
     const auto& info = image.info;
     ASSERT_MSG((info.guest_address & 0xff) == 0, "Trying to register an unaligned image");
+    std::scoped_lock lk{page_table_mutex};
     ForEachPage(info.guest_address, info.guest_size, [this, image_id, info](u64 page) {
         page_table[page].entries.emplace_back(BucketEntry{
             .key = u32(info.guest_address >> 8),
@@ -1020,6 +1026,7 @@ void TextureCache::UnregisterImage(ImageId image_id) {
     image.memory_usage_counter = nullptr;
     image_lru_cache.Free(image);
     total_used_memory -= Common::AlignUp(image.SizeBytes(), 1024);
+    std::scoped_lock lk{page_table_mutex};
     ForEachPage(image.info.guest_address, image.info.guest_size, [this, image_id](u64 page) {
         const auto page_it = page_table.find(page);
         ASSERT_MSG(page_it, "Unregistering unregistered page={:#x}", page << Traits::PAGE_BITS);

@@ -417,6 +417,8 @@ private:
     BufferCache& buffer_cache;
     PageManager& page_manager;
     PageTable page_table;
+    /// Only the GPU thread changes the page table. The threads whose writes fault read it too.
+    std::mutex page_table_mutex;
     Common::SlotVector<Image> slot_images;
     Common::SlotVector<ImageView> slot_image_views;
     Common::SlotVector<Sampler> slot_samplers;
