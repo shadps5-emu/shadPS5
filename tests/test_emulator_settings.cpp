@@ -143,6 +143,8 @@ TEST_F(SettingsTest, OverlayDefaults) {
     EXPECT_EQ(settings.GetConsoleLanguage(), 1) << "English (US)";
     EXPECT_EQ(settings.GetDateFormat(), 1) << "DD/MM/YYYY";
     EXPECT_EQ(settings.GetTimeFormat(), 1) << "24 hours";
+    EXPECT_EQ(settings.GetTimeZone(), "") << "the host's";
+    EXPECT_TRUE(settings.IsSummertimeAuto());
     EXPECT_FALSE(settings.IsTrophyPopupDisabled());
     EXPECT_EQ(settings.GetTrophyNotificationDuration(), 6.0);
     EXPECT_EQ(settings.GetTrophyNotificationSide(), "right");
@@ -159,6 +161,8 @@ TEST_F(SettingsTest, OverlayLoadAndSave) {
           {"console_language", 0},
           {"date_format", 2},
           {"time_format", 0},
+          {"time_zone", "Asia/Tokyo"},
+          {"summertime_auto", false},
           {"trophy_popup_disabled", true},
           {"trophy_notification_duration", 2.5},
           {"trophy_notification_side", "top"}}},
@@ -170,6 +174,8 @@ TEST_F(SettingsTest, OverlayLoadAndSave) {
     EXPECT_EQ(settings.GetConsoleLanguage(), 0);
     EXPECT_EQ(settings.GetDateFormat(), 2);
     EXPECT_EQ(settings.GetTimeFormat(), 0);
+    EXPECT_EQ(settings.GetTimeZone(), "Asia/Tokyo");
+    EXPECT_FALSE(settings.IsSummertimeAuto());
     EXPECT_TRUE(settings.IsTrophyPopupDisabled());
     EXPECT_EQ(settings.GetTrophyNotificationDuration(), 2.5);
     EXPECT_EQ(settings.GetTrophyNotificationSide(), "top");
@@ -188,6 +194,8 @@ TEST_F(SettingsTest, OverlayLoadAndSave) {
     EXPECT_EQ(j.at("General").at("console_language"), 0);
     EXPECT_EQ(j.at("General").at("date_format"), 2);
     EXPECT_EQ(j.at("General").at("time_format"), 0);
+    EXPECT_EQ(j.at("General").at("time_zone"), "Asia/Tokyo");
+    EXPECT_EQ(j.at("General").at("summertime_auto"), false);
     EXPECT_EQ(j.at("General").at("trophy_notification_side"), "top");
     EXPECT_EQ(j.at("Vulkan").at("vkhost_markers"), true);
 
@@ -200,6 +208,8 @@ TEST_F(SettingsTest, OverlayLoadAndSave) {
     settings.SetConsoleLanguage(9, true);
     settings.SetDateFormat(0, true);
     settings.SetTimeFormat(0, true);
+    settings.SetTimeZone("Asia/Tokyo", true);
+    settings.SetSummertimeAuto(false, true);
     settings.SetCircleEnter(true, true);
     settings.SetVkHostMarkersEnabled(true, true);
     settings.SetShowFpsCounter(true, true);
@@ -209,6 +219,8 @@ TEST_F(SettingsTest, OverlayLoadAndSave) {
     EXPECT_EQ(settings.GetConsoleLanguage(), 1);
     EXPECT_EQ(settings.GetDateFormat(), 1);
     EXPECT_EQ(settings.GetTimeFormat(), 1);
+    EXPECT_EQ(settings.GetTimeZone(), "");
+    EXPECT_TRUE(settings.IsSummertimeAuto());
     EXPECT_FALSE(settings.IsCircleEnter());
     EXPECT_FALSE(settings.IsVkHostMarkersEnabled());
     EXPECT_FALSE(settings.IsShowFpsCounter());

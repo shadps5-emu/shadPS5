@@ -6,6 +6,7 @@
 //               messages and their buttons. The saves are the PS5's, and what's missing in the
 //               parameter is an error instead of a crash. Without the answers of a firmware before
 //               4.50. The wizards aren't supported.
+//   2026-12-28  A save's date is in the console's time zone, by the settings.
 
 #include <algorithm>
 #include <cstring>
@@ -21,6 +22,7 @@
 #include "common/singleton.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/dialogs/save_data_dialog.h"
+#include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/save_data/savedata_error.h"
 
@@ -71,12 +73,14 @@ std::string SizeText(u64 size) {
 }
 
 std::string DateText(s64 seconds) {
-    const auto time = static_cast<std::time_t>(seconds);
+    // The console's local time, read as if it were UTC.
+    const auto offsets = Kernel::GetLocalOffsets(seconds);
+    const auto time = static_cast<std::time_t>(seconds + offsets.standard + offsets.dst);
     std::tm local{};
 #ifdef _WIN32
-    localtime_s(&local, &time);
+    gmtime_s(&local, &time);
 #else
-    localtime_r(&time, &local);
+    gmtime_r(&time, &local);
 #endif
     return fmt::format("{:%d %b, %Y %H:%M}", local);
 }

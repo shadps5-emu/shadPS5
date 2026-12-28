@@ -11,7 +11,7 @@
 //   2026-12-23  sceSystemServiceReceiveEvent, which has none.
 //   2026-12-23  sceSystemServiceParamGetString, for the console's name.
 //   2026-12-23  shadPS4's sceSystemServiceGetDisplaySafeAreaInfo.
-//   2026-12-28  The date's and the time's formats are settings.
+//   2026-12-28  The date's and the time's formats are settings, and the time zone is the kernel's.
 
 #include <algorithm>
 #include <atomic>
@@ -23,6 +23,7 @@
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
 #include "core/kernel/dynlib.h"
+#include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/system_service/system_service.h"
 #include "core/libraries/system_service/system_service_error.h"
@@ -33,31 +34,8 @@ namespace {
 
 std::atomic<bool> g_splash_visible{true};
 
-bool IsSummertime() {
-    const std::time_t now = std::time(nullptr);
-    std::tm local{};
-#ifdef _WIN32
-    localtime_s(&local, &now);
-#else
-    localtime_r(&now, &local);
-#endif
-    return local.tm_isdst > 0;
-}
-
-// The time zone's offset from UTC in minutes, without summer time.
-s32 TimeZoneMinutes() {
-#ifdef _WIN32
-    _tzset();
-    long seconds_west = 0;
-    _get_timezone(&seconds_west);
-    return static_cast<s32>(-seconds_west / 60);
-#else
-    const std::time_t now = std::time(nullptr);
-    std::tm local{};
-    localtime_r(&now, &local);
-    const long summertime = local.tm_isdst > 0 ? 3600 : 0;
-    return static_cast<s32>((local.tm_gmtoff - summertime) / 60);
-#endif
+Kernel::LocalOffsets OffsetsNow() {
+    return Kernel::GetLocalOffsets(static_cast<s64>(std::time(nullptr)));
 }
 
 // The settings, or the default for a value that isn't a format.
@@ -165,10 +143,12 @@ s32 PS5_SYSV_ABI sceSystemServiceParamGetInt(ProsperoSystemServiceParamId param_
         *value = TimeFormat();
         break;
     case ProsperoSystemServiceParamId::TimeZone:
-        *value = TimeZoneMinutes();
+        // Without summer time.
+        *value = static_cast<s32>(OffsetsNow().standard / 60);
         break;
     case ProsperoSystemServiceParamId::Summertime:
-        *value = IsSummertime() ? 1 : 0;
+        // Whether it's in effect.
+        *value = OffsetsNow().dst != 0 ? 1 : 0;
         break;
     // The captions are off. Their style is white text on black, in a window that isn't drawn.
     case ProsperoSystemServiceParamId::ClosedCaptionContentSpecified:

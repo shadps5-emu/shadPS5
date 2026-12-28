@@ -90,6 +90,15 @@ constexpr u64 PROSPERO_TSC_FREQUENCY = 1'594'023'850;
 // The ratio of that to the host's, as 32.32 fixed point. Measured on first use.
 u64 TscMultiplier();
 
+/// How far local time is from UTC, in seconds, in the console's time zone.
+struct LocalOffsets {
+    s64 standard; // East of UTC, without daylight saving time
+    s64 dst;      // Daylight saving time, if it's in effect
+};
+
+/// The offsets at a UTC time.
+LocalOffsets GetLocalOffsets(s64 utc);
+
 u64 PS5_SYSV_ABI sceKernelGetProcessTime();
 u64 PS5_SYSV_ABI sceKernelReadTsc();
 u64 PS5_SYSV_ABI sceKernelGetTscFrequency();

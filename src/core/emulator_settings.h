@@ -15,7 +15,7 @@
 //   2026-12-22  Debug aslr and aslr_seed, for the guest's address randomization.
 //   2026-12-23  shadPS4's trophy_popup_disabled, trophy_notification_duration and
 //               trophy_notification_side.
-//   2026-12-28  date_format and time_format.
+//   2026-12-28  date_format, time_format, time_zone and summertime_auto.
 
 #pragma once
 
@@ -133,6 +133,10 @@ struct GeneralSettings {
     // YYYY/MM/DD, 1 is DD/MM/YYYY and 2 is MM/DD/YYYY. The time: 0 is 12 hours and 1 is 24.
     Setting<int> date_format{1};
     Setting<int> time_format{1};
+    // The console's time zone, as a city's name such as "Europe/Athens". Empty is the host's.
+    Setting<std::string> time_zone{""};
+    // Whether daylight saving time is used when the time zone has it.
+    Setting<bool> summertime_auto{true};
     // The game's sound volume, in percent.
     Setting<int> volume_slider{100};
     // The notice of a trophy: its time in seconds, and where it comes from: "right", "left",
@@ -147,6 +151,8 @@ struct GeneralSettings {
         console_language.reset_game_specific();
         date_format.reset_game_specific();
         time_format.reset_game_specific();
+        time_zone.reset_game_specific();
+        summertime_auto.reset_game_specific();
         volume_slider.reset_game_specific();
         trophy_popup_disabled.reset_game_specific();
         trophy_notification_duration.reset_game_specific();
@@ -154,9 +160,9 @@ struct GeneralSettings {
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GeneralSettings, install_dirs, show_fps_counter,
-                                   console_language, date_format, time_format, volume_slider,
-                                   trophy_popup_disabled, trophy_notification_duration,
-                                   trophy_notification_side)
+                                   console_language, date_format, time_format, time_zone,
+                                   summertime_auto, volume_slider, trophy_popup_disabled,
+                                   trophy_notification_duration, trophy_notification_side)
 
 // -------------------------------
 // Log settings
@@ -427,6 +433,8 @@ public:
     SETTING_FORWARD(m_general, ConsoleLanguage, console_language)
     SETTING_FORWARD(m_general, DateFormat, date_format)
     SETTING_FORWARD(m_general, TimeFormat, time_format)
+    SETTING_FORWARD(m_general, TimeZone, time_zone)
+    SETTING_FORWARD_BOOL(m_general, SummertimeAuto, summertime_auto)
     SETTING_FORWARD(m_general, VolumeSlider, volume_slider)
     SETTING_FORWARD_BOOL(m_general, TrophyPopupDisabled, trophy_popup_disabled)
     SETTING_FORWARD(m_general, TrophyNotificationDuration, trophy_notification_duration)

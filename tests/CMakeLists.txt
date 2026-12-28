@@ -368,6 +368,7 @@ set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_common.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_platform.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/error_dialog_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/message_dialog_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_presenter.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_shader_util.cpp

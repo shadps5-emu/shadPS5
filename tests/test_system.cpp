@@ -13,6 +13,7 @@
 #include "core/emulator_settings.h"
 #include "core/kernel/dynlib.h"
 #include "core/libraries/dialogs/common_dialog.h"
+#include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/system_service/system_service.h"
 #include "core/libraries/system_service/system_service_error.h"
@@ -206,6 +207,64 @@ TEST_F(SystemTest, TimeZoneAndSummertime) {
         unsetenv("TZ");
         tzset();
     }
+}
+#endif
+
+#if defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L
+TEST_F(SystemTest, TheTimeZoneIsTheSettings) {
+    EmulatorSettings.SetTimeZone("Asia/Kolkata");
+    EXPECT_EQ(Param(4), 330);
+    EXPECT_EQ(Param(5), 0);
+    // The same in summer and in winter.
+    EmulatorSettings.SetTimeZone("America/New_York");
+    EXPECT_EQ(Param(4), -300);
+    EmulatorSettings.SetSummertimeAuto(false);
+    EXPECT_EQ(Param(4), -300);
+    EXPECT_EQ(Param(5), 0);
+}
+
+// The time zone of the settings, whatever the host's is.
+TEST_F(SystemTest, ConvertsWithTheSettingsTimeZone) {
+    using namespace Kernel;
+    s64 local = 0;
+    s64 utc = 0;
+    s32 dst = 0;
+    ProsperoKernelTimesec st{};
+    const auto expect = [&](s64 time, s32 standard, s32 summer, s32 saving) {
+        SCOPED_TRACE(time);
+        EXPECT_EQ(sceKernelConvertUtcToLocaltime(time, &local, &st, &dst), PROSPERO_OK);
+        EXPECT_EQ(local, time + standard + summer);
+        EXPECT_EQ(static_cast<s32>(st.west_sec), standard);
+        EXPECT_EQ(static_cast<s32>(st.dst_sec), summer);
+        EXPECT_EQ(dst, saving);
+        EXPECT_EQ(sceKernelConvertLocaltimeToUtc(local, -1, &utc, &st, &dst), PROSPERO_OK);
+        EXPECT_EQ(utc, time);
+        EXPECT_EQ(static_cast<s32>(st.dst_sec), summer);
+        EXPECT_EQ(dst, saving);
+    };
+    EmulatorSettings.SetTimeZone("Europe/Athens");
+    expect(1700000000, 2 * 3600, 0, 3600);
+    expect(1690000000, 2 * 3600, 3600, 3600);
+    // One whose summer time is half an hour, in the other half of the year.
+    EmulatorSettings.SetTimeZone("Australia/Lord_Howe");
+    expect(1700000000, 37800, 1800, 1800);
+    expect(1690000000, 37800, 0, 1800);
+    // Switched off, summer is as winter.
+    EmulatorSettings.SetTimeZone("Europe/Athens");
+    EmulatorSettings.SetSummertimeAuto(false);
+    expect(1690000000, 2 * 3600, 0, 0);
+    ProsperoKernelTimezone tz{};
+    EXPECT_EQ(sceKernelGettimezone(&tz), PROSPERO_OK);
+    EXPECT_EQ(tz.tz_minuteswest, 120);
+    EXPECT_EQ(tz.tz_dsttime, 0);
+    // The host's for one that isn't there.
+    EmulatorSettings.SetSummertimeAuto(true);
+    EmulatorSettings.SetTimeZone("");
+    ASSERT_EQ(sceKernelConvertUtcToLocaltime(1690000000, &local, nullptr, nullptr), PROSPERO_OK);
+    const s64 host = local;
+    EmulatorSettings.SetTimeZone("Europe/Atlantis");
+    ASSERT_EQ(sceKernelConvertUtcToLocaltime(1690000000, &local, nullptr, nullptr), PROSPERO_OK);
+    EXPECT_EQ(local, host);
 }
 #endif
 

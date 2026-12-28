@@ -26,11 +26,17 @@
 //   2026-12-28  sceKernelConvertLocaltimeToUtc as libc's mktime calls it, after shadPS4's #5848: it
 //               takes tm_isdst and fills in a ProsperoKernelTimesec. The daylight saving time that
 //               both conversions return is the timezone's, also while it isn't in effect.
+//   2026-12-28  The time zone and its daylight saving time are settings, for everything that reads
+//               them.
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <ctime>
+#include <mutex>
+#include <stdexcept>
+#include <string>
 #include <thread>
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -39,6 +45,7 @@
 #endif
 
 #include "common/logging/log.h"
+#include "core/emulator_settings.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/kernel/prospero_error.h"
@@ -641,6 +648,93 @@ s32 PS5_SYSV_ABI sceKernelClockGetres(const u32 clock_id, ProsperoKernelTimespec
     return PROSPERO_OK;
 }
 
+namespace {
+
+// The host's offsets at the UTC time.
+LocalOffsets HostOffsets(s64 utc) {
+    const auto t = static_cast<std::time_t>(utc);
+    std::tm local{};
+#ifdef _WIN64
+    // One before 1970 has no local time here: it's standard time.
+    if (localtime_s(&local, &t) != 0) {
+        local.tm_isdst = 0;
+    }
+    _tzset();
+    long west = 0;
+    long dst_bias = 0;
+    _get_timezone(&west);
+    _get_dstbias(&dst_bias);
+    const s64 dst = local.tm_isdst > 0 ? -static_cast<s64>(dst_bias) : 0;
+    return {-static_cast<s64>(west), dst};
+#else
+    if (localtime_r(&t, &local) == nullptr) {
+        return {};
+    }
+    const s64 dst = local.tm_isdst > 0 ? 3600 : 0;
+    return {static_cast<s64>(local.tm_gmtoff) - dst, dst};
+#endif
+}
+
+#if defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L
+#define HAS_TIME_ZONES 1
+// The time zone with the name, or null. The last one is kept, as games ask often.
+const std::chrono::time_zone* FindTimeZone(const std::string& name) {
+    static std::mutex mutex;
+    static std::string last_name;
+    static const std::chrono::time_zone* last_zone{};
+    std::scoped_lock lock{mutex};
+    if (name != last_name) {
+        last_name = name;
+        try {
+            last_zone = std::chrono::locate_zone(name);
+            LOG_INFO(Lib_Kernel, "The time zone is {}", name);
+        } catch (const std::runtime_error& error) {
+            last_zone = nullptr;
+            LOG_ERROR(Lib_Kernel, "No time zone {}, the host's is used: {}", name, error.what());
+        }
+    }
+    return last_zone;
+}
+#endif
+
+// The offsets of the time zone in the settings.
+LocalOffsets ZoneOffsets(s64 utc) {
+    const std::string name = EmulatorSettings.GetTimeZone();
+    if (name.empty()) {
+        return HostOffsets(utc);
+    }
+#ifdef HAS_TIME_ZONES
+    if (const auto* zone = FindTimeZone(name)) {
+        const auto info = zone->get_info(std::chrono::sys_seconds{std::chrono::seconds{utc}});
+        const s64 dst = std::chrono::seconds{info.save}.count();
+        return {info.offset.count() - dst, dst};
+    }
+#else
+    static std::once_flag once;
+    std::call_once(once, [&] {
+        LOG_ERROR(Lib_Kernel, "This build has no time zones, the host's is used and not {}", name);
+    });
+#endif
+    return HostOffsets(utc);
+}
+
+} // namespace
+
+LocalOffsets GetLocalOffsets(s64 utc) {
+    LocalOffsets offsets = ZoneOffsets(utc);
+    if (!EmulatorSettings.IsSummertimeAuto()) {
+        offsets.dst = 0;
+    }
+    return offsets;
+}
+
+// The offsets now, in minutes.
+static void FillTimezone(ProsperoKernelTimezone& tz) {
+    const auto offsets = GetLocalOffsets(static_cast<s64>(std::time(nullptr)));
+    tz.tz_minuteswest = static_cast<s32>(offsets.standard / 60);
+    tz.tz_dsttime = static_cast<s32>(offsets.dst / 60);
+}
+
 s32 PS5_SYSV_ABI posix_gettimeofday(ProsperoKernelTimeval* tp, ProsperoKernelTimezone* tz) {
 #ifdef _WIN64
     if (tp) {
@@ -660,17 +754,7 @@ s32 PS5_SYSV_ABI posix_gettimeofday(ProsperoKernelTimeval* tp, ProsperoKernelTim
         tp->tv_usec = ticks % TICKS_PER_SECOND;
     }
     if (tz) {
-        static int tzflag = 0;
-        if (!tzflag) {
-            _tzset();
-            tzflag++;
-        }
-        time_t t = 0;
-        time(&t);
-        struct tm tm_val;
-        localtime_s(&tm_val, &t);
-        tz->tz_minuteswest = -static_cast<s32>(_timezone / 60);
-        tz->tz_dsttime = (tm_val.tm_isdst > 0) ? 60 : 0;
+        FillTimezone(*tz);
     }
     return 0;
 #else
@@ -681,14 +765,7 @@ s32 PS5_SYSV_ABI posix_gettimeofday(ProsperoKernelTimeval* tp, ProsperoKernelTim
         tp->tv_usec = tv.tv_usec;
     }
     if (tz) {
-        time_t t = tv.tv_sec;
-        struct tm tm_val;
-        localtime_r(&t, &tm_val);
-        s32 is_dst = (tm_val.tm_isdst > 0) ? 1 : 0;
-        s32 dst_sec_val = is_dst ? 3600 : 0;
-        s32 standard_offset_sec = static_cast<s32>(tm_val.tm_gmtoff) - dst_sec_val;
-        tz->tz_minuteswest = standard_offset_sec / 60;
-        tz->tz_dsttime = dst_sec_val / 60;
+        FillTimezone(*tz);
     }
     if (ret < 0) {
         SetPosixErrno(errno);
@@ -717,41 +794,11 @@ s32 PS5_SYSV_ABI sceKernelGettimezone(ProsperoKernelTimezone* tz) {
 
 namespace {
 
-struct LocalOffsets {
-    s64 standard; // East of UTC, in seconds
-    s64 dst;      // Seconds
-};
-
-// The host's offsets from UTC for local time at the UTC time.
-LocalOffsets HostOffsets(s64 utc) {
-    const auto t = static_cast<std::time_t>(utc);
-    std::tm local{};
-#ifdef _WIN64
-    // One before 1970 has no local time here: it's standard time.
-    if (localtime_s(&local, &t) != 0) {
-        local.tm_isdst = 0;
-    }
-    _tzset();
-    long west = 0;
-    long dst_bias = 0;
-    _get_timezone(&west);
-    _get_dstbias(&dst_bias);
-    const s64 dst = local.tm_isdst > 0 ? -static_cast<s64>(dst_bias) : 0;
-    return {-static_cast<s64>(west), dst};
-#else
-    if (localtime_r(&t, &local) == nullptr) {
-        return {};
-    }
-    const s64 dst = local.tm_isdst > 0 ? 3600 : 0;
-    return {static_cast<s64>(local.tm_gmtoff) - dst, dst};
-#endif
-}
-
 // The timezone's daylight saving time around the UTC time, also if it isn't in effect then.
 s64 DaylightSaving(s64 utc) {
     constexpr s64 HalfYear = 182 * 86400;
     for (const s64 time : {utc, utc + HalfYear, utc - HalfYear}) {
-        if (const s64 dst = HostOffsets(time).dst; dst != 0) {
+        if (const s64 dst = GetLocalOffsets(time).dst; dst != 0) {
             return dst;
         }
     }
@@ -762,7 +809,7 @@ s64 DaylightSaving(s64 utc) {
 
 s32 PS5_SYSV_ABI sceKernelConvertUtcToLocaltime(s64 time, s64* local_time,
                                                 ProsperoKernelTimesec* st, s32* dst_sec) {
-    const auto offsets = HostOffsets(time);
+    const auto offsets = GetLocalOffsets(time);
     if (local_time != nullptr) {
         *local_time = time + offsets.standard + offsets.dst;
     }
@@ -779,13 +826,13 @@ s32 PS5_SYSV_ABI sceKernelConvertUtcToLocaltime(s64 time, s64* local_time,
 
 s32 PS5_SYSV_ABI sceKernelConvertLocaltimeToUtc(s64 local_time, s32 is_dst, s64* utc_time,
                                                 ProsperoKernelTimesec* st, s32* dst_seconds) {
-    const s64 standard_utc = local_time - HostOffsets(local_time).standard;
+    const s64 standard_utc = local_time - GetLocalOffsets(local_time).standard;
     const s64 saving = DaylightSaving(standard_utc);
     const s64 dst_utc = standard_utc - saving;
     // When the clocks go back an hour is there twice, and is_dst says which it is. When they go
     // forward one is missing, which counts as standard time.
-    const bool is_standard_valid = HostOffsets(standard_utc).dst == 0;
-    const bool is_dst_valid = saving != 0 && HostOffsets(dst_utc).dst != 0;
+    const bool is_standard_valid = GetLocalOffsets(standard_utc).dst == 0;
+    const bool is_dst_valid = saving != 0 && GetLocalOffsets(dst_utc).dst != 0;
     const bool use_dst = is_dst_valid && (!is_standard_valid || is_dst > 0);
     const s64 utc = use_dst ? dst_utc : standard_utc;
     if (utc_time != nullptr) {
@@ -793,7 +840,7 @@ s32 PS5_SYSV_ABI sceKernelConvertLocaltimeToUtc(s64 local_time, s32 is_dst, s64*
     }
     if (st != nullptr) {
         st->t = utc;
-        st->west_sec = static_cast<u32>(HostOffsets(utc).standard);
+        st->west_sec = static_cast<u32>(GetLocalOffsets(utc).standard);
         st->dst_sec = static_cast<u32>(use_dst ? saving : 0);
     }
     // mktime takes this off for a time in winter that is_dst says is daylight saving time.
