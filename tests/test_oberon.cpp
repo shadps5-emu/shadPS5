@@ -312,6 +312,34 @@ TEST(OberonTest, PacketPastTheEndEndsTheBuffer) {
     EXPECT_EQ(other.regs.reg_array[Sh(0x12)], 0u);
 }
 
+// Something that's missing doesn't take the rest of the buffer with it.
+TEST(OberonTest, ZerosInPlaceOfPacketsAreSkipped) {
+    Oberon gpu;
+    Dcb dcb;
+    dcb.Put({Pm4Header(3, 0x76, 0), 0x10, 1})
+        .Put({0, 0, 0})
+        .Put({Pm4Header(3, 0x76, 0), 0x11, 2})
+        .Put({0});
+    RunOn(gpu, dcb);
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 1u);
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x11)], 2u);
+}
+
+// A game that's late with a packet: its body is there first.
+TEST(OberonTest, WaitsForAPacketThatIsLate) {
+    Oberon gpu;
+    alignas(4) static std::array<u32, 6> commands;
+    commands = {0, 0x10, 5, Pm4Header(3, 0x76, 0), 0x11, 6};
+    gpu.SubmitGfx(commands);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    std::atomic_ref<u32>{commands[0]}.store(Pm4Header(3, 0x76, 0));
+    while (!gpu.IsGpuIdle()) {
+        std::this_thread::yield();
+    }
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 5u);
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x11)], 6u);
+}
+
 TEST(OberonTest, DmaDataWithoutARasterizer) {
     Oberon gpu;
     std::vector<u32> dst(8, 0xDEADBEEF);
@@ -766,7 +794,7 @@ TEST(OberonTest, WhatItDoesNotKnowStops) {
     static const std::vector<u32> uc_past = {0x1000, 1};
     stops(Dcb{}.Put({Pm4Header(3, 0x69, 0), 0x10, 1}));              // SET_CONTEXT_REG: not yet
     stops(Dcb{}.Put({0x40000000u, 0}));                              // a type 1 packet
-    stops(Dcb{}.Put({0x00000000u, 0}));                              // a type 0 packet
+    stops(Dcb{}.Put({0x00000010u, 0}));                              // a type 0 packet
     stops(Dcb{}.Indirect(0x63, sh_past, 1));                         // SH past the SH registers
     stops(Dcb{}.Indirect(0x64, uc_past, 1));                         // uconfig past the array
     stops(Dcb{}.Put({Pm4Header(4, 0x9F, 0), 0, 0, 1}));              // an indirect packet of 4

@@ -36,12 +36,17 @@
 //               interrupt triggers the game's events.
 //   2026-12-25  shadPS4's indirect draws and dispatches.
 //   2026-12-26  The PS5's jumps, and the packets that depend on a predicate.
+//   2026-12-28  Zeros in place of packets are logged with what's before them, and skipped.
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <functional>
 #include <optional>
 #include <span>
+#include <string_view>
+#include <thread>
 #ifdef __linux__
 #include <unistd.h>
 #endif
@@ -82,9 +87,10 @@ struct PacketTrail {
         packets[count++ % packets.size()] = {offset, header};
     }
 
-    // For a packet that doesn't fit, which is the last. rest is what the buffer has from it on.
-    void Log(std::span<const u32> rest, size_t size) const {
-        LOG_ERROR(Render, "A packet is past the end of its buffer of {} dwords, after:", size);
+    // For what can't be run. rest is what the buffer has from it on.
+    void Log(std::string_view problem, std::span<const u32> rest, size_t size) const {
+        LOG_ERROR(Render, "{} in a buffer of {} dwords at {}, {} from its end, after:", problem,
+                  size, fmt::ptr(rest.data() + rest.size() - size), rest.size());
         for (size_t i = count - std::min(count, packets.size()); i < count; ++i) {
             const auto [offset, header] = packets[i % packets.size()];
             LOG_ERROR(Render, "  dword {}: {:#010x} {}, {} dwords", offset, header,
@@ -95,6 +101,28 @@ struct PacketTrail {
                   fmt::join(rest.first(std::min<size_t>(rest.size(), 16)), " "));
     }
 };
+
+// The dwords at the start of commands that are 0, which is no packet. If there are any, the game
+// gets some time to fill them in, in case it's late.
+static size_t CountZeros(std::span<const u32> commands, bool may_wait) {
+    using namespace std::chrono_literals;
+    const auto first = std::atomic_ref<u32>{const_cast<u32&>(commands.front())};
+    if (may_wait) {
+        const auto start = std::chrono::steady_clock::now();
+        while (first.load() == 0 && std::chrono::steady_clock::now() - start < 100ms) {
+            std::this_thread::sleep_for(1ms);
+        }
+        if (first.load() != 0) {
+            LOG_ERROR(Render, "The game wrote the packet {:#010x} {} us after the GPU got to it",
+                      first.load(),
+                      std::chrono::duration_cast<std::chrono::microseconds>(
+                          std::chrono::steady_clock::now() - start)
+                          .count());
+            return 0;
+        }
+    }
+    return std::ranges::find_if(commands, [](u32 dword) { return dword != 0; }) - commands.begin();
+}
 
 // The last WRITE_DATA, until a packet that does something else. A game that resets its label from
 // the CPU while the GPU writes it and waits for it would otherwise leave the wait with the reset
@@ -491,6 +519,8 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
     // depend on the predicate are left out.
     std::vector<std::span<const u32>> returns;
     bool skips_predicated = false;
+    // Whether zeros were found in place of packets, which is logged and waited for once.
+    bool has_zeros = false;
 
     while (!dcb.empty() || !returns.empty()) {
         if (dcb.empty()) {
@@ -511,6 +541,22 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
             UNREACHABLE_MSG("Wrong PM4 type {}", type);
             break;
         case 0:
+            if (header->raw == 0) {
+                // Not the game's: something that it left for us to write is missing. The rest of
+                // the buffer runs without it.
+                const bool is_first = !std::exchange(has_zeros, true);
+                const size_t zeros = CountZeros(dcb, is_first);
+                if (is_first && zeros != 0) {
+                    trail.Log(fmt::format("{} dwords of zeros", zeros), dcb, size);
+                    LOG_ERROR(Render, "  after the zeros: {:#010x}",
+                              fmt::join(dcb.subspan(zeros).first(
+                                            std::min<size_t>(dcb.size() - zeros, 16)),
+                                        " "));
+                }
+                dcb = dcb.subspan(zeros);
+                continue;
+            }
+            trail.Log("A type 0 packet", dcb, size);
             UNREACHABLE_MSG("Unimplemented PM4 type 0, base reg: {}, size: {}",
                             header->type0.base.Value(), header->type0.NumWords());
             break;
@@ -526,7 +572,7 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                       Pm4OpcodeName(static_cast<u32>(opcode)), static_cast<u32>(opcode), count + 1);
             if (count + 1 > dcb.size()) {
                 // NextPacket's error, before the packet is read.
-                trail.Log(dcb, size);
+                trail.Log("A packet past the end", dcb, size);
                 dcb = NextPacket(dcb, count + 1);
                 continue;
             }
