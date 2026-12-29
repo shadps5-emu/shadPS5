@@ -241,6 +241,18 @@ alignas(256) constexpr std::array<u32, 9> CsClear = {
     0xBF810000,             // s_endpgm
 };
 
+// The same with two stores in each thread, and the dword in memory that s4 and s5 point to.
+alignas(256) constexpr std::array<u32, 12> CsClearTwice = {
+    0xD7460001, 0x04010E08, // v_lshl_add_u32 v1, s8, 7, v0
+    0xF4001A82, 0xFA000000, // s_load_dword vcc_lo, s[4:5], 0x0
+    0xBF8C0000, // s_waitcnt 0
+    0x7E04026A, // v_mov_b32 v2, vcc_lo
+    0x4A0602C0, // v_add_nc_u32 v3, 64, v1
+    0xE0702000, 0x80000201, // buffer_store_dword v2, v1, s[0:3], 0 idxen
+    0xE0702000, 0x80000203, // buffer_store_dword v2, v3, s[0:3], 0 idxen
+    0xBF810000, // s_endpgm
+};
+
 // The PS5's scalar instructions on user data s0 to s3, exported.
 alignas(256) constexpr std::array<u32, 13> PsScalarAlu = {
     0x98940100,             // s_lshl4_add_u32 s20, s0, s1

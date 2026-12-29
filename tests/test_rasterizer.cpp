@@ -1693,11 +1693,17 @@ TEST_F(RasterizerTest, ClearsTargetsByTheirCompressionData) {
     Regs().color_buffers[0].dcc_base_address = static_cast<u32>(dcc >> 8);
     Regs().color_dcc_base_address_ext[0] = static_cast<u32>(dcc >> 40);
     Regs().color_target_mask.raw = 0x3;
+    bool stores_twice = false;
     const auto fill = [&](u32 value) {
         u32* constant = At<u32>(ConstantsOffset);
         *constant = value;
         std::array<u32, 8> ud{};
         Put(ud, 0, MakeBuffer(At(DccOffset), 4, 64, Format32Float));
+        if (stores_twice) {
+            Put(ud, 4, constant);
+            Dispatch(CsClearTwice, ud, 1, 0x1);
+            return;
+        }
         Put(ud, 4, MakeBuffer(constant, 0, 16, Format32Float));
         Dispatch(CsClear, ud, 1, 0x1);
     };
@@ -1705,14 +1711,18 @@ TEST_F(RasterizerTest, ClearsTargetsByTheirCompressionData) {
                                                         {0x40404040, {0, 0xFF}},
                                                         {0x80808080, {0xFF, 0}},
                                                         {0x00000000, {0, 0}}};
-    for (const auto& [value, blue_alpha] : cases) {
-        SCOPED_TRACE(testing::Message() << std::hex << value);
-        fill(value);
-        Submit(DrawAuto());
-        const auto rgba = Rgba(Pixel(30, 20));
-        EXPECT_EQ(rgba[0], 0xFFu) << "drawn after the clear";
-        EXPECT_EQ(rgba[2], blue_alpha[0]);
-        EXPECT_EQ(rgba[3], blue_alpha[1]);
+    for (const bool twice : {false, true}) {
+        SCOPED_TRACE(twice);
+        stores_twice = twice;
+        for (const auto& [value, blue_alpha] : cases) {
+            SCOPED_TRACE(testing::Message() << std::hex << value);
+            fill(value);
+            Submit(DrawAuto());
+            const auto rgba = Rgba(Pixel(30, 20));
+            EXPECT_EQ(rgba[0], 0xFFu) << "drawn after the clear";
+            EXPECT_EQ(rgba[2], blue_alpha[0]);
+            EXPECT_EQ(rgba[3], blue_alpha[1]);
+        }
     }
 
     // A clear is for one use: what's drawn after it stays.

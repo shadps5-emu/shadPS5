@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-29  A fill may have several stores in a thread, and its value behind a pointer.
 
 #include <bit>
 #include <optional>
@@ -305,7 +306,7 @@ static IR::Value ResolveComponent(IR::Value vector, u32 component) {
     return {};
 }
 
-// The constant, or the constant buffer's dword, that a scalar is.
+// The constant, or the dword of a constant buffer or of the user data, that a scalar is.
 static std::optional<BufferFill> ResolveFill(IR::Value value) {
     while (!value.IsEmpty() && !value.IsImmediate()) {
         const IR::Inst* inst = value.Inst();
@@ -331,6 +332,15 @@ static std::optional<BufferFill> ResolveFill(IR::Value value) {
             }
             return BufferFill{.src = static_cast<u8>(inst->Arg(0).U32()),
                               .value_or_offset = inst->Arg(1).U32()};
+        case IR::Opcode::ReadConst:
+            // In memory, where the SRT walker found it.
+            if (inst->Flags<u32>() == 0) {
+                return std::nullopt;
+            }
+            return BufferFill{.src = BufferFill::UserData, .value_or_offset = inst->Flags<u32>()};
+        case IR::Opcode::GetUserData:
+            return BufferFill{.src = BufferFill::UserData,
+                              .value_or_offset = static_cast<u32>(inst->Arg(0).ScalarReg())};
         default:
             return std::nullopt;
         }
@@ -382,8 +392,7 @@ static BufferFill FindBufferFill(const IR::Program& program) {
                 }
                 continue;
             }
-            // A second store would be of another part of the buffer.
-            if (!inst.Arg(0).IsImmediate() || result.dst != BufferFill::None) {
+            if (!inst.Arg(0).IsImmediate()) {
                 return {};
             }
             BufferFill stored{};
@@ -401,6 +410,14 @@ static BufferFill FindBufferFill(const IR::Program& program) {
             }
             stored.dst = static_cast<u8>(inst.Arg(0).U32());
             stored.num_dwords = static_cast<u8>(components);
+            if (result.dst != BufferFill::None) {
+                // A thread may have more than one store, each of its own part of the buffer.
+                if (result.dst != stored.dst || result.src != stored.src ||
+                    result.value_or_offset != stored.value_or_offset) {
+                    return {};
+                }
+                stored.num_dwords += result.num_dwords;
+            }
             result = stored;
         }
     }

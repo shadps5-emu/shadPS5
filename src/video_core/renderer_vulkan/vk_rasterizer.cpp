@@ -329,7 +329,9 @@ void Rasterizer::RecordFill(const Pipeline* pipeline, const std::array<u32, 3>& 
         return;
     }
     u32 value = fill.value_or_offset;
-    if (fill.src != Shader::BufferFill::None) {
+    if (fill.src == Shader::BufferFill::UserData) {
+        value = info.flattened_ud_buf[fill.value_or_offset];
+    } else if (fill.src != Shader::BufferFill::None) {
         if (fill.src >= info.buffers.size()) {
             return;
         }
@@ -368,6 +370,13 @@ void Rasterizer::ApplyDccClear(VideoCore::ImageId image_id,
     }
     fills.erase(it);
     if (!IsDccClear(code)) {
+        // 0xFF is no clear.
+        static std::atomic<u32> num_others{};
+        if (code != 0xFF && num_others < 8 && num_others++ < 8) {
+            LOG_WARNING(Render_Vulkan, "(STUBBED) A clear by DCC: {:#x} {} {}x{}, code = {:#x}",
+                        image.info.guest_address, vk::to_string(image.info.pixel_format),
+                        image.info.size.width, image.info.size.height, code);
+        }
         return;
     }
 
