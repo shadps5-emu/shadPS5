@@ -10,9 +10,11 @@
 //   2026-12-16  Start can show the game in a window, with SDL's events on
 //               its thread, as shadPS4's does; without a window, or one that can't be made, it
 //               runs as before. WindowTitle, as shadPS4's window title.
+//   2026-12-29  RequestStop, for the launcher.
 
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -84,6 +86,12 @@ public:
      */
     [[noreturn]] void Start();
 
+    /**
+     * Makes Start end the emulator, as closing the window does, from any thread. Also before Start
+     * is called.
+     */
+    void RequestStop();
+
     // The process with the game's modules, until the next Run or the emulator goes; null if the
     // game wasn't loaded.
     [[nodiscard]] Proc* GetProcess() const;
@@ -102,6 +110,7 @@ private:
     bool m_loaded = false;
     ExecveImage m_image{};
     bool m_windowed = false;
+    std::atomic<bool> m_stop = false;
     // The presenter goes before its window.
     std::unique_ptr<Frontend::WindowSDL> m_window;
     std::unique_ptr<Vulkan::Presenter> m_presenter;

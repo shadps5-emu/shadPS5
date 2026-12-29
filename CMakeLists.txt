@@ -304,6 +304,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/file_sys/fs.h
          src/core/file_sys/ifile.cpp
          src/core/file_sys/ifile.h
+         src/core/ipc/ipc.cpp
+         src/core/ipc/ipc.h
          src/core/libraries/error_codes.h
          src/core/libraries/host_call.h
          src/core/libraries/agc/agc.cpp

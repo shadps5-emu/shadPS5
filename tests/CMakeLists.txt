@@ -12,6 +12,7 @@ set(TEST_TARGETS
     shadps5_path_util_test
     shadps5_cli_test
     shadps5_emulator_settings_test
+    shadps5_ipc_test
     shadps5_param_test
     shadps5_file_sys_test
     shadps5_address_space_test
@@ -149,6 +150,21 @@ set(EMULATOR_SETTINGS_TEST_SOURCES
 
 add_executable(shadps5_emulator_settings_test ${EMULATOR_SETTINGS_TEST_SOURCES})
 target_link_libraries(shadps5_emulator_settings_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt)
+
+
+set(IPC_TEST_SOURCES
+    # Under test
+    ${CMAKE_SOURCE_DIR}/src/core/ipc/ipc.cpp
+
+    # Needed by ipc
+    ${SETTINGS_AND_LOG_SOURCES}
+
+    # Tests
+    test_ipc.cpp
+)
+
+add_executable(shadps5_ipc_test ${IPC_TEST_SOURCES})
+target_link_libraries(shadps5_ipc_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt)
 
 
 set(PARAM_TEST_SOURCES

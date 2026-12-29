@@ -23,6 +23,7 @@
 #include "common/path_util.h"
 #include "common/singleton.h"
 #include "common/thread.h"
+#include "core/debug_state.h"
 #include "core/file_sys/fs.h"
 #include "core/kernel/dynlib.h"
 #include "core/kernel/exec.h"
@@ -36,6 +37,7 @@
 #include "core/libraries/kernel/threads/sleepq.h"
 #include "core/libraries/kernel/threads/tcb.h"
 #include "core/libraries/kernel/threads/thread_state.h"
+#include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
 #include "core/signals.h"
 #include "core/tls.h"
@@ -4018,4 +4020,110 @@ TEST_F(PthreadTest, SyncOnAddressMakesALock) {
         Join(thread);
     }
     EXPECT_EQ(state.total, threads.size() * Rounds);
+}
+
+// --- The emulator's pause --------------------------------------------------------------------
+
+namespace {
+
+std::atomic<bool> g_pause_test_ends;
+std::atomic<int> g_sleep_result;
+
+void* PS5_SYSV_ABI CountsUntilTheEnd(void* counter) {
+    while (!g_pause_test_ends) {
+        static_cast<std::atomic<u64>*>(counter)->fetch_add(1);
+    }
+    return nullptr;
+}
+
+using NanosleepFn = s32(PS5_SYSV_ABI*)(const ProsperoKernelTimespec*, ProsperoKernelTimespec*);
+
+void* PS5_SYSV_ABI SleepsThroughAPause(void*) {
+    const ProsperoKernelTimespec time{.tv_sec = 0, .tv_nsec = 300'000'000};
+    ProsperoKernelTimespec left{.tv_sec = 9, .tv_nsec = 9};
+    g_sleep_result = -1;
+    const s32 ret = Libkernel<NanosleepFn>("NhpspxdjEKU")(&time, &left);
+    g_sleep_result = ret == 0 && left.tv_sec == 0 && left.tv_nsec == 0 ? 1 : 2;
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, PausedThreadsStandStill) {
+    using namespace std::chrono_literals;
+    g_pause_test_ends = false;
+    std::array<std::atomic<u64>, 4> counters{};
+    std::array<PthreadT, 4> threads{};
+    const auto create = [&](size_t i) {
+        ASSERT_EQ(posix_pthread_create_name_np(&threads[i], nullptr, CountsUntilTheEnd,
+                                               &counters[i], nullptr),
+                  0);
+    };
+    const auto counts = [&] {
+        return std::array<u64, 4>{counters[0], counters[1], counters[2], counters[3]};
+    };
+    create(0);
+    create(1);
+    create(2);
+    while (counters[0] == 0 || counters[1] == 0 || counters[2] == 0) {
+        std::this_thread::yield();
+    }
+
+    // Often, and with little between, as a second pause may find a thread still waking up.
+    for (int i = 0; i < 200; i++) {
+        DebugState.PauseGuestThreads();
+        ASSERT_TRUE(DebugState.IsGuestThreadsPaused());
+        const auto before = counts();
+        std::this_thread::sleep_for(500us);
+        ASSERT_EQ(counts(), before) << "pause " << i;
+        DebugState.ResumeGuestThreads();
+    }
+    const auto resumed = counts();
+    const auto until = std::chrono::steady_clock::now() + 10s;
+    while ((counters[0] == resumed[0] || counters[1] == resumed[1] || counters[2] == resumed[2]) &&
+           std::chrono::steady_clock::now() < until) {
+        std::this_thread::yield();
+    }
+    for (int i = 0; i < 3; i++) {
+        EXPECT_NE(counters[i], resumed[i]) << "goes on";
+    }
+
+    // A thread that starts meanwhile waits too, and twice is the same as once.
+    DebugState.PauseGuestThreads();
+    DebugState.PauseGuestThreads();
+    create(3);
+    const u64 time = sceKernelGetProcessTime();
+    std::this_thread::sleep_for(200ms);
+    EXPECT_EQ(counters[3], 0u);
+    EXPECT_EQ(sceKernelGetProcessTime(), time) << "it stands still";
+    DebugState.ResumeGuestThreads();
+    DebugState.ResumeGuestThreads();
+    EXPECT_LT(sceKernelGetProcessTime() - time, 100'000u) << "the pause isn't process time";
+
+    while (counters[3] == 0 && std::chrono::steady_clock::now() < until + 10s) {
+        std::this_thread::yield();
+    }
+    EXPECT_NE(counters[3], 0u) << "it runs once resumed";
+
+    g_pause_test_ends = true;
+    for (const auto thread : threads) {
+        EXPECT_EQ(posix_pthread_join(thread, nullptr), 0);
+    }
+}
+
+TEST_F(PthreadTest, PauseDoesntInterruptASleep) {
+    using namespace std::chrono_literals;
+    g_sleep_result = 0;
+    PthreadT thread = nullptr;
+    ASSERT_EQ(posix_pthread_create_name_np(&thread, nullptr, SleepsThroughAPause, nullptr, nullptr),
+              0);
+    while (g_sleep_result == 0) {
+        std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(50ms);
+    DebugState.PauseGuestThreads();
+    std::this_thread::sleep_for(20ms);
+    DebugState.ResumeGuestThreads();
+    EXPECT_EQ(posix_pthread_join(thread, nullptr), 0);
+    EXPECT_EQ(g_sleep_result, 1);
 }

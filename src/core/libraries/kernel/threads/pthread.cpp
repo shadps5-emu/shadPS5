@@ -28,6 +28,7 @@
 //               taken to have it. As in shadPS4, the host's threads don't get them: the priority
 //               orders who a semaphore or an event flag wakes.
 //   2026-12-22  A join that gives up at a time.
+//   2026-12-29  shadPS4's list of the game's threads, for pausing them.
 
 #include <algorithm>
 #include <bit>
@@ -37,6 +38,7 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/thread.h"
+#include "core/debug_state.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/posix_error.h"
@@ -93,6 +95,7 @@ static void ExitThread() {
     if (curthread->specific != nullptr) {
         CleanupSpecific();
     }
+    DebugState.RemoveCurrentThreadFromGuestList();
 
     auto* thread_state = ThrState::Instance();
     if (thread_state->active_threads.fetch_sub(1) == 1) {
@@ -274,6 +277,7 @@ static void* RunThread(void* arg) {
     Core::InitializeTLS();
 
     curthread->native_thr->Initialize();
+    DebugState.AddCurrentThreadToGuestList();
 
     /* Run the current thread's start routine with argument: */
     auto* const stack =

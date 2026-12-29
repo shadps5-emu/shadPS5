@@ -12,6 +12,7 @@
 //   2026-12-22  As shadPS4 does, a flip clears the label of the buffer shown before it, which
 //               sceAgcDcbWaitUntilSafeForRendering waits for, and registering buffers clears
 //               theirs.
+//   2026-12-29  No vblanks while the game is paused.
 
 #include <algorithm>
 #include <array>
@@ -26,6 +27,7 @@
 #include <fmt/format.h>
 
 #include "common/logging/log.h"
+#include "core/debug_state.h"
 #include "core/libraries/kernel/prospero_error.h"
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
@@ -306,7 +308,9 @@ void VblankThread(std::stop_token token) {
         if (token.stop_requested()) {
             break;
         }
-        Vblank();
+        if (!DebugState.IsGuestThreadsPaused()) {
+            Vblank();
+        }
         next += VblankPeriod;
         // A host that fell behind starts the count again rather than catching up.
         if (Clock::now() > next + VblankPeriod) {

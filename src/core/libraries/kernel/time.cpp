@@ -28,9 +28,12 @@
 //               both conversions return is the timezone's, also while it isn't in effect.
 //   2026-12-28  The time zone and its daylight saving time are settings, for everything that reads
 //               them.
+//   2026-12-29  The process time and its counter don't count while the game is paused, and a pause
+//               doesn't interrupt a sleep.
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <ctime>
@@ -45,6 +48,7 @@
 #endif
 
 #include "common/logging/log.h"
+#include "core/debug_state.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/posix_error.h"
@@ -65,6 +69,53 @@ namespace Libraries::Kernel {
 static std::chrono::system_clock::time_point network_boottime;
 static std::chrono::steady_clock::time_point initial_uptime;
 static u64 initial_tsc;
+
+static u64 UptimeNs() {
+    return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now() - initial_uptime)
+                                .count());
+}
+
+static u64 HostTsc() {
+    return __rdtsc();
+}
+
+// A clock without the time that the game was paused. It stands still meanwhile, for the emulator's
+// own threads, and never goes back.
+template <u64 (*Now)()>
+class PausableClock {
+public:
+    u64 Get() const {
+        for (;;) {
+            const u64 current = state.load();
+            if ((current & Stopped) != 0) {
+                return current & ~Stopped;
+            }
+            const u64 time = Now() - current;
+            // Read again if it was paused or resumed between the two.
+            if (state.load() == current) {
+                return time;
+            }
+        }
+    }
+    void Pause() {
+        state = Get() | Stopped;
+    }
+    void Resume() {
+        state = Now() - (state.load() & ~Stopped);
+    }
+    void Reset() {
+        state = 0;
+    }
+
+private:
+    static constexpr u64 Stopped = 1ULL << 63;
+    // How long it was paused, or, while it is, Stopped and its time.
+    std::atomic<u64> state;
+};
+
+static PausableClock<UptimeNs> process_uptime;
+static PausableClock<HostTsc> process_tsc;
 
 namespace {
 
@@ -143,11 +194,16 @@ bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanosec
     };
     timespec remain{};
     int ret;
+    u32 pauses = DebugState.GetGuestPauseCount();
     while ((ret = nanosleep(&request, &remain)) < 0 && errno == EINTR) {
-        if (interruptible) {
+        // The emulator's pause isn't one of the game's signals.
+        const u32 pauses_now = DebugState.GetGuestPauseCount();
+        if (interruptible && pauses_now == pauses) {
             break;
         }
+        pauses = pauses_now;
         request = remain;
+        remain = {};
     }
     if (remaining) {
         *remaining = std::chrono::nanoseconds(remain.tv_sec * 1'000'000'000 + remain.tv_nsec);
@@ -158,13 +214,20 @@ bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanosec
 
 } // namespace
 
+void PauseProcessTime() {
+    process_uptime.Pause();
+    process_tsc.Pause();
+}
+
+void ResumeProcessTime() {
+    process_uptime.Resume();
+    process_tsc.Resume();
+}
+
 // The process clock's nanoseconds.
-// TODO: this timer should support suspends, so initial ptc needs to be updated on wake up
 // TODO: the TSC, as shadPS4 counts it.
 static u64 ProcessTimeNs() {
-    return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                std::chrono::steady_clock::now() - initial_uptime)
-                                .count());
+    return process_uptime.Get();
 }
 
 // The host's TSC frequency: the median of three measurements against the steady clock.
@@ -213,7 +276,7 @@ u64 PS5_SYSV_ABI sceKernelGetTscFrequency() {
 }
 
 u64 PS5_SYSV_ABI sceKernelGetProcessTimeCounter() {
-    return ScaleTsc(__rdtsc()) - ScaleTsc(initial_tsc);
+    return ScaleTsc(process_tsc.Get()) - ScaleTsc(initial_tsc);
 }
 
 u64 PS5_SYSV_ABI sceKernelGetProcessTimeCounterFrequency() {
@@ -856,6 +919,8 @@ void RegisterTime(HleModuleDefinition& module) {
     network_boottime = std::chrono::system_clock::now();
     initial_uptime = std::chrono::steady_clock::now();
     initial_tsc = __rdtsc();
+    process_uptime.Reset();
+    process_tsc.Reset();
 
     lib.Export<&posix_getrusage>("hHlZQUnlxSM");
     lib.Export<&posix_nanosleep>("NhpspxdjEKU");

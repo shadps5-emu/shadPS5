@@ -99,6 +99,11 @@ struct LocalOffsets {
 /// The offsets at a UTC time.
 LocalOffsets GetLocalOffsets(s64 utc);
 
+/// Stops the process time and its counter while the emulator has the game paused. The other clocks
+/// go on.
+void PauseProcessTime();
+void ResumeProcessTime();
+
 u64 PS5_SYSV_ABI sceKernelGetProcessTime();
 u64 PS5_SYSV_ABI sceKernelReadTsc();
 u64 PS5_SYSV_ABI sceKernelGetTscFrequency();

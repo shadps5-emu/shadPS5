@@ -13,6 +13,8 @@
 //   2026-12-18  A shader dump keeps its instructions as text, once shown, for the shader list.
 //   2026-12-26  The frame rate is the game's flips of the last second, instead of an average of 60
 //               frames, which a single long one held down for seconds.
+//   2026-12-29  shadPS4's pause of the game's threads. A paused thread waits for a flag, not for a
+//               second signal, which could come before it sleeps.
 
 #pragma once
 
@@ -24,6 +26,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 #include "common/types.h"
 
@@ -91,6 +97,19 @@ class DebugStateImpl {
     std::atomic<float> draw_call_count_avg = 0.0f;
     FlipRate flip_rate;
 
+#ifdef _WIN32
+    using ThreadID = unsigned long;
+    std::vector<void*> suspended_threads; // their handles
+#else
+    using ThreadID = pthread_t;
+#endif
+    std::mutex guest_threads_mutex;
+    std::vector<ThreadID> guest_threads;
+    // 1 while they're paused. An int, which the host can wait for without a lock of its own.
+    std::atomic<int> guest_threads_paused = 0;
+    std::atomic<int> guest_threads_waiting = 0;
+    std::atomic<u32> guest_pause_count = 0;
+
 public:
     float FrameDeltaTime;
 
@@ -101,6 +120,30 @@ public:
 
     // Adds a shader to the list, unless one of the same name is there.
     void CollectShader(ShaderDump shader);
+
+    // A game's thread, from when it starts to run the game's code until it exits. One that starts
+    // while the game is paused waits here.
+    void AddCurrentThreadToGuestList();
+    void RemoveCurrentThreadFromGuestList();
+
+    // Stops the game's threads where they are, and its process time. Not for one of them to call.
+    // They may hold locks of the emulator's, so until they're resumed the caller can't count on
+    // any, as the log's.
+    void PauseGuestThreads();
+    void ResumeGuestThreads();
+
+    [[nodiscard]] bool IsGuestThreadsPaused() const {
+        return guest_threads_paused.load() != 0;
+    }
+
+    // How many times they've been paused: a sleep that ended early with another count was
+    // interrupted by that.
+    [[nodiscard]] u32 GetGuestPauseCount() const {
+        return guest_pause_count.load();
+    }
+
+    // Where a paused thread is.
+    void WaitWhilePaused();
 
     bool& IsShowingDebugMenuBar() {
         return showing_debug_menu_bar;

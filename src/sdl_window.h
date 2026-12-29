@@ -8,10 +8,12 @@
 //   2026-12-20  The pad's input: the window's keys and gamepads, through the default bindings.
 //   2026-12-21  Each gamepad has its own bindings, so that each drives its own player.
 //   2026-12-21  The bindings and hotkeys from the router's input engine and its JSON files.
+//   2026-12-29  Post, for the launcher's commands.
 
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <string_view>
 
@@ -56,7 +58,12 @@ public:
     void WaitEvent();
 
     /// Ends WaitEvent's loop from any thread: the window closes at the next event.
-    void RequestClose();
+    static void RequestClose();
+
+    /// Calls func on the main thread at the next event, from any thread. Not if there's no window.
+    static void Post(std::function<void(WindowSDL&)> func);
+
+    void ToggleFullscreen();
 
 private:
     WindowSDL(s32 width, s32 height);

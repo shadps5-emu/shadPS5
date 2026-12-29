@@ -21,6 +21,7 @@
 #include "common/singleton.h"
 #include "common/thread.h"
 #include "core/aerolib/stubs.h"
+#include "core/debug_state.h"
 #include "core/emulator_settings.h"
 #include "core/exception_log.h"
 #include "core/fiber_stacks.h"
@@ -514,6 +515,7 @@ void* RunGuestProcess(void* arg) {
     start.reset();
     auto& dl = proc.p_dynlib;
     Common::SetCurrentThreadName("Game:Main");
+    DebugState.AddCurrentThreadToGuestList();
 
 #ifndef _WIN32
     sigset_t emptyset;
@@ -564,22 +566,33 @@ void Emulator::Start() {
 
     // The game ends the process when it exits.
     if (!m_window) {
-        for (;;) {
-            std::this_thread::sleep_for(std::chrono::hours{1});
+        m_stop.wait(false);
+    } else {
+        // SDL's events on this thread, as SDL wants.
+        while (m_window->IsOpen() && !m_stop) {
+            m_window->WaitEvent();
         }
     }
-    // SDL's events on this thread, as SDL wants.
-    while (m_window->IsOpen()) {
-        m_window->WaitEvent();
-    }
+    // A paused thread may hold a lock that's needed to end, as the log's.
+    DebugState.ResumeGuestThreads();
     // TODO: end the game, and not the emulator, once every guest thread can be stopped.
-    LOG_INFO(Frontend, "The window was closed");
+    if (m_stop) {
+        LOG_INFO(Frontend, "The launcher stopped the emulator");
+    } else {
+        LOG_INFO(Frontend, "The window was closed");
+    }
     // The controllers stop shaking, and a DualSense's triggers are let go.
     Input::Shutdown();
     // The GPU and the game still run, so the presenter and its rasterizer stay until the exit.
     Core::AeroLib::LogStubCalls();
     Common::Log::Flush();
     std::_Exit(0);
+}
+
+void Emulator::RequestStop() {
+    m_stop = true;
+    m_stop.notify_all();
+    Frontend::WindowSDL::RequestClose();
 }
 
 std::string Emulator::WindowTitle(std::string_view id, std::string_view title,

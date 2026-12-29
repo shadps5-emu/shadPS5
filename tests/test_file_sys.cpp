@@ -29,6 +29,7 @@
 #include "common/path_util.h"
 #include "common/scm_rev.h"
 #include "common/singleton.h"
+#include "core/debug_state.h"
 #include "core/emulator_settings.h"
 #include "core/file_sys/backends/host_fs.h"
 #include "core/file_sys/backends/pkg_fs.h"
@@ -3667,6 +3668,30 @@ TEST_F(RunTest, StartIsHeadlessByDefault) {
     EXPECT_NE(log.find("Starting shadPS5"), std::string::npos) << log;
     EXPECT_EQ(log.find("Window "), std::string::npos) << "not windowed by default";
     EXPECT_EQ(log.find("Running without a window"), std::string::npos);
+}
+
+// As the launcher's STOP does, also while the game is paused, with or without a window.
+TEST_F(RunTest, RequestStopEndsTheEmulator) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "games can't run in this build";
+    }
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    // The game never ends by itself.
+    WriteFile(folder / "eboot.bin", StartingEboot(nullptr));
+    EXPECT_EXIT(
+        {
+            if (!emulator->Run(folder, {})) {
+                std::_Exit(1);
+            }
+            std::thread{[this] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                DebugState.PauseGuestThreads();
+                emulator->RequestStop();
+            }}.detach();
+            emulator->Start();
+        },
+        ::testing::ExitedWithCode(0), "");
+    EXPECT_NE(GameLog().find("The launcher stopped the emulator"), std::string::npos) << GameLog();
 }
 
 TEST_F(RunTest, StartRunsWithoutAWindowItCantMake) {

@@ -230,6 +230,21 @@ TEST(WindowTest, Events) {
 
     window = Frontend::WindowSDL::Create(640, 360, "shadPS5 test");
     ASSERT_NE(window, nullptr);
+    // What another thread posts is done by the one that handles the events.
+    std::thread::id posted_on;
+    std::thread poster([&] {
+        Frontend::WindowSDL::Post([&](Frontend::WindowSDL& posted_to) {
+            EXPECT_EQ(&posted_to, window.get());
+            posted_on = std::this_thread::get_id();
+            posted_to.ToggleFullscreen();
+        });
+    });
+    poster.join();
+    EXPECT_EQ(posted_on, std::thread::id{}) << "not before the events are handled";
+    HandleEvents(*window);
+    EXPECT_EQ(posted_on, std::this_thread::get_id());
+    EXPECT_NE(SDL_GetWindowFlags(window->GetSDLWindow()) & SDL_WINDOW_FULLSCREEN, 0u);
+
     std::thread closer([&] { window->RequestClose(); });
     closer.join();
     HandleEvents(*window);

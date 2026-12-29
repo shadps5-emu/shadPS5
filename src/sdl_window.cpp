@@ -20,8 +20,11 @@
 //   2026-12-21  Keys, mouse buttons, the wheel and gamepads go to the router's bindings engine as
 //               they come; the hotkeys are hotkeys.json's, not fixed keys. F3 shows the port
 //               overlay.
+//   2026-12-29  Post, for the launcher's commands.
 
+#include <memory>
 #include <string>
+#include <utility>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_hints.h>
@@ -153,7 +156,33 @@ void WindowSDL::RequestClose() {
     SDL_PushEvent(&event);
 }
 
+// In data2 of Post's events, to tell them from any other user event.
+static char g_posted_event;
+
+void WindowSDL::Post(std::function<void(WindowSDL&)> func) {
+    auto posted = std::make_unique<std::function<void(WindowSDL&)>>(std::move(func));
+    SDL_Event event{};
+    event.type = SDL_EVENT_USER;
+    event.user.data1 = posted.get();
+    event.user.data2 = &g_posted_event;
+    // SDL doesn't take it before the window is made.
+    if (SDL_PushEvent(&event)) {
+        posted.release();
+    }
+}
+
+void WindowSDL::ToggleFullscreen() {
+    const bool full_screen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+    SDL_SetWindowFullscreen(window, !full_screen);
+}
+
 void WindowSDL::HandleEvent(const SDL_Event& event) {
+    if (event.type == SDL_EVENT_USER && event.user.data2 == &g_posted_event) {
+        const std::unique_ptr<std::function<void(WindowSDL&)>> posted{
+            static_cast<std::function<void(WindowSDL&)>*>(event.user.data1)};
+        (*posted)(*this);
+        return;
+    }
     HandleInputEvent(event);
     switch (event.type) {
     case SDL_EVENT_WINDOW_RESIZED:
@@ -237,8 +266,7 @@ void WindowSDL::HandleInputEvent(const SDL_Event& event) {
 void WindowSDL::RunHotkeys() {
     for (const auto& hotkey : Input::TakeHotkeys()) {
         if (hotkey == "hotkey_fullscreen") {
-            const bool full_screen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
-            SDL_SetWindowFullscreen(window, !full_screen);
+            ToggleFullscreen();
         } else if (hotkey == "hotkey_show_fps") {
             // Ctrl with it is the devtools' own.
             if ((SDL_GetModState() & SDL_KMOD_CTRL) == 0) {
