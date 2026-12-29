@@ -38,6 +38,7 @@
 //   2026-12-26  The PS5's jumps, and the packets that depend on a predicate.
 //   2026-12-28  Zeros in place of packets are logged with what's before them, and skipped.
 //   2026-12-28  A wait that takes 2 s is logged, and a GPU with nothing to do for 5 s.
+//   2026-12-29  DRAW_INDIRECT_MULTI and DRAW_INDEX_INDIRECT_MULTI.
 //   2026-12-29  An indirect register that isn't there is skipped in every space, and the first ones
 //               are logged with their array and the packets before.
 //   2026-12-29  COPY_DATA between memory and GDS, and of an immediate or the GPU's clock to memory.
@@ -442,6 +443,13 @@ void Oberon::Draw(bool is_indexed, u32 index_offset) {
     }
 }
 
+// The vertex shader's user data, of the geometry stage. Any other register isn't there.
+static u16 UserDataLocation(u32 reg) {
+    constexpr u32 UserData = 0x8C;
+    constexpr u32 NumUserData = 32;
+    return reg >= UserData && reg < UserData + NumUserData ? static_cast<u16>(reg) : 0;
+}
+
 void Oberon::DrawIndirect(bool is_indexed, const PM4CmdDrawIndirect* draw) {
     const u32 stride = is_indexed ? sizeof(DrawIndexedIndirectArgs) : sizeof(DrawIndirectArgs);
     regs.max_index_size = index_buffer_num_indices;
@@ -449,17 +457,44 @@ void Oberon::DrawIndirect(bool is_indexed, const PM4CmdDrawIndirect* draw) {
     LOG_DEBUG(Render, "Draw{}Indirect: arguments at {:#x}, initiator {:#x}",
               is_indexed ? "Index" : "", indirect_args_addr + draw->data_offset,
               regs.draw_initiator);
-    // The vertex shader's user data, of the geometry stage. Any other register isn't there.
-    constexpr u32 UserData = 0x8C;
-    constexpr u32 NumUserData = 32;
-    const auto location = [](u32 reg) -> u16 {
-        return reg >= UserData && reg < UserData + NumUserData ? static_cast<u16>(reg) : 0;
-    };
     DebugState.IncDrawCall();
     std::scoped_lock lock{rasterizer_mutex};
     if (rasterizer) {
         rasterizer->DrawIndirect(is_indexed, indirect_args_addr, draw->data_offset, stride, 1, 0,
-                                 location(draw->base_vtx_loc), location(draw->start_inst_loc));
+                                 UserDataLocation(draw->base_vtx_loc),
+                                 UserDataLocation(draw->start_inst_loc));
+    }
+}
+
+void Oberon::DrawIndirectMulti(bool is_indexed, const PM4CmdDrawIndirectMulti* draw) {
+    const u32 args_size = is_indexed ? sizeof(DrawIndexedIndirectArgs) : sizeof(DrawIndirectArgs);
+    const VAddr count_address = draw->CountAddress();
+    regs.max_index_size = index_buffer_num_indices;
+    regs.draw_initiator = draw->draw_initiator;
+    LOG_DEBUG(Render, "Draw{}IndirectMulti: {} arguments at {:#x}, count at {:#x}, initiator {:#x}",
+              is_indexed ? "Index" : "", draw->count, indirect_args_addr + draw->data_offset,
+              count_address, regs.draw_initiator);
+    if (draw->count == 0) {
+        return;
+    }
+    // A lone draw's stride doesn't matter.
+    const u32 stride = draw->count == 1 ? args_size : draw->stride;
+    if (stride < args_size || stride % sizeof(u32) != 0) {
+        LOG_ERROR(Render, "{} draws with arguments {} bytes apart are skipped", draw->count,
+                  stride);
+        return;
+    }
+    if (draw->draw_index_enable) {
+        // TODO: The register that gets each draw's number.
+        static std::once_flag once;
+        std::call_once(once, [] { LOG_ERROR(Render, "(STUBBED) A draw's number isn't given"); });
+    }
+    DebugState.IncDrawCall();
+    std::scoped_lock lock{rasterizer_mutex};
+    if (rasterizer) {
+        rasterizer->DrawIndirect(is_indexed, indirect_args_addr, draw->data_offset, stride,
+                                 draw->count, count_address, UserDataLocation(draw->base_vtx_loc),
+                                 UserDataLocation(draw->start_inst_loc));
     }
 }
 
@@ -847,6 +882,14 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
             }
             case PM4ItOpcode::DrawIndexIndirect: {
                 DrawIndirect(true, reinterpret_cast<const PM4CmdDrawIndirect*>(header));
+                break;
+            }
+            case PM4ItOpcode::DrawIndirectMulti: {
+                DrawIndirectMulti(false, reinterpret_cast<const PM4CmdDrawIndirectMulti*>(header));
+                break;
+            }
+            case PM4ItOpcode::DrawIndexIndirectMulti: {
+                DrawIndirectMulti(true, reinterpret_cast<const PM4CmdDrawIndirectMulti*>(header));
                 break;
             }
             case PM4ItOpcode::DispatchIndirect: {

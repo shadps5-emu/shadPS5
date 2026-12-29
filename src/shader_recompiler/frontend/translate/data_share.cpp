@@ -9,6 +9,7 @@
 //   2026-12-25  Those in a pixel shader, and DS_BPERMUTE_B32.
 //   2026-12-25  A vertex shader that culls its primitives has no shared memory.
 //   2026-12-29  DS_READ_I16, and the PS5's that read or write a half of a register.
+//   2026-12-29  DS_OR_B64 and DS_MAX_RTN_U64.
 
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/reg.h"
@@ -62,6 +63,10 @@ void Translator::EmitDataShare(const GcnInst& inst) {
         return DS_OP(inst, AtomicOp::Add, false);
     case Opcode::DS_ADD_U64:
         return DS_OP<IR::U64>(inst, AtomicOp::Add, false);
+    case Opcode::DS_OR_B64:
+        return DS_OP<IR::U64>(inst, AtomicOp::Or, false);
+    case Opcode::DS_MAX_RTN_U64:
+        return DS_OP<IR::U64>(inst, AtomicOp::Umax, true);
     case Opcode::DS_SUB_U32:
         return DS_OP(inst, AtomicOp::Sub, false);
     case Opcode::DS_INC_U32:

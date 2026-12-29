@@ -509,6 +509,12 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
                   arg_address + offset);
         return;
     }
+    if (count_address != 0 && !IsMapped(count_address, sizeof(u32))) {
+        LOG_ERROR(Render_Vulkan,
+                  "The count of a draw's arguments at {:#x} isn't mapped for the GPU",
+                  count_address);
+        return;
+    }
     FlushPeriodically();
     scheduler.PopPendingOperations();
 
@@ -564,7 +570,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     instance.SetCheckpoint(cmdbuf, "indirect draw", GetCheckpoint(pipeline), {max_count, 1, 1});
 
     if (is_indexed) {
-        ASSERT(sizeof(VkDrawIndexedIndirectCommand) == stride);
+        ASSERT(sizeof(VkDrawIndexedIndirectCommand) <= stride);
 
         if (count_address != 0) {
             cmdbuf.drawIndexedIndirectCount(buffer->Handle(), base, count_buffer->Handle(),
@@ -573,7 +579,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
             cmdbuf.drawIndexedIndirect(buffer->Handle(), base, max_count, stride);
         }
     } else {
-        ASSERT(sizeof(VkDrawIndirectCommand) == stride);
+        ASSERT(sizeof(VkDrawIndirectCommand) <= stride);
 
         if (count_address != 0) {
             cmdbuf.drawIndirectCount(buffer->Handle(), base, count_buffer->Handle(), count_offset,

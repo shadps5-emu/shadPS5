@@ -1957,12 +1957,13 @@ const char* Pm4OpcodeName(u32 opcode) {
 
 namespace {
 
-// The SH registers that get an indirect draw's first vertex, first index and first instance, as its
-// modifier has them, or one that isn't there.
+// The SH registers that get an indirect draw's first vertex, first index, first instance and
+// number, as its modifier has them, or one that isn't there.
 struct IndirectRegisters {
     u32 vertex;
     u32 index;
     u32 instance;
+    u32 draw; // which of a packet's draws it is
 };
 
 IndirectRegisters DecodeIndirectRegisters(u64 modifier) {
@@ -1974,7 +1975,7 @@ IndirectRegisters DecodeIndirectRegisters(u64 modifier) {
     const auto decode = [&](u32 enable, u32 shift) {
         return (low & enable) != 0 ? user_data + ((low >> shift) & 0x1Fu) : None;
     };
-    return {decode(0x1, 9), decode(0x2, 14), decode(0x4, 19)};
+    return {decode(0x1, 9), decode(0x2, 14), decode(0x4, 19), decode(0x8, 24)};
 }
 
 } // namespace
@@ -2040,6 +2041,62 @@ u32* PS5_SYSV_ABI sceAgcDcbDrawIndexIndirect(CommandBuffer* buf, u32 offset, u64
     cmd[3] = regs.instance | (u32{has_index} << 28);
     cmd[4] = DrawIndexInitiator(modifier);
     return cmd;
+}
+
+// Several draws, whose arguments are stride bytes apart. With a count's address the GPU reads how
+// many there are, and count is the most.
+static u32* WriteDrawIndirectMulti(CommandBuffer* buf, bool is_indexed, u32 offset,
+                                   u32 has_count_address, u32 count,
+                                   const volatile void* count_address, u32 stride, u64 modifier) {
+    if (buf == nullptr) {
+        LOG_ERROR(Lib_Agc, "No command buffer");
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, 10);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    const auto regs = DecodeIndirectRegisters(modifier);
+    const bool has_index = is_indexed && (modifier & 0x2) != 0;
+    const bool has_draw = (modifier & 0x8) != 0;
+    const auto address = reinterpret_cast<u64>(count_address);
+    cmd[0] = Pm4Header(
+        10, is_indexed ? Pm4::IT_DRAW_INDEX_INDIRECT_MULTI : Pm4::IT_DRAW_INDIRECT_MULTI, 0);
+    cmd[1] = offset;
+    cmd[2] = regs.vertex | (has_index ? regs.index << 16 : 0u);
+    cmd[3] = regs.instance;
+    cmd[4] = regs.draw | (u32{has_index} << 28) | ((has_count_address & 0x1u) << 30) |
+             (u32{has_draw} << 31);
+    cmd[5] = count;
+    cmd[6] = static_cast<u32>(address) & ~0x3u;
+    cmd[7] = static_cast<u32>(address >> 32);
+    cmd[8] = stride;
+    // Auto index: the indices are generated.
+    cmd[9] = DrawIndexInitiator(modifier) | (is_indexed ? 0u : 0x2u);
+    return cmd;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndirectMulti(CommandBuffer* buf, u32 offset, u32 has_count_address,
+                                             u32 count, const volatile void* count_address,
+                                             u32 stride, u64 modifier) {
+    LOG_TRACE(Lib_Agc, "offset = {:#x}, count = {}, count_address = {:#x} ({}), stride = {:#x}",
+              offset, count, reinterpret_cast<u64>(count_address), has_count_address, stride);
+    return WriteDrawIndirectMulti(buf, false, offset, has_count_address, count, count_address,
+                                  stride, modifier);
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndexIndirectMulti(CommandBuffer* buf, u32 offset,
+                                                  u32 has_count_address, u32 count,
+                                                  const volatile void* count_address, u32 stride,
+                                                  u64 modifier) {
+    LOG_TRACE(Lib_Agc, "offset = {:#x}, count = {}, count_address = {:#x} ({}), stride = {:#x}",
+              offset, count, reinterpret_cast<u64>(count_address), has_count_address, stride);
+    return WriteDrawIndirectMulti(buf, true, offset, has_count_address, count, count_address,
+                                  stride, modifier);
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbDrawIndexIndirectMultiGetSize() {
+    return u64{10} * 4;
 }
 
 u32* PS5_SYSV_ABI sceAgcDcbDispatchIndirect(CommandBuffer* buf, u32 offset, u32 modifier) {
@@ -2348,6 +2405,9 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDcbDrawIndirect>("1q1titRBL6o");
     lib.Export<&sceAgcDcbDrawIndirectGetSize>("cxPZ4Wgvdj8");
     lib.Export<&sceAgcDcbDrawIndexIndirect>("t1vNu082-jM");
+    lib.Export<&sceAgcDcbDrawIndirectMulti>("kUlvghKs-mA");
+    lib.Export<&sceAgcDcbDrawIndexIndirectMulti>("ypVBz4uPKcQ");
+    lib.Export<&sceAgcDcbDrawIndexIndirectMultiGetSize>("r98I08t+LOg");
     lib.Export<&sceAgcDcbDispatchIndirect>("CtB+A9-VxO0");
     lib.Export<&sceAgcDcbDispatchIndirectGetSize>("w8HVkEeXPv8");
     lib.Export<&sceAgcAcbDispatchIndirect>("j3EtxFkSIhQ");

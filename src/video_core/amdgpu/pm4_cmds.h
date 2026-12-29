@@ -402,6 +402,38 @@ struct PM4CmdDrawIndirect {
 };
 static_assert(sizeof(PM4CmdDrawIndirect) == 0x14);
 
+// Several of them, stride bytes apart: as many as count, or as the dword at the count's address
+// when that's less.
+struct PM4CmdDrawIndirectMulti {
+    PM4Type3Header header;
+    u32 data_offset; ///< From the address SET_BASE set
+    union {
+        BitField<0, 16, u32> base_vtx_loc;
+        BitField<16, 16, u32> start_index_loc;
+        u32 dw2;
+    };
+    union {
+        BitField<0, 16, u32> start_inst_loc;
+        u32 dw3;
+    };
+    union {
+        BitField<0, 16, u32> draw_index_loc;
+        BitField<30, 1, u32> count_indirect_enable;
+        BitField<31, 1, u32> draw_index_enable;
+        u32 dw4;
+    };
+    u32 count;
+    u32 count_addr_lo;
+    u32 count_addr_hi;
+    u32 stride;
+    u32 draw_initiator;
+
+    VAddr CountAddress() const {
+        return count_indirect_enable ? count_addr_lo | (u64{count_addr_hi} << 32) : 0;
+    }
+};
+static_assert(sizeof(PM4CmdDrawIndirectMulti) == 0x28);
+
 struct DrawIndirectArgs {
     u32 vertex_count_per_instance;
     u32 instance_count;

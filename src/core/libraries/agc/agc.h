@@ -26,6 +26,7 @@
 //   2026-12-25  sceAgcGetFusedShaderSize and sceAgcFuseShaderHalves.
 //   2026-12-29  sceAgcDcbCopyData and its size.
 //   2026-12-29  sceAgcGetGsOversubscription and sceAgcDcbSetCxRegisterDirect.
+//   2026-12-29  sceAgcDcbDrawIndirectMulti and sceAgcDcbDrawIndexIndirectMulti.
 
 #pragma once
 
@@ -211,6 +212,8 @@ constexpr u32 IT_DISPATCH_DIRECT = 0x15;
 constexpr u32 IT_DISPATCH_INDIRECT = 0x16;
 constexpr u32 IT_DRAW_INDIRECT = 0x24;
 constexpr u32 IT_DRAW_INDEX_INDIRECT = 0x25;
+constexpr u32 IT_DRAW_INDIRECT_MULTI = 0x2C;
+constexpr u32 IT_DRAW_INDEX_INDIRECT_MULTI = 0x38;
 constexpr u32 IT_INDEX_BASE = 0x26;
 constexpr u32 IT_DRAW_INDEX_2 = 0x27;
 constexpr u32 IT_DRAW_INDEX_AUTO = 0x2D;
@@ -411,6 +414,14 @@ u32* PS5_SYSV_ABI sceAgcDcbSetBaseIndirectArgs(CommandBuffer* buf, u32 shader_ty
 u32* PS5_SYSV_ABI sceAgcDcbDrawIndirect(CommandBuffer* buf, u32 offset, u64 modifier);
 u64 PS5_SYSV_ABI sceAgcDcbDrawIndirectGetSize();
 u32* PS5_SYSV_ABI sceAgcDcbDrawIndexIndirect(CommandBuffer* buf, u32 offset, u64 modifier);
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndirectMulti(CommandBuffer* buf, u32 offset, u32 has_count_address,
+                                             u32 count, const volatile void* count_address,
+                                             u32 stride, u64 modifier);
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndexIndirectMulti(CommandBuffer* buf, u32 offset,
+                                                  u32 has_count_address, u32 count,
+                                                  const volatile void* count_address, u32 stride,
+                                                  u64 modifier);
+u64 PS5_SYSV_ABI sceAgcDcbDrawIndexIndirectMultiGetSize();
 u32* PS5_SYSV_ABI sceAgcDcbDispatchIndirect(CommandBuffer* buf, u32 offset, u32 modifier);
 u64 PS5_SYSV_ABI sceAgcDcbDispatchIndirectGetSize();
 u32* PS5_SYSV_ABI sceAgcAcbDispatchIndirect(CommandBuffer* buf, const volatile void* address,

@@ -1399,6 +1399,50 @@ TEST_F(RasterizerTest, DrawsIndirectly) {
         EXPECT_NE(Pixel(0, Height - 1), Cleared);
         EXPECT_NE(Pixel(Width - 1, Height - 1), Cleared);
     }
+    // Two draws, 32 bytes apart: the first has no vertices. A count in memory may leave the second
+    // one out.
+    u32* multi_args = At<u32>(VerticesOffset + 0x1400);
+    u32* count = At<u32>(VerticesOffset + 0x1600);
+    for (const bool is_indexed : {false, true}) {
+        SCOPED_TRACE(is_indexed);
+        if (is_indexed) {
+            std::ranges::copy(std::array<u32, 13>{0, 1, 0, 0, 0, 9, 9, 9, 3, 1, 1, 91, 50},
+                              multi_args);
+        } else {
+            std::ranges::copy(std::array<u32, 12>{0, 1, 0, 0, 9, 9, 9, 9, 3, 1, 101, 50},
+                              multi_args);
+        }
+        struct Case {
+            u32 count;
+            u32 count_in_memory; // 0 without one
+            bool is_drawn;
+        };
+        for (const Case& test : {Case{2, 0, true}, Case{1, 0, false}, Case{2, 1, false},
+                                 Case{2, 2, true}, Case{1, 2, false}}) {
+            SCOPED_TRACE(testing::Message() << test.count << " " << test.count_in_memory);
+            std::fill_n(Target(), Width * Height, Cleared);
+            *count = test.count_in_memory;
+            std::array<u32, 24> dcb = {
+                Pm4Header(3, 0x26, 0),
+                static_cast<u32>(index_address),
+                static_cast<u32>(index_address >> 32),
+                Pm4Header(2, 0x13, 0),
+                5,
+            };
+            CommandBuffer cb{};
+            cb.bottom = dcb.data();
+            cb.cursor_up = dcb.data() + 5;
+            cb.top = cb.cursor_down = dcb.data() + dcb.size();
+            ASSERT_NE(sceAgcDcbSetBaseIndirectArgs(&cb, 0, multi_args), nullptr);
+            const auto* draw = (is_indexed ? sceAgcDcbDrawIndexIndirectMulti
+                                           : sceAgcDcbDrawIndirectMulti)(
+                &cb, 0, test.count_in_memory != 0, test.count, count, 32, modifier);
+            ASSERT_NE(draw, nullptr);
+            Submit({dcb.data(), static_cast<size_t>(cb.cursor_up - cb.bottom)});
+            EXPECT_EQ(Pixel(0, 0) != Cleared, test.is_drawn);
+            EXPECT_EQ(Pixel(Width - 1, Height - 1) != Cleared, test.is_drawn);
+        }
+    }
     // No vertices.
     std::fill_n(Target(), Width * Height, Cleared);
     args[2] = 0;
@@ -1507,6 +1551,39 @@ TEST_F(RasterizerTest, SharesFloatsInAThreadGroup) {
     Fill(MakeBuffer(data, 4, Count, Format32Float), 0, 1, 0x1, CsSharedFloats, 1);
     for (u32 i = 0; i < Count; ++i) {
         ASSERT_EQ(data[i], i < 64 ? -20.0f : 43.0f) << i;
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// 64-bit atomics on the memory a thread group shares.
+TEST_F(RasterizerTest, Shares64BitsInAThreadGroup) {
+    alignas(256) static constexpr std::array<u32, 25> Code = {
+        0x7E080280, // v_mov_b32 v4, 0
+        0x7E0A0280, // v_mov_b32 v5, 0
+        0x7E040300, // v_mov_b32 v2, v0
+        0x2C060085, // v_lshrrev_b32 v3, 5, v0
+        0xD9340000, 0x00000404, // ds_write_b64 v4, v[4:5]
+        0xD9340008, 0x00000404, // ds_write_b64 v4, v[4:5] offset:8
+        0xBF8A0000, // s_barrier
+        0xD9A00000, 0x06000204, // ds_max_rtn_u64 v[6:7], v4, v[2:3]
+        0xD9280008, 0x00000204, // ds_or_b64 v4, v[2:3] offset:8
+        0xBF8A0000, // s_barrier
+        0xD9D80000, 0x08000004, // ds_read_b64 v[8:9], v4
+        0xD9D80008, 0x0A000004, // ds_read_b64 v[10:11], v4 offset:8
+        0xBF8C0000, // s_waitcnt 0
+        0x34020085, // v_lshlrev_b32 v1, 5, v0
+        0xE0781000, 0x80000801, // buffer_store_dwordx4 v[8:11], v1, s[0:3], 0 offen
+        0xE0741010, 0x80000601, // buffer_store_dwordx2 v[6:7], v1, s[0:3], 0 offen offset:16
+        0xBF810000, // s_endpgm
+    };
+    u32* out = At<u32>(VerticesOffset);
+    std::fill_n(out, 64 * 8, 0x33333333u);
+    Fill(MakeBuffer(out, 0, 64 * 32, Format32Float), 0, 1, 0x1, Code, 1);
+    for (u32 i = 0; i < 64; ++i) {
+        const u64* values = reinterpret_cast<const u64*>(out + i * 8);
+        ASSERT_EQ(values[0], 0x10000003Fu) << i << ": the greatest";
+        ASSERT_EQ(values[1], 0x10000003Fu) << i << ": every bit";
+        ASSERT_LE(values[2], 0x10000003Fu) << i << ": what was there";
     }
     EXPECT_TRUE(NoValidationErrors());
 }

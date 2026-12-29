@@ -169,6 +169,7 @@ private:
     // A draw, which the rasterizer draws if there's one.
     void Draw(bool is_indexed, u32 index_offset = 0);
     void DrawIndirect(bool is_indexed, const PM4CmdDrawIndirect* draw);
+    void DrawIndirectMulti(bool is_indexed, const PM4CmdDrawIndirectMulti* draw);
     void DispatchIndirect(VAddr args_address, u32 dispatch_initiator);
 
     // The PS5's: a SET_UCONFIG_REG of USERDATA_2 that resets the queue clears the state it names.
