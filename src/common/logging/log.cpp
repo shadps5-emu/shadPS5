@@ -6,10 +6,12 @@
 //   2026-11-26  Added ApplySettings() to change the log settings after Setup()
 //   2026-12-26  Flush() writes the messages still in the queue: a crash's own were lost.
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <fmt/std.h>
 #include <spdlog/sinks/async_sink.h>
 #include <spdlog/sinks/dup_filter_sink.h>
@@ -64,6 +66,19 @@ static Level FromSpdlog(spdlog::level l) {
     return level_string_views[level_to_number(lvl)];
 }
 
+static std::atomic<ErrorCapture*> g_error_capture{nullptr};
+static std::atomic<std::thread::id> g_error_capture_thread{};
+
+ErrorCapture::ErrorCapture() {
+    g_error_capture_thread = std::this_thread::get_id();
+    g_error_capture = this;
+}
+
+ErrorCapture::~ErrorCapture() {
+    g_error_capture = nullptr;
+    g_error_capture_thread = std::thread::id{};
+}
+
 void VLog(Class log_class, Level level, const char* file, int line, const char* func,
           fmt::string_view format, fmt::format_args args) {
     const auto& logger = ALL_LOGGERS[static_cast<size_t>(log_class)];
@@ -72,6 +87,10 @@ void VLog(Class log_class, Level level, const char* file, int line, const char* 
     }
     fmt::memory_buffer msg;
     fmt::vformat_to(fmt::appender(msg), format, args);
+    // Only the capture's own thread looks into it, so it can't go meanwhile.
+    if (level >= Level::Error && g_error_capture_thread.load() == std::this_thread::get_id()) {
+        g_error_capture.load()->m_error.assign(msg.data(), msg.size());
+    }
     const std::string_view fn = std::string_view(func) == "operator()" ? "lambda" : func;
     logger->log(ToSpdlog(level), "[{}] <{}> ({}) {}:{} {}: {}", NameOf(log_class),
                 NameOf(ToSpdlog(level)), Common::GetCurrentThreadName(),

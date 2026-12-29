@@ -6,9 +6,12 @@
 //   2026-11-19  Copied from shadPS4 Emulator Project. shadPS5 has no signal handlers or emulator
 //               shutdown yet, so a failed assert flushes the log and crashes.
 //  2026-12-03   It removes the signal handlers first, through SetCrashCleanup.
+//   2026-12-29  It tells ReportFatalError's listener why.
 
 #include <atomic>
 #include <stdexcept>
+#include <string>
+#include <fmt/format.h>
 
 #include "common/arch.h"
 #include "common/assert.h"
@@ -23,9 +26,26 @@
 
 namespace Common {
 static std::atomic<void (*)()> g_crash_cleanup{nullptr};
+static std::atomic<void (*)(std::string_view)> g_fatal_error_listener{nullptr};
 
 void SetCrashCleanup(void (*cleanup)()) {
     g_crash_cleanup = cleanup;
+}
+
+void SetFatalErrorListener(void (*listener)(std::string_view error)) {
+    g_fatal_error_listener = listener;
+}
+
+void ReportFatalError(std::string_view error) {
+    if (auto* listener = g_fatal_error_listener.load()) {
+        listener(error);
+    }
+}
+
+void Detail::LogFailure(const char* file, int line, const char* func, fmt::string_view format,
+                        fmt::format_args args) {
+    Log::VLog(Log::Class::Debug, Log::Level::Critical, file, line, func, format, args);
+    ReportFatalError(fmt::vformat(format, args));
 }
 } // namespace Common
 
@@ -45,5 +65,6 @@ void assert_fail_impl() {
 
 void assert_fail_debug_msg(const char* msg) {
     LOG_CRITICAL(Debug, "Assertion Failed!\n{}", msg);
+    Common::ReportFatalError(msg);
     assert_fail_impl();
 }

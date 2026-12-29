@@ -112,6 +112,12 @@ using Calls = std::vector<std::string>;
 
 } // namespace
 
+TEST(IpcErrorTest, IsOneLine) {
+    std::ostringstream out;
+    Core::IPC::SendError(out, "Assertion Failed!\nNo \"x\"\r\n");
+    EXPECT_EQ(out.str(), ";ERROR Assertion Failed! No \"x\"  \n");
+}
+
 TEST_F(IpcTest, Handshake) {
     pipe.Send("RUN\n");
     EXPECT_TRUE(ipc.Connect(10s));

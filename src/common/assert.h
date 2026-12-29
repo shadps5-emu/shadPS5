@@ -7,8 +7,11 @@
 //   2026-11-19  Copied from shadPS4 Emulator Project
 //   2026-11-30  Fixed ASSERT macro
 //   2026-12-03  SetCrashCleanup, for the signal handlers to be removed before an assert crashes.
+//   2026-12-29  ReportFatalError, for the launcher to say why the emulator ended.
 
 #pragma once
+
+#include <string_view>
 
 #include "common/logging/log.h"
 
@@ -23,6 +26,14 @@ namespace Common {
 // What a failed assert does before it crashes: removing the signal handlers, so the crash goes to
 // the OS.
 void SetCrashCleanup(void (*cleanup)());
+
+// Who's told why the emulator can't go on. It may be called on any thread, also in a signal
+// handler.
+void SetFatalErrorListener(void (*listener)(std::string_view error));
+
+// Tells the listener why the emulator is about to end, a failed assert included. It doesn't log it
+// and doesn't end the emulator.
+void ReportFatalError(std::string_view error);
 } // namespace Common
 
 #ifdef _MSC_VER
@@ -33,19 +44,20 @@ void SetCrashCleanup(void (*cleanup)());
 
 namespace Common::Detail {
 
+void LogFailure(const char* file, int line, const char* func, fmt::string_view format,
+                fmt::format_args args);
+
 template <typename... Args>
 SHAD_NO_INLINE void AssertFail(const char* file, int line, const char* func,
                                fmt::format_string<Args...> format, Args... args) {
-    Common::Log::VLog(Common::Log::Class::Debug, Common::Log::Level::Critical, file, line, func,
-                      format.get(), fmt::make_format_args(args...));
+    LogFailure(file, line, func, format.get(), fmt::make_format_args(args...));
     assert_fail_impl();
 }
 
 template <typename... Args>
 [[noreturn]] SHAD_NO_INLINE void UnreachableFail(const char* file, int line, const char* func,
                                                  fmt::format_string<Args...> format, Args... args) {
-    Common::Log::VLog(Common::Log::Class::Debug, Common::Log::Level::Critical, file, line, func,
-                      format.get(), fmt::make_format_args(args...));
+    LogFailure(file, line, func, format.get(), fmt::make_format_args(args...));
     unreachable_impl();
 }
 

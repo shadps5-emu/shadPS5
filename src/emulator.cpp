@@ -11,9 +11,12 @@
 #include <random>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
+#include <fmt/format.h>
 #include <fmt/ranges.h>
 
+#include "common/assert.h"
 #include "common/elf_info.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
@@ -190,6 +193,15 @@ SdkVersions ReadCompiledSdkVersions(Loader::Elf& elf) {
 
 } // namespace
 
+// Logs and reports why the game can't be started. Always false.
+template <typename... Args>
+static bool StartFailed(fmt::format_string<Args...> format, Args&&... args) {
+    const std::string error = fmt::format(format, std::forward<Args>(args)...);
+    LOG_CRITICAL(Loader, "{}", error);
+    Common::ReportFatalError(error);
+    return false;
+}
+
 bool Emulator::Run(fs::path file, std::vector<std::string> args,
                    std::optional<fs::path> p_game_folder, bool append_log) {
     Common::SetCurrentThreadName("shadPS5:Main");
@@ -266,15 +278,13 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
     }
 
     if (eboot_name.empty() || *eboot_name.begin() == "..") {
-        LOG_CRITICAL(Loader, "{} is not inside the game folder {}",
-                     Common::FS::PathToUTF8String(file), Common::FS::PathToUTF8String(game_folder));
-        return false;
+        return StartFailed("{} is not inside the game folder {}",
+                           Common::FS::PathToUTF8String(file),
+                           Common::FS::PathToUTF8String(game_folder));
     }
 
     if (!FileSys::OpenGameBackend(game_folder)) {
-        LOG_CRITICAL(Loader, "Can't open the game at {}",
-                     Common::FS::PathToUTF8String(game_folder));
-        return false;
+        return StartFailed("Can't open the game at {}", Common::FS::PathToUTF8String(game_folder));
     }
 
     // Applications expect to be run from /app0 so mount the file's parent path as app0.
@@ -361,28 +371,23 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
     const auto guest_eboot_path = "/app0/" + eboot_name.generic_string();
     // shadPS4 asserts here; shadPS5 reports it and returns.
     if (!mnt->Exists(guest_eboot_path)) {
-        LOG_CRITICAL(Loader, "Guest app's main executable {} does not exist", guest_eboot_path);
-        return false;
+        return StartFailed("Guest app's main executable {} does not exist", guest_eboot_path);
     }
 
     // The eboot must be a decrypted PS5 executable. shadPS4 only reads its SDK version here.
     Loader::Elf elf;
     elf.Open(mnt->Open(guest_eboot_path));
     if (!elf.IsElfFile()) {
-        LOG_CRITICAL(Loader, "{} is not a PS5 executable (ELF or SELF)", guest_eboot_path);
-        return false;
+        return StartFailed("{} is not a PS5 executable (ELF or SELF)", guest_eboot_path);
     }
     if (elf.IsEncrypted()) {
-        LOG_CRITICAL(Loader, "{} is encrypted, shadPS5 needs a decrypted dump", guest_eboot_path);
-        return false;
+        return StartFailed("{} is encrypted, shadPS5 needs a decrypted dump", guest_eboot_path);
     }
     if (!elf.IsNextGen()) {
-        LOG_CRITICAL(Loader, "{} is a PS4 executable, PS4 games run on shadPS4", guest_eboot_path);
-        return false;
+        return StartFailed("{} is a PS4 executable, PS4 games run on shadPS4", guest_eboot_path);
     }
     if (elf.IsSharedLib()) {
-        LOG_CRITICAL(Loader, "{} is a library, not an executable", guest_eboot_path);
-        return false;
+        return StartFailed("{} is a library, not an executable", guest_eboot_path);
     }
     LOG_DEBUG(Loader, "{}", elf.ElfHeaderStr());
     const SdkVersions eboot_sdk = ReadCompiledSdkVersions(elf);
@@ -420,11 +425,10 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
     // The game's memory: param.json decides how much of it is flexible memory.
     const u64 memory_size = GuestMemorySize(m_param.memory);
     if (memory_size == 0) {
-        LOG_CRITICAL(Kernel_Vmm,
-                     "param.json asks for more flexible memory and page tables than a PS5 game "
-                     "has ({} MiB)",
-                     (GUEST_MEMORY_BUDGET - RESERVED_CACHE_SIZE) / 1_MB);
-        return false;
+        return StartFailed(
+            "param.json asks for more flexible memory and page tables than a PS5 game "
+            "has ({} MiB)",
+            (GUEST_MEMORY_BUDGET - RESERVED_CACHE_SIZE) / 1_MB);
     }
     const u64 flexible_size = FlexibleMemorySize(m_param.memory);
     LOG_INFO(Kernel_Vmm, "Flexible memory: {} MiB, direct memory: {} MiB", flexible_size / 1_MB,
@@ -436,12 +440,10 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         try {
             memory = Memory::Instance();
         } catch (const std::exception& e) {
-            LOG_CRITICAL(Kernel_Vmm, "Can't set up the guest's address space: {}", e.what());
-            return false;
+            return StartFailed("Can't set up the guest's address space: {}", e.what());
         }
         if (!memory->SetupMemoryRegions(m_param.memory)) {
-            LOG_CRITICAL(Kernel_Vmm, "Can't set up the game's memory");
-            return false;
+            return StartFailed("Can't set up the game's memory");
         }
         const bool aslr = EmulatorSettings.IsAslr();
         u32 aslr_seed = EmulatorSettings.GetAslrSeed();
@@ -474,13 +476,14 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         m_loaded = true;
         // TODO: environment variables.
         const std::vector<std::string> env_vars;
+        Common::Log::ErrorCapture errors;
         if (const auto error = KernExecve(process, guest_eboot_path, args, env_vars, m_image);
             error != KernelError::Ok) {
-            LOG_CRITICAL(Loader, "Can't load {}: {}", guest_eboot_path, error);
             // KernExecve lets go of what it loaded.
             m_image = {};
             m_loaded = false;
-            return false;
+            return StartFailed(
+                "{}", errors.Explain(fmt::format("Can't load {} ({})", guest_eboot_path, error)));
         }
         const LibraryInfo* eboot = process.p_dynlib.libprogram;
         LOG_INFO(Loader, "Loaded {} at {:#x}, entry point {:#x}", guest_eboot_path,
@@ -540,8 +543,16 @@ void* RunGuestProcess(void* arg) {
 void Emulator::Start() {
     ASSERT_MSG(m_loaded, "No game was loaded");
     // Before the game starts, so the presenter sees its first vblanks.
-    if (m_windowed && !OpenWindow()) {
-        LOG_WARNING(Frontend, "Running without a window");
+    if (m_windowed) {
+        Common::Log::ErrorCapture errors;
+        if (!OpenWindow()) {
+            if (m_window_needed) {
+                StartFailed("{}", errors.Explain("The game's window can't be opened"));
+                Common::Log::Flush();
+                std::_Exit(1);
+            }
+            LOG_WARNING(Frontend, "Running without a window");
+        }
     }
     auto& process = CurProc();
 #ifdef _WIN32

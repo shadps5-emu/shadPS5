@@ -5,6 +5,7 @@
 //   2026-12-29  shadPS4's protocol, as shadLauncher5 speaks it. The commands are given to it, the
 //               end of the input ends it, and a bad number doesn't stop the emulator.
 //   2026-12-29  PATCH_MEMORY. The game is loaded once START comes, after its patches.
+//   2026-12-29  ERROR.
 
 #pragma once
 
@@ -13,6 +14,7 @@
 #include <iosfwd>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "core/memory_patcher.h"
 
@@ -26,6 +28,8 @@ namespace Core {
  *   #IPC_ENABLED, its capabilities, #IPC_END
  * ENABLE_EMU_CONTROL is PAUSE, RESUME, STOP and TOGGLE_FULLSCREEN. ENABLE_MEMORY_PATCH is
  * PATCH_MEMORY.
+ *   ERROR text               the emulator is about to end because of this. It can also come before
+ *                            #IPC_ENABLED, as when there's no such game.
  *
  * The launcher's come on stdin, each argument on its own line:
  *   RUN                      sent after #IPC_END: the launcher is there
@@ -58,6 +62,9 @@ public:
 
     /// Whether the launcher that started the emulator asked for it.
     [[nodiscard]] static bool IsRequested();
+
+    /// Tells the launcher why the emulator ends.
+    static void SendError(std::ostream& out, std::string_view error);
 
     /// The streams have to outlast the thread that reads the commands, which only ends with the
     /// input.

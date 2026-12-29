@@ -5,11 +5,13 @@
 //   2026-11-26  Copied from shadPS4 Emulator Project
 //   2026-11-26  Added ApplySettings() to change the log settings after Setup()
 //   2026-11-27  Fixed deprecated conversion in VLog
+//   2026-12-29  ErrorCapture
 
 #pragma once
 
 #include <array>
 #include <cstdint>
+#include <string>
 #include <fmt/base.h>
 
 #include "common/logging/classes.h"
@@ -43,6 +45,27 @@ void UpdateLogFlushLevel(std::string_view log_flush_level);
 
 void VLog(Class log_class, Level level, const char* file, int line, const char* func,
           fmt::string_view format, fmt::format_args args);
+
+/// Keeps the last error that its thread logs while it's there, to tell why a call failed. Only one
+/// at a time, and errors that the log filter leaves out aren't seen.
+class ErrorCapture {
+public:
+    ErrorCapture();
+    ~ErrorCapture();
+
+    ErrorCapture(const ErrorCapture&) = delete;
+    ErrorCapture& operator=(const ErrorCapture&) = delete;
+
+    /// The text of a failure, with the error if there was one.
+    [[nodiscard]] std::string Explain(std::string text) const {
+        return m_error.empty() ? text : text + ": " + m_error;
+    }
+
+private:
+    friend void VLog(Class, Level, const char*, int, const char*, fmt::string_view,
+                     fmt::format_args);
+    std::string m_error;
+};
 
 template <typename... Args>
 void Log(Class log_class, Level level, const char* file, int line, const char* func,

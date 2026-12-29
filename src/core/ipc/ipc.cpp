@@ -4,6 +4,7 @@
 // History:
 //   2026-12-29  shadPS4's protocol, as shadLauncher5 speaks it: see ipc.h.
 //   2026-12-29  PATCH_MEMORY.
+//   2026-12-29  ERROR.
 
 #include <array>
 #include <charconv>
@@ -13,6 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <ostream>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -70,6 +72,17 @@ void Call(const Func& func, Args&&... args) {
 bool IPC::IsRequested() {
     const char* value = std::getenv("SHADPS5_ENABLE_IPC");
     return value != nullptr && std::string_view{value} == "true";
+}
+
+void IPC::SendError(std::ostream& out, std::string_view error) {
+    std::string line = ";ERROR ";
+    for (const char c : error) {
+        // It's one line.
+        line += c == '\n' || c == '\r' ? ' ' : c;
+    }
+    line += '\n';
+    // In one piece, as other threads may write too.
+    out << line << std::flush;
 }
 
 IPC::IPC(std::istream& in, std::ostream& out, Commands commands)

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <optional>
@@ -24,6 +25,7 @@
 #include <zarchive/zarchivereader.h>
 #include <zarchive/zarchivewriter.h>
 
+#include "common/assert.h"
 #include "common/elf_info.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
@@ -58,6 +60,10 @@ namespace fs = std::filesystem;
 using namespace Core::FileSys;
 using Common::FS::FileAccessMode;
 using Common::FS::SeekOrigin;
+
+namespace Libraries::Kernel {
+s32 PS5_SYSV_ABI exit(s32 status);
+}
 
 namespace {
 
@@ -3753,6 +3759,26 @@ void PS5_SYSV_ABI ExitGame() {
     std::_Exit(7);
 }
 
+// The game ends itself.
+template <s32 status>
+void PS5_SYSV_ABI CallExit() {
+    Libraries::Kernel::exit(status);
+}
+
+void PS5_SYSV_ABI FailAnAssert() {
+    ASSERT_MSG(false, "No {}", "luck");
+}
+
+void PS5_SYSV_ABI WriteToNull() {
+    *reinterpret_cast<volatile int*>(8) = 1;
+}
+
+// Writes what the launcher is told to stderr, where the death tests look.
+void ListenForErrors() {
+    Common::SetFatalErrorListener(
+        [](std::string_view error) { std::cerr << "reported: " << error << std::endl; });
+}
+
 // An eboot whose entry calls `function`: sub rsp, 8; mov rax, function; call rax; int3. Or,
 // without one, spins: jmp $.
 std::vector<u8> StartingEboot(void(PS5_SYSV_ABI* function)()) {
@@ -3875,6 +3901,119 @@ TEST_F(RunTest, StartRunsWithoutAWindowWithoutAPresenter) {
     const auto window = log.find("Window 1280x720");
     EXPECT_NE(window, std::string::npos) << log;
     EXPECT_NE(log.find("Running without a window", window), std::string::npos) << log;
+}
+
+TEST_F(RunTest, TheGameEndsTheEmulator) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "games can't run in this build";
+    }
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    WriteFile(folder / "eboot.bin", StartingEboot(CallExit<0>));
+    EXPECT_EXIT(
+        {
+            ListenForErrors();
+            if (emulator->Run(folder, {})) {
+                emulator->Start();
+            }
+            std::_Exit(3);
+        },
+        ::testing::ExitedWithCode(0), "^$");
+}
+
+TEST_F(RunTest, TheGamesStatusIsReported) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "games can't run in this build";
+    }
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    WriteFile(folder / "eboot.bin", StartingEboot(CallExit<5>));
+    EXPECT_EXIT(
+        {
+            ListenForErrors();
+            if (emulator->Run(folder, {})) {
+                emulator->Start();
+            }
+            std::_Exit(3);
+        },
+        ::testing::ExitedWithCode(1), "reported: The game ended with the status code 5");
+}
+
+TEST_F(RunTest, AFailedAssertIsReported) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "games can't run in this build";
+    }
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    WriteFile(folder / "eboot.bin", StartingEboot(FailAnAssert));
+    EXPECT_EXIT(
+        {
+            ListenForErrors();
+            if (emulator->Run(folder, {})) {
+                emulator->Start();
+            }
+            std::_Exit(3);
+        },
+        [](int status) { return !::testing::ExitedWithCode(0)(status); },
+        "reported: Assertion Failed!\nNo luck");
+}
+
+TEST_F(RunTest, ACrashIsReported) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "games can't run in this build";
+    }
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    WriteFile(folder / "eboot.bin", StartingEboot(WriteToNull));
+    EXPECT_EXIT(
+        {
+            ListenForErrors();
+            if (emulator->Run(folder, {})) {
+                emulator->Start();
+            }
+            std::_Exit(3);
+        },
+        [](int status) { return !::testing::ExitedWithCode(0)(status); },
+        "reported: Unhandled access violation: write to 0x0*8");
+}
+
+TEST_F(RunTest, ANeededWindowIsReported) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "games can't run in this build";
+    }
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    WriteFile(folder / "eboot.bin", StartingEboot(ExitGame));
+    EXPECT_EXIT(
+        {
+            ListenForErrors();
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "no such driver");
+            emulator->SetWindowed(true, true);
+            if (emulator->Run(folder, {})) {
+                emulator->Start();
+            }
+            std::_Exit(3);
+        },
+        ::testing::ExitedWithCode(1),
+        "reported: The game's window can't be opened: Failed to initialize SDL video");
+}
+
+TEST_F(RunTest, ANeededDeviceIsReported) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "games can't run in this build";
+    }
+    if (!CanPresentOffscreen()) {
+        GTEST_SKIP() << "no Vulkan device presents to SDL's offscreen windows";
+    }
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    WriteFile(folder / "eboot.bin", StartingEboot(ExitGame));
+    EXPECT_EXIT(
+        {
+            ListenForErrors();
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+            EmulatorSettings.SetGpuId(1000);
+            emulator->SetWindowed(true, true);
+            if (emulator->Run(folder, {})) {
+                emulator->Start();
+            }
+            std::_Exit(3);
+        },
+        ::testing::ExitedWithCode(1), "window can't be opened: Invalid physical device index 1000");
 }
 
 TEST_F(RunTest, ClosingTheWindowEndsTheEmulator) {

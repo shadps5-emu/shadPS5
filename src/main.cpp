@@ -6,6 +6,7 @@
 #include <iostream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 
@@ -14,6 +15,7 @@
 #endif
 
 #include "command_line.h"
+#include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "core/debug_state.h"
@@ -87,6 +89,10 @@ int main(int argc, char** argv) {
 
     Common::Log::Setup("shadps5.txt");
     LOG_INFO(Loader, "Command line: {}", cli.full_line);
+    if (Core::IPC::IsRequested()) {
+        Common::SetFatalErrorListener(
+            [](std::string_view error) { Core::IPC::SendError(std::cerr, error); });
+    }
 
     EmulatorSettings.Load();
     if (cli.config_clean) {
@@ -115,12 +121,14 @@ int main(int argc, char** argv) {
 
     if (!cli.game) {
         LOG_ERROR(Loader, "No game given. Run shadPS5 --help for usage.");
+        Common::ReportFatalError("No game given");
         return 1;
     }
 
     const auto eboot_path = Core::ResolveGamePath(*cli.game, EmulatorSettings.GetGameInstallDirs());
     if (!eboot_path) {
         LOG_ERROR(Loader, "Game ID or file path not found: {}", *cli.game);
+        Common::ReportFatalError("Game ID or file path not found: " + *cli.game);
         return 1;
     }
 
@@ -135,7 +143,8 @@ int main(int argc, char** argv) {
         // The patches come first, and the game has to be loaded with them.
         WaitForLauncher(*ipc);
     }
-    emulator.SetWindowed(!cli.headless);
+    // With a launcher, a game without its window would be out of sight and still run.
+    emulator.SetWindowed(!cli.headless, ipc.has_value());
     if (!emulator.Run(*eboot_path, cli.game_args, cli.override_root, cli.log_append)) {
         if (ipc) {
             Quit(1);

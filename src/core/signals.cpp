@@ -172,8 +172,11 @@ bool GetPs5FatalError(u64 address, u32* code) {
     u32 fatal_error = 0;
     if (GetPs5FatalError(regs.rip, &fatal_error)) {
         LOG_CRITICAL(Core, "PS5 fatal error 0x{:08X} (int 0x45)", fatal_error);
+        Common::ReportFatalError(fmt::format("PS5 fatal error 0x{:08X}", fatal_error));
     } else {
         LOG_CRITICAL(Core, "{}", what);
+        const auto where = DescribeAddress(regs.rip);
+        Common::ReportFatalError(where.empty() ? what : fmt::format("{}, at {}", what, where));
     }
     LOG_CRITICAL(Core, "  at {:#018x} {}: {}", regs.rip, DescribeAddress(regs.rip),
                  DisassembleInstruction(regs.rip));

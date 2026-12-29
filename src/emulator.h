@@ -11,6 +11,7 @@
 //               its thread, as shadPS4's does; without a window, or one that can't be made, it
 //               runs as before. WindowTitle, as shadPS4's window title.
 //   2026-12-29  RequestStop, for the launcher.
+//   2026-12-29  Start can need the window.
 
 #pragma once
 
@@ -45,10 +46,12 @@ public:
 
     /**
      * Whether Start shows the game in a window. Closing the window ends the emulator, as the
-     * game's exit does, for now. Off by default.
+     * game's exit does, for now. Off by default. When the window can't be opened, the game runs
+     * without it, or the emulator ends if it's needed.
      */
-    void SetWindowed(bool windowed) {
+    void SetWindowed(bool windowed, bool needed = false) {
         m_windowed = windowed;
+        m_window_needed = needed;
     }
 
     /**
@@ -110,6 +113,7 @@ private:
     bool m_loaded = false;
     ExecveImage m_image{};
     bool m_windowed = false;
+    bool m_window_needed = false;
     std::atomic<bool> m_stop = false;
     // The presenter goes before its window.
     std::unique_ptr<Frontend::WindowSDL> m_window;

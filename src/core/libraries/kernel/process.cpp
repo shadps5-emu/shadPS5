@@ -22,14 +22,17 @@
 //   2026-12-29  sceKernelDlsym leaves the address as it was when there's no such symbol: Unity
 //               has a default there.
 //   2026-12-29  exit saves the time the game was played.
+//   2026-12-29  exit ends the emulator without a crash. A status that isn't 0 is reported.
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <fmt/format.h>
 
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -483,8 +486,13 @@ s32 PS5_SYSV_ABI exit(s32 status) {
     // The stubs the game called, before the emulator ends.
     Core::AeroLib::LogStubCalls();
     Core::PlayTime::Save();
-    UNREACHABLE_MSG("Exiting with status code {}", status);
-    return 0;
+    LOG_INFO(Lib_Kernel, "The game ended with the status code {}", status);
+    if (status != 0) {
+        Common::ReportFatalError(fmt::format("The game ended with the status code {}", status));
+    }
+    // The other threads still run, so nothing they use can go.
+    Common::Log::Flush();
+    std::_Exit(status == 0 ? 0 : 1);
 }
 
 s32 PS5_SYSV_ABI sceKernelSetProcessProperty(u32 prop_type, [[maybe_unused]] const void* prop_data,
