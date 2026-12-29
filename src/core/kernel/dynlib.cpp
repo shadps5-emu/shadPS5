@@ -23,6 +23,8 @@
 //               bound to wrappers that log their calls. The lazy PLT fault handler runs after the
 //               GPU's page tracking and the SRT walker.
 //   2026-12-27  libSceFiber's functions that make a fiber are given wrapped, for bigger stacks.
+//   2026-12-29  A symbol sceKernelDlsym doesn't find in the library named as the module is looked
+//               up in the module's other libraries, by its NID or its plain name.
 
 #include <algorithm>
 #include <array>
@@ -1525,6 +1527,28 @@ bool DynlibsInfo::SymLookGlobal(SymLook& req, DoneList& done) {
     return req.def.symbol != nullptr;
 }
 
+// The symbol an object defines with a NID, or a name that isn't encoded, whichever library it's in.
+static const elf_symbol* FindDefinedSymbol(const LibraryInfo& obj, std::string_view nid,
+                                           std::string_view plain_name) {
+    if (!obj.rel_data || !obj.rel_data->symbol_table) {
+        return nullptr;
+    }
+    const auto& rel = *obj.rel_data;
+    for (const auto& sym :
+         std::span(rel.symbol_table, rel.symbol_table_total_size / sizeof(elf_symbol))) {
+        const auto type = sym.GetType();
+        if (sym.GetBind() == STB_LOCAL || sym.st_shndx == 0 || sym.st_value == 0 ||
+            (type > STT_FUN && type != STT_SCE)) {
+            continue;
+        }
+        const auto name = obj.ObjGetStr(sym.st_name);
+        if (name == plain_name || name.substr(0, name.find('#')) == nid) {
+            return &sym;
+        }
+    }
+    return nullptr;
+}
+
 void* DynlibsInfo::DoDlsym(LibraryInfo& object, std::string_view name, bool encoded,
                            std::string_view libname) {
     if (name.empty()) {
@@ -1560,7 +1584,21 @@ void* DynlibsInfo::DoDlsym(LibraryInfo& object, std::string_view name, bool enco
         .module = module_name,
         .in_plt = false,
     };
-    return search(named);
+    if (auto* address = search(named)) {
+        return address;
+    }
+    if (libname.empty()) {
+        if (const auto* symbol = FindDefinedSymbol(object, nid, name)) {
+            LOG_INFO(Core_Linker, "'{}' is in {} as '{}'", name, object.name,
+                     object.ObjGetStr(symbol->st_name));
+            return reinterpret_cast<void*>(object.GetRelocBase() + symbol->st_value);
+        }
+    }
+    LOG_WARNING(Core_Linker, "'{}' ({}) is not in {} (module '{}', {} symbols)", name, nid,
+                object.name, module_name,
+                object.rel_data ? object.rel_data->symbol_table_total_size / sizeof(elf_symbol)
+                                : 0);
+    return nullptr;
 }
 
 SymDef DynlibsInfo::SymLookDefault(SymLook& req) {

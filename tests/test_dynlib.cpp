@@ -25,6 +25,7 @@
 #include "core/kernel/dynlib.h"
 #include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
+#include "core/kernel/nid.h"
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/kernel/prospero_error.h"
@@ -413,6 +414,26 @@ TEST_F(DynlibTest, ImportsSyncOnAddress) {
     EXPECT_EQ(reinterpret_cast<Wait>(Read(got))(&word, 5, &timeout, "word"),
               PROSPERO_KERNEL_ERROR_ETIMEDOUT);
     EXPECT_EQ(reinterpret_cast<Wake>(Read(got + 8))(&word, 1), 0);
+}
+
+TEST_F(DynlibTest, DlsymFindsTheEbootsOwnFunctions) {
+    // Unity's code module asks the eboot (handle 0) for functions by name.
+    const std::string same = Core::Kernel::ComputeNidString("inItsLibrary");
+    const std::string other = Core::Kernel::ComputeNidString("scriptingGetMem");
+    auto module = GameLibrary("eboot");
+    module.options.type = 0xFE10;
+    module.exports = {{"eboot", 0}, {"scripting", 1}};
+    module.symbols = {{same.c_str(), 0, 0, 2, 0x20}, {other.c_str(), 1, 0, 2, 0x30}};
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    ASSERT_EQ(Link(), KernelError::Ok);
+    const VAddr base = dl().libprogram->relocbase;
+    void* address = nullptr;
+    EXPECT_EQ(SysDynlibDlsym(CurProc(), 0, "inItsLibrary", &address), KernelError::Ok);
+    EXPECT_EQ(reinterpret_cast<VAddr>(address), base + 0x20);
+    EXPECT_EQ(SysDynlibDlsym(CurProc(), 0, "scriptingGetMem", &address), KernelError::Ok);
+    EXPECT_EQ(reinterpret_cast<VAddr>(address), base + 0x30);
+    EXPECT_EQ(SysDynlibDlsym(CurProc(), 0, "notThere", &address), KernelError::Srch);
+    EXPECT_NE(Log().find("'notThere' ("), std::string::npos);
 }
 
 TEST_F(DynlibTest, GnuRelroIsReadOnlyOnceRelocated) {
