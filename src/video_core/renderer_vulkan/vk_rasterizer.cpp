@@ -20,6 +20,7 @@
 //   2026-12-25  shadPS4's DispatchIndirect. One sized in threads has its size read by the CPU.
 //   2026-12-27  Checkpoints with the shader's hash, for a lost device.
 //   2026-12-29  A DCC decompression isn't drawn: Unity's has a white pixel shader.
+//   2026-12-29  The checkpoints have the buffers and images of their draw or dispatch.
 
 #include "common/div_ceil.h"
 #include "core/debug_state.h"
@@ -68,6 +69,45 @@ static std::array<u64, 2> GetCheckpoint(const Pipeline* pipeline) {
         }
     }
     return hashes;
+}
+
+void Rasterizer::SetCheckpointResources(const Pipeline* pipeline) {
+    if (!instance.HasCheckpoints()) {
+        return;
+    }
+    using Resource = Instance::CheckpointResource;
+    boost::container::static_vector<Resource, 48> resources;
+    const auto add = [&](const Resource& resource) {
+        if (resources.size() < resources.capacity()) {
+            resources.push_back(resource);
+        }
+    };
+    const auto to_u64 = [](auto handle) {
+        return std::bit_cast<u64>(static_cast<typename decltype(handle)::NativeType>(handle));
+    };
+    for (const auto& buffer : buffer_infos) {
+        add({"buffer", to_u64(buffer.buffer), buffer.offset, buffer.range, {}, {}});
+    }
+    u32 index = 0;
+    for (const auto* stage : pipeline->GetStages()) {
+        const size_t num_images = stage ? stage->images.size() : 0;
+        for (size_t i = 0; i < num_images && index < image_bindings.size(); ++i, ++index) {
+            const auto& [image_id, desc] = image_bindings[index];
+            if (!image_id) {
+                add({"null image", 0, 0, 0, {}, {}});
+                continue;
+            }
+            const auto& image = texture_cache.GetImage(image_id);
+            const auto& size = image.info.size;
+            add({"image",
+                 to_u64(image.GetImage()),
+                 image.info.guest_address,
+                 image.info.guest_size,
+                 {size.width, size.height, size.depth},
+                 image.info.pixel_format});
+        }
+    }
+    instance.SetCheckpointResources(resources);
 }
 
 Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime& runtime_,
@@ -478,6 +518,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
     instance.SetCheckpoint(cmdbuf, "draw", GetCheckpoint(pipeline),
                            {regs.num_indices, regs.num_instances.NumInstances(), 1});
+    SetCheckpointResources(pipeline);
 
     if (pipeline->IsMesh()) {
         DrawMesh(pipeline);
@@ -577,6 +618,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
     instance.SetCheckpoint(cmdbuf, "indirect draw", GetCheckpoint(pipeline), {max_count, 1, 1});
+    SetCheckpointResources(pipeline);
 
     if (is_indexed) {
         ASSERT(sizeof(VkDrawIndexedIndirectCommand) <= stride);
@@ -670,6 +712,7 @@ void Rasterizer::DispatchDirect() {
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->Handle());
     instance.SetCheckpoint(cmdbuf, "dispatch", GetCheckpoint(pipeline), groups);
+    SetCheckpointResources(pipeline);
     cmdbuf.dispatch(groups[0], groups[1], groups[2]);
 
     ResetBindings(true);
@@ -716,6 +759,7 @@ void Rasterizer::DispatchIndirect(VAddr address) {
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->Handle());
     instance.SetCheckpoint(cmdbuf, "indirect dispatch", GetCheckpoint(pipeline), {});
+    SetCheckpointResources(pipeline);
     cmdbuf.dispatchIndirect(buffer->Handle(), base);
 
     ResetBindings(true);

@@ -8,6 +8,7 @@
 //               of stopping. No layer settings, crash diagnostics, HDR or MoltenVK path yet.
 //   2026-12-18  ValidationErrorCount: the errors the debug callback has had, for tests and logs to
 //               check the SPIR-V the recompiler makes.
+//   2026-12-29  AddressLog: what the device's addresses are of, for a lost device.
 
 #include <algorithm>
 #include <atomic>
@@ -234,6 +235,100 @@ vk::UniqueDebugUtilsMessengerEXT CreateDebugCallback(vk::Instance instance) {
         return {};
     }
     return std::move(messenger);
+}
+
+static VKAPI_ATTR VkBool32 VKAPI_CALL AddressBindingCallback(
+    vk::DebugUtilsMessageSeverityFlagBitsEXT, vk::DebugUtilsMessageTypeFlagsEXT,
+    const vk::DebugUtilsMessengerCallbackDataEXT* callback_data, void* user_data) {
+    const auto* next = static_cast<const vk::BaseInStructure*>(callback_data->pNext);
+    while (next != nullptr &&
+           next->sType != vk::StructureType::eDeviceAddressBindingCallbackDataEXT) {
+        next = next->pNext;
+    }
+    if (next != nullptr) {
+        const bool has_object = callback_data->objectCount != 0;
+        static_cast<AddressLog*>(user_data)->Add(
+            *reinterpret_cast<const vk::DeviceAddressBindingCallbackDataEXT*>(next),
+            has_object ? callback_data->pObjects[0].objectType : vk::ObjectType::eUnknown,
+            has_object ? callback_data->pObjects[0].objectHandle : 0);
+    }
+    return VK_FALSE;
+}
+
+vk::UniqueDebugUtilsMessengerEXT AddressLog::CreateMessenger(vk::Instance instance) {
+    if (!VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateDebugUtilsMessengerEXT) {
+        return {};
+    }
+    const vk::DebugUtilsMessengerCreateInfoEXT msg_ci = {
+        .messageSeverity = vk::DebugUtilsMessageSeverityFlagBitsEXT::eInfo,
+        .messageType = vk::DebugUtilsMessageTypeFlagBitsEXT::eDeviceAddressBinding,
+        .pfnUserCallback = AddressBindingCallback,
+        .pUserData = this,
+    };
+    auto [result, messenger] = instance.createDebugUtilsMessengerEXTUnique(msg_ci);
+    if (result != vk::Result::eSuccess) {
+        LOG_WARNING(Render_Vulkan, "Failed to log the device's addresses: {}",
+                    vk::to_string(result));
+        return {};
+    }
+    return std::move(messenger);
+}
+
+void AddressLog::Add(const vk::DeviceAddressBindingCallbackDataEXT& data, vk::ObjectType type,
+                     u64 handle) {
+    std::scoped_lock lock{mutex};
+    ++num_events;
+    if (data.bindingType == vk::DeviceAddressBindingTypeEXT::eBind) {
+        ranges.emplace(data.baseAddress, Range{data.baseAddress, data.size, type, handle, 0});
+        return;
+    }
+    const auto [first, last] = ranges.equal_range(data.baseAddress);
+    const auto it = std::find_if(first, last, [&](const auto& entry) {
+        return entry.second.size == data.size && entry.second.handle == handle;
+    });
+    if (it != last) {
+        ranges.erase(it);
+    }
+    lost.push_back({data.baseAddress, data.size, type, handle, num_events});
+    if (lost.size() > MaxLost) {
+        lost.pop_front();
+    }
+}
+
+std::vector<std::string> AddressLog::Describe(u64 address, u64 size) const {
+    std::scoped_lock lock{mutex};
+    const auto overlaps = [&](const Range& range) {
+        return range.address < address + size && address < range.address + range.size;
+    };
+    const auto describe = [](const Range& range) {
+        return fmt::format("{} {:#x}, {:#x} bytes at {:#x}", vk::to_string(range.type),
+                           range.handle, range.size, range.address);
+    };
+    constexpr size_t MaxLines = 8;
+    std::vector<std::string> lines;
+    const Range* before = nullptr;
+    for (const auto& [base, range] : ranges) {
+        if (overlaps(range)) {
+            if (lines.size() < MaxLines) {
+                lines.push_back(fmt::format("{:#x} is in {}", address, describe(range)));
+            }
+        } else if (base < address) {
+            before = &range;
+        }
+    }
+    if (lines.empty()) {
+        lines.push_back(fmt::format("{:#x} is in none of {} ranges{}", address, ranges.size(),
+                                    before ? ", and after " + describe(*before) : ""));
+    }
+    size_t num_lost = 0;
+    for (auto it = lost.rbegin(); it != lost.rend() && num_lost < MaxLines; ++it) {
+        if (overlaps(*it)) {
+            lines.push_back(fmt::format("{:#x} was in {}, until {} changes ago", address,
+                                        describe(*it), num_events - it->lost_at));
+            ++num_lost;
+        }
+    }
+    return lines;
 }
 
 } // namespace Vulkan

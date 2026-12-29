@@ -221,6 +221,9 @@ private:
     std::vector<BoundBuffer> bound_buffers;
     std::vector<VideoCore::ImageId> bound_images;
 
+    // Keeps what a draw or dispatch has, for the log of a lost device.
+    void SetCheckpointResources(const Pipeline* pipeline);
+
     u32 set_write_index{};
     Pipeline::DescriptorWrites set_writes;
     Shader::PushData push_data;
