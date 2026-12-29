@@ -2084,6 +2084,87 @@ TEST_F(RasterizerTest, CopiesTexelsIn16Bits) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// Loads and stores of the halves of registers, in the memory a group shares and in buffers: the
+// other half stays.
+TEST_F(RasterizerTest, LoadsAndStoresHalves) {
+    alignas(256) static constexpr std::array<u32, 66> Code = {
+        0x34020083, // v_lshlrev_b32 v1, 3, v0
+        0x34040086, // v_lshlrev_b32 v2, 6, v0
+        0x34080090, // v_lshlrev_b32 v4, 16, v0
+        0x4A0808FF, 0x000180F5, // v_add_nc_u32 v4, 0x180f5, v4
+        0x7E0A02FF, 0x11112222, // v_mov_b32 v5, 0x11112222
+        0x7E0C0305, // v_mov_b32 v6, v5
+        0x7E0E0305, // v_mov_b32 v7, v5
+        0x7E100305, // v_mov_b32 v8, v5
+        0x7E160305, // v_mov_b32 v11, v5
+        0x7E180305, // v_mov_b32 v12, v5
+        0x7E1C0305, // v_mov_b32 v14, v5
+        0xDA840000, 0x00000401, // ds_write_b16_d16_hi v1, v4
+        0xD87C0002, 0x00000401, // ds_write_b16 v1, v4 offset:2
+        0xDA800004, 0x00000401, // ds_write_b8_d16_hi v1, v4 offset:4
+        0xD8780005, 0x00000401, // ds_write_b8 v1, v4 offset:5
+        0xBF8A0000, // s_barrier
+        0xDA980000, 0x05000001, // ds_read_u16_d16 v5, v1
+        0xDA9C0000, 0x06000001, // ds_read_u16_d16_hi v6, v1
+        0xDA940005, 0x07000001, // ds_read_i8_d16_hi v7, v1 offset:5
+        0xDA880004, 0x08000001, // ds_read_u8_d16 v8, v1 offset:4
+        0xD8EC0002, 0x09000001, // ds_read_i16 v9, v1 offset:2
+        0xBF8C0000, // s_waitcnt 0
+        0xE0701000, 0x80000502, // buffer_store_dword v5, v2, s[0:3], 0 offen
+        0xE0701004, 0x80000602, // buffer_store_dword v6, v2, s[0:3], 0 offen offset:4
+        0xE0701008, 0x80000702, // buffer_store_dword v7, v2, s[0:3], 0 offen offset:8
+        0xE070100C, 0x80000802, // buffer_store_dword v8, v2, s[0:3], 0 offen offset:12
+        0xE0701010, 0x80000902, // buffer_store_dword v9, v2, s[0:3], 0 offen offset:16
+        0xE06C1014, 0x80000402, // buffer_store_short_d16_hi v4, v2, s[0:3], 0 offen offset:20
+        0xE0641016, 0x80000402, // buffer_store_byte_d16_hi v4, v2, s[0:3], 0 offen offset:22
+        0xE0901000, 0x80000B02, // buffer_load_short_d16 v11, v2, s[0:3], 0 offen
+        0xE08C100B, 0x80000C02, // buffer_load_sbyte_d16_hi v12, v2, s[0:3], 0 offen offset:11
+        0xE2082000, 0x80010D00, // buffer_load_format_d16_xyz v[13:14], v0, s[4:7], 0 idxen
+        0xBF8C0000, // s_waitcnt 0
+        0xE0701018, 0x80000B02, // buffer_store_dword v11, v2, s[0:3], 0 offen offset:24
+        0xE070101C, 0x80000C02, // buffer_store_dword v12, v2, s[0:3], 0 offen offset:28
+        0xE0701020, 0x80000D02, // buffer_store_dword v13, v2, s[0:3], 0 offen offset:32
+        0xE0701024, 0x80000E02, // buffer_store_dword v14, v2, s[0:3], 0 offen offset:36
+        0x4A0000C0, // v_add_nc_u32 v0, 64, v0
+        0xE21C2000, 0x80010D00, // buffer_store_format_d16_xyzw v[13:14], v0, s[4:7], 0 idxen
+        0xBF810000, // s_endpgm
+    };
+    constexpr u32 Threads = 64;
+    u32* out = At<u32>(VerticesOffset);
+    std::fill_n(out, Threads * 16, 0x33333333u);
+    float* floats = At<float>(VerticesOffset + 0x2000);
+    for (u32 i = 0; i < Threads * 4; ++i) {
+        floats[i] = i < 4 ? std::array{1.0f, -2.0f, 0.5f, 9.0f}[i] : 0.0f;
+    }
+    constexpr u32 Format32_32_32_32Float = 77;
+    std::array<u32, 8> ud{};
+    Put(std::span<u32>{ud}, 0, MakeBuffer(out, 0, Threads * 64, Format32Float));
+    Put(std::span<u32>{ud}, 4, MakeBuffer(floats, 16, Threads * 2, Format32_32_32_32Float));
+    Dispatch(Code, ud, 1, 0x1, 1);
+    rasterizer->ReadMemory(reinterpret_cast<VAddr>(out), 0x3000);
+    for (u32 i = 0; i < Threads; ++i) {
+        const u32* dwords = out + i * 16;
+        const u32 high = i + 1;
+        ASSERT_EQ(dwords[0], 0x11110000u | high) << i;
+        ASSERT_EQ(dwords[1], (high << 16) | 0x2222u) << i;
+        ASSERT_EQ(dwords[2], 0xFFF52222u) << i;
+        ASSERT_EQ(dwords[3], 0x11110000u | high) << i;
+        ASSERT_EQ(dwords[4], 0xFFFF80F5u) << i;
+        ASSERT_EQ(dwords[5], 0x33000000u | (high << 16) | high) << i;
+        ASSERT_EQ(dwords[6], 0x11110000u | high) << i;
+        ASSERT_EQ(dwords[7], 0xFFFF2222u) << i;
+        ASSERT_EQ(dwords[8], i == 0 ? 0xC0003C00u : 0u) << i;
+        ASSERT_EQ(dwords[9], 0x11110000u | (i == 0 ? 0x3800u : 0u)) << i;
+        ASSERT_EQ(dwords[10], 0x33333333u) << i;
+    }
+    const float* copy = floats + Threads * 4;
+    EXPECT_EQ(copy[0], 1.0f);
+    EXPECT_EQ(copy[1], -2.0f);
+    EXPECT_EQ(copy[2], 0.5f);
+    EXPECT_NEAR(copy[3], 0.000618f, 1e-6f) << "0x1111, as it was";
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // An NSA texel load: its y is v9's.
 TEST_F(RasterizerTest, LoadsWithNsaAddresses) {
     SetTarget();

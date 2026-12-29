@@ -115,6 +115,27 @@ TEST(ShaderDecodeTest, ShortImageAddresses) {
               "0x003c: IMAGE_GET_RESINFO v0, [v1.l], s[0:7], s[0:3] dmask:0x3 a16\n");
 }
 
+// MIMG's eighth opcode bit: 16-bit gradients, a pair for each direction, or a sample's _A variant.
+TEST(ShaderDecodeTest, SampleVariants) {
+    const std::vector<u32> words = {
+        // image_sample_d_g16 v0, v[1:4], s[0:7], s[8:11] dmask:0x1 2D
+        0xF0880109,
+        0x00400001,
+        // image_sample_c_d_cl_o_g16 v0, v[1:10], s[0:7], s[8:11] dmask:0x1 3D
+        0xF0EC0111,
+        0x00400001,
+        // image_sample_b_a v[16:18], v[63:65], s[44:51], s[68:71] dmask:0x7 2D
+        0xF0940709,
+        0x022B103F,
+    };
+    EXPECT_EQ(Shader::Gcn::DisassembleProgram(words),
+              "0x0000: IMAGE_SAMPLE_D v0, [v1.l, v1.h, v2.l, v2.h, v3, v4], s[0:7], s[8:11] "
+              "dmask:0x1\n"
+              "0x0008: IMAGE_SAMPLE_C_D_CL_O v0, [v1, v2, v3.l, v3.h, v4.l, v5.l, v5.h, v6.l, v7, "
+              "v8, v9, v10], s[0:7], s[8:11] dmask:0x1\n"
+              "0x0010: IMAGE_SAMPLE_B v16, [v63, v64, v65], s[44:51], s[68:71] dmask:0x7\n");
+}
+
 // SMEM: an immediate in dwords, an SGPR, or a literal for a large offset; a time without one.
 TEST(ShaderDecodeTest, ScalarMemory) {
     const std::vector<u32> words = {
@@ -417,8 +438,10 @@ TEST(ShaderDecodeTest, Fields) {
     inst = DecodeOne({0xf0800f18, 0x00400001}); // image_sample, cube
     EXPECT_EQ(inst.mimg_num_vaddr, 3u);
     EXPECT_EQ(inst.control.mimg.da, 1u);
-    // The eighth opcode bit, which no PS4 image instruction has.
-    inst = DecodeOne({0xf0800f09, 0x00400001}, false);
+    // The eighth opcode bit: a sample's, and one that no PS4 image instruction has.
+    inst = DecodeOne({0xf0800f09, 0x00400001}); // image_sample_a
+    EXPECT_EQ(inst.opcode, Opcode::IMAGE_SAMPLE);
+    inst = DecodeOne({0xf0000f01, 0x00000001}, false);
     EXPECT_EQ(inst.opcode, Opcode::UNKNOWN);
 
     // Literals after VOP2's FMA, a carry in and out, and a PS5 instruction promoted to VOP3 with

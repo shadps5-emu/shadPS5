@@ -16,6 +16,7 @@
 //   2026-12-25  The rest of DPP, and V_PERMLANE16_B32.
 //   2026-12-25  The instructions Unreal Engine's shaders were missing.
 //   2026-12-25  CullsPrimitives.
+//   2026-12-29  RegPart, and S_QUADMASK.
 
 #pragma once
 
@@ -77,6 +78,13 @@ template <typename T>
 using pk_type = std::pair<T, T>;
 
 static constexpr size_t MaxInterpVgpr = 16;
+
+// What of a register an instruction reads or writes.
+enum class RegPart : u32 {
+    All,
+    Low,
+    High,
+};
 
 class Translator {
 public:
@@ -155,6 +163,7 @@ public:
     void S_NOT_B64(const GcnInst& inst);
     void S_BREV_B32(const GcnInst& inst);
     void S_BITREPLICATE_B64_B32(const GcnInst& inst);
+    void S_QUADMASK(bool is_64, const GcnInst& inst);
     void S_BREV_B64(const GcnInst& inst);
     void S_NOR_B32(const GcnInst& inst);
     void S_CMP_U64(ConditionOp cond, const GcnInst& inst);
@@ -396,8 +405,10 @@ public:
     template <typename T = IR::U32>
     void DS_OP(const GcnInst& inst, AtomicOp op, bool rtn);
     void DS_OP_F32(const GcnInst& inst, AtomicOp op);
-    void DS_WRITE(int bit_size, bool is_signed, bool is_pair, bool stride64, const GcnInst& inst);
-    void DS_READ(int bit_size, bool is_signed, bool is_pair, bool stride64, const GcnInst& inst);
+    void DS_WRITE(int bit_size, bool is_signed, bool is_pair, bool stride64, const GcnInst& inst,
+                  RegPart part = RegPart::All);
+    void DS_READ(int bit_size, bool is_signed, bool is_pair, bool stride64, const GcnInst& inst,
+                 RegPart part = RegPart::All);
     void DS_ADDTID(const GcnInst& inst, bool is_write);
     void DS_BPERMUTE_B32(const GcnInst& inst);
     void DS_SWIZZLE_B32(const GcnInst& inst);
@@ -409,11 +420,11 @@ public:
     // Buffer Memory
     // MUBUF / MTBUF
     void BUFFER_LOAD(u32 num_dwords, bool is_inst_typed, bool is_buffer_typed, const GcnInst& inst,
-                     u32 scalar_width = 32, bool is_signed = false);
+                     u32 scalar_width = 32, bool is_signed = false, RegPart part = RegPart::All);
     void FLAT_LOAD(u32 num_dwords, const GcnInst& inst, u32 scalar_width = 32,
-                   bool is_signed = false);
+                   bool is_signed = false, RegPart part = RegPart::All);
     void BUFFER_STORE(u32 num_dwords, bool is_inst_typed, bool is_buffer_typed, const GcnInst& inst,
-                      u32 scalar_width = 32);
+                      u32 scalar_width = 32, RegPart part = RegPart::All);
     template <typename T = IR::U32>
     void BUFFER_ATOMIC(AtomicOp op, const GcnInst& inst);
 
@@ -444,6 +455,7 @@ private:
     template <bool is_signed = false>
     void SetDst16(const InstOperand& operand, const IR::U32F32& value);
     void SetDst64(const InstOperand& operand, const IR::U64F64& value_raw);
+    void SetVectorRegPart(IR::VectorReg reg, const IR::U32& value, RegPart part);
     template <typename T = IR::U32, bool is_signed = false>
     void SetDstPk(const InstOperand& operand, const pk_type<T>& value);
 

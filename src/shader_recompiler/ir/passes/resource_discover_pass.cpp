@@ -8,6 +8,7 @@
 //               a pointer in memory or user data.
 //   2026-12-26  The dwords of a sharp may be worked out from user data and constants.
 //   2026-12-26  A load by an address that's only known when the shader runs gives zeros.
+//   2026-12-29  The quads a shader puts in a sampler, for the _A samples, are left out.
 
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -246,6 +247,33 @@ SamplerPatchResult CheckForceClampToWrapPattern(IR::Value value) {
     }
 
     return {inst->Arg(1), true};
+}
+
+// s_quadmask_b64 vcc, vcc
+// s_lshl_b32     vcc_lo, vcc_lo, 12
+// s_or_b32       s15, s15, vcc_lo
+// has the quads whose filtering an _A sample adjusts in the last dword of S#, in bits that are
+// nothing else's. They're of the wave, so they're no part of a sampler here, and nothing is
+// adjusted.
+IR::Value WithoutAdjustedQuads(IR::Value value) {
+    const auto is_quads = [](const IR::Value& bits) {
+        const auto* inst = bits.TryInst();
+        return inst && inst->GetOpcode() == IR::Opcode::ShiftLeftLogical32 &&
+               !inst->Arg(0).IsImmediate() && inst->Arg(1).IsImmediate() &&
+               inst->Arg(1).U32() == 12;
+    };
+    if (is_quads(value)) {
+        return IR::Value{0u};
+    }
+    const auto* inst = value.TryInst();
+    if (inst && inst->GetOpcode() == IR::Opcode::BitwiseOr32) {
+        for (u32 i = 0; i < 2; ++i) {
+            if (is_quads(inst->Arg(i))) {
+                return inst->Arg(1 - i);
+            }
+        }
+    }
+    return value;
 }
 
 SamplerPatchResult CheckForceClampToLastTexelPattern(IR::Value value) {
@@ -592,6 +620,7 @@ void DiscoverImageSharp(IR::Block& block, IR::Inst& inst, ResourceDiscoveryList&
     for (size_t i = 0; i < sampler->NumArgs(); ++i) {
         ssharp.dwords[ssharp.num_dwords++] = sampler->Arg(i);
     }
+    ssharp.dwords[3] = WithoutAdjustedQuads(ssharp.dwords[3]);
     if (auto [ssharp_dw0, tsharp_dw3, found] = CheckDisableAnisoLod0Pattern(ssharp.dwords[0]);
         found) {
         ssharp.post_op = SharpFetchPostOp::DisableAnisoIfSingleLod;

@@ -162,6 +162,10 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             return S_BITREPLICATE_B64_B32(inst);
         case Opcode::S_BREV_B64:
             return S_BREV_B64(inst);
+        case Opcode::S_QUADMASK_B32:
+            return S_QUADMASK(false, inst);
+        case Opcode::S_QUADMASK_B64:
+            return S_QUADMASK(true, inst);
         case Opcode::S_BCNT1_I32_B32:
             return S_BCNT1_I32_B32(inst);
         case Opcode::S_BCNT1_I32_B64:
@@ -692,6 +696,33 @@ void Translator::S_NOT_B64(const GcnInst& inst) {
 
 void Translator::S_BREV_B32(const GcnInst& inst) {
     SetDst(inst.dst[0], ir.BitReverse(GetSrc(inst.src[0])));
+}
+
+void Translator::S_QUADMASK(bool is_64, const GcnInst& inst) {
+    // A bit for each four, whether any of them is set.
+    const auto quads = [&](const IR::U32& value) {
+        const auto fold = [&](const IR::U32& bits, u32 shift, u32 mask) {
+            const IR::U32 moved{ir.ShiftRightLogical(bits, ir.Imm32(shift))};
+            return IR::U32{ir.BitwiseAnd(ir.BitwiseOr(bits, moved), ir.Imm32(mask))};
+        };
+        IR::U32 bits{fold(value, 1, 0x55555555u)};
+        bits = fold(bits, 2, 0x11111111u);
+        bits = fold(bits, 3, 0x03030303u);
+        bits = fold(bits, 6, 0x000F000Fu);
+        return fold(bits, 12, 0xFFu);
+    };
+    IR::U32 result;
+    if (is_64) {
+        const IR::Value halves{ir.UnpackUint2x32(GetSrc64(inst.src[0]))};
+        const IR::U32 low{quads(IR::U32{ir.CompositeExtract(halves, 0)})};
+        const IR::U32 high{quads(IR::U32{ir.CompositeExtract(halves, 1)})};
+        result = ir.BitwiseOr(low, ir.ShiftLeftLogical(high, ir.Imm32(8u)));
+        SetDst64(inst.dst[0], ir.PackUint2x32(ir.CompositeConstruct(result, ir.Imm32(0u))));
+    } else {
+        result = quads(GetSrc(inst.src[0]));
+        SetDst(inst.dst[0], result);
+    }
+    ir.SetScc(ir.INotEqual(result, ir.Imm32(0u)));
 }
 
 void Translator::S_BITREPLICATE_B64_B32(const GcnInst& inst) {

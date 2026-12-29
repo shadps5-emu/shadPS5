@@ -14,6 +14,7 @@
 //   2026-12-24  SMEM may have an immediate offset as well as an SGPR one.
 //   2026-12-29  Every source that's the literal gets it, not only the first.
 //   2026-12-29  MIMG's A16 and D16: addresses and data of 16 bits.
+//   2026-12-29  MIMG's samples with the opcode's eighth bit: 16-bit gradients, and _A.
 
 #include <algorithm>
 #include "common/assert.h"
@@ -1439,6 +1440,17 @@ void GcnDecodeContext::decodeInstructionMIMG(uint64_t hexInstruction) {
     u32 srsrc = bit::extract(hexInstruction, 52, 48);
     u32 ssamp = bit::extract(hexInstruction, 57, 53);
 
+    // With the eighth bit a sample has 16-bit gradients or, when it takes none, is its _A variant,
+    // whose addresses and result are the same.
+    const u32 low_op = op & 0x7F;
+    const bool is_sample = (low_op >= static_cast<u32>(OpcodeMIMG::IMAGE_SAMPLE) &&
+                            low_op <= static_cast<u32>(OpcodeMIMG::IMAGE_GATHER4_C_LZ_O)) ||
+                           (low_op >= static_cast<u32>(OpcodeMIMG::IMAGE_SAMPLE_CD) &&
+                            low_op <= static_cast<u32>(OpcodeMIMG::IMAGE_SAMPLE_C_CD_CL_O));
+    const bool is_variant = op != low_op && is_sample;
+    if (is_variant) {
+        op = low_op;
+    }
     m_instruction.opcode = op < static_cast<u32>(OpcodeMIMG::OP_RANGE_MIMG)
                                ? static_cast<Opcode>(op + static_cast<u32>(OpcodeMap::OP_MAP_MIMG))
                                : Opcode::UNKNOWN;
@@ -1491,7 +1503,9 @@ void GcnDecodeContext::decodeInstructionMIMG(uint64_t hexInstruction) {
             add(1, false);
         }
         if (flags.any(MimgModifier::Derivative, MimgModifier::CoarseDerivative)) {
-            add(gradients[dim] * 2, false);
+            // A pair of 16-bit ones starts a VGPR for each direction.
+            add(gradients[dim], is_variant);
+            add(gradients[dim], is_variant);
         }
         const bool has_level = flags.any(MimgModifier::Lod, MimgModifier::LodClamp) ||
                                m_instruction.opcode == Opcode::IMAGE_LOAD_MIP ||

@@ -707,6 +707,37 @@ TEST_F(ShaderCompileTest, TexturedPixelShader) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// image_sample_a, whose sampler has a mask of the wave's quads in its last dword: it's the user
+// data's sampler without it.
+TEST_F(ShaderCompileTest, SamplesWithQuadsInTheSampler) {
+    alignas(256) static constexpr auto Code = [] {
+        std::array<u32, PsTexture.size() + 3> code{};
+        constexpr size_t Sample = 9;
+        std::copy_n(PsTexture.begin(), Sample, code.begin());
+        code[Sample] = 0xBE982D6A;     // s_quadmask_b64 s[24:25], vcc
+        code[Sample + 1] = 0x8F188C18; // s_lshl_b32 s24, s24, 12
+        code[Sample + 2] = 0x880B180B; // s_or_b32 s11, s11, s24
+        std::copy(PsTexture.begin() + Sample, PsTexture.end(), code.begin() + Sample + 3);
+        code[Sample + 3] |= 1; // the opcode's eighth bit
+        return code;
+    }();
+    static_assert(Code[12] == 0xF0800F09);
+    SetPixelShader(Code, 16, u32(AmdGpu::ShaderExportFormat::ABGR_FP16));
+    SetTextureUserData();
+    SetVertexTables();
+    SetVertexShader(VsFetch, true);
+    ASSERT_TRUE(Compile());
+    const auto* ps = StageInfo(Shader::SwStage::Fragment);
+    ASSERT_NE(ps, nullptr);
+    EXPECT_EQ(ps->images.size(), 1u);
+    ASSERT_EQ(ps->samplers.size(), 1u);
+    const auto sampler = ps->samplers[0].GetSharp(*ps);
+    EXPECT_EQ(std::memcmp(&sampler, ps->user_data.data() + 8, sizeof(sampler)), 0);
+    EXPECT_TRUE(NoValidationErrors());
+    EXPECT_EQ(BuildPipeline(), vk::Result::eSuccess);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 TEST_F(ShaderCompileTest, Ps5AluInstructions) {
     SetPixelShader(PsAlu, 6, u32(AmdGpu::ShaderExportFormat::ABGR_32));
     SetVertexTables();
@@ -1034,6 +1065,49 @@ TEST_F(ShaderCompileTest, RunsHighMultiplies) {
         EXPECT_EQ((*pixel)[0], static_cast<u32>(product >> 32));
         EXPECT_EQ((*pixel)[1], static_cast<u32>(static_cast<u64>(signed_product) >> 32));
         EXPECT_EQ((*pixel)[2], user_data[0] < user_data[1] ? 7u : 9u);
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A bit for each four of the source, and SCC if there is any.
+TEST_F(ShaderCompileTest, RunsQuadMasks) {
+    alignas(256) constexpr std::array<u32, 10> Code = {
+        0xBE842C01,             // s_quadmask_b32 s4, s1
+        0x85058081,             // s_cselect_b32 s5, 1, 0
+        0xBE862D00,             // s_quadmask_b64 s[6:7], s[0:1]
+        0x7E000204,             // v_mov_b32 v0, s4
+        0x7E020205,             // v_mov_b32 v1, s5
+        0x7E040206,             // v_mov_b32 v2, s6
+        0x7E060207,             // v_mov_b32 v3, s7
+        0xF800180F, 0x03020100, // exp mrt0 v0, v1, v2, v3 done vm
+        0xBF810000,             // s_endpgm
+    };
+    constexpr std::array<std::array<u32, 2>, 5> Cases = {{
+        {0, 0},
+        {0x80000012, 0x300},
+        {0xFFFFFFFF, 0xFFFFFFFF},
+        {0x84210000, 0x00001248},
+        {0x10101010, 0},
+    }};
+    for (const auto& user_data : Cases) {
+        SCOPED_TRACE(testing::Message() << std::hex << user_data[1] << " " << user_data[0]);
+        AmdGpu::ShaderMapReset();
+        SetRenderShaders(Code, user_data);
+        AmdGpu::ShaderMapAdd(reinterpret_cast<VAddr>(Code.data()),
+                             {.code_size_bytes = sizeof(Code), .hash = 0x9280});
+        ASSERT_TRUE(Compile());
+        const auto pixel = Render();
+        ASSERT_TRUE(pixel.has_value());
+        u32 low = 0;
+        u32 high = 0;
+        for (u32 i = 0; i < 8; ++i) {
+            low |= ((user_data[0] >> (i * 4)) & 0xF) != 0 ? 1u << i : 0u;
+            high |= ((user_data[1] >> (i * 4)) & 0xF) != 0 ? 1u << i : 0u;
+        }
+        EXPECT_EQ((*pixel)[0], high);
+        EXPECT_EQ((*pixel)[1], high != 0 ? 1u : 0u);
+        EXPECT_EQ((*pixel)[2], low | (high << 8));
+        EXPECT_EQ((*pixel)[3], 0u);
     }
     EXPECT_TRUE(NoValidationErrors());
 }

@@ -1286,6 +1286,16 @@ void Translator::SetDst16(const InstOperand& operand, const IR::U32F32& value) {
 template void Translator::SetDst16<false>(const InstOperand&, const IR::U32F32& value);
 template void Translator::SetDst16<true>(const InstOperand&, const IR::U32F32& value);
 
+// The other half of the register stays.
+void Translator::SetVectorRegPart(IR::VectorReg reg, const IR::U32& value, RegPart part) {
+    if (part == RegPart::All) {
+        return ir.SetVectorReg(reg, value);
+    }
+    ir.SetVectorReg(reg,
+                    ir.BitFieldInsert(ir.GetVectorReg<IR::U32>(reg), value,
+                                      ir.Imm32(part == RegPart::High ? 16u : 0u), ir.Imm32(16u)));
+}
+
 void Translator::SetDst64(const InstOperand& operand, const IR::U64F64& value_raw) {
     IR::U64F64 value_untyped = value_raw;
 
