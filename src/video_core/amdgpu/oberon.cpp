@@ -42,6 +42,7 @@
 //               are logged with their array and the packets before.
 //   2026-12-29  COPY_DATA between memory and GDS, and of an immediate or the GPU's clock to memory.
 //               Any other is logged and skipped, as shadPS4 does with all of them.
+//   2026-12-29  shadPS4's SET_CONTEXT_REG.
 
 #include <algorithm>
 #include <atomic>
@@ -719,6 +720,16 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 if (current_queue != 0 && ((header->raw >> 2) & 0x3F) == Pm4::R_RESET_COMPUTE) {
                     std::ranges::fill(ComputeRegs(), 0u);
                 }
+                break;
+            }
+            case PM4ItOpcode::SetContextReg: {
+                const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
+                // Bounded by the context registers.
+                ASSERT_MSG(set_data->reg_offset + count - 1 <= Regs::NumContextRegs,
+                           "Context registers {:#x} and on, {} of them",
+                           set_data->reg_offset.Value(), count - 1);
+                const u32 reg_addr = Regs::ContextRegWordOffset + set_data->reg_offset;
+                std::memcpy(&regs.reg_array[reg_addr], header + 2, (count - 1) * sizeof(u32));
                 break;
             }
             case PM4ItOpcode::SetShReg: {

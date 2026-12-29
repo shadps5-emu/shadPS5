@@ -107,7 +107,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 96u);
+    EXPECT_EQ(lib.exports.size(), 98u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -1229,6 +1229,21 @@ TEST(AgcTest, ReleaseMemAndDmaData) {
 using SetShRegistersFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, const volatile ShaderRegister*, u32);
 using DispatchFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u32, u32, u32, u32);
 
+// Resident Evil adds the uconfig register and the SH one to its arrays, whatever they are.
+TEST(AgcTest, GsOversubscription) {
+    const auto get =
+        Agc<void(PS5_SYSV_ABI*)(ShaderRegister*, const Shader*, u32, float)>("NKIzURsgV7I");
+    ShaderRegister regs[3] = {{~0u, ~0u}, {~0u, ~0u}, {5, 6}};
+    const Shader gs{};
+    get(regs, &gs, 0, 1.0f);
+    EXPECT_EQ(regs[0].offset, 0x260u);
+    EXPECT_EQ(regs[0].value, 0u);
+    EXPECT_EQ(regs[1].offset, 0x81u);
+    EXPECT_EQ(regs[1].value, 0u);
+    EXPECT_EQ(regs[2].offset, 5u);
+    get(nullptr, &gs, 0, 1.0f);
+}
+
 // What Hades calls: one register, in the call itself, and the size of a wait before it's written.
 TEST(AgcTest, SetRegisterDirectAndWaitSizes) {
     TestCommandBuffer cb{40};
@@ -1240,6 +1255,13 @@ TEST(AgcTest, SetRegisterDirectAndWaitSizes) {
     EXPECT_EQ(cmd[2], 0xABCDu);
     EXPECT_EQ(cb.Used(), 3u);
     EXPECT_EQ(set_sh(nullptr, {1, 2}), nullptr);
+    TestCommandBuffer context{3};
+    cmd = Agc<u32*(PS5_SYSV_ABI*)(CommandBuffer*, ShaderRegister)>("LHFXRrlTPD8")(&context.buf,
+                                                                                  {0x203, 0x1234});
+    ASSERT_EQ(cmd, context.memory.data());
+    EXPECT_EQ(cmd[0], Header(3, 0x69));
+    EXPECT_EQ(cmd[1], 0x203u);
+    EXPECT_EQ(cmd[2], 0x1234u);
 
     // A packet for each run of neighbours.
     const auto set_uc = Agc<WriteIndirectFn>("03RZmELWWzw");

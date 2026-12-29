@@ -59,6 +59,7 @@
 //               AgcDcbStallCommandBufferParser.
 //   2026-12-29  AgcDriverGetEqContextId.
 //   2026-12-29  AgcDcbCopyData and its size.
+//   2026-12-29  AgcGetGsOversubscription and AgcDcbSetCxRegisterDirect.
 
 #include <algorithm>
 #include <array>
@@ -513,6 +514,20 @@ Register* FindRegister(Register* regs, u32 num_regs, u32 offset, u32 skip = 0) {
 
 } // namespace
 
+void PS5_SYSV_ABI sceAgcGetGsOversubscription(ShaderRegister* regs, const Shader* gs, u32 unknown,
+                                              float factor) {
+    LOG_DEBUG(Lib_Agc, "regs = {}, gs = {}, unknown = {:#x}, factor = {}", fmt::ptr(regs),
+              fmt::ptr(gs), unknown, factor);
+    if (regs == nullptr) {
+        LOG_ERROR(Lib_Agc, "No registers");
+        return;
+    }
+    // How far the geometry shaders get ahead of what takes their output only matters to the
+    // hardware: neither does.
+    regs[0] = {Pm4::GE_PC_ALLOC, 0};
+    regs[1] = {SPI_SHADER_PGM_RSRC4_GS, 0};
+}
+
 s32 PS5_SYSV_ABI sceAgcGetFusedShaderSize(SizeAlign* size, const Shader* front,
                                           const Shader* back) {
     LOG_DEBUG(Lib_Agc, "front = {}, back = {}", fmt::ptr(front), fmt::ptr(back));
@@ -789,6 +804,10 @@ u32* PS5_SYSV_ABI sceAgcCbSetUcRegistersDirect(CommandBuffer* buf,
 
 u32* PS5_SYSV_ABI sceAgcDcbSetShRegisterDirect(CommandBuffer* buf, ShaderRegister reg) {
     return SetRegistersDirect(buf, &reg, 1, Pm4::IT_SET_SH_REG);
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbSetCxRegisterDirect(CommandBuffer* buf, ShaderRegister reg) {
+    return SetRegistersDirect(buf, &reg, 1, Pm4::IT_SET_CONTEXT_REG);
 }
 
 // The shader's modifier can size the dispatch in threads, order its appends, and make its waves 32
@@ -2259,6 +2278,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcCreatePrimState>("D9sr1xGUriE");
     lib.Export<&sceAgcCreateInterpolantMapping>("HV4j+E0MBHE");
     lib.Export<&sceAgcCreateInterpolantMapping2>("dbOlWdppb4o");
+    lib.Export<&sceAgcGetGsOversubscription>("NKIzURsgV7I");
     lib.Export<&sceAgcGetFusedShaderSize>("dolOmWH+huQ");
     lib.Export<&sceAgcFuseShaderHalves>("fd5Bp5tGTgo");
     lib.Export<&sceAgcGetDataPacketPayloadAddress>("V++UgBtQhn0");
@@ -2267,6 +2287,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcCbSetShRegistersDirect>("UZbQjYAwwXM");
     lib.Export<&sceAgcCbSetUcRegistersDirect>("03RZmELWWzw");
     lib.Export<&sceAgcDcbSetShRegisterDirect>("pFLArOT53+w");
+    lib.Export<&sceAgcDcbSetCxRegisterDirect>("LHFXRrlTPD8");
     lib.Export<&sceAgcDcbWaitOnAddressGetSize>("43WJ08sSugE");
     lib.Export<&sceAgcAcbWaitOnAddressGetSize>("idlaArvdXEs");
     lib.Export<&sceAgcCbDispatch>("k3GhuSNmBLU");

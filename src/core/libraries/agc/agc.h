@@ -25,6 +25,7 @@
 //   2026-12-25  The indirect draws and dispatches.
 //   2026-12-25  sceAgcGetFusedShaderSize and sceAgcFuseShaderHalves.
 //   2026-12-29  sceAgcDcbCopyData and its size.
+//   2026-12-29  sceAgcGetGsOversubscription and sceAgcDcbSetCxRegisterDirect.
 
 #pragma once
 
@@ -157,6 +158,7 @@ constexpr u32 SPI_SHADER_PGM_LO_LS = 0x148;
 constexpr u32 COMPUTE_PGM_LO = 0x20C;
 // The rest of the registers that a shader's two halves share: its checksum, and its resources.
 constexpr u32 SPI_SHADER_PGM_CHKSUM_GS = 0x80;
+constexpr u32 SPI_SHADER_PGM_RSRC4_GS = 0x81;
 constexpr u32 SPI_SHADER_PGM_RSRC1_GS = 0x8A;
 constexpr u32 SPI_SHADER_PGM_RSRC2_GS = 0x8B;
 constexpr u32 SPI_SHADER_PGM_CHKSUM_HS = 0x100;
@@ -224,6 +226,7 @@ constexpr u32 IT_DMA_DATA = 0x50;
 constexpr u32 IT_ACQUIRE_MEM = 0x58;
 constexpr u32 IT_SET_SH_REG_INDIRECT = 0x63;
 constexpr u32 IT_SET_UCONFIG_REG_INDIRECT = 0x64;
+constexpr u32 IT_SET_CONTEXT_REG = 0x69;
 constexpr u32 IT_SET_SH_REG = 0x76;
 constexpr u32 IT_SET_UCONFIG_REG = 0x79;
 constexpr u32 IT_SET_UCONFIG_REG_INDEX = 0x7A;
@@ -234,6 +237,7 @@ constexpr u32 SPI_PS_INPUT_CNTL_0 = 0x191;
 constexpr u32 VGT_PRIMITIVE_TYPE = 0x242;
 constexpr u32 VGT_INDEX_TYPE = 0x243;
 constexpr u32 GE_CNTL = 0x25B;
+constexpr u32 GE_PC_ALLOC = 0x260;
 constexpr u32 GE_USER_VGPR_EN = 0x262;
 constexpr u32 VGT_GS_OUT_PRIM_TYPE = 0x29B;
 constexpr u32 VGT_SHADER_STAGES_EN = 0x2D5;
@@ -304,6 +308,9 @@ struct SizeAlign {
     u64 size;
     u64 align;
 };
+/// The uconfig and the SH register, in this order, of how far a geometry shader gets ahead.
+void PS5_SYSV_ABI sceAgcGetGsOversubscription(ShaderRegister* regs, const Shader* gs, u32 unknown,
+                                              float factor);
 s32 PS5_SYSV_ABI sceAgcGetFusedShaderSize(SizeAlign* size, const Shader* front, const Shader* back);
 s32 PS5_SYSV_ABI sceAgcFuseShaderHalves(Shader* fused, const Shader* front, const Shader* back,
                                         void* memory);
@@ -373,6 +380,7 @@ u32* PS5_SYSV_ABI sceAgcCbSetShRegistersDirect(CommandBuffer* buf,
 u32* PS5_SYSV_ABI sceAgcCbSetUcRegistersDirect(CommandBuffer* buf,
                                                const volatile ShaderRegister* regs, u32 num_regs);
 u32* PS5_SYSV_ABI sceAgcDcbSetShRegisterDirect(CommandBuffer* buf, ShaderRegister reg);
+u32* PS5_SYSV_ABI sceAgcDcbSetCxRegisterDirect(CommandBuffer* buf, ShaderRegister reg);
 u64 PS5_SYSV_ABI sceAgcDcbWaitOnAddressGetSize(u8 size);
 u64 PS5_SYSV_ABI sceAgcAcbWaitOnAddressGetSize(u8 size);
 u32* PS5_SYSV_ABI sceAgcCbDispatch(CommandBuffer* buf, u32 x, u32 y, u32 z, u32 modifier);

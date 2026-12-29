@@ -92,6 +92,7 @@ TEST(OberonTest, RegisterSets) {
     const std::vector<u32> uc = {0x243, 0x888, 0x1000, 1, 0x10000FFF, 0x999};
     Dcb dcb;
     dcb.Put({Pm4Header(4, 0x76, 0), 0x0C, 0xA, 0xB})
+        .Put({Pm4Header(4, 0x69, 0), 0x3FD, 0xC, 0xD})
         .Put({Pm4Header(3, 0x7A, 0), 0x20000243, 0x481})
         .Put({Pm4Header(3, 0x79, 0), 0x342, 0x12345678})
         .Indirect(0x9F, cx, 5)
@@ -105,6 +106,8 @@ TEST(OberonTest, RegisterSets) {
     EXPECT_EQ(regs[Sh(0x0E)], 0u);
     EXPECT_EQ(regs[Uc(0x243)], 0x888u) << "the indirect one came after";
     EXPECT_EQ(regs[Uc(0x342)], 0x12345678u) << "not a tag: the register's written";
+    EXPECT_EQ(regs[Cx(0x3FD)], 0xCu);
+    EXPECT_EQ(regs[Cx(0x3FE)], 0xDu);
     EXPECT_EQ(regs[Cx(0x10)], 0x111u);
     EXPECT_EQ(regs[Cx(0x11)], 0x222u);
     EXPECT_EQ(regs[Cx(0x3FF)], 0x555u);
@@ -374,7 +377,7 @@ TEST(OberonTest, DmaDataWithoutARasterizer) {
 static u64 GpuTicksNow() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
                std::chrono::high_resolution_clock::now().time_since_epoch())
-           .count();
+        .count();
 }
 
 TEST(OberonTest, CopyData) {
@@ -836,7 +839,7 @@ TEST(OberonTest, WhatItDoesNotKnowStops) {
             },
             "");
     };
-    stops(Dcb{}.Put({Pm4Header(3, 0x69, 0), 0x10, 1}));              // SET_CONTEXT_REG: not yet
+    stops(Dcb{}.Put({Pm4Header(3, 0x69, 0), 0x400, 1}));             // context past the array
     stops(Dcb{}.Put({0x40000000u, 0}));                              // a type 1 packet
     stops(Dcb{}.Put({0x00000010u, 0}));                              // a type 0 packet
     stops(Dcb{}.Put({Pm4Header(4, 0x9F, 0), 0, 0, 1}));              // an indirect packet of 4
