@@ -194,6 +194,10 @@ private:
         std::array<u32, NumComputeRegs> compute_regs{};
     };
     void Submit(GpuQueue& queue, std::span<const u32> commands);
+    static size_t NumSubmits(GpuQueue& queue);
+    // Whether the graphics queue runs and compute queues have buffers, which go first before what
+    // tells the game that its frame is over.
+    bool HasOthersToRun() const;
     // Runs a queue's next buffer until it ends or waits. False if it has none.
     bool RunQueue(u32 index);
     // The compute registers of the running queue, in the register file.
@@ -211,6 +215,8 @@ private:
 
     std::jthread process_thread{};
     std::atomic<u32> num_submits{};
+    // Those of the compute queues.
+    std::atomic<u32> num_compute_submits{};
     // For the log, if the game stops: what the GPU's thread has done.
     u64 num_finished{};
     u64 num_interrupts{};

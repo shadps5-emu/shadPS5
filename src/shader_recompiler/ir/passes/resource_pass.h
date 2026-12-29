@@ -39,6 +39,11 @@ struct ResourceDiscovery {
 };
 using ResourceDiscoveryList = boost::container::small_vector<ResourceDiscovery, 32>;
 
+/// The value that phis have when all their ways in give the same one, or none: what a loop doesn't
+/// change. Any other value is given back as it is. It's for what's worked out on the CPU, as the
+/// value may not be there in the phi's block on all of them.
+IR::Value SeeThroughPhis(const IR::Value& value);
+
 inline bool IsBufferAtomic(const IR::Inst& inst) {
     switch (inst.GetOpcode()) {
     case IR::Opcode::BufferAtomicIAdd32:

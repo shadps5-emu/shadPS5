@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-29  SeeThroughPhis.
 
 #include <unordered_map>
 #include <queue>
+#include "shader_recompiler/ir/passes/resource_pass.h"
 #include "shader_recompiler/ir/program.h"
 
 namespace Shader::Optimization {
@@ -180,6 +182,40 @@ void ReadLaneEliminationPass(IR::Program& program) {
         auto it = IR::Block::InstructionList::s_iterator_to(*phi);
         block->Instructions().erase(it);
     }
+}
+
+IR::Value SeeThroughPhis(const IR::Value& value) {
+    if (value.IsImmediate() || value.Inst()->GetOpcode() != IR::Opcode::Phi) {
+        return value;
+    }
+    // The phis are few, and most differ at once.
+    constexpr size_t MAX_PHIS = 32;
+    boost::container::small_vector<const IR::Inst*, 8> phis{value.Inst()};
+    IR::Value same{};
+    for (size_t i = 0; i < phis.size(); i++) {
+        for (size_t arg = 0; arg < phis[i]->NumArgs(); arg++) {
+            const IR::Value way = phis[i]->Arg(arg);
+            const IR::Inst* inst = way.TryInst();
+            if (inst && inst->GetOpcode() == IR::Opcode::UndefU32) {
+                continue;
+            }
+            if (inst && inst->GetOpcode() == IR::Opcode::Phi) {
+                if (std::ranges::find(phis, inst) == phis.end()) {
+                    if (phis.size() == MAX_PHIS) {
+                        return value;
+                    }
+                    phis.push_back(inst);
+                }
+                continue;
+            }
+            if (same.IsEmpty()) {
+                same = way;
+            } else if (way != same) {
+                return value;
+            }
+        }
+    }
+    return same.IsEmpty() ? value : same;
 }
 
 } // namespace Shader::Optimization

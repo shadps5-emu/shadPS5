@@ -32,6 +32,7 @@
 #include "shader_recompiler/ir/ir_emitter.h"
 #include "shader_recompiler/ir/opcodes.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
+#include "shader_recompiler/ir/passes/resource_pass.h"
 #include "shader_recompiler/ir/passes/srt.h"
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/ir/reg.h"
@@ -717,7 +718,12 @@ static bool IsAllowedOffsetInstruction(const IR::Inst* inst) {
 static bool ComputeOffset(Xbyak::CodeGenerator& c, Xbyak::Reg32 reg, PassInfo& pass_info,
                           const IR::Value& off_dw) {
     ASSERT(reg != ecx && reg != edx);
-    auto inst = off_dw.Inst();
+    const IR::Value value = SeeThroughPhis(off_dw);
+    if (value.IsImmediate()) {
+        c.mov(reg, value.U32());
+        return true;
+    }
+    auto inst = value.Inst();
     switch (inst->GetOpcode()) {
     case IR::Opcode::GetUserData:
         c.mov(reg, ptr[rsi + (static_cast<u32>(inst->Arg(0).ScalarReg()) << 2)]);
@@ -774,10 +780,11 @@ static bool ComputeOffset(Xbyak::CodeGenerator& c, Xbyak::Reg32 reg, PassInfo& p
 
 // Whether the walker has all that an offset is worked out from.
 static bool IsOffsetKnown(PassInfo& pass_info, const IR::Value& off_dw) {
-    if (off_dw.IsImmediate()) {
+    const IR::Value value = SeeThroughPhis(off_dw);
+    if (value.IsImmediate()) {
         return true;
     }
-    IR::Inst* inst = off_dw.Inst();
+    IR::Inst* inst = value.Inst();
     if (const auto it = pass_info.known_offsets.find(inst); it != pass_info.known_offsets.end()) {
         return true;
     }
@@ -901,13 +908,13 @@ static void LogUnknownReads(const Info& info, PassInfo& pass_info) {
                 continue;
             }
             num_reads++;
-            const IR::Inst* inst = off_dw.TryInst();
+            const IR::Inst* inst = SeeThroughPhis(off_dw).TryInst();
             while (inst != nullptr && IsAllowedOffsetInstruction(inst) &&
                    !IsReadConstSource(IR::Value{const_cast<IR::Inst*>(inst)})) {
                 const IR::Inst* next = nullptr;
                 for (size_t i = 0; i < inst->NumArgs() && next == nullptr; i++) {
                     if (!IsOffsetKnown(pass_info, inst->Arg(i))) {
-                        next = inst->Arg(i).TryInst();
+                        next = SeeThroughPhis(inst->Arg(i)).TryInst();
                     }
                 }
                 inst = next;
@@ -1046,7 +1053,8 @@ static void ComputeSharps(Info& info, ResourceDiscoveryList& resources) {
         }
         return index;
     };
-    const auto visit = [&](auto&& self, const IR::Value& value) -> std::optional<u16> {
+    const auto visit = [&](auto&& self, const IR::Value& any_value) -> std::optional<u16> {
+        const IR::Value value = SeeThroughPhis(any_value);
         if (value.IsImmediate()) {
             const u64 constant = value.Type() == IR::Type::U64  ? value.U64()
                                  : value.Type() == IR::Type::U1 ? u64{value.U1()}
@@ -1140,7 +1148,7 @@ void FlattenExtendedUserdataPass(IR::Program& program, ResourceDiscoveryList& re
             const auto visit_place = [&](const IR::Inst* read) {
                 const IR::Inst* base = read->Arg(0).Inst();
                 for (const IR::Value& value : {read->Arg(1), base->Arg(0), base->Arg(1)}) {
-                    IR::Inst* value_inst = value.TryInst();
+                    IR::Inst* value_inst = SeeThroughPhis(value).TryInst();
                     if (value_inst && std::ranges::find(visited, value_inst) == visited.end()) {
                         visited.push_back(value_inst);
                         queue.push(value_inst);
@@ -1166,7 +1174,7 @@ void FlattenExtendedUserdataPass(IR::Program& program, ResourceDiscoveryList& re
                     continue;
                 }
                 for (size_t arg = inst->NumArgs(); arg--;) {
-                    const IR::Value arg_value = inst->Arg(arg);
+                    const IR::Value arg_value = SeeThroughPhis(inst->Arg(arg));
                     if (arg_value.IsImmediate()) {
                         continue;
                     }
@@ -1187,24 +1195,29 @@ void FlattenExtendedUserdataPass(IR::Program& program, ResourceDiscoveryList& re
         }
 
         IR::Inst* base = inst->Arg(0).Inst();
-        if (auto* inst = base->Arg(0).TryInst();
+        const IR::Value base_lo = SeeThroughPhis(base->Arg(0));
+        if (auto* inst = base_lo.TryInst();
             inst && inst->GetOpcode() == IR::Opcode::ReadFirstLane) {
             continue;
         }
-        if (!IsReadConstSource(base->Arg(0)) || !IsReadConstSource(base->Arg(1))) {
+        if (!IsReadConstSource(base_lo) || !IsReadConstSource(SeeThroughPhis(base->Arg(1)))) {
             // The walker only follows pointers that are in memory as they are.
             LOG_ERROR(Render_Recompiler, "(STUBBED) A constant's pointer is worked out by the "
                                          "shader: it isn't read");
             continue;
         }
 
-        IR::Inst* ptr_lo = base->Arg(0).Inst();
+        IR::Inst* ptr_lo = base_lo.Inst();
         ptr_lo = pass_info.DeduplicateInstruction(ptr_lo);
 
         auto ptr_uses_kv = pass_info.pointer_uses.try_emplace(ptr_lo, PassInfo::PtrUserList{});
         PassInfo::PtrUserList& user_list = ptr_uses_kv.first->second;
 
-        user_list[inst->Arg(1)] = inst;
+        const auto [it, is_new] = user_list.try_emplace(inst->Arg(1), inst);
+        if (!is_new) {
+            // Another kind of read of the same place.
+            pass_info.vn_to_inst[pass_info.gvn_table.GetValueNumber(inst)] = it->second;
+        }
 
         if (ptr_lo->GetOpcode() == IR::Opcode::GetUserData) {
             IR::ScalarReg ud_reg = ptr_lo->Arg(0).ScalarReg();

@@ -1104,6 +1104,46 @@ TEST_F(ShaderCompileTest, ReadsConstantsAtOffsetsInMemory) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// The index of a buffer in a table, that the lanes load and one of them gives: the buffer is found
+// when the draw's bound.
+TEST_F(ShaderCompileTest, FindsBuffersByALanesIndex) {
+    alignas(256) constexpr std::array<u32, 16> Code = {
+        0x7E020284, // v_mov_b32 v1, 4
+        0xE0301000, 0x80000201, // buffer_load_dword v2, v1, s[0:3], 0 offen
+        0xBF8C0000, // s_waitcnt 0
+        0x7E0C0502, // v_readfirstlane_b32 s6, v2
+        0x8F068406, // s_lshl_b32 s6, s6, 4
+        0xF4080202, 0x0C000000, // s_load_dwordx4 s[8:11], s[4:5], s6
+        0xBF8C0000, // s_waitcnt 0
+        0xF42001C4, 0xFA000004, // s_buffer_load_dword s7, s[8:11], 0x4
+        0xBF8C0000, // s_waitcnt 0
+        0x7E000207, // v_mov_b32 v0, s7
+        0xF8001801, 0x00000000, // exp mrt0 v0, off, off, off done vm
+        0xBF810000, // s_endpgm
+    };
+    alignas(16) static constexpr std::array<u32, 4> First = {1, 2, 3, 4};
+    alignas(16) static constexpr std::array<u32, 4> Second = {5, 6, 7, 8};
+    alignas(16) std::array<u32, 4> index{};
+    alignas(16) const std::array table = {MakeBuffer(First.data(), 0, 16, Format32Float),
+                                          MakeBuffer(Second.data(), 0, 16, Format32Float)};
+    std::array<u32, 6> user_data{};
+    const auto index_buffer = MakeBuffer(index.data(), 0, 16, Format32Float);
+    const u64 table_address = reinterpret_cast<u64>(table.data());
+    std::memcpy(user_data.data(), &index_buffer, sizeof(index_buffer));
+    std::memcpy(user_data.data() + 4, &table_address, sizeof(table_address));
+    for (const u32 i : {0u, 1u, 0u}) {
+        index[1] = i;
+        SetRenderShaders(Code, user_data);
+        ASSERT_TRUE(Compile());
+        const auto* ps = StageInfo(Shader::SwStage::Fragment);
+        ASSERT_NE(ps, nullptr);
+        EXPECT_TRUE(std::ranges::any_of(ps->buffers, [&](const auto& buffer) {
+            return !buffer.IsSpecial() && buffer.GetSharp(*ps) == table[i];
+        })) << i;
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // A bit for each four of the source, and SCC if there is any.
 TEST_F(ShaderCompileTest, RunsQuadMasks) {
     alignas(256) constexpr std::array<u32, 10> Code = {

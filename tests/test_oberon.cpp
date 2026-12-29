@@ -841,7 +841,6 @@ TEST(OberonTest, WhatItDoesNotKnowStops) {
     };
     stops(Dcb{}.Put({Pm4Header(3, 0x69, 0), 0x400, 1}));             // context past the array
     stops(Dcb{}.Put({0x40000000u, 0}));                              // a type 1 packet
-    stops(Dcb{}.Put({0x00000010u, 0}));                              // a type 0 packet
     stops(Dcb{}.Put({Pm4Header(4, 0x9F, 0), 0, 0, 1}));              // an indirect packet of 4
     stops(Dcb{}.Put({Pm4Header(5, 0x9F, 0), 0, 0, 0x80000000u, 1})); // regs at null
     stops(Dcb{}.Put({Pm4Header(4, 0x11, 0), 2, 0x1000, 0}));         // a base that isn't 1
@@ -934,6 +933,51 @@ TEST(OberonTest, ComputeQueues) {
     gpu.SendCommand<true>([&] { ++ran; });
     EXPECT_EQ(ran, 1);
     EXPECT_FALSE(gpu.IsGpuIdle());
+}
+
+// The graphics queue's fence comes after the compute buffers that can run by then: a game takes
+// them as free once its frame's fence is there.
+TEST(OberonTest, ComputeQueuesKeepUp) {
+    alignas(8) u64 gate = 0;
+    alignas(8) u64 compute_time = 0;
+    alignas(8) u64 graphics_time = 0;
+    const auto wait = [&](Dcb& dcb) {
+        dcb.Put({Pm4Header(9, 0x93, 0), 0x113, Lo(&gate), Hi(&gate), 1, 0, ~0u, ~0u, 1});
+    };
+    // The GPU's clock.
+    const auto fence = [](Dcb& dcb, u64* to) {
+        dcb.Put({Pm4Header(8, 0x49, 0), 0x14, 3u << 29, Lo(to), Hi(to), 0, 0, 0});
+    };
+    Dcb first;
+    wait(first);
+    Dcb last;
+    fence(last, &compute_time);
+    Dcb graphics;
+    wait(graphics);
+    fence(graphics, &graphics_time);
+    const Dcb nothing = Dcb{}.Put({Pm4Header(2, 0x10, 0), 0});
+    Oberon gpu;
+    gpu.SubmitGfx(graphics.dwords);
+    gpu.SubmitCompute(0x28, first.dwords);
+    for (int i = 0; i < 20; ++i) {
+        gpu.SubmitCompute(0x28, nothing.dwords);
+    }
+    gpu.SubmitCompute(0x28, last.dwords);
+    std::atomic_ref{gate}.store(1);
+    gpu.WaitGpuIdle();
+    EXPECT_NE(compute_time, 0u);
+    EXPECT_LE(compute_time, graphics_time);
+}
+
+// A buffer that turns into something else on the way is left there, and the next one runs.
+TEST(OberonTest, ChangedBufferIsLeft) {
+    Oberon gpu;
+    RunOn(gpu, Dcb{}.Put({Pm4Header(3, 0x76, 0), 0x10, 1})
+                   .Put({0x63, 0, ~0u, ~0u, 0x19})
+                   .Put({Pm4Header(3, 0x76, 0), 0x10, 2}));
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 1u);
+    RunOn(gpu, Dcb{}.Put({Pm4Header(3, 0x76, 0), 0x11, 3}));
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x11)], 3u);
 }
 
 // The driver's side: a submit, and the event of the interrupt at its end.

@@ -44,6 +44,9 @@
 //   2026-12-29  COPY_DATA between memory and GDS, and of an immediate or the GPU's clock to memory.
 //               Any other is logged and skipped, as shadPS4 does with all of them.
 //   2026-12-29  shadPS4's SET_CONTEXT_REG.
+//   2026-12-29  A compute queue runs all it can at its turn, and before the graphics queue
+//               signals a fence or flips: a game takes its frame's buffers as free after that. A
+//               buffer that was changed while it ran is logged and left, and the log has the queue.
 
 #include <algorithm>
 #include <atomic>
@@ -96,14 +99,20 @@ struct PacketTrail {
     }
 
     // For what can't be run. rest is what the buffer has from it on.
-    void Log(std::string_view problem, std::span<const u32> rest, size_t size) const {
-        LOG_ERROR(Render, "{} in a buffer of {} dwords at {}, {} from its end, after:", problem,
-                  size, fmt::ptr(rest.data() + rest.size() - size), rest.size());
+    void Log(std::string_view problem, u32 queue, std::span<const u32> rest, size_t size) const {
+        const u32* base = rest.data() + rest.size() - size;
+        LOG_ERROR(Render,
+                  "{} in queue {}'s buffer of {} dwords at {}, {} from its end, after:", problem,
+                  queue, size, fmt::ptr(base), rest.size());
         for (size_t i = count - std::min(count, packets.size()); i < count; ++i) {
             const auto [offset, header] = packets[i % packets.size()];
             LOG_ERROR(Render, "  dword {}: {:#010x} {}, {} dwords", offset, header,
                       Libraries::Agc::Pm4OpcodeName((header >> 8) & 0xFF),
                       Libraries::Agc::Pm4PacketSizeDw(header));
+            const u32 now = std::atomic_ref<u32>{const_cast<u32&>(base[offset])}.load();
+            if (now != header) {
+                LOG_ERROR(Render, "    it's {:#010x} now: the game changed the buffer", now);
+            }
         }
         LOG_ERROR(Render, "  the rest: {:#010x}",
                   fmt::join(rest.first(std::min<size_t>(rest.size(), 16)), " "));
@@ -259,8 +268,17 @@ void Oberon::Process(std::stop_token stoken) {
             bool any_progress = false;
             for (u32 i = 0; i < queues.size() && !stoken.stop_requested(); ++i) {
                 ProcessCommands();
-                has_progressed = false;
-                any_progress |= RunQueue(i) && has_progressed;
+                // The graphics queue runs one buffer. A compute one runs those it has until it
+                // waits, as it wouldn't be behind on the console.
+                const size_t num_buffers = i == 0 ? 1 : NumSubmits(queues[i]);
+                for (size_t j = 0; j < num_buffers && !stoken.stop_requested(); ++j) {
+                    has_progressed = false;
+                    const u64 num_finished_before = num_finished;
+                    any_progress |= RunQueue(i) && has_progressed;
+                    if (num_finished == num_finished_before) {
+                        break;
+                    }
+                }
             }
             has_work |= any_progress;
             if (!any_progress && num_submits) {
@@ -275,6 +293,15 @@ void Oberon::Process(std::stop_token stoken) {
         // PS4's submit done.
         flush();
     }
+}
+
+size_t Oberon::NumSubmits(GpuQueue& queue) {
+    std::scoped_lock lock{queue.m_access};
+    return queue.submits.size();
+}
+
+bool Oberon::HasOthersToRun() const {
+    return current_queue == 0 && num_compute_submits != 0;
 }
 
 bool Oberon::RunQueue(u32 index) {
@@ -308,6 +335,9 @@ bool Oberon::RunQueue(u32 index) {
         std::scoped_lock lock{queue.m_access};
         queue.submits.pop();
 
+        if (index != 0) {
+            --num_compute_submits;
+        }
         --num_submits;
         std::scoped_lock lock2{submit_mutex};
         submit_cv.notify_all();
@@ -701,7 +731,7 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 const bool is_first = !std::exchange(has_zeros, true);
                 const size_t zeros = CountZeros(dcb, is_first);
                 if (is_first && zeros != 0) {
-                    trail.Log(fmt::format("{} dwords of zeros", zeros), dcb, size);
+                    trail.Log(fmt::format("{} dwords of zeros", zeros), current_queue, dcb, size);
                     LOG_ERROR(Render, "  after the zeros: {:#010x}",
                               fmt::join(dcb.subspan(zeros).first(
                                             std::min<size_t>(dcb.size() - zeros, 16)),
@@ -710,10 +740,11 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 dcb = dcb.subspan(zeros);
                 continue;
             }
-            trail.Log("A type 0 packet", dcb, size);
-            UNREACHABLE_MSG("Unimplemented PM4 type 0, base reg: {}, size: {}",
-                            header->type0.base.Value(), header->type0.NumWords());
-            break;
+            // The PS5 has none: the game wrote other packets here while the buffer ran, and where
+            // the next one starts isn't known.
+            trail.Log("The rest is left out: a type 0 packet", current_queue, dcb, size);
+            dcb = {};
+            continue;
         case 2:
             // Type-2 packet are used for padding purposes
             dcb = NextPacket(dcb, 1);
@@ -726,7 +757,7 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                       Pm4OpcodeName(static_cast<u32>(opcode)), static_cast<u32>(opcode), count + 1);
             if (count + 1 > dcb.size()) {
                 // NextPacket's error, before the packet is read.
-                trail.Log("A packet past the end", dcb, size);
+                trail.Log("A packet past the end", current_queue, dcb, size);
                 dcb = NextPacket(dcb, count + 1);
                 continue;
             }
@@ -742,7 +773,7 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                     LogBadRegisters(
                         packet->Address<const u32*>(), packet->num_regs, num_regs, space,
                         [&] { return SyncMemory(packet->Address<VAddr>(), packet->num_regs * 8); });
-                    trail.Log("Bad registers", dcb, size);
+                    trail.Log("Bad registers", current_queue, dcb, size);
                 }
             };
             // The tags around a wait are SET_UCONFIG_REG.
@@ -786,6 +817,9 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                     set_data->raw == Pm4::SQ_THREAD_TRACE_USERDATA_2) {
                     const u32 tag = payload[0];
                     if ((tag & 0xFF000000u) == Pm4::USERDATA_TAG_FLIP) {
+                        if (HasOthersToRun()) {
+                            co_yield {};
+                        }
                         if (!RunFlip(dcb.data(), dcb.size())) {
                             LOG_ERROR(Render, "Bad flip packet at dword {} of {}",
                                       dcb.data() - base, dcb.data() - base + dcb.size());
@@ -1069,12 +1103,16 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 break;
             case PM4ItOpcode::ReleaseMem: {
                 const auto* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(header);
+                const bool is_seen = release_mem->data_sel != DataSelect::None ||
+                                     release_mem->int_sel != InterruptSelect::None;
+                if (is_seen && HasOthersToRun()) {
+                    co_yield {};
+                }
                 std::scoped_lock lock{rasterizer_mutex};
                 if (rasterizer) {
                     rasterizer->OnFence();
                     // The CPU reads what was copied for it once the fence is signalled.
-                    if (release_mem->data_sel != DataSelect::None ||
-                        release_mem->int_sel != InterruptSelect::None) {
+                    if (is_seen) {
                         rasterizer->DownloadCopies();
                     }
                 }
@@ -1114,6 +1152,9 @@ void Oberon::Submit(GpuQueue& queue, std::span<const u32> commands) {
     {
         std::scoped_lock lock{submit_mutex, queue.m_access};
         queue.submits.emplace(task.handle);
+        if (&queue != &queues[0]) {
+            ++num_compute_submits;
+        }
         ++num_submits;
         submit_cv.notify_one();
     }
