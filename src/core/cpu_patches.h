@@ -10,6 +10,7 @@
 //   2026-12-26  FindTcbAccesses.
 //   2026-12-28  FindBitFieldInstructions.
 //   2026-12-28  ProtectRedZones.
+//   2026-12-29  WriteCode and WriteReadOnly, for the memory patches.
 
 #pragma once
 
@@ -51,5 +52,13 @@ u64 PatchTscReads(u64 segment_addr, u64 segment_size, u64 multiplier);
 RedZone::Result ProtectRedZones(u64 segment_addr, u64 segment_size,
                                 std::span<const VAddr> functions,
                                 std::span<const std::span<const u8>> segments);
+
+/// Writes to a registered module's code while the game may be running it: its threads are paused
+/// meanwhile. False, with nothing written, if it can't be, or if it's only a part of what was
+/// patched for the host.
+bool WriteCode(u8* code, std::span<const u8> bytes);
+
+/// Writes to memory that the game can only read.
+bool WriteReadOnly(u8* data, std::span<const u8> bytes);
 
 } // namespace Core

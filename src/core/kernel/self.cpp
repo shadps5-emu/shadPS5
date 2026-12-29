@@ -15,11 +15,13 @@
 //               area; here it goes to the area's first free address.
 //   2026-12-23  An unwind table (.eh_frame) in a PS5 module's read-only data segment is found.
 //               Only the text segment was searched, so C++ exceptions were never caught.
+//   2026-12-29  The memory patches get the eboot's segments.
 
 #include <algorithm>
 #include <cstring>
 #include <span>
 #include <type_traits>
+#include <vector>
 
 #include "common/alignment.h"
 #include "common/arch.h"
@@ -235,6 +237,7 @@ void SelfUnloadImage(MemoryManager& memory, VAddr image_base, u64 mapsize) {
     if (!image_base || !mapsize) {
         return;
     }
+    MemoryPatcher::ForgetImage(image_base);
 #ifdef ARCH_X86_64
     SelfPatches::UnregisterPatchModule(image_base);
     memory.UnmapMemory(image_base + mapsize, SelfPatches::TrampolineSize);
@@ -761,7 +764,28 @@ static KernelError LoadSelfImage(Image& obj, SelfImageKind kind, bool wire = fal
     }
 
     if constexpr (std::is_same_v<Image, ExecImageParams>) {
-        SelfPatches::SetMainImage(obj.name, obj.image_base, obj.mapsize);
+        std::vector<MemoryPatcher::Segment> segments;
+        // The RELRO is a part of a segment, or one of its own: it's before that one, as it's
+        // read-only once it's relocated.
+        if (obj.relro_addr != 0) {
+            segments.push_back(
+                {.address = obj.relro_addr, .size = obj.relro_size, .is_relro = true});
+        }
+        for (const auto& phdr : elf_pheader) {
+            if (phdr.p_type != PT_LOAD || phdr.p_memsz == 0) {
+                continue;
+            }
+            // To the end of its last page, which patches have their own code in.
+            const u64 size = GetAlignedSize(phdr);
+            segments.push_back({
+                .address = obj.relocbase + phdr.p_vaddr,
+                .size = size,
+                .file_size = std::min<u64>(Common::AlignUp(phdr.p_filesz, GUEST_PAGE_SIZE), size),
+                .is_executable = (phdr.p_flags & PF_EXEC) != 0,
+                .is_writable = (phdr.p_flags & PF_WRITE) != 0,
+            });
+        }
+        SelfPatches::SetMainImage(obj.name, obj.image_base, obj.mapsize, segments);
     }
 #ifdef ARCH_X86_64
     if (const KernelError error =

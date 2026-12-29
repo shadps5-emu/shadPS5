@@ -233,6 +233,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/kernel/vm_map.h
          src/core/kernel/vm_object.h
          src/core/cpu_patches.cpp
+         src/core/memory_patcher.cpp
+         src/core/memory_patcher.h
          src/core/cpu_patches.h
          src/core/red_zone.cpp
          src/core/red_zone.h

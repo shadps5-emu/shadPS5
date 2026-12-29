@@ -4,6 +4,7 @@
 // History:
 //   2026-12-13  From shadPS4's self_patches.h, without static patching.
 //   2026-12-28  ApplyPatches gets where the functions start, for their red zones.
+//   2026-12-29  SetMainImage gets the eboot's segments, for the memory patches.
 
 #pragma once
 
@@ -14,6 +15,7 @@
 #include "common/arch.h"
 #include "common/types.h"
 #include "core/kernel/errno.h"
+#include "core/memory_patcher.h"
 
 namespace Core {
 
@@ -23,7 +25,9 @@ class VmMap;
 
 namespace SelfPatches {
 
-void SetMainImage(std::string_view name, VAddr image_base, u64 image_size);
+/// Applies the memory patches to the eboot, before ApplyPatches and while it's writable.
+void SetMainImage(std::string_view name, VAddr image_base, u64 image_size,
+                  std::span<const MemoryPatcher::Segment> segments);
 
 #ifdef ARCH_X86_64
 static constexpr u64 TrampolineSize = 8_MB;

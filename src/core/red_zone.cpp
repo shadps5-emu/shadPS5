@@ -126,6 +126,9 @@ public:
                 ++result.missed;
                 continue;
             }
+            const VAddr start = instructions[range->first].address;
+            result.moved.emplace_back(reinterpret_cast<u8*>(start),
+                                      static_cast<u32>(instructions[range->second].End() - start));
             for (size_t moved = range->first; moved <= range->second; ++moved) {
                 auto& instruction = instructions[moved];
                 instruction.is_moved = true;

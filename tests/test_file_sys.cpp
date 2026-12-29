@@ -45,6 +45,7 @@
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/libs.h"
+#include "core/memory_patcher.h"
 #include "core/user_settings.h"
 #include "elf_builder.h"
 #include "emulator.h"
@@ -1739,6 +1740,121 @@ TEST_F(RunTest, OnlyPlayerOneIsLoggedIn) {
         EXPECT_EQ(users[i], nullptr) << "player " << i + 1;
     }
     UserSettingsImpl::SetInstance(nullptr);
+}
+
+// The launcher's patches, before the eboot is loaded and after.
+TEST_F(RunTest, MemoryPatches) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "games can't be loaded in this build";
+    }
+    using Core::MemoryPatch;
+    using Mask = MemoryPatch::Mask;
+    using Bytes8 = std::vector<u8>;
+    auto eboot = EbootModule();
+    eboot.code.assign(0x100, 0xCC);
+    const auto put = [&](u64 at, const Bytes8& bytes) {
+        std::ranges::copy(bytes, eboot.code.begin() + at);
+    };
+    put(0x20, {0x48, 0x89, 0xC8, 0x48, 0xFF, 0xC0});
+    // rdtsc, shl rdx, 32, or rax, rdx, ret: patched for the host.
+    const Bytes8 rdtsc{0x0F, 0x31, 0x48, 0xC1, 0xE2, 0x20, 0x48, 0x09, 0xD0, 0xC3};
+    put(0x40, rdtsc);
+    put(0x70, {0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47});
+    WriteFile(folder / "eboot.bin", eboot.Build());
+
+    u64 base = 0;
+    const auto run = [&] {
+        ASSERT_TRUE(emulator->Run(folder, {}));
+        base = Core::CurProc().p_dynlib.libprogram->image_base;
+    };
+    const auto at = [&](u64 offset, size_t size) {
+        const auto* const memory = reinterpret_cast<const u8*>(base + offset);
+        return Bytes8(memory, memory + size);
+    };
+    const auto offset = [](const char* name, const char* address, const char* value) {
+        return MemoryPatch{.name = name, .address = address, .value = value, .is_offset = true};
+    };
+    using Core::MemoryPatcher::Add;
+    using TestElf::Ps5Module;
+
+    Add(offset("offset", "0x60", "112233"));
+    Add({.name = "address", .address = "400064", .value = "01020304", .little_endian = true});
+    Add({.name = "pattern",
+         .address = "48 89 ?? 48 FF",
+         .value = "4831C0",
+         .mask = Mask::Pattern,
+         .mask_offset = 3});
+    Add({.name = "jump",
+         .address = "41 42 43",
+         .value = "9091",
+         .target = "CC CC CC CC CC CC CC",
+         .size = "6",
+         .mask = Mask::PatternJump});
+    Add(offset("read-only data", "4080", "ABCD"));
+    Add(offset("RELRO", "8010", "56"));
+    Add(offset("memory without file data", "D000", "77"));
+    Add(offset("the code's last page", "3FF0", "92"));
+    // These are left out.
+    Add(offset("odd", "0x20", "123"));
+    Add(offset("text", "0x20", "zz"));
+    Add(offset("empty", "0x20", ""));
+    Add(offset("no address", "", "90"));
+    Add(offset("across the code's end", "0x3FFF", "9090"));
+    Add(offset("far", "FFFFFFFFFFFFFF00", "90"));
+    Add({.name = "below", .address = "20", .value = "90"});
+    Add({.name = "not there", .address = "12 34 56", .value = "90", .mask = Mask::Pattern});
+    Add({.name = "any", .address = "?? ??", .value = "90", .mask = Mask::Pattern});
+    Add({.name = "short jump",
+         .address = "48 89",
+         .value = "90",
+         .target = "CC CC",
+         .size = "4",
+         .mask = Mask::PatternJump});
+    run();
+    EXPECT_EQ(at(0x60, 8), (Bytes8{0x11, 0x22, 0x33, 0xCC, 0x04, 0x03, 0x02, 0x01}));
+    EXPECT_EQ(at(0x20, 6), (Bytes8{0x48, 0x89, 0xC8, 0x48, 0x31, 0xC0}));
+    // To the start, which is free, and back after the 6 bytes.
+    EXPECT_EQ(at(0x70, 7), (Bytes8{0xE9, 0x8B, 0xFF, 0xFF, 0xFF, 0x90, 0x47}));
+    EXPECT_EQ(at(0, 8), (Bytes8{0x90, 0x91, 0xE9, 0x6F, 0x00, 0x00, 0x00, 0xCC}));
+    EXPECT_EQ(at(0x4080, 2), (Bytes8{0xAB, 0xCD}));
+    EXPECT_EQ(at(0x8010, 2), (Bytes8{0x56, 0xAA}));
+    EXPECT_EQ(at(0xD000, 2), (Bytes8{0x77, 0x00}));
+    EXPECT_EQ(at(0x3FFF, 1), Bytes8{0x00});
+    EXPECT_EQ(at(0x3FF0, 1), Bytes8{0x92});
+    auto log = GameLog();
+    for (const char* name : {"odd", "text", "empty", "no address", "across the code's end", "far",
+                             "below", "not there", "any", "short jump"}) {
+        EXPECT_NE(log.find("Patch \"" + std::string{name} + "\" isn't applied"), std::string::npos)
+            << name;
+    }
+
+    // Loaded: the code and some of the data are read-only now.
+    Add(offset("live code", "60", "445566"));
+    EXPECT_EQ(at(0x60, 4), (Bytes8{0x44, 0x55, 0x66, 0xCC}));
+    Add(offset("live read-only data", "4080", "EF"));
+    EXPECT_EQ(at(0x4080, 2), (Bytes8{0xEF, 0xCD}));
+    Add(offset("live RELRO", "8000", "12"));
+    EXPECT_EQ(at(0x8000, 2), (Bytes8{0x12, 0xAA}));
+    Add(offset("live data", "C000", "34"));
+    EXPECT_EQ(at(0xC000, 2), (Bytes8{0x34, 0xAA}));
+
+    // What was patched for the host is replaced as a whole or not at all.
+    const auto patched = at(0x40, 10);
+    ASSERT_EQ(patched[0], 0xE9);
+    Add(offset("its end", "42", "90"));
+    Add(offset("its start", "3E", "909090"));
+    EXPECT_EQ(at(0x40, 10), patched);
+    EXPECT_EQ(at(0x3E, 2), (Bytes8{0xCC, 0xCC}));
+    Add(offset("all of it", "40", "90909090909090909090"));
+    EXPECT_EQ(at(0x40, 10), Bytes8(10, 0x90));
+    Add(offset("a part, now", "42", "91"));
+    EXPECT_EQ(at(0x42, 1), Bytes8{0x91});
+
+    // One for the next game waits for it, and it doesn't get the last one's.
+    NewEmulator();
+    Add(offset("next", "62", "99"));
+    run();
+    EXPECT_EQ(at(0x60, 4), (Bytes8{0xCC, 0xCC, 0x99, 0xCC}));
 }
 
 // The game's own settings are read before its log starts, and the next game doesn't keep them.

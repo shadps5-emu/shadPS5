@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <iostream>
 #include <optional>
+#include <string>
+#include <utility>
 #include <variant>
 
 #ifdef _WIN32
@@ -17,6 +19,7 @@
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
 #include "core/ipc/ipc.h"
+#include "core/memory_patcher.h"
 #include "core/user_settings.h"
 #include "emulator.h"
 #include "input/controller.h"
@@ -48,6 +51,7 @@ Core::IPC::Commands LauncherCommands(Core::Emulator& emulator) {
             [](const std::string& game_id) {
                 WindowSDL::Post([game_id](WindowSDL&) { Input::LoadBindings(game_id); });
             },
+        .patch_memory = [](Core::MemoryPatch patch) { Core::MemoryPatcher::Add(std::move(patch)); },
         // No one is left to resume it.
         .closed = [] { DebugState.ResumeGuestThreads(); },
     };
@@ -58,6 +62,14 @@ Core::IPC::Commands LauncherCommands(Core::Emulator& emulator) {
 [[noreturn]] void Quit(int status) {
     Common::Log::Flush();
     std::_Exit(status);
+}
+
+// Until the launcher starts the game. Ends the emulator if it's stopped instead.
+void WaitForLauncher(Core::IPC& ipc) {
+    if (!ipc.WaitForStart()) {
+        LOG_INFO(Loader, "The launcher stopped the emulator before the game started");
+        Quit(0);
+    }
 }
 
 } // namespace
@@ -120,6 +132,8 @@ int main(int argc, char** argv) {
             LOG_ERROR(Loader, "The launcher didn't answer");
             Quit(1);
         }
+        // The patches come first, and the game has to be loaded with them.
+        WaitForLauncher(*ipc);
     }
     emulator.SetWindowed(!cli.headless);
     if (!emulator.Run(*eboot_path, cli.game_args, cli.override_root, cli.log_append)) {
@@ -128,9 +142,9 @@ int main(int argc, char** argv) {
         }
         return 1;
     }
-    if (ipc && !ipc->WaitForStart()) {
-        LOG_INFO(Loader, "The launcher stopped the emulator before the game started");
-        Quit(0);
+    if (ipc) {
+        // It may have been stopped while the game was loaded.
+        WaitForLauncher(*ipc);
     }
     emulator.Start();
 }

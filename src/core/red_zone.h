@@ -5,11 +5,13 @@
 //   2026-12-28  Keeps the game's data below the stack pointer from Windows' exceptions. The idea,
 //               to move the memory accesses to code that lowers the stack pointer around them, is
 //               shadPS4's. This is a smaller one of our own.
+//   2026-12-29  The result has where the code was moved from, for the memory patches.
 
 #pragma once
 
 #include <map>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "common/types.h"
@@ -27,6 +29,8 @@ struct Result {
     u64 is_protected{};
     /// Those that couldn't be moved.
     u64 missed{};
+    /// The code that was moved, by address, and its length.
+    std::vector<std::pair<u8*, u32>> moved;
 };
 
 /// Where the functions start, by the binary search table of a loaded module's .eh_frame_hdr.

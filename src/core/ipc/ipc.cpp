@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-29  shadPS4's protocol, as shadLauncher5 speaks it: see ipc.h.
+//   2026-12-29  PATCH_MEMORY.
 
 #include <array>
 #include <charconv>
@@ -82,7 +83,8 @@ IPC::IPC(std::istream& in, std::ostream& out, Commands commands)
 IPC::~IPC() = default;
 
 bool IPC::Connect(std::chrono::milliseconds timeout) {
-    m_state->out << ";#IPC_ENABLED\n;ENABLE_EMU_CONTROL\n;#IPC_END\n" << std::flush;
+    m_state->out << ";#IPC_ENABLED\n;ENABLE_MEMORY_PATCH\n;ENABLE_EMU_CONTROL\n;#IPC_END\n"
+                 << std::flush;
     std::unique_lock lock{m_state->mutex};
     m_state->changed.wait_for(lock, timeout, [&] { return m_state->run || m_state->stopped; });
     return m_state->run && !m_state->stopped;
@@ -111,7 +113,6 @@ void IPC::ReadCommands(State& state) {
         return true;
     };
     bool paused = false;
-    bool warned = false;
 
     while (read()) {
         if (line.empty()) {
@@ -144,14 +145,35 @@ void IPC::ReadCommands(State& state) {
                 Call(commands.reload_inputs, line);
             }
         } else if (line == "PATCH_MEMORY") {
-            // Its name, offset, value, target, size, whether it's an offset, whether it's little
-            // endian, its mask and the mask's offset. All are read: they aren't commands.
-            constexpr int Arguments = 9;
-            for (int i = 0; i < Arguments && read(); i++) {
+            // Its text may need the allocator, and applying it the log: neither can be counted on
+            // while the game is paused.
+            if (paused) {
+                Call(commands.resume);
             }
-            if (!warned && !paused) {
-                warned = true;
-                LOG_WARNING(Core, "The launcher's memory patches aren't supported yet");
+            // All of the arguments are read, whatever they are: they aren't commands.
+            MemoryPatch patch;
+            for (auto* text :
+                 {&patch.name, &patch.address, &patch.value, &patch.target, &patch.size}) {
+                read();
+                *text = line;
+            }
+            std::array<std::optional<int>, 4> numbers;
+            for (auto& number : numbers) {
+                number = read() ? ParseInt(line) : std::nullopt;
+            }
+            const auto [is_offset, little_endian, mask, mask_offset] = numbers;
+            if (is_offset && little_endian && mask && mask_offset && *mask >= 0 &&
+                *mask <= static_cast<int>(MemoryPatch::Mask::PatternJump)) {
+                patch.is_offset = *is_offset != 0;
+                patch.little_endian = *little_endian != 0;
+                patch.mask = static_cast<MemoryPatch::Mask>(*mask);
+                patch.mask_offset = *mask_offset;
+                Call(commands.patch_memory, std::move(patch));
+            } else {
+                LOG_ERROR(Core, "The launcher sent a patch that isn't one: \"{}\"", patch.name);
+            }
+            if (paused) {
+                Call(commands.pause);
             }
         } else {
             state.out << ";UNKNOWN CMD: " << line << std::endl;

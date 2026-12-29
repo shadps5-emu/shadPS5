@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-29  shadPS4's protocol, as shadLauncher5 speaks it. The commands are given to it, the
-//               end of the input ends it, and a bad number doesn't stop the emulator. No memory
-//               patches, as shadPS5 has no patcher yet: they are read and left out.
+//               end of the input ends it, and a bad number doesn't stop the emulator.
+//   2026-12-29  PATCH_MEMORY. The game is loaded once START comes, after its patches.
 
 #pragma once
 
@@ -14,6 +14,8 @@
 #include <memory>
 #include <string>
 
+#include "core/memory_patcher.h"
+
 namespace Core {
 
 /**
@@ -22,18 +24,19 @@ namespace Core {
  * It's on when the launcher sets the environment variable SHADPS5_ENABLE_IPC to "true". Everything
  * is UTF-8 lines. The emulator's start with ';', on stderr:
  *   #IPC_ENABLED, its capabilities, #IPC_END
- * ENABLE_EMU_CONTROL is PAUSE, RESUME, STOP and TOGGLE_FULLSCREEN. ENABLE_MEMORY_PATCH, for
- * PATCH_MEMORY, isn't sent.
+ * ENABLE_EMU_CONTROL is PAUSE, RESUME, STOP and TOGGLE_FULLSCREEN. ENABLE_MEMORY_PATCH is
+ * PATCH_MEMORY.
  *
  * The launcher's come on stdin, each argument on its own line:
- *   RUN                      sent after #IPC_END: load the game
- *   START                    run it
+ *   RUN                      sent after #IPC_END: the launcher is there
+ *   START                    load the game, with the patches sent before, and run it
  *   PAUSE, RESUME
  *   STOP                     end the emulator
  *   TOGGLE_FULLSCREEN
  *   ADJUST_VOLUME volume is_game_specific
  *   RELOAD_INPUTS game_id
- *   PATCH_MEMORY and its nine arguments
+ *   PATCH_MEMORY name address value target size is_offset little_endian mask mask_offset
+ *                            see MemoryPatch
  */
 class IPC {
 public:
@@ -47,6 +50,8 @@ public:
         std::function<void()> toggle_fullscreen;
         std::function<void(int volume, bool game_specific)> adjust_volume;
         std::function<void(const std::string& game_id)> reload_inputs;
+        // Not called while the game is paused: it's resumed for that.
+        std::function<void(MemoryPatch patch)> patch_memory;
         // The launcher is gone, or closed its end: no command comes after it.
         std::function<void()> closed;
     };

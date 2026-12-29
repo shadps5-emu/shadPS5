@@ -192,6 +192,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/aerolib.cpp
     ${CMAKE_SOURCE_DIR}/src/core/aerolib/stubs.cpp
     ${CMAKE_SOURCE_DIR}/src/core/cpu_patches.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/memory_patcher.cpp
     ${CMAKE_SOURCE_DIR}/src/core/debug_state.cpp
     ${CMAKE_SOURCE_DIR}/src/core/exception_log.cpp
     ${CMAKE_SOURCE_DIR}/src/core/red_zone.cpp

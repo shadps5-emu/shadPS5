@@ -610,6 +610,14 @@ TEST(RedZoneTest, KeepsTheDataWhenAWriteFaults) {
     // The writes, and the read of the switch's table.
     EXPECT_EQ(result.is_protected, 5u);
     EXPECT_EQ(result.missed, 0u);
+    // It says where all of the changes are.
+    auto unmoved = original;
+    for (const auto& [at, length] : result.moved) {
+        EXPECT_EQ(*at, 0xE9);
+        std::copy_n(at, length, unmoved.begin() + (at - code));
+    }
+    EXPECT_FALSE(result.moved.empty());
+    EXPECT_TRUE(std::equal(unmoved.begin(), unmoved.end(), code));
     EXPECT_TRUE(std::equal(original.begin() + zeros, original.begin() + zeros + 16, code + zeros));
     EXPECT_TRUE(std::equal(original.begin() + caller, original.end(), code + caller));
 

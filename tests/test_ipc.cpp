@@ -66,6 +66,15 @@ protected:
                     Record("volume " + std::to_string(volume) + (game_specific ? " game" : ""));
                 },
             .reload_inputs = [this](const std::string& id) { Record("inputs " + id); },
+            .patch_memory =
+                [this](Core::MemoryPatch patch) {
+                    std::string what = "patch " + patch.name + '|' + patch.address + '|' +
+                                       patch.value + '|' + patch.target + '|' + patch.size;
+                    what += patch.is_offset ? " offset" : "";
+                    what += patch.little_endian ? " little" : "";
+                    Record(what + ' ' + std::to_string(static_cast<int>(patch.mask)) + ' ' +
+                           std::to_string(patch.mask_offset));
+                },
             .closed = [this] { Record("closed"); },
         };
     }
@@ -106,8 +115,8 @@ using Calls = std::vector<std::string>;
 TEST_F(IpcTest, Handshake) {
     pipe.Send("RUN\n");
     EXPECT_TRUE(ipc.Connect(10s));
-    // What both of the launchers look for. No ENABLE_MEMORY_PATCH: there's no patcher.
-    EXPECT_EQ(out.str(), ";#IPC_ENABLED\n;ENABLE_EMU_CONTROL\n;#IPC_END\n");
+    // What both of the launchers look for.
+    EXPECT_EQ(out.str(), ";#IPC_ENABLED\n;ENABLE_MEMORY_PATCH\n;ENABLE_EMU_CONTROL\n;#IPC_END\n");
     pipe.Send("START\n");
     EXPECT_TRUE(ipc.WaitForStart());
 }
@@ -137,9 +146,22 @@ TEST_F(IpcTest, Commands) {
     EXPECT_EQ(out.str(), "");
 }
 
+TEST_F(IpcTest, MemoryPatches) {
+    pipe.Send("PATCH_MEMORY\nSTOP\n0x10\n9090\n\n\n1\n0\n0\n0\n");
+    pipe.Send("PATCH_MEMORY\n60 FPS\n48 ?? 8B\n01\nCC CC\n6\n0\n1\n2\n-4\n");
+    // The game is resumed for one that comes while it's paused, and then paused again.
+    pipe.Send("PAUSE\nPATCH_MEMORY\ncheat\n20\n90\n\n\n1\n0\n0\n0\nRESUME\n");
+    // Cut off.
+    pipe.Send("PATCH_MEMORY\nlast\n20\n");
+    EXPECT_EQ(Finish(), (Calls{"patch STOP|0x10|9090|| offset 0 0",
+                               "patch 60 FPS|48 ?? 8B|01|CC CC|6 little 2 -4", "pause", "resume",
+                               "patch cheat|20|90|| offset 0 0", "pause", "resume", "closed"}));
+}
+
 // Neither a patch's arguments nor anything wrong is taken for a command, or stops the emulator.
 TEST_F(IpcTest, WhatItCantDo) {
-    pipe.Send("PATCH_MEMORY\nSTOP\n0x10\n90\n\n\n1\n0\n0\n0\nPAUSE\n");
+    pipe.Send("PATCH_MEMORY\nSTOP\n0x10\n90\n\n\n1\n0\n3\n0\n");
+    pipe.Send("PATCH_MEMORY\nSTOP\n0x10\n90\n\n\n1\nx\n0\n0\nPAUSE\n");
     pipe.Send("ADJUST_VOLUME\nloud\n0\nADJUST_VOLUME\n-5\n0\nADJUST_VOLUME\n99999999999\n0\n");
     pipe.Send("DANCE\n\nRESUME\r\nADJUST_VOLUME\n");
     EXPECT_EQ(Finish(), (Calls{"pause", "resume", "closed"}));

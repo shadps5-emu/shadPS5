@@ -27,6 +27,7 @@
 //               former with SSE; here they keep the flags and the registers' upper halves. movntss
 //               and movntsd become plain stores.
 //   2026-12-28  ProtectRedZones.
+//   2026-12-29  WriteCode and WriteReadOnly, for the memory patches.
 
 #include <algorithm>
 #include <array>
@@ -51,6 +52,7 @@
 #include "common/signal_context.h"
 #include "common/types.h"
 #include "core/cpu_patches.h"
+#include "core/debug_state.h"
 #include "core/signals.h"
 #include "core/tls.h"
 
@@ -649,11 +651,13 @@ static u64 TryPatchAot(void* code_address, u64 code_size) {
 }
 #endif
 
-// Makes the host pages of [code, code + size) writable, as well as readable and executable, for
-// as long as it lives. A module's code is read-only and executable once it's loaded.
+// Makes the host pages of [code, code + size) writable, as well as what they are, for as long as it
+// lives. A module's code is read-only and executable once it's loaded, and the rest of what it
+// can't write only read-only. The caller says so if it can't: logging has to wait if the game is
+// paused.
 class CodeWriteScope {
 public:
-    CodeWriteScope(u8* code, u64 size) {
+    CodeWriteScope(u8* code, u64 size, bool executable = true) {
 #ifdef _WIN32
         SYSTEM_INFO info{};
         GetSystemInfo(&info);
@@ -667,13 +671,13 @@ public:
         start = reinterpret_cast<void*>(first);
         length = last - first;
 #ifdef _WIN32
-        writable = VirtualProtect(start, length, PAGE_EXECUTE_READWRITE, &old_protection) != 0;
+        writable =
+            VirtualProtect(start, length, executable ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE,
+                           &old_protection) != 0;
 #else
-        writable = mprotect(start, length, PROT_READ | PROT_WRITE | PROT_EXEC) == 0;
+        protection = PROT_READ | (executable ? PROT_EXEC : 0);
+        writable = mprotect(start, length, protection | PROT_WRITE) == 0;
 #endif
-        if (!writable) {
-            LOG_ERROR(Core, "Can't make the code at {} writable to patch it", fmt::ptr(code));
-        }
     }
 
     ~CodeWriteScope() {
@@ -684,7 +688,7 @@ public:
         DWORD previous{};
         VirtualProtect(start, length, old_protection, &previous);
 #else
-        mprotect(start, length, PROT_READ | PROT_EXEC);
+        mprotect(start, length, protection);
 #endif
     }
 
@@ -698,6 +702,8 @@ private:
     u64 length{};
 #ifdef _WIN32
     DWORD old_protection{};
+#else
+    int protection{};
 #endif
 };
 
@@ -718,6 +724,7 @@ static bool TryPatchJit(void* code_address) {
 
     const CodeWriteScope write_scope{code, ZYDIS_MAX_INSTRUCTION_LENGTH};
     if (!write_scope.writable) {
+        LOG_ERROR(Core, "Can't make the code at {} writable to patch it", fmt::ptr(code));
         return false;
     }
     return TryPatch(code, module).first;
@@ -1155,8 +1162,71 @@ RedZone::Result ProtectRedZones(u64 segment_addr, u64 segment_size,
     const u64 size = std::min<u64>(segment_size, module->end - code);
     // The fs accesses that are patched later need the rest.
     const size_t space = module->trampoline_size / 8 * 7;
-    return RedZone::Protect({code, size}, functions, module->patched, segments,
-                            module->trampoline_gen, space);
+    auto result = RedZone::Protect({code, size}, functions, module->patched, segments,
+                                   module->trampoline_gen, space);
+    module->patched.insert(result.moved.begin(), result.moved.end());
+    return result;
+}
+
+bool WriteCode(u8* code, std::span<const u8> bytes) {
+    // Before the threads are paused, as one of them may be patching an instruction.
+    std::scoped_lock modules_lock{modules_mutex};
+    auto* module = GetModule(code);
+    if (module == nullptr) {
+        return false;
+    }
+    std::unique_lock lock{module->mutex};
+
+    u8* const end = code + bytes.size();
+    auto first = module->patched.lower_bound(code);
+    if (first != module->patched.begin()) {
+        const auto& [before, length] = *std::prev(first);
+        if (before + length > code) {
+            LOG_ERROR(Core, "The code at {} was patched for the host with what's before it",
+                      fmt::ptr(code));
+            return false;
+        }
+    }
+    const auto last = module->patched.lower_bound(end);
+    if (first != last) {
+        const auto& [at, length] = *std::prev(last);
+        if (at + length > end) {
+            LOG_ERROR(Core, "The code at {} was patched for the host with what's after it",
+                      fmt::ptr(at));
+            return false;
+        }
+    }
+
+    const bool was_paused = DebugState.IsGuestThreadsPaused();
+    if (!was_paused) {
+        DebugState.PauseGuestThreads();
+    }
+    bool written = false;
+    {
+        const CodeWriteScope write_scope{code, bytes.size()};
+        written = write_scope.writable;
+        if (written) {
+            std::memcpy(code, bytes.data(), bytes.size());
+        }
+    }
+    if (!was_paused) {
+        DebugState.ResumeGuestThreads();
+    }
+    if (written) {
+        // These are the game's own instructions again, to patch if they need it.
+        std::erase_if(module->trapped_tsc_reads,
+                      [&](const auto& read) { return read.first >= code && read.first < end; });
+        module->patched.erase(first, last);
+    }
+    return written;
+}
+
+bool WriteReadOnly(u8* data, std::span<const u8> bytes) {
+    const CodeWriteScope write_scope{data, bytes.size(), /*executable=*/false};
+    if (write_scope.writable) {
+        std::memcpy(data, bytes.data(), bytes.size());
+    }
+    return write_scope.writable;
 }
 
 } // namespace Core

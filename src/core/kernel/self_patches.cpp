@@ -10,6 +10,7 @@
 //   2026-12-28  Windows overwrites what the guest has in its red zone when a memory access faults,
 //               so those accesses are moved to where they can't do that. redzone_patches in the
 //               settings turns it off.
+//   2026-12-29  The launcher's memory patches, before the instructions'.
 
 #include <chrono>
 
@@ -23,9 +24,10 @@
 
 namespace Core::SelfPatches {
 
-void SetMainImage(std::string_view name, VAddr image_base, u64 image_size) {
-    // TODO: game patches, which need the main image's address.
+void SetMainImage(std::string_view name, VAddr image_base, u64 image_size,
+                  std::span<const MemoryPatcher::Segment> segments) {
     LOG_DEBUG(Core_Linker, "Main image {} at {:#x}, size {:#x}", name, image_base, image_size);
+    MemoryPatcher::SetMainImage(image_base, segments);
 }
 
 #ifdef ARCH_X86_64
