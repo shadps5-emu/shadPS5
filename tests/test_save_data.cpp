@@ -707,11 +707,11 @@ TEST_F(SaveDataTest, Params) {
 TEST_F(SaveDataTest, Icon) {
     ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
     const auto point = Point("/savedata0");
-    std::string data(SAVE_DATA_ICON_MAX_SIZE + 1, 'i');
+    std::string data(9_MB, 'i');
     ProsperoSaveDataIcon icon{data.data(), data.size(), 5, {}};
     EXPECT_EQ(sceSaveDataSaveIcon(&point, &icon), PROSPERO_OK);
     EXPECT_EQ(ReadHost(saves / "save" / "sce_sys" / "icon0.png"), "iiiii");
-    icon.data_size = SAVE_DATA_ICON_MAX_SIZE;
+    icon.data_size = data.size();
     EXPECT_EQ(sceSaveDataSaveIcon(&point, &icon), PROSPERO_OK);
     constexpr s32 BAD = PROSPERO_SAVE_DATA_ERROR_PARAMETER;
     icon.data_size++;

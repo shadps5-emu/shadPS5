@@ -13,6 +13,7 @@
 //               //Void Terrarium++ writes all of its saves so.
 //   2026-12-25  sceSaveDataGetEventResult, with the events of Umount2's and Commit's backups. No
 //               backup is made: they end at once.
+//   2026-12-29  An icon can be of any size.
 //   2026-12-29  The save data memory, as shadPS4 has it. Unity's settings are in it. It's written
 //               to its save's memory.dat each time it's set, so Sync has nothing left to write.
 
@@ -941,10 +942,15 @@ s32 PS5_SYSV_ABI sceSaveDataSaveIcon(const ProsperoSaveDataMountPoint* mount_poi
     if (!g_initialized) {
         return PROSPERO_SAVE_DATA_ERROR_NOT_INITIALIZED;
     }
-    if (mount_point == nullptr || icon == nullptr || icon->buf == nullptr || icon->data_size == 0 ||
-        icon->data_size > icon->buf_size || icon->data_size > SAVE_DATA_ICON_MAX_SIZE) {
+    if (mount_point == nullptr || icon == nullptr) {
         LOG_ERROR(Lib_SaveData, "mount_point = {}, icon = {}", fmt::ptr(mount_point),
                   fmt::ptr(icon));
+        return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    }
+    // Any size: Silksong's is a PNG of 776x436 that takes 8 MB.
+    if (icon->buf == nullptr || icon->data_size == 0 || icon->data_size > icon->buf_size) {
+        LOG_ERROR(Lib_SaveData, "Bad icon: buf = {}, data size = {}, buffer size = {}",
+                  fmt::ptr(icon->buf), icon->data_size, icon->buf_size);
         return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
     }
     LOG_INFO(Lib_SaveData, "mount_point = {}, size = {}",
@@ -1000,8 +1006,8 @@ s32 PS5_SYSV_ABI sceSaveDataSetupSaveDataMemory2(const ProsperoSaveDataMemorySet
             std::max(SAVE_DATA_BLOCKS_MIN,
                      (setup->memory_size + SAVE_DATA_BLOCK_SIZE - 1) / SAVE_DATA_BLOCK_SIZE);
         const auto* icon = setup->init_icon;
-        const bool has_icon = icon != nullptr && icon->buf != nullptr &&
-                              icon->data_size <= std::min(icon->buf_size, SAVE_DATA_ICON_MAX_SIZE);
+        const bool has_icon =
+            icon != nullptr && icon->buf != nullptr && icon->data_size <= icon->buf_size;
         if (!CreateSave(save, blocks, !has_icon) ||
             (setup->init_param != nullptr &&
              !WriteSaveFile(ParamPath(save), setup->init_param, sizeof(*setup->init_param))) ||
@@ -1097,8 +1103,7 @@ s32 PS5_SYSV_ABI sceSaveDataSetSaveDataMemory2(const ProsperoSaveDataMemorySet2*
         return PROSPERO_SAVE_DATA_ERROR_INTERNAL;
     }
     if (const auto* icon = set->icon; icon != nullptr) {
-        if (icon->buf == nullptr ||
-            icon->data_size > std::min(icon->buf_size, SAVE_DATA_ICON_MAX_SIZE)) {
+        if (icon->buf == nullptr || icon->data_size > icon->buf_size) {
             LOG_ERROR(Lib_SaveData, "Bad icon");
             return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
         }
