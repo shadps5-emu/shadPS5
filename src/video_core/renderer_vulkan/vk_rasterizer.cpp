@@ -21,6 +21,8 @@
 //   2026-12-27  Checkpoints with the shader's hash, for a lost device.
 //   2026-12-29  A DCC decompression isn't drawn: Unity's has a white pixel shader.
 //   2026-12-29  The checkpoints have the buffers and images of their draw or dispatch.
+//   2026-12-29  Vertex buffers are bound with their sizes in any case, and a buffer of zeros in
+//               place of a missing vertex or index buffer: a draw can't read past them.
 
 #include "common/div_ceil.h"
 #include "core/debug_state.h"
@@ -87,6 +89,12 @@ void Rasterizer::SetCheckpointResources(const Pipeline* pipeline) {
     };
     for (const auto& buffer : buffer_infos) {
         add({"buffer", to_u64(buffer.buffer), buffer.offset, buffer.range, {}, {}});
+    }
+    // With the vertices, indices and arguments.
+    for (const auto& buffer : bound_buffers) {
+        if (!(buffer.src_access & vk::AccessFlagBits2::eShaderRead)) {
+            add({"input", to_u64(buffer.buffer->Handle()), buffer.offset, buffer.size, {}, {}});
+        }
     }
     u32 index = 0;
     for (const auto* stage : pipeline->GetStages()) {
@@ -927,22 +935,31 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
             host_buffers.emplace_back(host_buffer_info->buffer->Handle());
             host_offsets.push_back(host_buffer_info->offset + buffer.base_address -
                                    host_buffer_info->base_address);
+            host_sizes.push_back(mapped_size);
         } else {
-            host_buffers.emplace_back(VK_NULL_HANDLE);
+            static std::atomic<u32> num_logged{};
+            if (num_logged < 16 && num_logged++ < 16) {
+                LOG_WARNING(Render_Vulkan,
+                            "Shader {:#x} has no vertex buffer {}: address {:#x}, stride {}, "
+                            "{} records",
+                            GetCheckpoint(pipeline)[0], host_buffers.size(),
+                            static_cast<u64>(buffer.base_address), buffer.GetStride(),
+                            buffer.num_records);
+            }
+            const auto* null_buffer = buffer_cache.GetNullInputBuffer();
+            host_buffers.emplace_back(null_buffer->Handle());
             host_offsets.push_back(0);
+            host_sizes.push_back(null_buffer->SizeBytes());
         }
-        host_sizes.push_back(mapped_size);
         host_strides.push_back(buffer.GetStride());
     }
 
     const auto cmdbuf = scheduler.CommandBuffer();
     const auto num_buffers = guest_buffers.size();
-    if (instance.IsVertexInputDynamicState()) {
-        cmdbuf.bindVertexBuffers(0, num_buffers, host_buffers.data(), host_offsets.data());
-    } else {
-        cmdbuf.bindVertexBuffers2(0, num_buffers, host_buffers.data(), host_offsets.data(),
-                                  host_sizes.data(), host_strides.data());
-    }
+    // The strides are part of the vertex inputs where those are dynamic.
+    cmdbuf.bindVertexBuffers2(0, num_buffers, host_buffers.data(), host_offsets.data(),
+                              host_sizes.data(),
+                              instance.IsVertexInputDynamicState() ? nullptr : host_strides.data());
 }
 
 void Rasterizer::BindMeshIndexBuffer(Shader::PushData& push_data) {
@@ -1003,8 +1020,13 @@ void Rasterizer::BindIndexBuffer(u32 index_offset, bool is_indirect) {
                                    vk::AccessFlagBits2::eIndexRead);
         index_buffer = buffer->Handle();
         buffer_offset = offset;
-    } else if (!instance.IsMaintenance6Supported()) {
-        const auto* null_buffer = buffer_cache.GetNullIndexBuffer();
+    } else {
+        static std::atomic<u32> num_logged{};
+        if (num_logged < 16 && num_logged++ < 16) {
+            LOG_WARNING(Render_Vulkan, "A draw has no index buffer: address {:#x}, {} indices",
+                        index_address, num_indices);
+        }
+        const auto* null_buffer = buffer_cache.GetNullInputBuffer();
         index_buffer_size = static_cast<u32>(null_buffer->SizeBytes());
         needs_barrier |= runtime.IsBufferAccessed(null_buffer, 0, index_buffer_size);
         bound_buffers.emplace_back(null_buffer, 0, index_buffer_size,

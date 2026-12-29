@@ -15,6 +15,7 @@
 //   2026-12-28  A download leaves the pages alone that the CPU has written after the GPU. The GPU's
 //               old data could replace commands that the game had just written there.
 //   2026-12-28  The same for a part of a page, by a hash of what it had before the GPU wrote it.
+//   2026-12-29  The null index buffer is always there, and vertex buffers use it too.
 
 #include <algorithm>
 #include <array>
@@ -44,7 +45,7 @@
 namespace VideoCore {
 
 static constexpr size_t GDS_BUFFER_SIZE = 64_KB;
-static constexpr size_t NULL_INDEX_BUFFER_SIZE = 16;
+static constexpr size_t NULL_INPUT_BUFFER_SIZE = 16;
 static constexpr size_t STREAM_BUFFER_SIZE = 128_MB;
 constexpr std::optional<u32> CmaskColorExpandedValue(u32 num_samples) {
     switch (num_samples) {
@@ -129,11 +130,9 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     bda_pagetable_buffer = std::make_unique<Buffer>(
         instance, 0, bda_pagetable_size, MemoryType::DeviceLocal, "BDA Page Table Buffer");
     runtime.FillBuffer(bda_pagetable_buffer.get(), 0u, bda_pagetable_size, 0u);
-    if (!instance.IsMaintenance6Supported()) {
-        null_index_buffer = std::make_unique<Buffer>(instance, 0, NULL_INDEX_BUFFER_SIZE,
-                                                     MemoryType::DeviceLocal, "Null Index Buffer");
-        runtime.FillBuffer(null_index_buffer.get(), 0u, NULL_INDEX_BUFFER_SIZE, 0u);
-    }
+    null_input_buffer = std::make_unique<Buffer>(instance, 0, NULL_INPUT_BUFFER_SIZE,
+                                                 MemoryType::DeviceLocal, "Null Input Buffer");
+    runtime.FillBuffer(null_input_buffer.get(), 0u, NULL_INPUT_BUFFER_SIZE, 0u);
 }
 
 BufferCache::~BufferCache() {

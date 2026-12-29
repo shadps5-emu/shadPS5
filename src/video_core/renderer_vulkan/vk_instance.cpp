@@ -736,11 +736,13 @@ void Instance::LogDeviceLost() const {
         // can be that, one of the emulator's own right after it, or a dispatch before it that the
         // GPU still ran beside the others.
         u64 last{};
+        u64 finished = ~u64{0};
         for (const auto& checkpoint : graphics_queue.getCheckpointDataNV()) {
             const u64 index = std::bit_cast<u64>(checkpoint.pCheckpointMarker);
             LOG_ERROR(Render_Vulkan, "GPU checkpoint at {}: {}", vk::to_string(checkpoint.stage),
                       index);
             last = std::max(last, index);
+            finished = std::min(finished, index);
         }
         const u64 first = last > MaxLoggedCheckpoints ? last - MaxLoggedCheckpoints : 0;
         for (u64 index = first + 1; index <= last; ++index) {
@@ -751,11 +753,14 @@ void Instance::LogDeviceLost() const {
                           recent.size[1], recent.size[2]);
             }
         }
-        const auto& last_resources = checkpoint_resources[last % checkpoint_resources.size()];
-        if (last_resources.index == last) {
-            for (u32 i = 0; i < last_resources.count; ++i) {
-                const auto& resource = last_resources.resources[i];
-                LOG_ERROR(Render_Vulkan, "GPU work {}'s {} {:#x}: {:#x}, {:#x}, {}x{}x{} {}", last,
+        // Those the GPU was at: any of them can be the one.
+        constexpr u64 MaxLoggedResources = 16;
+        const u64 first_running = std::max(finished, last - std::min(last, MaxLoggedResources));
+        for (u64 index = first_running; index <= last; ++index) {
+            const auto& work = checkpoint_resources[index % checkpoint_resources.size()];
+            for (u32 i = 0; work.index == index && i < work.count; ++i) {
+                const auto& resource = work.resources[i];
+                LOG_ERROR(Render_Vulkan, "GPU work {}'s {} {:#x}: {:#x}, {:#x}, {}x{}x{} {}", index,
                           resource.kind, resource.handle, resource.address, resource.size,
                           resource.extent[0], resource.extent[1], resource.extent[2],
                           vk::to_string(resource.format));
