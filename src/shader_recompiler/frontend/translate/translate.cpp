@@ -22,6 +22,7 @@
 //   2026-12-25  A vertex shader that culls its primitives keeps them all. ScanVertexFetch knows
 //               what the SGPRs have on both sides of a branch.
 //   2026-12-26  ScanVertexFetch finds the user data with a draw's first vertex and instance.
+//   2026-12-29  The mixed precision instructions read VCC_HI and M0.
 
 #include "common/div_ceil.h"
 #include "common/io_file.h"
@@ -830,6 +831,15 @@ IR::F32 Translator::GetSrcMix(const InstOperand& operand) {
         }
     };
 
+    const auto extract_special = [&](const IR::U32& value) -> IR::F32 {
+        if (!operand.op_sel.op_sel_hi) {
+            return ir.BitCast<IR::F32>(value);
+        }
+        const u32 half = operand.op_sel.op_sel ? 1 : 0;
+        return IR::F32{
+            ir.CompositeExtract(ir.Unpack2x16(AmdGpu::NumberFormat::Float, value), half)};
+    };
+
     IR::F32 value{};
     switch (operand.field) {
     case OperandField::ScalarGPR:
@@ -874,23 +884,14 @@ IR::F32 Translator::GetSrcMix(const InstOperand& operand) {
     case OperandField::ConstFloatNeg_4_0:
         value = get_imm(-4.0f);
         break;
-    case OperandField::VccLo: {
-        if (!operand.op_sel.op_sel_hi) {
-            value = ir.BitCast<IR::F32>(ir.GetVccLo());
-        } else if (operand.op_sel.op_sel) {
-            value = IR::F32{
-                ir.CompositeExtract(ir.Unpack2x16(AmdGpu::NumberFormat::Float, ir.GetVccLo()), 1)};
-        } else {
-            value = IR::F32{
-                ir.CompositeExtract(ir.Unpack2x16(AmdGpu::NumberFormat::Float, ir.GetVccLo()), 0)};
-        }
+    case OperandField::VccLo:
+        value = extract_special(ir.GetVccLo());
         break;
-    }
     case OperandField::VccHi:
-        UNREACHABLE();
+        value = extract_special(ir.GetVccHi());
         break;
     case OperandField::M0:
-        UNREACHABLE();
+        value = extract_special(ir.GetM0());
         break;
     case OperandField::Scc:
         UNREACHABLE();

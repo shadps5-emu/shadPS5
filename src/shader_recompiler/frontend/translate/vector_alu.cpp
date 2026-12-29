@@ -13,6 +13,7 @@
 //               add, the 64-bit shifts with their operands reversed, and a few more.
 //   2026-12-26  Every V_CMPX of 64-bit integers.
 //   2026-12-26  The compares of 16-bit floats, V_RCP_F16, V_FLOOR_F16, V_CEIL_F16 and V_ADD_NC_I16.
+//   2026-12-29  Every V_CMPX of 16-bit integers.
 
 #include <limits>
 #include "shader_recompiler/frontend/opcodes.h"
@@ -527,29 +528,53 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
         return V_CMP_F32(ConditionOp::GE, false, true, inst, true);
 
     case Opcode::V_CMP_LT_I16:
-        return V_CMP_U16(ConditionOp::LT, true, inst);
+        return V_CMP_U16(ConditionOp::LT, true, false, inst);
     case Opcode::V_CMP_EQ_I16:
-        return V_CMP_U16(ConditionOp::EQ, true, inst);
+        return V_CMP_U16(ConditionOp::EQ, true, false, inst);
     case Opcode::V_CMP_LE_I16:
-        return V_CMP_U16(ConditionOp::LE, true, inst);
+        return V_CMP_U16(ConditionOp::LE, true, false, inst);
     case Opcode::V_CMP_GT_I16:
-        return V_CMP_U16(ConditionOp::GT, true, inst);
+        return V_CMP_U16(ConditionOp::GT, true, false, inst);
     case Opcode::V_CMP_NE_I16:
-        return V_CMP_U16(ConditionOp::LG, true, inst);
+        return V_CMP_U16(ConditionOp::LG, true, false, inst);
     case Opcode::V_CMP_GE_I16:
-        return V_CMP_U16(ConditionOp::GE, true, inst);
+        return V_CMP_U16(ConditionOp::GE, true, false, inst);
     case Opcode::V_CMP_LT_U16:
-        return V_CMP_U16(ConditionOp::LT, false, inst);
+        return V_CMP_U16(ConditionOp::LT, false, false, inst);
     case Opcode::V_CMP_EQ_U16:
-        return V_CMP_U16(ConditionOp::EQ, false, inst);
+        return V_CMP_U16(ConditionOp::EQ, false, false, inst);
     case Opcode::V_CMP_LE_U16:
-        return V_CMP_U16(ConditionOp::LE, false, inst);
+        return V_CMP_U16(ConditionOp::LE, false, false, inst);
     case Opcode::V_CMP_GT_U16:
-        return V_CMP_U16(ConditionOp::GT, false, inst);
+        return V_CMP_U16(ConditionOp::GT, false, false, inst);
     case Opcode::V_CMP_NE_U16:
-        return V_CMP_U16(ConditionOp::LG, false, inst);
+        return V_CMP_U16(ConditionOp::LG, false, false, inst);
     case Opcode::V_CMP_GE_U16:
-        return V_CMP_U16(ConditionOp::GE, false, inst);
+        return V_CMP_U16(ConditionOp::GE, false, false, inst);
+    case Opcode::V_CMPX_LT_I16:
+        return V_CMP_U16(ConditionOp::LT, true, true, inst);
+    case Opcode::V_CMPX_EQ_I16:
+        return V_CMP_U16(ConditionOp::EQ, true, true, inst);
+    case Opcode::V_CMPX_LE_I16:
+        return V_CMP_U16(ConditionOp::LE, true, true, inst);
+    case Opcode::V_CMPX_GT_I16:
+        return V_CMP_U16(ConditionOp::GT, true, true, inst);
+    case Opcode::V_CMPX_NE_I16:
+        return V_CMP_U16(ConditionOp::LG, true, true, inst);
+    case Opcode::V_CMPX_GE_I16:
+        return V_CMP_U16(ConditionOp::GE, true, true, inst);
+    case Opcode::V_CMPX_LT_U16:
+        return V_CMP_U16(ConditionOp::LT, false, true, inst);
+    case Opcode::V_CMPX_EQ_U16:
+        return V_CMP_U16(ConditionOp::EQ, false, true, inst);
+    case Opcode::V_CMPX_LE_U16:
+        return V_CMP_U16(ConditionOp::LE, false, true, inst);
+    case Opcode::V_CMPX_GT_U16:
+        return V_CMP_U16(ConditionOp::GT, false, true, inst);
+    case Opcode::V_CMPX_NE_U16:
+        return V_CMP_U16(ConditionOp::LG, false, true, inst);
+    case Opcode::V_CMPX_GE_U16:
+        return V_CMP_U16(ConditionOp::GE, false, true, inst);
 
     case Opcode::V_CMP_CLASS_F32:
         return V_CMP_CLASS_F32(false, inst);
@@ -1601,7 +1626,7 @@ void Translator::V_CMP_U64(ConditionOp op, bool is_signed, bool set_exec, const 
     SetMask(inst.dst[1], result);
 }
 
-void Translator::V_CMP_U16(ConditionOp op, bool is_signed, const GcnInst& inst) {
+void Translator::V_CMP_U16(ConditionOp op, bool is_signed, bool set_exec, const GcnInst& inst) {
     const auto read = [&](const InstOperand& operand) {
         return is_signed ? GetSrc16<IR::U32, true>(operand) : GetSrc16<IR::U32, false>(operand);
     };
@@ -1625,6 +1650,11 @@ void Translator::V_CMP_U16(ConditionOp op, bool is_signed, const GcnInst& inst) 
             UNREACHABLE();
         }
     }();
+    if (set_exec) {
+        // See the V_CMPX note in V_CMP_F32.
+        ir.SetExec(ir.LogicalAnd(ir.GetExec(), result));
+        return;
+    }
     SetMask(inst.dst[1], result);
 }
 

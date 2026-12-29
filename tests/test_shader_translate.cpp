@@ -938,8 +938,9 @@ TEST_F(ShaderCompileTest, RunsShiftsWithAnAdd) {
             0x7E000268,                            // v_mov_b32 v0, s104
             0x7E020269,                            // v_mov_b32 v1, s105
             0x7E040267,                            // v_mov_b32 v2, s103
-            0xF8001807, 0x00020100,                // exp mrt0 v0, v1, v2, off done vm
-            0xBF810000,                            // s_endpgm
+            0xF8001807,
+            0x00020100, // exp mrt0 v0, v1, v2, off done vm
+            0xBF810000, // s_endpgm
         }});
     }
     for (u32 shift = 1; shift <= 4; shift++) {
@@ -1133,6 +1134,112 @@ TEST_F(ShaderCompileTest, EndsLoopsThatDoNotEnd) {
     pixel = Render();
     ASSERT_TRUE(pixel.has_value());
     EXPECT_EQ((*pixel)[0], 0x2000u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The compares of 16-bit integers that write EXEC.
+TEST_F(ShaderCompileTest, Runs16BitComparesToExec) {
+    // v_cmpx_{lt,eq,le,gt,ne,ge}_{i,u}16 v4, v5, and whether each lets the lanes go on.
+    struct Case {
+        u32 opcode;
+        std::array<bool, 3> passes; // less, equal and greater
+        bool is_signed;
+    };
+    std::vector<Case> cases;
+    for (const bool is_signed : {true, false}) {
+        const u32 first = is_signed ? 0x99 : 0xB9;
+        cases.push_back({first, {true, false, false}, is_signed});
+        cases.push_back({first + 1, {false, true, false}, is_signed});
+        cases.push_back({first + 2, {true, true, false}, is_signed});
+        cases.push_back({first + 3, {false, false, true}, is_signed});
+        cases.push_back({first + 4, {true, false, true}, is_signed});
+        cases.push_back({first + 5, {false, true, true}, is_signed});
+    }
+    // The high halves don't count. The first and the last are the other way around unsigned.
+    constexpr std::array<std::array<u32, 2>, 3> Values = {{
+        {0x5FFFF, 0x10001},
+        {0x1FFFF, 0x2FFFF},
+        {0x10001, 0x5FFFF},
+    }};
+    struct alignas(256) Code {
+        std::array<u32, 9> words;
+    };
+    std::vector<Code> programs;
+    for (const auto& test : cases) {
+        programs.push_back({{
+            0x7E080200,                       // v_mov_b32 v4, s0
+            0x7E0A0201,                       // v_mov_b32 v5, s1
+            0x7E0C0281,                       // v_mov_b32 v6, 1
+            0x7C000B04 | (test.opcode << 17), // v_cmpx v4, v5
+            0x7E0C0282,                       // v_mov_b32 v6, 2
+            0xBEFE04C1,                       // s_mov_b64 exec, -1
+            0xF800180F,
+            0x06060606, // exp mrt0 v6, v6, v6, v6 done vm
+            0xBF810000, // s_endpgm
+        }});
+    }
+    for (size_t i = 0; i < cases.size(); i++) {
+        for (size_t j = 0; j < Values.size(); j++) {
+            SCOPED_TRACE(i * 10 + j);
+            AmdGpu::ShaderMapReset();
+            SetRenderShaders(programs[i].words, Values[j]);
+            const auto address = reinterpret_cast<VAddr>(programs[i].words.data());
+            AmdGpu::ShaderMapAdd(
+                address, {.code_size_bytes = sizeof(programs[i].words), .hash = 0xC000 + i});
+            ASSERT_TRUE(Compile());
+            const auto pixel = Render();
+            ASSERT_TRUE(pixel.has_value());
+            const size_t order = cases[i].is_signed ? j : 2 - j;
+            EXPECT_EQ((*pixel)[0], cases[i].passes[order] ? 2u : 1u);
+        }
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// V_MAD_MIX_F32 of VCC_HI and M0, as a float and as either half's 16-bit one.
+TEST_F(ShaderCompileTest, RunsMixedPrecisionOfSpecialRegisters) {
+    struct Case {
+        u32 source;    // 107 VCC_HI, 124 M0
+        u32 op_sel;    // the high half
+        u32 op_sel_hi; // 16 bits
+        u32 value;
+        float expected;
+    };
+    const std::vector<Case> cases = {
+        {107, 0, 0, std::bit_cast<u32>(2.5f), 2.5f},
+        {107, 0, 1, 0x42004000, 2.0f},
+        {107, 1, 1, 0x42004000, 3.0f},
+        {124, 0, 0, std::bit_cast<u32>(2.5f), 2.5f},
+        {124, 0, 1, 0x42004000, 2.0f},
+        {124, 1, 1, 0x42004000, 3.0f},
+    };
+    struct alignas(256) Code {
+        std::array<u32, 6> words;
+    };
+    std::vector<Code> programs;
+    for (const auto& test : cases) {
+        programs.push_back({{
+            0xBE800300 | (test.source << 16), // s_mov_b32 vcc_hi or m0, s0
+            // v_mad_mix_f32 v6, source, 1.0, 0
+            0xCC200006 | (test.op_sel << 11),
+            test.source | (242 << 9) | (128 << 18) | (test.op_sel_hi << 27),
+            0xF800180F,
+            0x06060606, // exp mrt0 v6, v6, v6, v6 done vm
+            0xBF810000, // s_endpgm
+        }});
+    }
+    for (size_t i = 0; i < cases.size(); i++) {
+        SCOPED_TRACE(i);
+        AmdGpu::ShaderMapReset();
+        SetRenderShaders(programs[i].words, std::array<u32, 1>{cases[i].value});
+        const auto address = reinterpret_cast<VAddr>(programs[i].words.data());
+        AmdGpu::ShaderMapAdd(address,
+                             {.code_size_bytes = sizeof(programs[i].words), .hash = 0xD000 + i});
+        ASSERT_TRUE(Compile());
+        const auto pixel = Render();
+        ASSERT_TRUE(pixel.has_value());
+        EXPECT_EQ(std::bit_cast<float>((*pixel)[0]), cases[i].expected);
+    }
     EXPECT_TRUE(NoValidationErrors());
 }
 
@@ -1340,7 +1447,8 @@ TEST_F(ShaderCompileTest, RunsSubDwordInstructions) {
             0x7E080200, // v_mov_b32 v4, s0
             0x7E0A0201, // v_mov_b32 v5, s1
             0x7E0C0202, // v_mov_b32 v6, s2
-            test.instruction[0], test.instruction[1],
+            test.instruction[0],
+            test.instruction[1],
             0xF800180F, // exp mrt0 v6, v6, v6, v6 done vm
             0x06060606,
             0xBF810000, // s_endpgm
@@ -1473,7 +1581,8 @@ TEST_F(ShaderCompileTest, RunsFusedMultiplyAdds) {
             0x7E080200, // v_mov_b32 v4, s0
             0x7E0A0201, // v_mov_b32 v5, s1
             0x7E0C0202, // v_mov_b32 v6, s2
-            test.instruction[0], test.instruction[1],
+            test.instruction[0],
+            test.instruction[1],
             0xF800180F, // exp mrt0 v6, v6, v6, v6 done vm
             0x06060606,
             0xBF810000, // s_endpgm

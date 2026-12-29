@@ -2533,8 +2533,10 @@ enum class Opcode : u32 {
     FLAT_LOAD_SHORT_D16_HI = 149 + (u32)OpcodeMap::OP_MAP_PS5,
     // gfx10's padding after a program's end, which the PS5's tables don't have.
     S_CODE_END = 150 + (u32)OpcodeMap::OP_MAP_PS5,
+    V_CMPX_LE_U16 = 151 + (u32)OpcodeMap::OP_MAP_PS5,
+    V_CMPX_GE_U16 = 152 + (u32)OpcodeMap::OP_MAP_PS5,
     // An instruction no PS5 table has.
-    UNKNOWN = 151 + (u32)OpcodeMap::OP_MAP_PS5,
+    UNKNOWN = 153 + (u32)OpcodeMap::OP_MAP_PS5,
 };
 
 enum class EncodingMask : u32 {
