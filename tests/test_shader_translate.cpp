@@ -1553,6 +1553,7 @@ TEST_F(ShaderCompileTest, RunsFusedMultiplyAdds) {
         std::array<u32, 2> instruction;
         std::array<u32, 3> user_data;
         u32 expected;
+        u32 literal = 0xBF800000; // or an s_nop
     };
     const auto f = [](float value) { return std::bit_cast<u32>(value); };
     // 16-bit floats.
@@ -1571,9 +1572,66 @@ TEST_F(ShaderCompileTest, RunsFusedMultiplyAdds) {
         {"v_fmamk_f16 v6, v4, 10.0, v5", {0x6E0C0B04, 0x4900}, {Two, Three, 0}, 0x4DC0},
         {"v_fmaak_f16 v6, v4, v5, 10.0", {0x700C0B04, 0x4900}, {Two, Three, 0}, 0x4C00},
         {"v_fma_f16 v6, v4, v5, v6", {0xD74B0006, 0x041A0B04}, {Two, Three, Half}, 0x4680},
+        // The two halves by themselves, with an inline constant in the low one alone.
+        {"v_pk_fmac_f16 v6, v4, v5",
+         {0x780C0B04, Nop},
+         {0x42004000, 0x38004200, 0x40003800},
+         0x43004680},
+        {"v_pk_fmac_f16 v6, 1.0, v5", {0x780C0AF2, Nop}, {0, 0x42004200, 0x40003800}, 0x40004300},
+        {"v_sub_nc_i16 v6, v4, v5", {0xD70E0006, 0x00020B04}, {3, 5, 0x70000}, 0x7FFFE},
+        {"v_sub_nc_u16 v6, v4, v5 op_sel:[1,0,1]",
+         {0xD7044806, 0x00020B04},
+         {0x90001, 5, 0x7},
+         0x40007},
+        {"v_mul_lo_u16 v6, v4, v5", {0xD7050006, 0x00020B04}, {0x1234, 0x5678, 0}, 0x0060},
+        {"v_mad_i16 v6, v4, v5, v6", {0xD75E0006, 0x041A0B04}, {0xFFFE, 3, 1}, 0xFFFB},
+        {"v_mad_u16 v6, v4, v5, v6", {0xD7400006, 0x041A0B04}, {7, 3, 1}, 22},
+        {"v_max_i16 v6, v4, v5", {0xD70A0006, 0x00020B04}, {0xFFFF, 1, 0}, 1},
+        {"v_max_u16 v6, v4, v5", {0xD7090006, 0x00020B04}, {0xFFFF, 1, 0}, 0xFFFF},
+        {"v_min_i16 v6, v4, v5", {0xD70C0006, 0x00020B04}, {0xFFFF, 1, 0}, 0xFFFF},
+        {"v_min_u16 v6, v4, v5", {0xD70B0006, 0x00020B04}, {0xFFFF, 1, 0}, 1},
+        {"v_med3_i16 v6, v4, v5, v6", {0xD7580006, 0x041A0B04}, {0xFFFF, 9, 2}, 2},
+        {"v_max3_u16 v6, v4, v5, v6", {0xD7560006, 0x041A0B04}, {0xFFFF, 9, 2}, 0xFFFF},
+        {"v_min3_i16 v6, v4, v5, v6", {0xD7520006, 0x041A0B04}, {0xFFFF, 9, 2}, 0xFFFF},
+        {"v_subrev_f16 v6, v4, v5", {0x680C0B04, Nop}, {Two, Three, 0}, 0x3C00},
+        {"v_rsq_f16 v6, v4", {0x7E0CAD04, Nop}, {0x4400, 0, 0}, Half},
+        {"v_sqrt_f16 v6, v4", {0x7E0CAB04, Nop}, {0x4400, 0, 0}, Two},
+        {"v_log_f16 v6, v4", {0x7E0CAF04, Nop}, {0x4400, 0, 0}, Two},
+        {"v_exp_f16 v6, v4", {0x7E0CB104, Nop}, {Two, 0, 0}, 0x4400},
+        {"v_fract_f16 v6, v4", {0x7E0CBF04, Nop}, {0x4100, 0, 0}, Half},
+        {"v_trunc_f16 v6, v4", {0x7E0CBB04, Nop}, {0xC100, 0, 0}, 0xC000},
+        {"v_rndne_f16 v6, v4", {0x7E0CBD04, Nop}, {0x4300, 0, 0}, 0x4400},
+        {"v_sin_f16 v6, v4", {0x7E0CC104, Nop}, {0, 0, 0}, 0},
+        {"v_cos_f16 v6, v4", {0x7E0CC304, Nop}, {0, 0, 0}, 0x3C00},
+        {"v_cvt_f16_i16 v6, v4", {0x7E0CA304, Nop}, {0xFFFE, 0, 0}, 0xC000},
+        {"v_cvt_f16_u16 v6, v4", {0x7E0CA104, Nop}, {3, 0, 0}, Three},
+        {"v_cvt_i16_f16 v6, v4", {0x7E0CA704, Nop}, {0xC100, 0, 0}, 0xFFFE},
+        {"v_cvt_u16_f16 v6, v4", {0x7E0CA504, Nop}, {0x4100, 0, 0}, 2},
+        // A literal has both halves, wherever it is.
+        {"v_pk_fma_f16 v6, 0x40004200, v4, v5",
+         {0xCC0E4006, 0x1C1608FF},
+         {0x3C003C00, 0x3C003C00, 0},
+         0x42004400,
+         0x40004200},
+        {"v_pk_fma_f16 v6, 0x40004200, v4, 0x40004200",
+         {0xCC0E4006, 0x1BFE08FF},
+         {0x3C003C00, 0, 0},
+         0x44004600,
+         0x40004200},
+        {"v_pk_add_u16 v6, v4, 0x20001",
+         {0xCC0A4006, 0x1801FF04},
+         {0x00050005, 0, 0},
+         0x00070006,
+         0x00020001},
+        {"v_pk_add_i16 v6, v4, -1", {0xCC024006, 0x18018304}, {0x00050005, 0, 0}, 0x00040004},
+        {"v_fma_mix_f32 v6, 0x4200, v4, v5",
+         {0xCC200006, 0x0C1608FF},
+         {f(2), f(1), 0},
+         f(7),
+         0x4200},
     };
     struct alignas(256) Code {
-        std::array<u32, 8> words;
+        std::array<u32, 9> words;
     };
     std::vector<Code> programs;
     for (const auto& test : cases) {
@@ -1583,6 +1641,7 @@ TEST_F(ShaderCompileTest, RunsFusedMultiplyAdds) {
             0x7E0C0202, // v_mov_b32 v6, s2
             test.instruction[0],
             test.instruction[1],
+            test.literal,
             0xF800180F, // exp mrt0 v6, v6, v6, v6 done vm
             0x06060606,
             0xBF810000, // s_endpgm

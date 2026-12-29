@@ -8,6 +8,9 @@
 //               first.
 //   2026-12-24  Typed buffer instructions take the PS5's formats.
 //   2026-12-26  Global and flat loads, as loads from a buffer at their address.
+//   2026-12-29  MIMG's A16 and D16: addresses and data of 16 bits, two in a VGPR.
+
+#include <span>
 
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "video_core/amdgpu/pixel_format.h"
@@ -533,9 +536,21 @@ void Translator::BUFFER_ATOMIC(AtomicOp op, const GcnInst& inst) {
 template <typename T = IR::U32>
 T GetMimgAddress(IR::IREmitter& ir, const GcnInst& inst, u32 index) {
     if (index < inst.mimg_num_vaddr) {
-        return ir.GetVectorReg<T>(IR::VectorReg(inst.mimg_vaddr[index]));
+        const IR::VectorReg reg{inst.mimg_vaddr[index]};
+        const MimgHalf half = inst.mimg_half[index];
+        if (half == MimgHalf::None) {
+            return ir.GetVectorReg<T>(reg);
+        }
+        const u32 is_high = half == MimgHalf::High ? 1 : 0;
+        const IR::U32 both{ir.GetVectorReg<IR::U32>(reg)};
+        if constexpr (std::is_same_v<T, IR::F32>) {
+            return IR::F32{
+                ir.CompositeExtract(ir.Unpack2x16(AmdGpu::NumberFormat::Float, both), is_high)};
+        } else {
+            return ir.BitFieldExtract(both, ir.Imm32(is_high * 16), ir.Imm32(16u));
+        }
     }
-    if (inst.mimg_nsa) {
+    if (inst.mimg_nsa || inst.control.mimg.a16) {
         if constexpr (std::is_same_v<T, IR::F32>) {
             return ir.Imm32(0.f);
         } else {
@@ -543,6 +558,31 @@ T GetMimgAddress(IR::IREmitter& ir, const GcnInst& inst, u32 index) {
         }
     }
     return ir.GetVectorReg<T>(IR::VectorReg(inst.src[0].code) + index);
+}
+
+// The texel's components that an image instruction gives, in VGPRs from dst on. D16's are 16-bit
+// floats, two in each.
+static void SetTexel(IR::IREmitter& ir, const GcnInst& inst, IR::VectorReg dst,
+                     std::span<const IR::F32> components) {
+    if (!inst.control.mimg.d16) {
+        for (const IR::F32& component : components) {
+            ir.SetVectorReg(dst++, component);
+        }
+        return;
+    }
+    // TODO: An image of integers has 16-bit integers.
+    for (size_t i = 0; i < components.size(); i += 2) {
+        const bool is_pair = i + 1 < components.size();
+        IR::U32 value = ir.Pack2x16(
+            AmdGpu::NumberFormat::Float,
+            ir.CompositeConstruct(components[i], is_pair ? components[i + 1] : ir.Imm32(0.f)));
+        if (!is_pair) {
+            // The high half stays.
+            value = ir.BitFieldInsert(ir.GetVectorReg<IR::U32>(dst), value, ir.Imm32(0u),
+                                      ir.Imm32(16u));
+        }
+        ir.SetVectorReg(dst++, value);
+    }
 }
 
 void Translator::IMAGE_LOAD(bool has_mip, const GcnInst& inst) {
@@ -571,13 +611,14 @@ void Translator::IMAGE_LOAD(bool has_mip, const GcnInst& inst) {
     const IR::Value texel =
         ir.ImageRead(ir.ImageHandle(tsharp_low, tsharp_high), body, {}, {}, info);
 
+    boost::container::static_vector<IR::F32, 4> components;
     for (u32 i = 0; i < 4; i++) {
         if (((mimg.dmask >> i) & 1) == 0) {
             continue;
         }
-        IR::F32 value = IR::F32{ir.CompositeExtract(texel, i)};
-        ir.SetVectorReg(dest_reg++, value);
+        components.push_back(IR::F32{ir.CompositeExtract(texel, i)});
     }
+    SetTexel(ir, inst, dest_reg, components);
 }
 
 void Translator::IMAGE_STORE(bool has_mip, const GcnInst& inst) {
@@ -605,12 +646,21 @@ void Translator::IMAGE_STORE(bool has_mip, const GcnInst& inst) {
     info.is_r128.Assign(mimg.r128);
 
     boost::container::static_vector<IR::F32, 4> comps;
+    u32 num_read = 0;
     for (u32 i = 0; i < 4; i++) {
         if (((mimg.dmask >> i) & 1) == 0) {
             comps.push_back(ir.Imm32(0.f));
             continue;
         }
-        comps.push_back(ir.GetVectorReg<IR::F32>(data_reg++));
+        const u32 index = num_read++;
+        if (mimg.d16) {
+            // As SetTexel gives them.
+            const IR::Value halves = ir.Unpack2x16(AmdGpu::NumberFormat::Float,
+                                                   ir.GetVectorReg<IR::U32>(data_reg + index / 2));
+            comps.push_back(IR::F32{ir.CompositeExtract(halves, index % 2)});
+        } else {
+            comps.push_back(ir.GetVectorReg<IR::F32>(data_reg + index));
+        }
     }
     const IR::Value value = ir.CompositeConstruct(comps[0], comps[1], comps[2], comps[3]);
     ir.ImageWrite(ir.ImageHandle(tsharp_low, tsharp_high), body, {}, {}, value, info);
@@ -622,7 +672,7 @@ void Translator::IMAGE_GET_RESINFO(const GcnInst& inst) {
     const IR::ScalarReg tsharp_reg{inst.src[2].code * 4};
     const auto flags = ImageResFlags(inst.control.mimg.dmask);
     const bool has_mips = flags.test(ImageResComponent::MipCount);
-    const IR::U32 lod = ir.GetVectorReg(IR::VectorReg(inst.src[0].code));
+    const IR::U32 lod = GetMimgAddress(ir, inst, 0);
     const IR::Value tsharp_low =
         ir.CompositeConstruct(ir.GetScalarReg(tsharp_reg), ir.GetScalarReg(tsharp_reg + 1),
                               ir.GetScalarReg(tsharp_reg + 2), ir.GetScalarReg(tsharp_reg + 3));
@@ -814,6 +864,7 @@ void Translator::IMAGE_SAMPLE(const GcnInst& inst) {
     const auto flags = MimgModifierFlags(mimg.mod);
 
     const IR::Value texel = EmitImageSample(ir, inst, tsharp_reg, sampler_reg, addr_reg, false, pc);
+    boost::container::static_vector<IR::F32, 4> components;
     for (u32 i = 0; i < 4; i++) {
         if (((mimg.dmask >> i) & 1) == 0) {
             continue;
@@ -824,8 +875,9 @@ void Translator::IMAGE_SAMPLE(const GcnInst& inst) {
         } else {
             value = IR::F32{ir.CompositeExtract(texel, i)};
         }
-        ir.SetVectorReg(dest_reg++, value);
+        components.push_back(value);
     }
+    SetTexel(ir, inst, dest_reg, components);
 }
 
 void Translator::IMAGE_GATHER(const GcnInst& inst) {
@@ -843,10 +895,11 @@ void Translator::IMAGE_GATHER(const GcnInst& inst) {
     ASSERT(!flags.test(MimgModifier::Pcf) || mimg.dmask & 1);
 
     const IR::Value texel = EmitImageSample(ir, inst, tsharp_reg, sampler_reg, addr_reg, true, pc);
+    boost::container::static_vector<IR::F32, 4> components;
     for (u32 i = 0; i < 4; i++) {
-        const IR::F32 value = IR::F32{ir.CompositeExtract(texel, i)};
-        ir.SetVectorReg(dest_reg++, value);
+        components.push_back(IR::F32{ir.CompositeExtract(texel, i)});
     }
+    SetTexel(ir, inst, dest_reg, components);
 }
 
 void Translator::IMAGE_GET_LOD(const GcnInst& inst) {

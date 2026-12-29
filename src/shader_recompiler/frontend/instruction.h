@@ -263,7 +263,17 @@ struct InstControlMIMG {
     u64 : 7;
     u64 slc : 1;
     u64 mod : 32;
-    u64 : 6;
+    u64 : 4;
+    u64 a16 : 1; ///< 16-bit addresses, two in a VGPR
+    u64 d16 : 1; ///< 16-bit data, two in a VGPR
+};
+static_assert(sizeof(InstControlMIMG) == sizeof(u64));
+
+/// What a MIMG address is of its VGPR.
+enum class MimgHalf : u8 {
+    None, ///< All of it
+    Low,
+    High,
 };
 
 struct InstControlDS {
@@ -410,6 +420,7 @@ struct GcnInst {
     std::array<InstOperand, GcnMaxDstCount> dst;
     // The PS5's MIMG: its address VGPRs, in a row or each its own (NSA), and their count.
     std::array<u8, 13> mimg_vaddr{};
+    std::array<MimgHalf, 13> mimg_half{};
     u32 mimg_num_vaddr = 0;
     bool mimg_nsa = false;
 

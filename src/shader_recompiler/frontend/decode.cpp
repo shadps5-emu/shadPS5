@@ -13,6 +13,7 @@
 //   2026-12-26  DPP8.
 //   2026-12-24  SMEM may have an immediate offset as well as an SGPR one.
 //   2026-12-29  Every source that's the literal gets it, not only the first.
+//   2026-12-29  MIMG's A16 and D16: addresses and data of 16 bits.
 
 #include <algorithm>
 #include "common/assert.h"
@@ -266,10 +267,11 @@ GcnInst GcnDecodeContext::decodeAny(GcnCodeSlice& code) {
             m_instruction.mimg_nsa = true;
             for (u32 i = 0; i < nsa_dwords; ++i) {
                 const u32 word = code.readu32();
-                for (u32 j = 0; j < 4; ++j) {
-                    const u32 index = 1 + i * 4 + j;
-                    if (index < m_instruction.mimg_num_vaddr) {
-                        m_instruction.mimg_vaddr[index] = static_cast<u8>(word >> (j * 8));
+                for (u32 j = 0; j < m_instruction.mimg_num_vaddr; ++j) {
+                    const u32 slot = m_mimg_slot[j];
+                    if (slot > i * 4 && slot <= i * 4 + 4) {
+                        m_instruction.mimg_vaddr[j] =
+                            static_cast<u8>(word >> ((slot - 1 - i * 4) * 8));
                     }
                 }
             }
@@ -1455,37 +1457,48 @@ void GcnDecodeContext::decodeInstructionMIMG(uint64_t hexInstruction) {
     m_instruction.control.mimg.da = dim == 3 || dim == 4 || dim == 5 || dim == 7;
     m_instruction.control.mimg.mod = getMimgModifier(m_instruction.opcode);
 
-    // How many addresses it takes: the coordinates for the dimension,
-    // then an offset, a reference, a bias or LOD, and gradients.
+    // The addresses it takes: an offset, a bias, a reference and gradients, then the coordinates
+    // for the dimension with a LOD, its clamp or a mip. With A16 the
+    // bias, the coordinates and what comes with those are of 16 bits.
     constexpr std::array<u32, 8> coords{1, 2, 3, 3, 2, 3, 3, 4};
     constexpr std::array<u32, 8> gradients{1, 2, 3, 2, 1, 2, 2, 2};
-    u32 count = coords[dim];
     const auto flags = MimgModifierFlags{static_cast<u32>(m_instruction.control.mimg.mod)};
-    if (flags.any(MimgModifier::Offset)) {
-        ++count;
+    const bool a16 = m_instruction.control.mimg.a16;
+    u32 count = 0;
+    u32 slot = 0;
+    const auto add = [&](u32 num, bool is_short) {
+        // 16-bit ones are in pairs, and what comes after them starts a VGPR.
+        for (u32 i = 0; i < num && count < m_instruction.mimg_vaddr.size(); ++i, ++count) {
+            const u32 offset = is_short ? i / 2 : i;
+            m_mimg_slot[count] = static_cast<u8>(slot + offset);
+            m_instruction.mimg_vaddr[count] = static_cast<u8>(vaddr + slot + offset);
+            m_instruction.mimg_half[count] = !is_short    ? MimgHalf::None
+                                             : i % 2 == 0 ? MimgHalf::Low
+                                                          : MimgHalf::High;
+        }
+        slot += is_short ? (num + 1) / 2 : num;
+    };
+    if (m_instruction.opcode == Opcode::IMAGE_GET_RESINFO) {
+        add(1, a16);
+    } else {
+        if (flags.any(MimgModifier::Offset)) {
+            add(1, false);
+        }
+        if (flags.any(MimgModifier::LodBias)) {
+            add(1, a16);
+        }
+        if (flags.any(MimgModifier::Pcf)) {
+            add(1, false);
+        }
+        if (flags.any(MimgModifier::Derivative, MimgModifier::CoarseDerivative)) {
+            add(gradients[dim] * 2, false);
+        }
+        const bool has_level = flags.any(MimgModifier::Lod, MimgModifier::LodClamp) ||
+                               m_instruction.opcode == Opcode::IMAGE_LOAD_MIP ||
+                               m_instruction.opcode == Opcode::IMAGE_STORE_MIP;
+        add(coords[dim] + (has_level ? 1 : 0), a16);
     }
-    if (flags.any(MimgModifier::Pcf)) {
-        ++count;
-    }
-    if (flags.any(MimgModifier::LodBias)) {
-        ++count;
-    }
-    if (flags.any(MimgModifier::Lod, MimgModifier::LodClamp)) {
-        ++count;
-    }
-    if (flags.any(MimgModifier::Derivative, MimgModifier::CoarseDerivative)) {
-        count += gradients[dim] * 2;
-    }
-    if (m_instruction.opcode == Opcode::IMAGE_LOAD_MIP ||
-        m_instruction.opcode == Opcode::IMAGE_STORE_MIP) {
-        ++count;
-    } else if (m_instruction.opcode == Opcode::IMAGE_GET_RESINFO) {
-        count = 1;
-    }
-    m_instruction.mimg_num_vaddr = std::min<u32>(count, m_instruction.mimg_vaddr.size());
-    for (u32 i = 0; i < m_instruction.mimg_num_vaddr; ++i) {
-        m_instruction.mimg_vaddr[i] = static_cast<u8>(vaddr + i);
-    }
+    m_instruction.mimg_num_vaddr = count;
 }
 
 void GcnDecodeContext::decodeInstructionDS(uint64_t hexInstruction) {

@@ -2025,6 +2025,65 @@ TEST_F(RasterizerTest, SamplesWithNsaAddresses) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// Texels are copied by loads and stores with 16-bit addresses and 16-bit floats, two in a VGPR.
+TEST_F(RasterizerTest, CopiesTexelsIn16Bits) {
+    struct alignas(256) Code {
+        std::array<u32, 16> words;
+    };
+    static constexpr std::array<Code, 2> Programs = {{
+        // Both in 16 bits.
+        {{
+            0x34060090, // v_lshlrev_b32 v3, 16, v0
+            0x4A020681, // v_add_nc_u32 v1, 1, v3: (1, x)
+            0x4A080682, // v_add_nc_u32 v4, 2, v3: (2, x)
+            0xF0001F08,
+            0xC0000201, // image_load v[2:3], v1, s[0:7] dmask:0xf 2D unorm a16 d16
+            0xBF8C0000, // s_waitcnt 0
+            0xF0203F08,
+            0xC0000204, // image_store v[2:3], v4, s[0:7] dmask:0xf 2D unorm glc a16 d16
+            0xBF810000, // s_endpgm
+        }},
+        // Three components in 16 bits, which leave the high half of the last VGPR.
+        {{
+            0x7E080281, // v_mov_b32 v4, 1
+            0x7E0A0300, // v_mov_b32 v5, v0
+            0x7E0602FF,
+            0x3C000000, // v_mov_b32 v3, 1 in the high half
+            0xF0001708,
+            0x80000204, // image_load v[2:3], v[4:5], s[0:7] dmask:0x7 2D unorm d16
+            0xBF8C0000, // s_waitcnt 0
+            0x7E080283, // v_mov_b32 v4, 3
+            0xF0203F08,
+            0x80000204, // image_store v[2:3], v[4:5], s[0:7] dmask:0xf 2D unorm glc d16
+            0xBF810000, // s_endpgm
+        }},
+    }};
+    const VAddr address = reinterpret_cast<VAddr>(At(TextureOffset));
+    u32* texels = At<u32>(TextureOffset);
+    for (u32 y = 0; y < 64; ++y) {
+        for (u32 x = 0; x < 64; ++x) {
+            texels[y * 64 + x] = 0x80400000 | (y << 8) | x;
+        }
+    }
+    std::array<u32, 8> ud{};
+    ud[0] = static_cast<u32>(address >> 8);
+    ud[1] = static_cast<u32>(address >> 40) | (Format8_8_8_8Unorm << 20) | (3u << 30);
+    ud[2] = 15u | (63u << 14) | (1u << 31);
+    ud[3] = 0xFAC | (9u << 28);
+    for (const Code& code : Programs) {
+        const auto end = std::ranges::find(code.words, 0xBF810000u);
+        Dispatch({code.words.begin(), end + 1}, ud, 1, 0x1);
+    }
+    rasterizer->ReadMemory(address, 64 * 64 * sizeof(u32));
+    for (u32 y = 0; y < 64; ++y) {
+        ASSERT_EQ(texels[y * 64 + 1], 0x80400001 | (y << 8)) << y;
+        ASSERT_EQ(texels[y * 64 + 2], 0x80400001 | (y << 8)) << y;
+        ASSERT_EQ(texels[y * 64 + 3], 0xFF400001 | (y << 8)) << y;
+        ASSERT_EQ(texels[y * 64 + 4], 0x80400004 | (y << 8)) << y;
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // An NSA texel load: its y is v9's.
 TEST_F(RasterizerTest, LoadsWithNsaAddresses) {
     SetTarget();

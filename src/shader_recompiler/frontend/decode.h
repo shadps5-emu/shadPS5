@@ -120,6 +120,8 @@ private:
 private:
     GcnInst m_instruction;
     u32 m_mimg_word0{};
+    // Which of the VGPRs that a MIMG names has each of its addresses.
+    std::array<u8, 13> m_mimg_slot{};
     bool m_stop_on_unknown;
 };
 

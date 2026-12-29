@@ -3,6 +3,7 @@
 // History:
 //   2026-12-18  Decoded instructions as text, for the shader list.
 //   2026-12-24  What SMEM adds to an SGPR offset.
+//   2026-12-29  MIMG's A16 and D16.
 
 #include <vector>
 #include <fmt/format.h>
@@ -151,8 +152,9 @@ std::string ControlText(const GcnInst& inst) {
         return text;
     }
     case InstEncoding::MIMG:
-        return fmt::format(" dmask:{:#x}{}{}", u32(control.mimg.dmask),
-                           control.mimg.da ? " da" : "", control.mimg.unrm ? " unorm" : "");
+        return fmt::format(" dmask:{:#x}{}{}{}{}", u32(control.mimg.dmask),
+                           control.mimg.da ? " da" : "", control.mimg.unrm ? " unorm" : "",
+                           control.mimg.a16 ? " a16" : "", control.mimg.d16 ? " d16" : "");
     case InstEncoding::DS:
         return fmt::format(" offset0:{} offset1:{}", u32(control.ds.offset0),
                            u32(control.ds.offset1));
@@ -223,7 +225,11 @@ std::string InstructionText(const GcnInst& inst) {
             // Its addresses: in a row, or each its own.
             std::string addresses;
             for (u32 j = 0; j < inst.mimg_num_vaddr; ++j) {
-                addresses += fmt::format("{}v{}", j == 0 ? "" : ", ", inst.mimg_vaddr[j]);
+                const auto half = inst.mimg_half[j];
+                addresses += fmt::format("{}v{}{}", j == 0 ? "" : ", ", inst.mimg_vaddr[j],
+                                         half == MimgHalf::None  ? ""
+                                         : half == MimgHalf::Low ? ".l"
+                                                                 : ".h");
             }
             add(fmt::format("[{}]", addresses));
         } else if (src.field != OperandField::Undefined) {
