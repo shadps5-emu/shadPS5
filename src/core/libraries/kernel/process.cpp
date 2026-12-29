@@ -21,6 +21,7 @@
 //   2026-12-22  sceKernelGetCurrentCpu gives a CPU of the thread's affinity.
 //   2026-12-29  sceKernelDlsym leaves the address as it was when there's no such symbol: Unity
 //               has a default there.
+//   2026-12-29  exit saves the time the game was played.
 
 #include <algorithm>
 #include <array>
@@ -42,6 +43,7 @@
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/tcb.h"
 #include "core/libraries/libs.h"
+#include "core/play_time.h"
 
 namespace Libraries::Kernel {
 
@@ -480,6 +482,7 @@ u32 PS5_SYSV_ABI posix_getuid() {
 s32 PS5_SYSV_ABI exit(s32 status) {
     // The stubs the game called, before the emulator ends.
     Core::AeroLib::LogStubCalls();
+    Core::PlayTime::Save();
     UNREACHABLE_MSG("Exiting with status code {}", status);
     return 0;
 }

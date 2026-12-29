@@ -59,6 +59,7 @@
 #include "core/libraries/user_service/user_service.h"
 #include "core/libraries/videoout/video_out.h"
 #include "core/loader/elf.h"
+#include "core/play_time.h"
 #include "core/signals.h"
 #include "core/thread.h"
 #include "core/user_settings.h"
@@ -563,6 +564,7 @@ void Emulator::Start() {
         delete start;
     }
     ASSERT_MSG(ret == 0, "Unable to start guest process thread: {}", ret);
+    PlayTime::Start(m_param.GameId());
 
     // The game ends the process when it exits.
     if (!m_window) {
@@ -581,6 +583,7 @@ void Emulator::Start() {
     } else {
         LOG_INFO(Frontend, "The window was closed");
     }
+    PlayTime::Save();
     // The controllers stop shaking, and a DualSense's triggers are let go.
     Input::Shutdown();
     // The GPU and the game still run, so the presenter and its rasterizer stay until the exit.

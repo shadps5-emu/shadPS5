@@ -46,6 +46,7 @@
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/libs.h"
 #include "core/memory_patcher.h"
+#include "core/play_time.h"
 #include "core/user_settings.h"
 #include "elf_builder.h"
 #include "emulator.h"
@@ -1740,6 +1741,26 @@ TEST_F(RunTest, OnlyPlayerOneIsLoggedIn) {
         EXPECT_EQ(users[i], nullptr) << "player " << i + 1;
     }
     UserSettingsImpl::SetInstance(nullptr);
+}
+
+TEST_F(RunTest, PlayTimeFile) {
+    const auto file = root / "play_time.txt";
+    const auto text = [&] {
+        std::ifstream in{file};
+        return std::string{std::istreambuf_iterator<char>(in), {}};
+    };
+    using Core::PlayTime::Add;
+    ASSERT_TRUE(Add(file, "PPSA00001", 59, 100)) << "makes the file";
+    EXPECT_EQ(text(), "PPSA00001 0:00:59 100\n");
+    ASSERT_TRUE(Add(file, "PPSA00002", 0, 200));
+    ASSERT_TRUE(Add(file, "PPSA00001", 100 * 3600 + 61, 300));
+    EXPECT_EQ(text(), "PPSA00001 100:02:00 300\nPPSA00002 0:00:00 200\n");
+    // Lines that aren't its own stay, and one that is but can't be read starts again.
+    const std::string broken = "what is this\r\nPPSA00001 soon 1\n\nPPSA00001X 0:00:01 5";
+    WriteFile(file, {broken.begin(), broken.end()});
+    ASSERT_TRUE(Add(file, "PPSA00001", 5, 400));
+    EXPECT_EQ(text(), "what is this\nPPSA00001 0:00:05 400\n\nPPSA00001X 0:00:01 5\n");
+    EXPECT_FALSE(Add(root / "missing" / "play_time.txt", "PPSA00001", 5, 400));
 }
 
 // The launcher's patches, before the eboot is loaded and after.
