@@ -12,6 +12,7 @@
 //   2026-12-25  shadPS4's scePadGetHandle.
 //   2026-12-25  scePadSetTriggerEffect.
 //   2026-12-27  scePadGetTriggerEffectState.
+//   2026-12-29  shadPS4's scePadRead.
 
 #pragma once
 
@@ -26,6 +27,7 @@ struct HleModuleDefinition;
 namespace Libraries::Pad {
 
 constexpr int PROSPERO_PAD_MAX_TOUCH_NUM = 2;
+constexpr int PROSPERO_PAD_MAX_DATA_NUM = 64;
 constexpr int PROSPERO_PAD_MAX_DEVICE_UNIQUE_DATA_SIZE = 12;
 
 constexpr int PROSPERO_PAD_PORT_TYPE_STANDARD = 0;
@@ -206,6 +208,8 @@ int PS5_SYSV_ABI scePadOpen(UserService::ProsperoUserServiceUserId userId, s32 t
 int PS5_SYSV_ABI scePadClose(s32 handle);
 int PS5_SYSV_ABI scePadGetHandle(UserService::ProsperoUserServiceUserId userId, s32 type,
                                  s32 index);
+// How many reports there were, up to num. There's always one, the pad as it is now.
+int PS5_SYSV_ABI scePadRead(s32 handle, ProsperoPadData* pData, s32 num);
 int PS5_SYSV_ABI scePadReadState(s32 handle, ProsperoPadData* pData);
 int PS5_SYSV_ABI scePadSetLightBar(s32 handle, const ProsperoPadLightBarParam* pParam);
 int PS5_SYSV_ABI scePadResetLightBar(s32 handle);
