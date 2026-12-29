@@ -87,15 +87,16 @@ TEST(OberonTest, RegisterSets) {
     // context registers skipped.
     const std::vector<u32> cx = {0x10,  0x111, 0x70000011, 0x222, 0xFFFFFFFF,
                                  0x333, 0x400, 0x444,      0x3FF, 0x555};
-    const std::vector<u32> sh = {0x4C, 0x666, 0x2FF, 0x777};
-    const std::vector<u32> uc = {0x243, 0x888, 0x10000FFF, 0x999};
+    // So is any other past its registers.
+    const std::vector<u32> sh = {0x4C, 0x666, 0x4F57607, 0, 0x300, 1, 0x2FF, 0x777};
+    const std::vector<u32> uc = {0x243, 0x888, 0x1000, 1, 0x10000FFF, 0x999};
     Dcb dcb;
     dcb.Put({Pm4Header(4, 0x76, 0), 0x0C, 0xA, 0xB})
         .Put({Pm4Header(3, 0x7A, 0), 0x20000243, 0x481})
         .Put({Pm4Header(3, 0x79, 0), 0x342, 0x12345678})
         .Indirect(0x9F, cx, 5)
-        .Indirect(0x63, sh, 2)
-        .Indirect(0x64, uc, 2)
+        .Indirect(0x63, sh, 4)
+        .Indirect(0x64, uc, 3)
         .Indirect(0x9F, cx, 0);
     RunOn(gpu, dcb);
     const auto& regs = gpu.regs.reg_array;
@@ -796,13 +797,9 @@ TEST(OberonTest, WhatItDoesNotKnowStops) {
             },
             "");
     };
-    static const std::vector<u32> sh_past = {0x300, 1};
-    static const std::vector<u32> uc_past = {0x1000, 1};
     stops(Dcb{}.Put({Pm4Header(3, 0x69, 0), 0x10, 1}));              // SET_CONTEXT_REG: not yet
     stops(Dcb{}.Put({0x40000000u, 0}));                              // a type 1 packet
     stops(Dcb{}.Put({0x00000010u, 0}));                              // a type 0 packet
-    stops(Dcb{}.Indirect(0x63, sh_past, 1));                         // SH past the SH registers
-    stops(Dcb{}.Indirect(0x64, uc_past, 1));                         // uconfig past the array
     stops(Dcb{}.Put({Pm4Header(4, 0x9F, 0), 0, 0, 1}));              // an indirect packet of 4
     stops(Dcb{}.Put({Pm4Header(5, 0x9F, 0), 0, 0, 0x80000000u, 1})); // regs at null
     stops(Dcb{}.Put({Pm4Header(4, 0x11, 0), 2, 0x1000, 0}));         // a base that isn't 1

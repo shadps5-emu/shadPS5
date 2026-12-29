@@ -38,6 +38,8 @@
 //   2026-12-26  The PS5's jumps, and the packets that depend on a predicate.
 //   2026-12-28  Zeros in place of packets are logged with what's before them, and skipped.
 //   2026-12-28  A wait that takes 2 s is logged, and a GPU with nothing to do for 5 s.
+//   2026-12-29  An indirect register that isn't there is skipped in every space, and the first ones
+//               are logged with their array and the packets before.
 
 #include <algorithm>
 #include <atomic>
@@ -366,37 +368,67 @@ void Oberon::ResetQueue(u32 op) {
     }
 }
 
-void Oberon::SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 num_regs,
+namespace {
+
+// The bits 28 to 30 of an offset select a register bank, which is dropped.
+constexpr u32 RegisterSelectorMask = 0x70000000u;
+constexpr u32 RegisterSentinel = 0xFFFFFFFFu;
+
+// Logs an array of registers that has some that aren't there. It's logged again if that changes
+// once sync has brought what the GPU wrote to it, or 5 ms later, as the game was still writing it.
+template <typename Sync>
+void LogBadRegisters(const u32* pairs, u32 count, u32 num_regs, const char* space, Sync&& sync) {
+    std::vector<u32> last;
+    const auto log = [&](std::string_view when) {
+        std::vector<u32> regs{pairs, pairs + std::min<size_t>(count, 256) * 2};
+        if (regs == last) {
+            LOG_ERROR(Render, "The same {}", when);
+            return;
+        }
+        LOG_ERROR(Render, "{} {} registers at {}, bad ones among them, {}:", count, space,
+                  fmt::ptr(pairs), when);
+        for (size_t i = 0; i < regs.size(); i += 2) {
+            const bool is_bad =
+                regs[i] != RegisterSentinel && (regs[i] & ~RegisterSelectorMask) >= num_regs;
+            LOG_ERROR(Render, "  {}: {:#010x} = {:#010x}{}", i / 2, regs[i], regs[i + 1],
+                      is_bad ? " bad" : "");
+        }
+        last = std::move(regs);
+    };
+    log("as they were read");
+    const bool is_mapped = sync();
+    log(is_mapped ? "with the GPU's writes" : "in memory the GPU hasn't mapped");
+    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    log("5 ms later");
+}
+
+} // namespace
+
+bool Oberon::SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 num_regs,
                              const char* space) {
     ASSERT_MSG(packet->header.count == 3, "Indirect {} registers of {} dwords", space,
                packet->header.count + 2);
     const u32 count = packet->num_regs;
     if (count == 0) {
-        return;
+        return true;
     }
     const auto* pairs = packet->Address<const u32*>();
     ASSERT_MSG(pairs != nullptr, "Indirect {} registers at null, {} of them", space, count);
-    // The bits 28 to 30 of an offset select a register bank, which is dropped.
-    constexpr u32 RegisterSelectorMask = 0x70000000u;
-    for (u32 i = 0; i < count; ++i, pairs += 2) {
-        const u32 raw_offset = pairs[0];
-        if (raw_offset == 0xFFFFFFFFu) {
-            // A sentinel: skipped.
+    bool are_good = true;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 raw_offset = pairs[i * 2];
+        if (raw_offset == RegisterSentinel) {
             continue;
         }
         const u32 offset = raw_offset & ~RegisterSelectorMask;
         if (offset >= num_regs) {
-            if (base == Regs::ContextRegWordOffset) {
-                // Past the context registers: skipped.
-                LOG_WARNING(Render, "Skipping indirect {} register {:#x} = {:#x}", space,
-                            raw_offset, pairs[1]);
-                continue;
-            }
-            UNREACHABLE_MSG("Indirect {} register {:#x} = {:#x} is past the {} registers", space,
-                            raw_offset, pairs[1], num_regs);
+            // Past the registers: skipped.
+            are_good = false;
+            continue;
         }
-        regs.reg_array[base + offset] = pairs[1];
+        regs.reg_array[base + offset] = pairs[i * 2 + 1];
     }
+    return are_good;
 }
 
 void Oberon::Draw(bool is_indexed, u32 index_offset) {
@@ -619,6 +651,17 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 dcb = NextPacket(dcb, count + 1);
                 continue;
             }
+            const auto set_regs_indirect = [&](u32 reg_base, u32 num_regs, const char* space) {
+                const auto* packet = reinterpret_cast<const PM4CmdSetRegIndirect*>(header);
+                static std::atomic<u32> num_logged{};
+                if (!SetRegsIndirect(packet, reg_base, num_regs, space) && num_logged < 8 &&
+                    num_logged++ < 8) {
+                    LogBadRegisters(
+                        packet->Address<const u32*>(), packet->num_regs, num_regs, space,
+                        [&] { return SyncMemory(packet->Address<VAddr>(), packet->num_regs * 8); });
+                    trail.Log("Bad registers", dcb, size);
+                }
+            };
             // The tags around a wait are SET_UCONFIG_REG.
             if (opcode != PM4ItOpcode::Nop && opcode != PM4ItOpcode::SetUconfigReg &&
                 opcode != PM4ItOpcode::WaitRegMem && opcode != PM4ItOpcode::WaitRegMem64) {
@@ -674,18 +717,15 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::SetContextRegIndirect: {
-                SetRegsIndirect(reinterpret_cast<const PM4CmdSetRegIndirect*>(header),
-                                Regs::ContextRegWordOffset, Regs::NumContextRegs, "context");
+                set_regs_indirect(Regs::ContextRegWordOffset, Regs::NumContextRegs, "context");
                 break;
             }
             case PM4ItOpcode::SetShRegIndirect: {
-                SetRegsIndirect(reinterpret_cast<const PM4CmdSetRegIndirect*>(header),
-                                Regs::ShRegWordOffset, Regs::NumShRegs, "SH");
+                set_regs_indirect(Regs::ShRegWordOffset, Regs::NumShRegs, "SH");
                 break;
             }
             case PM4ItOpcode::SetUconfigRegIndirect: {
-                SetRegsIndirect(reinterpret_cast<const PM4CmdSetRegIndirect*>(header),
-                                Regs::UconfigRegWordOffset, Regs::NumUconfigRegs, "uconfig");
+                set_regs_indirect(Regs::UconfigRegWordOffset, Regs::NumUconfigRegs, "uconfig");
                 break;
             }
             case PM4ItOpcode::DrawIndex2: {

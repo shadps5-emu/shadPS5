@@ -179,7 +179,8 @@ private:
     // shadPS4's DMA_DATA: to the rasterizer's buffers, or memory on the CPU if there's none.
     void DmaData(const PM4DmaData* dma_data);
     // The PS5's register indirect packets.
-    void SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 num_regs,
+    /// Whether all of the registers are there. Those that aren't are skipped.
+    bool SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 num_regs,
                          const char* space);
 
     struct GpuQueue {
