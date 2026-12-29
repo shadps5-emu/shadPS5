@@ -41,6 +41,7 @@
 #include "core/libraries/dialogs/save_data_dialog_ui.h"
 #include "core/libraries/kernel/apr.h"
 #include "core/libraries/kernel/equeue.h"
+#include "core/libraries/kernel/threads/exception.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libc_internal/libc_internal.h"
 #include "core/libraries/libs.h"
@@ -144,6 +145,7 @@ void Emulator::ReleaseGame() {
     Libraries::Kernel::ResetSemaphores();
     // Its threads that wait for a value to change.
     Libraries::Kernel::ResetSyncOnAddress();
+    Libraries::Kernel::ResetExceptionHandlers();
     // And its event flags.
     Libraries::Kernel::ResetEventFlags();
     // The files it read with APR.
