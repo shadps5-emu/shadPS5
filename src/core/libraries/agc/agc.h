@@ -38,6 +38,10 @@ namespace Libraries {
 struct HleModuleDefinition;
 }
 
+namespace Libraries::Kernel {
+struct ProsperoKernelEvent;
+}
+
 namespace Libraries::Agc {
 
 struct ShaderRegister {
@@ -433,6 +437,8 @@ s32 PS5_SYSV_ABI sceAgcDriverSubmitAcb(u32 queue, const Packet* packet);
 // number.
 s32 PS5_SYSV_ABI sceAgcDriverAddEqEvent(s64 eq, s32 id, void* udata);
 s32 PS5_SYSV_ABI sceAgcDriverDeleteEqEvent(s64 eq, s32 id);
+// The context ID of the packet that raised an event's interrupt.
+u32 PS5_SYSV_ABI sceAgcDriverGetEqContextId(const Kernel::ProsperoKernelEvent* event);
 s32 PS5_SYSV_ABI sceAgcDriverSubmitMultiDcbs(u32* const* dcbs, const u32* sizes_dw, u32 count);
 s32 PS5_SYSV_ABI sceAgcDriverQueryResourceRegistrationUserMemoryRequirements(u64* size);
 

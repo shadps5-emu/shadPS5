@@ -917,6 +917,7 @@ TEST(OberonTest, ComputeSubmitTriggersItsEvent) {
     EXPECT_EQ(events[0].ident, 0x20u);
     EXPECT_EQ(events[0].filter, ProsperoKernelEvent::Filter::GraphicsCore);
     EXPECT_EQ(events[0].data, 0x1234);
+    EXPECT_EQ(sceAgcDriverGetEqContextId(&events[0]), 0x1234u);
     EXPECT_EQ(events[0].udata, &udata);
     EXPECT_EQ(label, 5u);
 

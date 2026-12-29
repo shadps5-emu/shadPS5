@@ -1594,10 +1594,10 @@ void* DynlibsInfo::DoDlsym(LibraryInfo& object, std::string_view name, bool enco
             return reinterpret_cast<void*>(object.GetRelocBase() + symbol->st_value);
         }
     }
-    LOG_WARNING(Core_Linker, "'{}' ({}) is not in {} (module '{}', {} symbols)", name, nid,
-                object.name, module_name,
-                object.rel_data ? object.rel_data->symbol_table_total_size / sizeof(elf_symbol)
-                                : 0);
+    // Games look for functions that may not be there, such as Unity's in each of its plugins.
+    LOG_DEBUG(Core_Linker, "'{}' ({}) is not in {} (module '{}', {} symbols)", name, nid,
+              object.name, module_name,
+              object.rel_data ? object.rel_data->symbol_table_total_size / sizeof(elf_symbol) : 0);
     return nullptr;
 }
 
