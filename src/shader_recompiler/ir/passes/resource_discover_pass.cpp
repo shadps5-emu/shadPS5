@@ -8,6 +8,20 @@
 //               a pointer in memory or user data.
 //   2026-12-26  The dwords of a sharp may be worked out from user data and constants.
 //   2026-12-26  A load by an address that's only known when the shader runs gives zeros.
+//   2026-12-29  The quads a shader puts in a sampler, for the _A samples, are left out.
+//   2026-12-29  Sharps that a loop doesn't change are found through its phis.
+//   2026-12-29  A sharp that depends on a draw's instance, or on a lane, is that of the first
+//               one, as a draw's instances mostly share their material. The material's index is
+//               often read by one branch if all lanes have the same, and by another if not: either
+//               will do.
+
+#include <algorithm>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -248,6 +262,33 @@ SamplerPatchResult CheckForceClampToWrapPattern(IR::Value value) {
     return {inst->Arg(1), true};
 }
 
+// s_quadmask_b64 vcc, vcc
+// s_lshl_b32     vcc_lo, vcc_lo, 12
+// s_or_b32       s15, s15, vcc_lo
+// has the quads whose filtering an _A sample adjusts in the last dword of S#, in bits that are
+// nothing else's. They're of the wave, so they're no part of a sampler here, and nothing is
+// adjusted.
+IR::Value WithoutAdjustedQuads(IR::Value value) {
+    const auto is_quads = [](const IR::Value& bits) {
+        const auto* inst = bits.TryInst();
+        return inst && inst->GetOpcode() == IR::Opcode::ShiftLeftLogical32 &&
+               !inst->Arg(0).IsImmediate() && inst->Arg(1).IsImmediate() &&
+               inst->Arg(1).U32() == 12;
+    };
+    if (is_quads(value)) {
+        return IR::Value{0u};
+    }
+    const auto* inst = value.TryInst();
+    if (inst && inst->GetOpcode() == IR::Opcode::BitwiseOr32) {
+        for (u32 i = 0; i < 2; ++i) {
+            if (is_quads(inst->Arg(i))) {
+                return inst->Arg(1 - i);
+            }
+        }
+    }
+    return value;
+}
+
 SamplerPatchResult CheckForceClampToLastTexelPattern(IR::Value value) {
     // s_and_b32 s12, 0xfffffe00, s12
     // s_or_b32  0x12, s12
@@ -296,8 +337,9 @@ IR::Inst* FindSharpSource(IR::Inst* handle) {
 
 // Marks the constants that a value is worked out from, for the flattening pass. False if it takes
 // anything else.
-bool MarkSharpSources(const IR::Value& value, u32 depth = 0) {
+bool MarkSharpSources(const IR::Value& any_value, u32 depth = 0) {
     constexpr u32 MAX_DEPTH = 32;
+    const IR::Value value = SeeThroughPhis(any_value);
     if (value.IsImmediate()) {
         return true;
     }
@@ -331,6 +373,237 @@ void MarkReadConstBufferSharpSources(const SharpReference& sharp) {
         }
     }
 }
+
+// Makes what the CPU can work a sharp out from, of what it can't: instructions like the shader's,
+// but of the draw's first instance, for all lanes.
+class SharpGuesser {
+public:
+    explicit SharpGuesser(std::vector<IR::Inst*>& guesses_) : guesses{guesses_} {}
+
+    // The value itself if it's known already, or if there's nothing to guess it by.
+    IR::Value Guess(IR::Inst& user, const IR::Value& any_value) {
+        const IR::Value value = SeeThroughPhis(any_value);
+        loop_heads.clear();
+        const auto guess = Visit(user, value, 0);
+        return guess ? *guess : value;
+    }
+
+private:
+    using Result = std::optional<IR::Value>;
+
+    static bool IsPure(IR::Opcode opcode) {
+        switch (opcode) {
+        case IR::Opcode::UndefU32:
+            return false;
+        case IR::Opcode::ReadConst:
+        case IR::Opcode::ReadConstBuffer:
+        case IR::Opcode::CompositeConstructU32x4:
+        case IR::Opcode::BitCastU32F32:
+        case IR::Opcode::BitCastF32U32:
+            return true;
+        default:
+            return SharpProgram::IsSupported(opcode);
+        }
+    }
+
+    Result Visit(IR::Inst& user, const IR::Value& any_value, u32 depth) {
+        constexpr u32 MAX_DEPTH = 64;
+        const IR::Value value = SeeThroughPhis(any_value);
+        if (value.IsImmediate()) {
+            return value;
+        }
+        IR::Inst* inst = value.Inst();
+        if (const auto it = known.find(inst); it != known.end()) {
+            if (!it->second.is_done) {
+                // A loop changes it.
+                loop_heads.insert(inst);
+                return std::nullopt;
+            }
+            return it->second.value;
+        }
+        if (depth == MAX_DEPTH) {
+            return std::nullopt;
+        }
+        known[inst] = {};
+        const Result result = Make(user, inst, depth);
+        known[inst] = {.is_done = true, .value = result};
+        return result;
+    }
+
+    Result Make(IR::Inst& user, IR::Inst* inst, u32 depth) {
+        switch (inst->GetOpcode()) {
+        case IR::Opcode::GetUserData:
+            return IR::Value{inst};
+        case IR::Opcode::ReadLane:
+        case IR::Opcode::ReadFirstLane:
+            return Visit(user, inst->Arg(0), depth + 1);
+        case IR::Opcode::BitCastU32F32:
+        case IR::Opcode::BitCastF32U32: {
+            // Whole numbers that the vertex shader passes on: the instance.
+            const IR::Inst* source = inst->Arg(0).TryInst();
+            if (source && source->GetOpcode() == IR::Opcode::GetAttribute) {
+                return IR::IsParam(source->Arg(0).Attribute()) ? Result{IR::Value{0u}}
+                                                               : std::nullopt;
+            }
+            return Visit(user, inst->Arg(0), depth + 1);
+        }
+        case IR::Opcode::GetAttributeU32:
+            return inst->Arg(0).Attribute() == IR::Attribute::InstanceId ? Result{IR::Value{0u}}
+                                                                         : std::nullopt;
+        case IR::Opcode::Phi: {
+            Result first;
+            for (size_t i = 0; i < inst->NumArgs(); i++) {
+                const Result way = Visit(user, inst->Arg(i), depth + 1);
+                if (way && !first) {
+                    first = way;
+                }
+            }
+            if (loop_heads.erase(inst) != 0 || !loop_heads.empty()) {
+                return std::nullopt;
+            }
+            return first;
+        }
+        case IR::Opcode::LoadBufferU32:
+            return MakeLoad(user, inst, depth);
+        default:
+            break;
+        }
+        if (!IsPure(inst->GetOpcode())) {
+            return std::nullopt;
+        }
+        std::array<IR::Value, 4> args{};
+        ASSERT(inst->NumArgs() <= args.size());
+        bool is_same = true;
+        for (size_t i = 0; i < inst->NumArgs(); i++) {
+            const Result arg = Visit(user, inst->Arg(i), depth + 1);
+            if (!arg) {
+                return std::nullopt;
+            }
+            args[i] = *arg;
+            is_same &= args[i] == inst->Arg(i);
+        }
+        if (is_same) {
+            return IR::Value{inst};
+        }
+        if (const auto constant = Fold(inst->GetOpcode(), args)) {
+            return IR::Value{*constant};
+        }
+        const std::span<const IR::Value> new_args{args.data(), inst->NumArgs()};
+        return Add(user, inst->GetOpcode(), new_args, inst->Flags<u32>());
+    }
+
+    // What a dword's worked out to be if all it takes are constants.
+    static std::optional<u32> Fold(IR::Opcode opcode, const std::array<IR::Value, 4>& args) {
+        std::array<u32, 3> values{};
+        for (size_t i = 0; i < values.size() && !args[i].IsEmpty(); i++) {
+            if (!args[i].IsImmediate() || args[i].Type() != IR::Type::U32) {
+                return std::nullopt;
+            }
+            values[i] = args[i].U32();
+        }
+        const auto [a, b, c] = values;
+        switch (opcode) {
+        case IR::Opcode::IAdd32:
+            return a + b;
+        case IR::Opcode::ISub32:
+            return a - b;
+        case IR::Opcode::IMul32:
+            return a * b;
+        case IR::Opcode::ShiftLeftLogical32:
+            return a << (b & 31);
+        case IR::Opcode::ShiftRightLogical32:
+            return a >> (b & 31);
+        case IR::Opcode::BitwiseAnd32:
+            return a & b;
+        case IR::Opcode::BitwiseOr32:
+            return a | b;
+        case IR::Opcode::BitwiseXor32:
+            return a ^ b;
+        case IR::Opcode::BitwiseNot32:
+            return ~a;
+        case IR::Opcode::UMin32:
+            return std::min(a, b);
+        case IR::Opcode::UMax32:
+            return std::max(a, b);
+        case IR::Opcode::BitFieldUExtract:
+            return static_cast<u32>((u64{a} >> (b & 31)) & ((1ull << (c & 63)) - 1));
+        default:
+            return std::nullopt;
+        }
+    }
+
+    // A load from a buffer as a constant's.
+    Result MakeLoad(IR::Inst& user, IR::Inst* load, u32 depth) {
+        const auto info = load->Flags<IR::BufferInstInfo>();
+        if (info.by_address) {
+            return std::nullopt;
+        }
+        const Result handle = Visit(user, load->Arg(0), depth + 1);
+        if (!handle || handle->IsImmediate() || handle->Inst()->NumArgs() != 4) {
+            return std::nullopt;
+        }
+        const auto binary = [&](IR::Opcode opcode, const IR::Value& a, const IR::Value& b) {
+            const auto constant = Fold(opcode, {a, b});
+            return constant ? IR::Value{*constant} : Add(user, opcode, std::array{a, b});
+        };
+        IR::Value offset{static_cast<u32>(info.inst_offset)};
+        if (info.index_enable) {
+            const Result index = Visit(user, IR::GetBufferIndexArg(load), depth + 1);
+            if (!index) {
+                return std::nullopt;
+            }
+            const IR::Value dword1 = handle->Inst()->Arg(1);
+            const IR::Value stride = dword1.IsImmediate()
+                                         ? IR::Value{(dword1.U32() >> 16) & 0x3FFF}
+                                         : Add(user, IR::Opcode::BitFieldUExtract,
+                                               std::array{dword1, IR::Value{16u}, IR::Value{14u}});
+            offset = binary(IR::Opcode::IAdd32, binary(IR::Opcode::IMul32, *index, stride), offset);
+        }
+        for (const IR::U32& part :
+             {info.voffset_enable ? IR::GetBufferVOffsetArg(load) : IR::U32{IR::Value{0u}},
+              IR::GetBufferSOffsetArg(load)}) {
+            const Result value = Visit(user, part, depth + 1);
+            if (!value) {
+                return std::nullopt;
+            }
+            offset = binary(IR::Opcode::IAdd32, *value, offset);
+        }
+        offset = binary(IR::Opcode::ShiftRightLogical32, offset, IR::Value{2u});
+        return Add(user, IR::Opcode::ReadConstBuffer, std::array{*handle, offset});
+    }
+
+    IR::Value Add(IR::Inst& user, IR::Opcode opcode, std::span<const IR::Value> args,
+                  u32 flags = 0) {
+        IR::Block* block = user.GetParent();
+        const auto place = IR::Block::InstructionList::s_iterator_to(user);
+        IR::Inst* const inst = [&] {
+            switch (args.size()) {
+            case 1:
+                return &*block->PrependNewInst(place, opcode, {args[0]}, flags);
+            case 2:
+                return &*block->PrependNewInst(place, opcode, {args[0], args[1]}, flags);
+            case 3:
+                return &*block->PrependNewInst(place, opcode, {args[0], args[1], args[2]}, flags);
+            case 4:
+                return &*block->PrependNewInst(place, opcode, {args[0], args[1], args[2], args[3]},
+                                               flags);
+            default:
+                UNREACHABLE();
+            }
+        }();
+        guesses.push_back(inst);
+        return IR::Value{inst};
+    }
+
+    struct Known {
+        bool is_done{};
+        Result value{};
+    };
+
+    std::vector<IR::Inst*>& guesses;
+    std::unordered_map<const IR::Inst*, Known> known;
+    std::unordered_set<const IR::Inst*> loop_heads;
+};
 
 using Addends = boost::container::small_vector<IR::Value, 8>;
 
@@ -506,7 +779,8 @@ bool SplitAddress(IR::Block& block, IR::Inst& inst) {
     return true;
 }
 
-void DiscoverBufferSharp(IR::Block& block, IR::Inst& inst, ResourceDiscoveryList& resources) {
+void DiscoverBufferSharp(IR::Block& block, IR::Inst& inst, ResourceDiscoveryList& resources,
+                         SharpGuesser& guesser) {
     if (inst.GetOpcode() != IR::Opcode::ReadConstBuffer &&
         inst.Flags<IR::BufferInstInfo>().by_address && !SplitAddress(block, inst)) {
         LOG_ERROR(Render_Recompiler,
@@ -519,12 +793,17 @@ void DiscoverBufferSharp(IR::Block& block, IR::Inst& inst, ResourceDiscoveryList
     auto& vsharp = resource.sharps[0];
 
     // Gather V# dwords
+    const bool is_written = IsBufferStore(inst);
     vsharp.num_dwords = handle->NumArgs();
     for (size_t i = 0; i < handle->NumArgs(); ++i) {
-        vsharp.dwords[i] = handle->Arg(i);
+        vsharp.dwords[i] = SeeThroughPhis(handle->Arg(i));
         if (auto* inst = vsharp.dwords[i].TryInst();
             inst && inst->GetOpcode() == IR::Opcode::ReadFirstLane) {
             vsharp.dwords[i] = inst->Arg(0);
+        }
+        // What's written has to be the right one.
+        if (!is_written) {
+            vsharp.dwords[i] = guesser.Guess(inst, vsharp.dwords[i]);
         }
     }
 
@@ -549,7 +828,14 @@ void DiscoverBufferSharp(IR::Block& block, IR::Inst& inst, ResourceDiscoveryList
     MarkReadConstBufferSharpSources(vsharp);
 }
 
-void DiscoverImageSharp(IR::Block& block, IR::Inst& inst, ResourceDiscoveryList& resources) {
+void DiscoverImageSharp(IR::Block& block, IR::Inst& inst, ResourceDiscoveryList& resources,
+                        SharpGuesser& guesser) {
+    // What's written has to be the right one.
+    const bool is_written =
+        inst.GetOpcode() == IR::Opcode::ImageWrite || IsImageAtomicInstruction(inst);
+    const auto guess = [&](const IR::Value& dword) {
+        return is_written ? SeeThroughPhis(dword) : guesser.Guess(inst, dword);
+    };
     IR::Inst* image_handle = inst.Arg(0).Inst();
     ASSERT(image_handle->GetOpcode() == IR::Opcode::ImageHandle);
     auto& resource = resources.emplace_back(&inst);
@@ -558,11 +844,11 @@ void DiscoverImageSharp(IR::Block& block, IR::Inst& inst, ResourceDiscoveryList&
     // Gather T# dwords
     IR::Inst* tsharp_low = image_handle->Arg(0).Inst();
     for (size_t i = 0; i < tsharp_low->NumArgs(); ++i) {
-        tsharp.dwords[tsharp.num_dwords++] = tsharp_low->Arg(i);
+        tsharp.dwords[tsharp.num_dwords++] = guess(tsharp_low->Arg(i));
     }
     if (auto tsharp_high = image_handle->Arg(1).TryInst()) {
         for (size_t i = 0; i < tsharp_high->NumArgs(); ++i) {
-            tsharp.dwords[tsharp.num_dwords++] = tsharp_high->Arg(i);
+            tsharp.dwords[tsharp.num_dwords++] = guess(tsharp_high->Arg(i));
         }
     }
 
@@ -590,8 +876,9 @@ void DiscoverImageSharp(IR::Block& block, IR::Inst& inst, ResourceDiscoveryList&
     const IR::Inst* sampler = inst.Arg(1).Inst();
     auto& ssharp = resource.sharps[1];
     for (size_t i = 0; i < sampler->NumArgs(); ++i) {
-        ssharp.dwords[ssharp.num_dwords++] = sampler->Arg(i);
+        ssharp.dwords[ssharp.num_dwords++] = guess(sampler->Arg(i));
     }
+    ssharp.dwords[3] = WithoutAdjustedQuads(ssharp.dwords[3]);
     if (auto [ssharp_dw0, tsharp_dw3, found] = CheckDisableAnisoLod0Pattern(ssharp.dwords[0]);
         found) {
         ssharp.post_op = SharpFetchPostOp::DisableAnisoIfSingleLod;
@@ -613,21 +900,33 @@ void DiscoverImageSharp(IR::Block& block, IR::Inst& inst, ResourceDiscoveryList&
     MarkReadConstBufferSharpSources(ssharp);
 }
 
-ResourceDiscoveryList ResourceDiscoverPass(IR::Program& program, const Profile& profile) {
+ResourceDiscoveryList ResourceDiscoverPass(IR::Program& program, const Profile& profile,
+                                           std::vector<IR::Inst*>& guesses) {
     ResourceDiscoveryList sharp_usages;
+    SharpGuesser guesser{guesses};
 
     for (IR::Block* const block : program.blocks) {
         for (IR::Inst& inst : block->Instructions()) {
             if (IsBufferInstruction(inst) && !inst.Arg(0).IsImmediate()) {
-                DiscoverBufferSharp(*block, inst, sharp_usages);
+                DiscoverBufferSharp(*block, inst, sharp_usages, guesser);
             } else if (IsImageInstruction(inst)) {
-                DiscoverImageSharp(*block, inst, sharp_usages);
+                DiscoverImageSharp(*block, inst, sharp_usages, guesser);
             } else if (IsDataRingInstruction(inst)) {
                 sharp_usages.emplace_back(&inst);
             }
         }
     }
     return sharp_usages;
+}
+
+void RemoveGuessesPass(std::vector<IR::Inst*>& guesses) {
+    // Each only takes those before it.
+    for (IR::Inst* const inst : guesses | std::views::reverse) {
+        IR::Block* block = inst->GetParent();
+        inst->Invalidate();
+        block->Instructions().erase(IR::Block::InstructionList::s_iterator_to(*inst));
+    }
+    guesses.clear();
 }
 
 } // namespace Shader::Optimization

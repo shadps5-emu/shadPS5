@@ -37,7 +37,11 @@ void DeadCodeEliminationPass(IR::Program& program);
 void ConstantPropagationPass(IR::BlockList& program);
 void FlattenExtendedUserdataPass(IR::Program& program, ResourceDiscoveryList& resources);
 void ReadLaneEliminationPass(IR::Program& program);
-ResourceDiscoveryList ResourceDiscoverPass(IR::Program& program, const Profile& profile);
+// The instructions that are only there for the CPU to find resources by are added to guesses.
+// They're removed once the resources are patched.
+ResourceDiscoveryList ResourceDiscoverPass(IR::Program& program, const Profile& profile,
+                                           std::vector<IR::Inst*>& guesses);
+void RemoveGuessesPass(std::vector<IR::Inst*>& guesses);
 void ResourcePatchingPass(Shader::Info& info, const ResourceDiscoveryList& sharp_usages,
                           const Profile& profile);
 // What a formatted buffer load's address, in bytes, is shifted by to be in elements.

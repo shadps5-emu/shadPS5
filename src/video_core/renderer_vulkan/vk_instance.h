@@ -15,12 +15,14 @@
 //   2026-12-24  VK_EXT_mesh_shader: IsMeshShaderSupported, GetMeshShaderProperties and
 //               IsMeshSubgroupSizeSupported.
 //   2026-12-27  SetCheckpoint and LogDeviceLost.
+//   2026-12-29  SetCheckpoint's resources, and the log of the device's addresses.
 
 #pragma once
 
 #include <array>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -378,6 +380,23 @@ public:
     void SetCheckpoint(vk::CommandBuffer cmdbuf, std::string_view kind, std::array<u64, 2> hashes,
                        std::array<u32, 3> size) const;
 
+    /// A buffer or image that the work of a checkpoint has.
+    struct CheckpointResource {
+        std::string_view kind;
+        u64 handle;
+        u64 address;
+        u64 size;
+        std::array<u32, 3> extent;
+        vk::Format format;
+    };
+
+    bool HasCheckpoints() const {
+        return checkpoints;
+    }
+
+    /// Keeps what the last checkpoint's work has, for LogDeviceLost.
+    void SetCheckpointResources(std::span<const CheckpointResource> resources) const;
+
     /// Logs what the driver knows about why the device was lost, once.
     void LogDeviceLost() const;
 
@@ -542,6 +561,8 @@ private:
 
     vk::UniqueInstance instance;
     vk::UniqueDebugUtilsMessengerEXT debug_callback{};
+    AddressLog address_log;
+    vk::UniqueDebugUtilsMessengerEXT address_messenger{};
     std::vector<vk::PhysicalDevice> physical_devices;
     vk::PhysicalDevice physical_device;
     vk::UniqueDevice device;
@@ -611,6 +632,13 @@ private:
     /// The last checkpoints that were recorded. The GPU can be some thousands behind.
     mutable std::array<Checkpoint, 0x10000> recent_checkpoints{};
     mutable u64 num_checkpoints{};
+    struct CheckpointResources {
+        u64 index;
+        u32 count;
+        std::array<CheckpointResource, 48> resources;
+    };
+    static constexpr size_t NumCheckpointResources = 0x2000;
+    mutable std::vector<CheckpointResources> checkpoint_resources;
     bool supports_memory_budget{};
     bool supports_block_texel_view{};
     u64 total_memory_budget{};

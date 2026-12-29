@@ -60,7 +60,11 @@ bool GcnInst::IsCmpx() const {
         (opcode >= Opcode::V_CMPX_F_I32 && opcode <= Opcode::V_CMPX_CLASS_F32) ||
         (opcode >= Opcode::V_CMPX_F_I64 && opcode <= Opcode::V_CMPX_CLASS_F64) ||
         (opcode >= Opcode::V_CMPX_F_U32 && opcode <= Opcode::V_CMPX_T_U32) ||
-        (opcode >= Opcode::V_CMPX_F_U64 && opcode <= Opcode::V_CMPX_T_U64)) {
+        (opcode >= Opcode::V_CMPX_F_U64 && opcode <= Opcode::V_CMPX_T_U64) ||
+        // The PS5's, of 16 bits.
+        (opcode >= Opcode::V_CMPX_LT_I16 && opcode <= Opcode::V_CMPX_NE_U16) ||
+        (opcode >= Opcode::V_CMPX_LT_F16 && opcode <= Opcode::V_CMPX_NLT_F16) ||
+        opcode == Opcode::V_CMPX_LE_U16 || opcode == Opcode::V_CMPX_GE_U16) {
         return true;
     }
     return false;

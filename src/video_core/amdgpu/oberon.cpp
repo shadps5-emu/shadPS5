@@ -38,9 +38,19 @@
 //   2026-12-26  The PS5's jumps, and the packets that depend on a predicate.
 //   2026-12-28  Zeros in place of packets are logged with what's before them, and skipped.
 //   2026-12-28  A wait that takes 2 s is logged, and a GPU with nothing to do for 5 s.
+//   2026-12-29  DRAW_INDIRECT_MULTI and DRAW_INDEX_INDIRECT_MULTI.
+//   2026-12-29  An indirect register that isn't there is skipped in every space, and the first ones
+//               are logged with their array and the packets before.
+//   2026-12-29  COPY_DATA between memory and GDS, and of an immediate or the GPU's clock to memory.
+//               Any other is logged and skipped, as shadPS4 does with all of them.
+//   2026-12-29  shadPS4's SET_CONTEXT_REG.
+//   2026-12-29  A compute queue runs all it can at its turn, and before the graphics queue
+//               signals a fence or flips: a game takes its frame's buffers as free after that. A
+//               buffer that was changed while it ran is logged and left, and the log has the queue.
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <functional>
@@ -89,14 +99,20 @@ struct PacketTrail {
     }
 
     // For what can't be run. rest is what the buffer has from it on.
-    void Log(std::string_view problem, std::span<const u32> rest, size_t size) const {
-        LOG_ERROR(Render, "{} in a buffer of {} dwords at {}, {} from its end, after:", problem,
-                  size, fmt::ptr(rest.data() + rest.size() - size), rest.size());
+    void Log(std::string_view problem, u32 queue, std::span<const u32> rest, size_t size) const {
+        const u32* base = rest.data() + rest.size() - size;
+        LOG_ERROR(Render,
+                  "{} in queue {}'s buffer of {} dwords at {}, {} from its end, after:", problem,
+                  queue, size, fmt::ptr(base), rest.size());
         for (size_t i = count - std::min(count, packets.size()); i < count; ++i) {
             const auto [offset, header] = packets[i % packets.size()];
             LOG_ERROR(Render, "  dword {}: {:#010x} {}, {} dwords", offset, header,
                       Libraries::Agc::Pm4OpcodeName((header >> 8) & 0xFF),
                       Libraries::Agc::Pm4PacketSizeDw(header));
+            const u32 now = std::atomic_ref<u32>{const_cast<u32&>(base[offset])}.load();
+            if (now != header) {
+                LOG_ERROR(Render, "    it's {:#010x} now: the game changed the buffer", now);
+            }
         }
         LOG_ERROR(Render, "  the rest: {:#010x}",
                   fmt::join(rest.first(std::min<size_t>(rest.size(), 16)), " "));
@@ -252,8 +268,17 @@ void Oberon::Process(std::stop_token stoken) {
             bool any_progress = false;
             for (u32 i = 0; i < queues.size() && !stoken.stop_requested(); ++i) {
                 ProcessCommands();
-                has_progressed = false;
-                any_progress |= RunQueue(i) && has_progressed;
+                // The graphics queue runs one buffer. A compute one runs those it has until it
+                // waits, as it wouldn't be behind on the console.
+                const size_t num_buffers = i == 0 ? 1 : NumSubmits(queues[i]);
+                for (size_t j = 0; j < num_buffers && !stoken.stop_requested(); ++j) {
+                    has_progressed = false;
+                    const u64 num_finished_before = num_finished;
+                    any_progress |= RunQueue(i) && has_progressed;
+                    if (num_finished == num_finished_before) {
+                        break;
+                    }
+                }
             }
             has_work |= any_progress;
             if (!any_progress && num_submits) {
@@ -268,6 +293,15 @@ void Oberon::Process(std::stop_token stoken) {
         // PS4's submit done.
         flush();
     }
+}
+
+size_t Oberon::NumSubmits(GpuQueue& queue) {
+    std::scoped_lock lock{queue.m_access};
+    return queue.submits.size();
+}
+
+bool Oberon::HasOthersToRun() const {
+    return current_queue == 0 && num_compute_submits != 0;
 }
 
 bool Oberon::RunQueue(u32 index) {
@@ -301,6 +335,9 @@ bool Oberon::RunQueue(u32 index) {
         std::scoped_lock lock{queue.m_access};
         queue.submits.pop();
 
+        if (index != 0) {
+            --num_compute_submits;
+        }
         --num_submits;
         std::scoped_lock lock2{submit_mutex};
         submit_cv.notify_all();
@@ -366,37 +403,67 @@ void Oberon::ResetQueue(u32 op) {
     }
 }
 
-void Oberon::SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 num_regs,
+namespace {
+
+// The bits 28 to 30 of an offset select a register bank, which is dropped.
+constexpr u32 RegisterSelectorMask = 0x70000000u;
+constexpr u32 RegisterSentinel = 0xFFFFFFFFu;
+
+// Logs an array of registers that has some that aren't there. It's logged again if that changes
+// once sync has brought what the GPU wrote to it, or 5 ms later, as the game was still writing it.
+template <typename Sync>
+void LogBadRegisters(const u32* pairs, u32 count, u32 num_regs, const char* space, Sync&& sync) {
+    std::vector<u32> last;
+    const auto log = [&](std::string_view when) {
+        std::vector<u32> regs{pairs, pairs + std::min<size_t>(count, 256) * 2};
+        if (regs == last) {
+            LOG_ERROR(Render, "The same {}", when);
+            return;
+        }
+        LOG_ERROR(Render, "{} {} registers at {}, bad ones among them, {}:", count, space,
+                  fmt::ptr(pairs), when);
+        for (size_t i = 0; i < regs.size(); i += 2) {
+            const bool is_bad =
+                regs[i] != RegisterSentinel && (regs[i] & ~RegisterSelectorMask) >= num_regs;
+            LOG_ERROR(Render, "  {}: {:#010x} = {:#010x}{}", i / 2, regs[i], regs[i + 1],
+                      is_bad ? " bad" : "");
+        }
+        last = std::move(regs);
+    };
+    log("as they were read");
+    const bool is_mapped = sync();
+    log(is_mapped ? "with the GPU's writes" : "in memory the GPU hasn't mapped");
+    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    log("5 ms later");
+}
+
+} // namespace
+
+bool Oberon::SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 num_regs,
                              const char* space) {
     ASSERT_MSG(packet->header.count == 3, "Indirect {} registers of {} dwords", space,
                packet->header.count + 2);
     const u32 count = packet->num_regs;
     if (count == 0) {
-        return;
+        return true;
     }
     const auto* pairs = packet->Address<const u32*>();
     ASSERT_MSG(pairs != nullptr, "Indirect {} registers at null, {} of them", space, count);
-    // The bits 28 to 30 of an offset select a register bank, which is dropped.
-    constexpr u32 RegisterSelectorMask = 0x70000000u;
-    for (u32 i = 0; i < count; ++i, pairs += 2) {
-        const u32 raw_offset = pairs[0];
-        if (raw_offset == 0xFFFFFFFFu) {
-            // A sentinel: skipped.
+    bool are_good = true;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 raw_offset = pairs[i * 2];
+        if (raw_offset == RegisterSentinel) {
             continue;
         }
         const u32 offset = raw_offset & ~RegisterSelectorMask;
         if (offset >= num_regs) {
-            if (base == Regs::ContextRegWordOffset) {
-                // Past the context registers: skipped.
-                LOG_WARNING(Render, "Skipping indirect {} register {:#x} = {:#x}", space,
-                            raw_offset, pairs[1]);
-                continue;
-            }
-            UNREACHABLE_MSG("Indirect {} register {:#x} = {:#x} is past the {} registers", space,
-                            raw_offset, pairs[1], num_regs);
+            // Past the registers: skipped.
+            are_good = false;
+            continue;
         }
-        regs.reg_array[base + offset] = pairs[1];
+        regs.reg_array[base + offset] = pairs[i * 2 + 1];
     }
+    return are_good;
 }
 
 void Oberon::Draw(bool is_indexed, u32 index_offset) {
@@ -406,6 +473,13 @@ void Oberon::Draw(bool is_indexed, u32 index_offset) {
     }
 }
 
+// The vertex shader's user data, of the geometry stage. Any other register isn't there.
+static u16 UserDataLocation(u32 reg) {
+    constexpr u32 UserData = 0x8C;
+    constexpr u32 NumUserData = 32;
+    return reg >= UserData && reg < UserData + NumUserData ? static_cast<u16>(reg) : 0;
+}
+
 void Oberon::DrawIndirect(bool is_indexed, const PM4CmdDrawIndirect* draw) {
     const u32 stride = is_indexed ? sizeof(DrawIndexedIndirectArgs) : sizeof(DrawIndirectArgs);
     regs.max_index_size = index_buffer_num_indices;
@@ -413,17 +487,44 @@ void Oberon::DrawIndirect(bool is_indexed, const PM4CmdDrawIndirect* draw) {
     LOG_DEBUG(Render, "Draw{}Indirect: arguments at {:#x}, initiator {:#x}",
               is_indexed ? "Index" : "", indirect_args_addr + draw->data_offset,
               regs.draw_initiator);
-    // The vertex shader's user data, of the geometry stage. Any other register isn't there.
-    constexpr u32 UserData = 0x8C;
-    constexpr u32 NumUserData = 32;
-    const auto location = [](u32 reg) -> u16 {
-        return reg >= UserData && reg < UserData + NumUserData ? static_cast<u16>(reg) : 0;
-    };
     DebugState.IncDrawCall();
     std::scoped_lock lock{rasterizer_mutex};
     if (rasterizer) {
         rasterizer->DrawIndirect(is_indexed, indirect_args_addr, draw->data_offset, stride, 1, 0,
-                                 location(draw->base_vtx_loc), location(draw->start_inst_loc));
+                                 UserDataLocation(draw->base_vtx_loc),
+                                 UserDataLocation(draw->start_inst_loc));
+    }
+}
+
+void Oberon::DrawIndirectMulti(bool is_indexed, const PM4CmdDrawIndirectMulti* draw) {
+    const u32 args_size = is_indexed ? sizeof(DrawIndexedIndirectArgs) : sizeof(DrawIndirectArgs);
+    const VAddr count_address = draw->CountAddress();
+    regs.max_index_size = index_buffer_num_indices;
+    regs.draw_initiator = draw->draw_initiator;
+    LOG_DEBUG(Render, "Draw{}IndirectMulti: {} arguments at {:#x}, count at {:#x}, initiator {:#x}",
+              is_indexed ? "Index" : "", draw->count, indirect_args_addr + draw->data_offset,
+              count_address, regs.draw_initiator);
+    if (draw->count == 0) {
+        return;
+    }
+    // A lone draw's stride doesn't matter.
+    const u32 stride = draw->count == 1 ? args_size : draw->stride;
+    if (stride < args_size || stride % sizeof(u32) != 0) {
+        LOG_ERROR(Render, "{} draws with arguments {} bytes apart are skipped", draw->count,
+                  stride);
+        return;
+    }
+    if (draw->draw_index_enable) {
+        // TODO: The register that gets each draw's number.
+        static std::once_flag once;
+        std::call_once(once, [] { LOG_ERROR(Render, "(STUBBED) A draw's number isn't given"); });
+    }
+    DebugState.IncDrawCall();
+    std::scoped_lock lock{rasterizer_mutex};
+    if (rasterizer) {
+        rasterizer->DrawIndirect(is_indexed, indirect_args_addr, draw->data_offset, stride,
+                                 draw->count, count_address, UserDataLocation(draw->base_vtx_loc),
+                                 UserDataLocation(draw->start_inst_loc));
     }
 }
 
@@ -492,6 +593,50 @@ bool Oberon::SyncMemory(VAddr address, u64 size) {
         return address != 0;
     }
     return address != 0 && rasterizer->ReadMemory(address, size, true);
+}
+
+void Oberon::CopyData(const PM4CmdCopyData* copy_data) {
+    const CopyDataSrc src_sel = copy_data->src_sel;
+    const CopyDataDst dst_sel = copy_data->dst_sel;
+    const u32 num_bytes = copy_data->NumBytes();
+    const u64 src = copy_data->Src();
+    const u64 dst = copy_data->Dst();
+    const bool is_pfp = copy_data->engine_sel == 1;
+    const bool src_memory =
+        (src_sel == CopyDataSrc::Memory && !is_pfp) || src_sel == CopyDataSrc::TCL2;
+    const bool dst_memory = dst_sel == CopyDataDst::MemorySync || dst_sel == CopyDataDst::TCL2 ||
+                            dst_sel == CopyDataDst::MemoryAsync;
+    const bool is_clock =
+        src_sel == CopyDataSrc::GpuClock || (src_sel == CopyDataSrc::PfpClock && is_pfp);
+    const auto skip = [&] {
+        LOG_ERROR(Render, "Skipping a COPY_DATA: control = {:#x}, src = {:#x}, dst = {:#x}",
+                  copy_data->control, src, dst);
+    };
+    if ((dst_memory && dst == 0) || (src_memory && src == 0)) {
+        skip();
+        return;
+    }
+    std::scoped_lock lock{rasterizer_mutex};
+    if (dst_memory && (is_clock || src_sel == CopyDataSrc::Immediate)) {
+        if (rasterizer) {
+            rasterizer->OnFence();
+        }
+        const u64 value = is_clock ? GetGpuClock64() : src;
+        std::memcpy(std::bit_cast<void*>(dst), &value, num_bytes);
+        return;
+    }
+    const bool src_gds = src_sel == CopyDataSrc::Gds;
+    const bool dst_gds = dst_sel == CopyDataDst::Gds;
+    if ((src_memory && dst_memory) ||
+        (rasterizer && ((src_memory && dst_gds) || (src_gds && dst_memory)))) {
+        if (rasterizer) {
+            rasterizer->CopyBuffer(dst, src, num_bytes, dst_gds, src_gds);
+        } else {
+            std::memmove(std::bit_cast<void*>(dst), std::bit_cast<const void*>(src), num_bytes);
+        }
+        return;
+    }
+    skip();
 }
 
 // Whether a jump's target has packets from its start to its end. The jump is left out if not.
@@ -586,7 +731,7 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 const bool is_first = !std::exchange(has_zeros, true);
                 const size_t zeros = CountZeros(dcb, is_first);
                 if (is_first && zeros != 0) {
-                    trail.Log(fmt::format("{} dwords of zeros", zeros), dcb, size);
+                    trail.Log(fmt::format("{} dwords of zeros", zeros), current_queue, dcb, size);
                     LOG_ERROR(Render, "  after the zeros: {:#010x}",
                               fmt::join(dcb.subspan(zeros).first(
                                             std::min<size_t>(dcb.size() - zeros, 16)),
@@ -595,10 +740,11 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 dcb = dcb.subspan(zeros);
                 continue;
             }
-            trail.Log("A type 0 packet", dcb, size);
-            UNREACHABLE_MSG("Unimplemented PM4 type 0, base reg: {}, size: {}",
-                            header->type0.base.Value(), header->type0.NumWords());
-            break;
+            // The PS5 has none: the game wrote other packets here while the buffer ran, and where
+            // the next one starts isn't known.
+            trail.Log("The rest is left out: a type 0 packet", current_queue, dcb, size);
+            dcb = {};
+            continue;
         case 2:
             // Type-2 packet are used for padding purposes
             dcb = NextPacket(dcb, 1);
@@ -611,7 +757,7 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                       Pm4OpcodeName(static_cast<u32>(opcode)), static_cast<u32>(opcode), count + 1);
             if (count + 1 > dcb.size()) {
                 // NextPacket's error, before the packet is read.
-                trail.Log("A packet past the end", dcb, size);
+                trail.Log("A packet past the end", current_queue, dcb, size);
                 dcb = NextPacket(dcb, count + 1);
                 continue;
             }
@@ -619,6 +765,17 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 dcb = NextPacket(dcb, count + 1);
                 continue;
             }
+            const auto set_regs_indirect = [&](u32 reg_base, u32 num_regs, const char* space) {
+                const auto* packet = reinterpret_cast<const PM4CmdSetRegIndirect*>(header);
+                static std::atomic<u32> num_logged{};
+                if (!SetRegsIndirect(packet, reg_base, num_regs, space) && num_logged < 8 &&
+                    num_logged++ < 8) {
+                    LogBadRegisters(
+                        packet->Address<const u32*>(), packet->num_regs, num_regs, space,
+                        [&] { return SyncMemory(packet->Address<VAddr>(), packet->num_regs * 8); });
+                    trail.Log("Bad registers", current_queue, dcb, size);
+                }
+            };
             // The tags around a wait are SET_UCONFIG_REG.
             if (opcode != PM4ItOpcode::Nop && opcode != PM4ItOpcode::SetUconfigReg &&
                 opcode != PM4ItOpcode::WaitRegMem && opcode != PM4ItOpcode::WaitRegMem64) {
@@ -629,6 +786,16 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 if (current_queue != 0 && ((header->raw >> 2) & 0x3F) == Pm4::R_RESET_COMPUTE) {
                     std::ranges::fill(ComputeRegs(), 0u);
                 }
+                break;
+            }
+            case PM4ItOpcode::SetContextReg: {
+                const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
+                // Bounded by the context registers.
+                ASSERT_MSG(set_data->reg_offset + count - 1 <= Regs::NumContextRegs,
+                           "Context registers {:#x} and on, {} of them",
+                           set_data->reg_offset.Value(), count - 1);
+                const u32 reg_addr = Regs::ContextRegWordOffset + set_data->reg_offset;
+                std::memcpy(&regs.reg_array[reg_addr], header + 2, (count - 1) * sizeof(u32));
                 break;
             }
             case PM4ItOpcode::SetShReg: {
@@ -650,6 +817,9 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                     set_data->raw == Pm4::SQ_THREAD_TRACE_USERDATA_2) {
                     const u32 tag = payload[0];
                     if ((tag & 0xFF000000u) == Pm4::USERDATA_TAG_FLIP) {
+                        if (HasOthersToRun()) {
+                            co_yield {};
+                        }
                         if (!RunFlip(dcb.data(), dcb.size())) {
                             LOG_ERROR(Render, "Bad flip packet at dword {} of {}",
                                       dcb.data() - base, dcb.data() - base + dcb.size());
@@ -674,18 +844,15 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::SetContextRegIndirect: {
-                SetRegsIndirect(reinterpret_cast<const PM4CmdSetRegIndirect*>(header),
-                                Regs::ContextRegWordOffset, Regs::NumContextRegs, "context");
+                set_regs_indirect(Regs::ContextRegWordOffset, Regs::NumContextRegs, "context");
                 break;
             }
             case PM4ItOpcode::SetShRegIndirect: {
-                SetRegsIndirect(reinterpret_cast<const PM4CmdSetRegIndirect*>(header),
-                                Regs::ShRegWordOffset, Regs::NumShRegs, "SH");
+                set_regs_indirect(Regs::ShRegWordOffset, Regs::NumShRegs, "SH");
                 break;
             }
             case PM4ItOpcode::SetUconfigRegIndirect: {
-                SetRegsIndirect(reinterpret_cast<const PM4CmdSetRegIndirect*>(header),
-                                Regs::UconfigRegWordOffset, Regs::NumUconfigRegs, "uconfig");
+                set_regs_indirect(Regs::UconfigRegWordOffset, Regs::NumUconfigRegs, "uconfig");
                 break;
             }
             case PM4ItOpcode::DrawIndex2: {
@@ -751,6 +918,14 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 DrawIndirect(true, reinterpret_cast<const PM4CmdDrawIndirect*>(header));
                 break;
             }
+            case PM4ItOpcode::DrawIndirectMulti: {
+                DrawIndirectMulti(false, reinterpret_cast<const PM4CmdDrawIndirectMulti*>(header));
+                break;
+            }
+            case PM4ItOpcode::DrawIndexIndirectMulti: {
+                DrawIndirectMulti(true, reinterpret_cast<const PM4CmdDrawIndirectMulti*>(header));
+                break;
+            }
             case PM4ItOpcode::DispatchIndirect: {
                 if (count + 1 == sizeof(PM4CmdDispatchIndirectMec) / sizeof(u32)) {
                     const auto* dispatch =
@@ -808,6 +983,11 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
             case PM4ItOpcode::DmaData: {
                 const auto* dma_data = reinterpret_cast<const PM4DmaData*>(header);
                 DmaData(dma_data);
+                break;
+            }
+            case PM4ItOpcode::CopyData: {
+                ASSERT_MSG(count == 5, "CopyData of {} dwords", count + 1);
+                CopyData(reinterpret_cast<const PM4CmdCopyData*>(header));
                 break;
             }
             case PM4ItOpcode::WriteData: {
@@ -923,12 +1103,16 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
                 break;
             case PM4ItOpcode::ReleaseMem: {
                 const auto* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(header);
+                const bool is_seen = release_mem->data_sel != DataSelect::None ||
+                                     release_mem->int_sel != InterruptSelect::None;
+                if (is_seen && HasOthersToRun()) {
+                    co_yield {};
+                }
                 std::scoped_lock lock{rasterizer_mutex};
                 if (rasterizer) {
                     rasterizer->OnFence();
                     // The CPU reads what was copied for it once the fence is signalled.
-                    if (release_mem->data_sel != DataSelect::None ||
-                        release_mem->int_sel != InterruptSelect::None) {
+                    if (is_seen) {
                         rasterizer->DownloadCopies();
                     }
                 }
@@ -968,6 +1152,9 @@ void Oberon::Submit(GpuQueue& queue, std::span<const u32> commands) {
     {
         std::scoped_lock lock{submit_mutex, queue.m_access};
         queue.submits.emplace(task.handle);
+        if (&queue != &queues[0]) {
+            ++num_compute_submits;
+        }
         ++num_submits;
         submit_cv.notify_one();
     }

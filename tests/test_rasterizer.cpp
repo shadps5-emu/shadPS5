@@ -1399,6 +1399,50 @@ TEST_F(RasterizerTest, DrawsIndirectly) {
         EXPECT_NE(Pixel(0, Height - 1), Cleared);
         EXPECT_NE(Pixel(Width - 1, Height - 1), Cleared);
     }
+    // Two draws, 32 bytes apart: the first has no vertices. A count in memory may leave the second
+    // one out.
+    u32* multi_args = At<u32>(VerticesOffset + 0x1400);
+    u32* count = At<u32>(VerticesOffset + 0x1600);
+    for (const bool is_indexed : {false, true}) {
+        SCOPED_TRACE(is_indexed);
+        if (is_indexed) {
+            std::ranges::copy(std::array<u32, 13>{0, 1, 0, 0, 0, 9, 9, 9, 3, 1, 1, 91, 50},
+                              multi_args);
+        } else {
+            std::ranges::copy(std::array<u32, 12>{0, 1, 0, 0, 9, 9, 9, 9, 3, 1, 101, 50},
+                              multi_args);
+        }
+        struct Case {
+            u32 count;
+            u32 count_in_memory; // 0 without one
+            bool is_drawn;
+        };
+        for (const Case& test : {Case{2, 0, true}, Case{1, 0, false}, Case{2, 1, false},
+                                 Case{2, 2, true}, Case{1, 2, false}}) {
+            SCOPED_TRACE(testing::Message() << test.count << " " << test.count_in_memory);
+            std::fill_n(Target(), Width * Height, Cleared);
+            *count = test.count_in_memory;
+            std::array<u32, 24> dcb = {
+                Pm4Header(3, 0x26, 0),
+                static_cast<u32>(index_address),
+                static_cast<u32>(index_address >> 32),
+                Pm4Header(2, 0x13, 0),
+                5,
+            };
+            CommandBuffer cb{};
+            cb.bottom = dcb.data();
+            cb.cursor_up = dcb.data() + 5;
+            cb.top = cb.cursor_down = dcb.data() + dcb.size();
+            ASSERT_NE(sceAgcDcbSetBaseIndirectArgs(&cb, 0, multi_args), nullptr);
+            const auto* draw = (is_indexed ? sceAgcDcbDrawIndexIndirectMulti
+                                           : sceAgcDcbDrawIndirectMulti)(
+                &cb, 0, test.count_in_memory != 0, test.count, count, 32, modifier);
+            ASSERT_NE(draw, nullptr);
+            Submit({dcb.data(), static_cast<size_t>(cb.cursor_up - cb.bottom)});
+            EXPECT_EQ(Pixel(0, 0) != Cleared, test.is_drawn);
+            EXPECT_EQ(Pixel(Width - 1, Height - 1) != Cleared, test.is_drawn);
+        }
+    }
     // No vertices.
     std::fill_n(Target(), Width * Height, Cleared);
     args[2] = 0;
@@ -1511,6 +1555,39 @@ TEST_F(RasterizerTest, SharesFloatsInAThreadGroup) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// 64-bit atomics on the memory a thread group shares.
+TEST_F(RasterizerTest, Shares64BitsInAThreadGroup) {
+    alignas(256) static constexpr std::array<u32, 25> Code = {
+        0x7E080280, // v_mov_b32 v4, 0
+        0x7E0A0280, // v_mov_b32 v5, 0
+        0x7E040300, // v_mov_b32 v2, v0
+        0x2C060085, // v_lshrrev_b32 v3, 5, v0
+        0xD9340000, 0x00000404, // ds_write_b64 v4, v[4:5]
+        0xD9340008, 0x00000404, // ds_write_b64 v4, v[4:5] offset:8
+        0xBF8A0000, // s_barrier
+        0xD9A00000, 0x06000204, // ds_max_rtn_u64 v[6:7], v4, v[2:3]
+        0xD9280008, 0x00000204, // ds_or_b64 v4, v[2:3] offset:8
+        0xBF8A0000, // s_barrier
+        0xD9D80000, 0x08000004, // ds_read_b64 v[8:9], v4
+        0xD9D80008, 0x0A000004, // ds_read_b64 v[10:11], v4 offset:8
+        0xBF8C0000, // s_waitcnt 0
+        0x34020085, // v_lshlrev_b32 v1, 5, v0
+        0xE0781000, 0x80000801, // buffer_store_dwordx4 v[8:11], v1, s[0:3], 0 offen
+        0xE0741010, 0x80000601, // buffer_store_dwordx2 v[6:7], v1, s[0:3], 0 offen offset:16
+        0xBF810000, // s_endpgm
+    };
+    u32* out = At<u32>(VerticesOffset);
+    std::fill_n(out, 64 * 8, 0x33333333u);
+    Fill(MakeBuffer(out, 0, 64 * 32, Format32Float), 0, 1, 0x1, Code, 1);
+    for (u32 i = 0; i < 64; ++i) {
+        const u64* values = reinterpret_cast<const u64*>(out + i * 8);
+        ASSERT_EQ(values[0], 0x10000003Fu) << i << ": the greatest";
+        ASSERT_EQ(values[1], 0x10000003Fu) << i << ": every bit";
+        ASSERT_LE(values[2], 0x10000003Fu) << i << ": what was there";
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // Every sample of a multisampled image, and of an array of two, written by one dispatch and read
 // by another, which has the image's size too. The cache keeps the image in between.
 TEST_F(RasterizerTest, WritesMultisampledImages) {
@@ -1616,11 +1693,17 @@ TEST_F(RasterizerTest, ClearsTargetsByTheirCompressionData) {
     Regs().color_buffers[0].dcc_base_address = static_cast<u32>(dcc >> 8);
     Regs().color_dcc_base_address_ext[0] = static_cast<u32>(dcc >> 40);
     Regs().color_target_mask.raw = 0x3;
+    bool stores_twice = false;
     const auto fill = [&](u32 value) {
         u32* constant = At<u32>(ConstantsOffset);
         *constant = value;
         std::array<u32, 8> ud{};
         Put(ud, 0, MakeBuffer(At(DccOffset), 4, 64, Format32Float));
+        if (stores_twice) {
+            Put(ud, 4, constant);
+            Dispatch(CsClearTwice, ud, 1, 0x1);
+            return;
+        }
         Put(ud, 4, MakeBuffer(constant, 0, 16, Format32Float));
         Dispatch(CsClear, ud, 1, 0x1);
     };
@@ -1628,14 +1711,18 @@ TEST_F(RasterizerTest, ClearsTargetsByTheirCompressionData) {
                                                         {0x40404040, {0, 0xFF}},
                                                         {0x80808080, {0xFF, 0}},
                                                         {0x00000000, {0, 0}}};
-    for (const auto& [value, blue_alpha] : cases) {
-        SCOPED_TRACE(testing::Message() << std::hex << value);
-        fill(value);
-        Submit(DrawAuto());
-        const auto rgba = Rgba(Pixel(30, 20));
-        EXPECT_EQ(rgba[0], 0xFFu) << "drawn after the clear";
-        EXPECT_EQ(rgba[2], blue_alpha[0]);
-        EXPECT_EQ(rgba[3], blue_alpha[1]);
+    for (const bool twice : {false, true}) {
+        SCOPED_TRACE(twice);
+        stores_twice = twice;
+        for (const auto& [value, blue_alpha] : cases) {
+            SCOPED_TRACE(testing::Message() << std::hex << value);
+            fill(value);
+            Submit(DrawAuto());
+            const auto rgba = Rgba(Pixel(30, 20));
+            EXPECT_EQ(rgba[0], 0xFFu) << "drawn after the clear";
+            EXPECT_EQ(rgba[2], blue_alpha[0]);
+            EXPECT_EQ(rgba[3], blue_alpha[1]);
+        }
     }
 
     // A clear is for one use: what's drawn after it stays.
@@ -2022,6 +2109,146 @@ TEST_F(RasterizerTest, SamplesWithNsaAddresses) {
         colors.insert(color);
     }
     EXPECT_EQ(colors.size(), Rows.size()) << "every texture row, down the screen";
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// Texels are copied by loads and stores with 16-bit addresses and 16-bit floats, two in a VGPR.
+TEST_F(RasterizerTest, CopiesTexelsIn16Bits) {
+    struct alignas(256) Code {
+        std::array<u32, 16> words;
+    };
+    static constexpr std::array<Code, 2> Programs = {{
+        // Both in 16 bits.
+        {{
+            0x34060090, // v_lshlrev_b32 v3, 16, v0
+            0x4A020681, // v_add_nc_u32 v1, 1, v3: (1, x)
+            0x4A080682, // v_add_nc_u32 v4, 2, v3: (2, x)
+            0xF0001F08,
+            0xC0000201, // image_load v[2:3], v1, s[0:7] dmask:0xf 2D unorm a16 d16
+            0xBF8C0000, // s_waitcnt 0
+            0xF0203F08,
+            0xC0000204, // image_store v[2:3], v4, s[0:7] dmask:0xf 2D unorm glc a16 d16
+            0xBF810000, // s_endpgm
+        }},
+        // Three components in 16 bits, which leave the high half of the last VGPR.
+        {{
+            0x7E080281, // v_mov_b32 v4, 1
+            0x7E0A0300, // v_mov_b32 v5, v0
+            0x7E0602FF,
+            0x3C000000, // v_mov_b32 v3, 1 in the high half
+            0xF0001708,
+            0x80000204, // image_load v[2:3], v[4:5], s[0:7] dmask:0x7 2D unorm d16
+            0xBF8C0000, // s_waitcnt 0
+            0x7E080283, // v_mov_b32 v4, 3
+            0xF0203F08,
+            0x80000204, // image_store v[2:3], v[4:5], s[0:7] dmask:0xf 2D unorm glc d16
+            0xBF810000, // s_endpgm
+        }},
+    }};
+    const VAddr address = reinterpret_cast<VAddr>(At(TextureOffset));
+    u32* texels = At<u32>(TextureOffset);
+    for (u32 y = 0; y < 64; ++y) {
+        for (u32 x = 0; x < 64; ++x) {
+            texels[y * 64 + x] = 0x80400000 | (y << 8) | x;
+        }
+    }
+    std::array<u32, 8> ud{};
+    ud[0] = static_cast<u32>(address >> 8);
+    ud[1] = static_cast<u32>(address >> 40) | (Format8_8_8_8Unorm << 20) | (3u << 30);
+    ud[2] = 15u | (63u << 14) | (1u << 31);
+    ud[3] = 0xFAC | (9u << 28);
+    for (const Code& code : Programs) {
+        const auto end = std::ranges::find(code.words, 0xBF810000u);
+        Dispatch({code.words.begin(), end + 1}, ud, 1, 0x1);
+    }
+    rasterizer->ReadMemory(address, 64 * 64 * sizeof(u32));
+    for (u32 y = 0; y < 64; ++y) {
+        ASSERT_EQ(texels[y * 64 + 1], 0x80400001 | (y << 8)) << y;
+        ASSERT_EQ(texels[y * 64 + 2], 0x80400001 | (y << 8)) << y;
+        ASSERT_EQ(texels[y * 64 + 3], 0xFF400001 | (y << 8)) << y;
+        ASSERT_EQ(texels[y * 64 + 4], 0x80400004 | (y << 8)) << y;
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// Loads and stores of the halves of registers, in the memory a group shares and in buffers: the
+// other half stays.
+TEST_F(RasterizerTest, LoadsAndStoresHalves) {
+    alignas(256) static constexpr std::array<u32, 66> Code = {
+        0x34020083, // v_lshlrev_b32 v1, 3, v0
+        0x34040086, // v_lshlrev_b32 v2, 6, v0
+        0x34080090, // v_lshlrev_b32 v4, 16, v0
+        0x4A0808FF, 0x000180F5, // v_add_nc_u32 v4, 0x180f5, v4
+        0x7E0A02FF, 0x11112222, // v_mov_b32 v5, 0x11112222
+        0x7E0C0305, // v_mov_b32 v6, v5
+        0x7E0E0305, // v_mov_b32 v7, v5
+        0x7E100305, // v_mov_b32 v8, v5
+        0x7E160305, // v_mov_b32 v11, v5
+        0x7E180305, // v_mov_b32 v12, v5
+        0x7E1C0305, // v_mov_b32 v14, v5
+        0xDA840000, 0x00000401, // ds_write_b16_d16_hi v1, v4
+        0xD87C0002, 0x00000401, // ds_write_b16 v1, v4 offset:2
+        0xDA800004, 0x00000401, // ds_write_b8_d16_hi v1, v4 offset:4
+        0xD8780005, 0x00000401, // ds_write_b8 v1, v4 offset:5
+        0xBF8A0000, // s_barrier
+        0xDA980000, 0x05000001, // ds_read_u16_d16 v5, v1
+        0xDA9C0000, 0x06000001, // ds_read_u16_d16_hi v6, v1
+        0xDA940005, 0x07000001, // ds_read_i8_d16_hi v7, v1 offset:5
+        0xDA880004, 0x08000001, // ds_read_u8_d16 v8, v1 offset:4
+        0xD8EC0002, 0x09000001, // ds_read_i16 v9, v1 offset:2
+        0xBF8C0000, // s_waitcnt 0
+        0xE0701000, 0x80000502, // buffer_store_dword v5, v2, s[0:3], 0 offen
+        0xE0701004, 0x80000602, // buffer_store_dword v6, v2, s[0:3], 0 offen offset:4
+        0xE0701008, 0x80000702, // buffer_store_dword v7, v2, s[0:3], 0 offen offset:8
+        0xE070100C, 0x80000802, // buffer_store_dword v8, v2, s[0:3], 0 offen offset:12
+        0xE0701010, 0x80000902, // buffer_store_dword v9, v2, s[0:3], 0 offen offset:16
+        0xE06C1014, 0x80000402, // buffer_store_short_d16_hi v4, v2, s[0:3], 0 offen offset:20
+        0xE0641016, 0x80000402, // buffer_store_byte_d16_hi v4, v2, s[0:3], 0 offen offset:22
+        0xE0901000, 0x80000B02, // buffer_load_short_d16 v11, v2, s[0:3], 0 offen
+        0xE08C100B, 0x80000C02, // buffer_load_sbyte_d16_hi v12, v2, s[0:3], 0 offen offset:11
+        0xE2082000, 0x80010D00, // buffer_load_format_d16_xyz v[13:14], v0, s[4:7], 0 idxen
+        0xBF8C0000, // s_waitcnt 0
+        0xE0701018, 0x80000B02, // buffer_store_dword v11, v2, s[0:3], 0 offen offset:24
+        0xE070101C, 0x80000C02, // buffer_store_dword v12, v2, s[0:3], 0 offen offset:28
+        0xE0701020, 0x80000D02, // buffer_store_dword v13, v2, s[0:3], 0 offen offset:32
+        0xE0701024, 0x80000E02, // buffer_store_dword v14, v2, s[0:3], 0 offen offset:36
+        0x4A0000C0, // v_add_nc_u32 v0, 64, v0
+        0xE21C2000, 0x80010D00, // buffer_store_format_d16_xyzw v[13:14], v0, s[4:7], 0 idxen
+        0xBF810000, // s_endpgm
+    };
+    constexpr u32 Threads = 64;
+    u32* out = At<u32>(VerticesOffset);
+    std::fill_n(out, Threads * 16, 0x33333333u);
+    float* floats = At<float>(VerticesOffset + 0x2000);
+    for (u32 i = 0; i < Threads * 4; ++i) {
+        floats[i] = i < 4 ? std::array{1.0f, -2.0f, 0.5f, 9.0f}[i] : 0.0f;
+    }
+    constexpr u32 Format32_32_32_32Float = 77;
+    std::array<u32, 8> ud{};
+    Put(std::span<u32>{ud}, 0, MakeBuffer(out, 0, Threads * 64, Format32Float));
+    Put(std::span<u32>{ud}, 4, MakeBuffer(floats, 16, Threads * 2, Format32_32_32_32Float));
+    Dispatch(Code, ud, 1, 0x1, 1);
+    rasterizer->ReadMemory(reinterpret_cast<VAddr>(out), 0x3000);
+    for (u32 i = 0; i < Threads; ++i) {
+        const u32* dwords = out + i * 16;
+        const u32 high = i + 1;
+        ASSERT_EQ(dwords[0], 0x11110000u | high) << i;
+        ASSERT_EQ(dwords[1], (high << 16) | 0x2222u) << i;
+        ASSERT_EQ(dwords[2], 0xFFF52222u) << i;
+        ASSERT_EQ(dwords[3], 0x11110000u | high) << i;
+        ASSERT_EQ(dwords[4], 0xFFFF80F5u) << i;
+        ASSERT_EQ(dwords[5], 0x33000000u | (high << 16) | high) << i;
+        ASSERT_EQ(dwords[6], 0x11110000u | high) << i;
+        ASSERT_EQ(dwords[7], 0xFFFF2222u) << i;
+        ASSERT_EQ(dwords[8], i == 0 ? 0xC0003C00u : 0u) << i;
+        ASSERT_EQ(dwords[9], 0x11110000u | (i == 0 ? 0x3800u : 0u)) << i;
+        ASSERT_EQ(dwords[10], 0x33333333u) << i;
+    }
+    const float* copy = floats + Threads * 4;
+    EXPECT_EQ(copy[0], 1.0f);
+    EXPECT_EQ(copy[1], -2.0f);
+    EXPECT_EQ(copy[2], 0.5f);
+    EXPECT_NEAR(copy[3], 0.000618f, 1e-6f) << "0x1111, as it was";
     EXPECT_TRUE(NoValidationErrors());
 }
 

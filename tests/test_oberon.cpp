@@ -87,15 +87,17 @@ TEST(OberonTest, RegisterSets) {
     // context registers skipped.
     const std::vector<u32> cx = {0x10,  0x111, 0x70000011, 0x222, 0xFFFFFFFF,
                                  0x333, 0x400, 0x444,      0x3FF, 0x555};
-    const std::vector<u32> sh = {0x4C, 0x666, 0x2FF, 0x777};
-    const std::vector<u32> uc = {0x243, 0x888, 0x10000FFF, 0x999};
+    // So is any other past its registers.
+    const std::vector<u32> sh = {0x4C, 0x666, 0x4F57607, 0, 0x300, 1, 0x2FF, 0x777};
+    const std::vector<u32> uc = {0x243, 0x888, 0x1000, 1, 0x10000FFF, 0x999};
     Dcb dcb;
     dcb.Put({Pm4Header(4, 0x76, 0), 0x0C, 0xA, 0xB})
+        .Put({Pm4Header(4, 0x69, 0), 0x3FD, 0xC, 0xD})
         .Put({Pm4Header(3, 0x7A, 0), 0x20000243, 0x481})
         .Put({Pm4Header(3, 0x79, 0), 0x342, 0x12345678})
         .Indirect(0x9F, cx, 5)
-        .Indirect(0x63, sh, 2)
-        .Indirect(0x64, uc, 2)
+        .Indirect(0x63, sh, 4)
+        .Indirect(0x64, uc, 3)
         .Indirect(0x9F, cx, 0);
     RunOn(gpu, dcb);
     const auto& regs = gpu.regs.reg_array;
@@ -104,6 +106,8 @@ TEST(OberonTest, RegisterSets) {
     EXPECT_EQ(regs[Sh(0x0E)], 0u);
     EXPECT_EQ(regs[Uc(0x243)], 0x888u) << "the indirect one came after";
     EXPECT_EQ(regs[Uc(0x342)], 0x12345678u) << "not a tag: the register's written";
+    EXPECT_EQ(regs[Cx(0x3FD)], 0xCu);
+    EXPECT_EQ(regs[Cx(0x3FE)], 0xDu);
     EXPECT_EQ(regs[Cx(0x10)], 0x111u);
     EXPECT_EQ(regs[Cx(0x11)], 0x222u);
     EXPECT_EQ(regs[Cx(0x3FF)], 0x555u);
@@ -369,6 +373,47 @@ TEST(OberonTest, DmaDataWithoutARasterizer) {
     EXPECT_EQ(dst, (std::vector<u32>{4, 0x5A5A5A5A, 0x5A5A5A5A, 0xDEADBEEF, 1, 2, 3, 0xDEADBEEF}));
 }
 
+// The time on the GPU's clock.
+static u64 GpuTicksNow() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::high_resolution_clock::now().time_since_epoch())
+        .count();
+}
+
+TEST(OberonTest, CopyData) {
+    Oberon gpu;
+    alignas(8) std::array<u64, 7> dst;
+    dst.fill(~0ull);
+    const std::array<u64, 2> src{0x1'0000'0002ull, 0x3'0000'0004ull};
+    Dcb dcb;
+    const auto copy = [&](u32 control, u64 from, const void* to) {
+        dcb.Put({Pm4Header(6, 0x40, 0), control, static_cast<u32>(from),
+                 static_cast<u32>(from >> 32), Lo(to), Hi(to)});
+    };
+    constexpr u32 Wide = 1u << 16;
+    constexpr u32 Pfp = 1u << 30;
+    const u64 before = GpuTicksNow();
+    copy(9u | (2u << 8) | Wide, 0, &dst[0]);                              // the clock
+    copy(4u | (1u << 8) | Wide | Pfp, 0, &dst[1]);                        // the PFP's
+    copy(1u | (5u << 8), reinterpret_cast<u64>(&src[0]), &dst[2]);        // memory, 32 bits
+    copy(2u | (2u << 8) | Wide, reinterpret_cast<u64>(&src[1]), &dst[3]); // and 64
+    copy(5u | (2u << 8) | Wide, 0x5'0000'0006ull, &dst[4]);               // an immediate
+    // From GDS, from a register and to null: skipped.
+    copy(3u | (2u << 8), 0, &dst[5]);
+    copy(0u | (2u << 8), 0x2000, &dst[6]);
+    copy(5u | (2u << 8), 1, nullptr);
+    RunOn(gpu, dcb);
+    const u64 after = GpuTicksNow();
+    EXPECT_GE(dst[0], before);
+    EXPECT_LE(dst[0], dst[1]);
+    EXPECT_LE(dst[1], after);
+    EXPECT_EQ(dst[2], 0xFFFFFFFF'00000002ull);
+    EXPECT_EQ(dst[3], src[1]);
+    EXPECT_EQ(dst[4], 0x5'0000'0006ull);
+    EXPECT_EQ(dst[5], ~0ull);
+    EXPECT_EQ(dst[6], ~0ull);
+}
+
 TEST(OberonTest, ReleaseMemWrites) {
     Oberon gpu;
     alignas(8) u64 labels[6] = {~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
@@ -378,9 +423,7 @@ TEST(OberonTest, ReleaseMemWrites) {
                  Lo(address), Hi(address), static_cast<u32>(data), static_cast<u32>(data >> 32),
                  3});
     };
-    const u64 before = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                           std::chrono::high_resolution_clock::now().time_since_epoch())
-                           .count();
+    const u64 before = GpuTicksNow();
     release(0, 1, &labels[0], 0x1'0000'0002ull);
     release(3, 2, &labels[1], 0x1'0000'0002ull);
     release(0, 3, &labels[2], 0);
@@ -392,7 +435,7 @@ TEST(OberonTest, ReleaseMemWrites) {
     EXPECT_EQ(labels[0], 0xFFFFFFFF'00000002ull) << "32 bits";
     EXPECT_EQ(labels[1], 0x1'0000'0002ull);
     EXPECT_GE(labels[2], before) << "the time";
-    EXPECT_NE(labels[2], ~0ull);
+    EXPECT_LE(labels[2], GpuTicksNow());
     EXPECT_EQ(labels[3], ~0ull);
     EXPECT_EQ(labels[4], ~0ull);
     EXPECT_EQ(labels[5], ~0ull);
@@ -796,13 +839,8 @@ TEST(OberonTest, WhatItDoesNotKnowStops) {
             },
             "");
     };
-    static const std::vector<u32> sh_past = {0x300, 1};
-    static const std::vector<u32> uc_past = {0x1000, 1};
-    stops(Dcb{}.Put({Pm4Header(3, 0x69, 0), 0x10, 1}));              // SET_CONTEXT_REG: not yet
+    stops(Dcb{}.Put({Pm4Header(3, 0x69, 0), 0x400, 1}));             // context past the array
     stops(Dcb{}.Put({0x40000000u, 0}));                              // a type 1 packet
-    stops(Dcb{}.Put({0x00000010u, 0}));                              // a type 0 packet
-    stops(Dcb{}.Indirect(0x63, sh_past, 1));                         // SH past the SH registers
-    stops(Dcb{}.Indirect(0x64, uc_past, 1));                         // uconfig past the array
     stops(Dcb{}.Put({Pm4Header(4, 0x9F, 0), 0, 0, 1}));              // an indirect packet of 4
     stops(Dcb{}.Put({Pm4Header(5, 0x9F, 0), 0, 0, 0x80000000u, 1})); // regs at null
     stops(Dcb{}.Put({Pm4Header(4, 0x11, 0), 2, 0x1000, 0}));         // a base that isn't 1
@@ -895,6 +933,51 @@ TEST(OberonTest, ComputeQueues) {
     gpu.SendCommand<true>([&] { ++ran; });
     EXPECT_EQ(ran, 1);
     EXPECT_FALSE(gpu.IsGpuIdle());
+}
+
+// The graphics queue's fence comes after the compute buffers that can run by then: a game takes
+// them as free once its frame's fence is there.
+TEST(OberonTest, ComputeQueuesKeepUp) {
+    alignas(8) u64 gate = 0;
+    alignas(8) u64 compute_time = 0;
+    alignas(8) u64 graphics_time = 0;
+    const auto wait = [&](Dcb& dcb) {
+        dcb.Put({Pm4Header(9, 0x93, 0), 0x113, Lo(&gate), Hi(&gate), 1, 0, ~0u, ~0u, 1});
+    };
+    // The GPU's clock.
+    const auto fence = [](Dcb& dcb, u64* to) {
+        dcb.Put({Pm4Header(8, 0x49, 0), 0x14, 3u << 29, Lo(to), Hi(to), 0, 0, 0});
+    };
+    Dcb first;
+    wait(first);
+    Dcb last;
+    fence(last, &compute_time);
+    Dcb graphics;
+    wait(graphics);
+    fence(graphics, &graphics_time);
+    const Dcb nothing = Dcb{}.Put({Pm4Header(2, 0x10, 0), 0});
+    Oberon gpu;
+    gpu.SubmitGfx(graphics.dwords);
+    gpu.SubmitCompute(0x28, first.dwords);
+    for (int i = 0; i < 20; ++i) {
+        gpu.SubmitCompute(0x28, nothing.dwords);
+    }
+    gpu.SubmitCompute(0x28, last.dwords);
+    std::atomic_ref{gate}.store(1);
+    gpu.WaitGpuIdle();
+    EXPECT_NE(compute_time, 0u);
+    EXPECT_LE(compute_time, graphics_time);
+}
+
+// A buffer that turns into something else on the way is left there, and the next one runs.
+TEST(OberonTest, ChangedBufferIsLeft) {
+    Oberon gpu;
+    RunOn(gpu, Dcb{}.Put({Pm4Header(3, 0x76, 0), 0x10, 1})
+                   .Put({0x63, 0, ~0u, ~0u, 0x19})
+                   .Put({Pm4Header(3, 0x76, 0), 0x10, 2}));
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x10)], 1u);
+    RunOn(gpu, Dcb{}.Put({Pm4Header(3, 0x76, 0), 0x11, 3}));
+    EXPECT_EQ(gpu.regs.reg_array[Sh(0x11)], 3u);
 }
 
 // The driver's side: a submit, and the event of the interrupt at its end.

@@ -13,6 +13,8 @@
 //   2026-12-25  S_CMP_EQ_U64, S_CMP_LG_U64, S_NOR_B32 and S_BREV_B64.
 //   2026-12-25  A vertex shader that culls its primitives counts them all.
 //   2026-12-26  The unsigned S_CMPKs' constants from 0x8000 on had their sign extended.
+//   2026-12-29  S_XNOR_B32, S_ORN2_B32, S_FF0_I32_B32, S_BCNT0_I32_B32, S_SEXT_I32_I8 and
+//               S_SEXT_I32_I16.
 
 #include <magic_enum/magic_enum.hpp>
 #include "common/assert.h"
@@ -67,6 +69,18 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             return S_OR_B64(NegateMode::None, false, inst);
         case Opcode::S_XOR_B32:
             return S_XOR_B32(inst);
+        case Opcode::S_XNOR_B32: {
+            const IR::U32 result{
+                ir.BitwiseNot(ir.BitwiseXor(GetSrc(inst.src[0]), GetSrc(inst.src[1])))};
+            SetDst(inst.dst[0], result);
+            return ir.SetScc(ir.INotEqual(result, ir.Imm32(0)));
+        }
+        case Opcode::S_ORN2_B32: {
+            const IR::U32 result{
+                ir.BitwiseOr(GetSrc(inst.src[0]), ir.BitwiseNot(GetSrc(inst.src[1])))};
+            SetDst(inst.dst[0], result);
+            return ir.SetScc(ir.INotEqual(result, ir.Imm32(0)));
+        }
         case Opcode::S_NOT_B32:
             return S_NOT_B32(inst);
         case Opcode::S_XOR_B64:
@@ -148,6 +162,10 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             return S_BITREPLICATE_B64_B32(inst);
         case Opcode::S_BREV_B64:
             return S_BREV_B64(inst);
+        case Opcode::S_QUADMASK_B32:
+            return S_QUADMASK(false, inst);
+        case Opcode::S_QUADMASK_B64:
+            return S_QUADMASK(true, inst);
         case Opcode::S_BCNT1_I32_B32:
             return S_BCNT1_I32_B32(inst);
         case Opcode::S_BCNT1_I32_B64:
@@ -160,6 +178,19 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             return S_FLBIT_I32_B32(inst);
         case Opcode::S_FLBIT_I32_B64:
             return S_FLBIT_I32_B64(inst);
+        case Opcode::S_FF0_I32_B32:
+            return SetDst(inst.dst[0], ir.FindILsb(ir.BitwiseNot(GetSrc(inst.src[0]))));
+        case Opcode::S_BCNT0_I32_B32: {
+            const IR::U32 result{ir.BitCount(ir.BitwiseNot(GetSrc(inst.src[0])))};
+            SetDst(inst.dst[0], result);
+            return ir.SetScc(ir.INotEqual(result, ir.Imm32(0)));
+        }
+        case Opcode::S_SEXT_I32_I8:
+            return SetDst(inst.dst[0], ir.BitFieldExtract(GetSrc(inst.src[0]), ir.Imm32(0u),
+                                                          ir.Imm32(8u), true));
+        case Opcode::S_SEXT_I32_I16:
+            return SetDst(inst.dst[0], ir.BitFieldExtract(GetSrc(inst.src[0]), ir.Imm32(0u),
+                                                          ir.Imm32(16u), true));
         case Opcode::S_BITSET0_B32:
             return S_BITSET_B32(inst, 0);
         case Opcode::S_BITSET1_B32:
@@ -665,6 +696,33 @@ void Translator::S_NOT_B64(const GcnInst& inst) {
 
 void Translator::S_BREV_B32(const GcnInst& inst) {
     SetDst(inst.dst[0], ir.BitReverse(GetSrc(inst.src[0])));
+}
+
+void Translator::S_QUADMASK(bool is_64, const GcnInst& inst) {
+    // A bit for each four, whether any of them is set.
+    const auto quads = [&](const IR::U32& value) {
+        const auto fold = [&](const IR::U32& bits, u32 shift, u32 mask) {
+            const IR::U32 moved{ir.ShiftRightLogical(bits, ir.Imm32(shift))};
+            return IR::U32{ir.BitwiseAnd(ir.BitwiseOr(bits, moved), ir.Imm32(mask))};
+        };
+        IR::U32 bits{fold(value, 1, 0x55555555u)};
+        bits = fold(bits, 2, 0x11111111u);
+        bits = fold(bits, 3, 0x03030303u);
+        bits = fold(bits, 6, 0x000F000Fu);
+        return fold(bits, 12, 0xFFu);
+    };
+    IR::U32 result;
+    if (is_64) {
+        const IR::Value halves{ir.UnpackUint2x32(GetSrc64(inst.src[0]))};
+        const IR::U32 low{quads(IR::U32{ir.CompositeExtract(halves, 0)})};
+        const IR::U32 high{quads(IR::U32{ir.CompositeExtract(halves, 1)})};
+        result = ir.BitwiseOr(low, ir.ShiftLeftLogical(high, ir.Imm32(8u)));
+        SetDst64(inst.dst[0], ir.PackUint2x32(ir.CompositeConstruct(result, ir.Imm32(0u))));
+    } else {
+        result = quads(GetSrc(inst.src[0]));
+        SetDst(inst.dst[0], result);
+    }
+    ir.SetScc(ir.INotEqual(result, ir.Imm32(0u)));
 }
 
 void Translator::S_BITREPLICATE_B64_B32(const GcnInst& inst) {

@@ -8,11 +8,39 @@
 //               first.
 //   2026-12-24  Typed buffer instructions take the PS5's formats.
 //   2026-12-26  Global and flat loads, as loads from a buffer at their address.
+//   2026-12-29  MIMG's A16 and D16: addresses and data of 16 bits, two in a VGPR.
+//   2026-12-29  The buffer and global loads and stores of 16 bits, of a half of a register.
+
+#include <span>
 
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "video_core/amdgpu/pixel_format.h"
 
 namespace Shader::Gcn {
+
+// Components as 16-bit floats, two in a VGPR, from dst on. One in a VGPR leaves the other half, and
+// a single one can be the high half.
+static void SetHalves(IR::IREmitter& ir, IR::VectorReg dst, std::span<const IR::F32> components,
+                      bool is_high = false) {
+    for (size_t i = 0; i < components.size(); i += 2) {
+        const bool is_pair = i + 1 < components.size();
+        IR::U32 value = ir.Pack2x16(
+            AmdGpu::NumberFormat::Float,
+            ir.CompositeConstruct(components[i], is_pair ? components[i + 1] : ir.Imm32(0.f)));
+        if (!is_pair) {
+            value = ir.BitFieldInsert(ir.GetVectorReg<IR::U32>(dst), value,
+                                      ir.Imm32(is_high ? 16u : 0u), ir.Imm32(16u));
+        }
+        ir.SetVectorReg(dst++, value);
+    }
+}
+
+// The 16-bit float of index, of those in VGPRs from src on.
+static IR::F32 GetHalf(IR::IREmitter& ir, IR::VectorReg src, u32 index) {
+    const IR::Value halves =
+        ir.Unpack2x16(AmdGpu::NumberFormat::Float, ir.GetVectorReg<IR::U32>(src + index / 2));
+    return IR::F32{ir.CompositeExtract(halves, index % 2)};
+}
 
 void Translator::EmitVectorMemory(const GcnInst& inst) {
     switch (inst.opcode) {
@@ -40,6 +68,16 @@ void Translator::EmitVectorMemory(const GcnInst& inst) {
         return BUFFER_LOAD(3, false, true, inst);
     case Opcode::BUFFER_LOAD_FORMAT_XYZW:
         return BUFFER_LOAD(4, false, true, inst);
+    case Opcode::BUFFER_LOAD_FORMAT_D16_X:
+        return BUFFER_LOAD(1, false, true, inst, 16, false, RegPart::Low);
+    case Opcode::BUFFER_LOAD_FORMAT_D16_XY:
+        return BUFFER_LOAD(2, false, true, inst, 16, false, RegPart::Low);
+    case Opcode::BUFFER_LOAD_FORMAT_D16_XYZ:
+        return BUFFER_LOAD(3, false, true, inst, 16, false, RegPart::Low);
+    case Opcode::BUFFER_LOAD_FORMAT_D16_XYZW:
+        return BUFFER_LOAD(4, false, true, inst, 16, false, RegPart::Low);
+    case Opcode::BUFFER_LOAD_FORMAT_D16_HI_X:
+        return BUFFER_LOAD(1, false, true, inst, 16, false, RegPart::High);
 
     case Opcode::BUFFER_LOAD_UBYTE:
         return BUFFER_LOAD(1, false, false, inst, 8, false);
@@ -49,6 +87,18 @@ void Translator::EmitVectorMemory(const GcnInst& inst) {
         return BUFFER_LOAD(1, false, false, inst, 16, false);
     case Opcode::BUFFER_LOAD_SSHORT:
         return BUFFER_LOAD(1, false, false, inst, 16, true);
+    case Opcode::BUFFER_LOAD_UBYTE_D16:
+        return BUFFER_LOAD(1, false, false, inst, 8, false, RegPart::Low);
+    case Opcode::BUFFER_LOAD_UBYTE_D16_HI:
+        return BUFFER_LOAD(1, false, false, inst, 8, false, RegPart::High);
+    case Opcode::BUFFER_LOAD_SBYTE_D16:
+        return BUFFER_LOAD(1, false, false, inst, 8, true, RegPart::Low);
+    case Opcode::BUFFER_LOAD_SBYTE_D16_HI:
+        return BUFFER_LOAD(1, false, false, inst, 8, true, RegPart::High);
+    case Opcode::BUFFER_LOAD_SHORT_D16:
+        return BUFFER_LOAD(1, false, false, inst, 16, false, RegPart::Low);
+    case Opcode::BUFFER_LOAD_SHORT_D16_HI:
+        return BUFFER_LOAD(1, false, false, inst, 16, false, RegPart::High);
 
     case Opcode::BUFFER_LOAD_DWORD:
         return BUFFER_LOAD(1, false, false, inst);
@@ -68,6 +118,10 @@ void Translator::EmitVectorMemory(const GcnInst& inst) {
         return FLAT_LOAD(1, inst, 16, false);
     case Opcode::FLAT_LOAD_SSHORT:
         return FLAT_LOAD(1, inst, 16, true);
+    case Opcode::FLAT_LOAD_SHORT_D16:
+        return FLAT_LOAD(1, inst, 16, false, RegPart::Low);
+    case Opcode::FLAT_LOAD_SHORT_D16_HI:
+        return FLAT_LOAD(1, inst, 16, false, RegPart::High);
     case Opcode::FLAT_LOAD_DWORD:
         return FLAT_LOAD(1, inst);
     case Opcode::FLAT_LOAD_DWORDX2:
@@ -86,6 +140,16 @@ void Translator::EmitVectorMemory(const GcnInst& inst) {
         return BUFFER_STORE(3, false, true, inst);
     case Opcode::BUFFER_STORE_FORMAT_XYZW:
         return BUFFER_STORE(4, false, true, inst);
+    case Opcode::BUFFER_STORE_FORMAT_D16_X:
+        return BUFFER_STORE(1, false, true, inst, 16, RegPart::Low);
+    case Opcode::BUFFER_STORE_FORMAT_D16_XY:
+        return BUFFER_STORE(2, false, true, inst, 16, RegPart::Low);
+    case Opcode::BUFFER_STORE_FORMAT_D16_XYZ:
+        return BUFFER_STORE(3, false, true, inst, 16, RegPart::Low);
+    case Opcode::BUFFER_STORE_FORMAT_D16_XYZW:
+        return BUFFER_STORE(4, false, true, inst, 16, RegPart::Low);
+    case Opcode::BUFFER_STORE_FORMAT_D16_HI_X:
+        return BUFFER_STORE(1, false, true, inst, 16, RegPart::High);
 
     case Opcode::TBUFFER_STORE_FORMAT_X:
         return BUFFER_STORE(1, true, false, inst);
@@ -100,6 +164,10 @@ void Translator::EmitVectorMemory(const GcnInst& inst) {
         return BUFFER_STORE(1, false, false, inst, 8);
     case Opcode::BUFFER_STORE_SHORT:
         return BUFFER_STORE(1, false, false, inst, 16);
+    case Opcode::BUFFER_STORE_BYTE_D16_HI:
+        return BUFFER_STORE(1, false, false, inst, 8, RegPart::High);
+    case Opcode::BUFFER_STORE_SHORT_D16_HI:
+        return BUFFER_STORE(1, false, false, inst, 16, RegPart::High);
 
     case Opcode::BUFFER_STORE_DWORD:
         return BUFFER_STORE(1, false, false, inst);
@@ -240,7 +308,7 @@ void Translator::EmitVectorMemory(const GcnInst& inst) {
 }
 
 void Translator::BUFFER_LOAD(u32 num_dwords, bool is_inst_typed, bool is_buffer_typed,
-                             const GcnInst& inst, u32 scalar_width, bool is_signed) {
+                             const GcnInst& inst, u32 scalar_width, bool is_signed, RegPart part) {
     const auto& mubuf = inst.control.mubuf;
     const IR::VectorReg vaddr{inst.src[0].code};
     const IR::ScalarReg sharp{inst.src[2].code * 4};
@@ -273,6 +341,14 @@ void Translator::BUFFER_LOAD(u32 num_dwords, bool is_inst_typed, bool is_buffer_
     const IR::VectorReg dst_reg{inst.src[1].code};
     if (buffer_info.typed) {
         const IR::Value value = ir.LoadBufferFormat(handle, address, buffer_info);
+        if (scalar_width == 16) {
+            // TODO: A format of integers has 16-bit integers.
+            boost::container::static_vector<IR::F32, 4> components;
+            for (u32 i = 0; i < num_dwords; i++) {
+                components.push_back(IR::F32{ir.CompositeExtract(value, i)});
+            }
+            return SetHalves(ir, dst_reg, components, part == RegPart::High);
+        }
         for (u32 i = 0; i < num_dwords; i++) {
             ir.SetVectorReg(dst_reg + i, IR::F32{ir.CompositeExtract(value, i)});
         }
@@ -298,7 +374,7 @@ void Translator::BUFFER_LOAD(u32 num_dwords, bool is_inst_typed, bool is_buffer_
         }
 
         if (num_dwords == 1) {
-            ir.SetVectorReg(dst_reg, IR::U32{value});
+            SetVectorRegPart(dst_reg, IR::U32{value}, part);
             return;
         }
         for (u32 i = 0; i < num_dwords; i++) {
@@ -307,7 +383,8 @@ void Translator::BUFFER_LOAD(u32 num_dwords, bool is_inst_typed, bool is_buffer_
     }
 }
 
-void Translator::FLAT_LOAD(u32 num_dwords, const GcnInst& inst, u32 scalar_width, bool is_signed) {
+void Translator::FLAT_LOAD(u32 num_dwords, const GcnInst& inst, u32 scalar_width, bool is_signed,
+                           RegPart part) {
     const auto& flat = inst.control.flat;
     if (flat.segment == InstControlFLAT::Scratch) {
         LogMissingOpcode(inst);
@@ -353,8 +430,8 @@ void Translator::FLAT_LOAD(u32 num_dwords, const GcnInst& inst, u32 scalar_width
     }
     if (scalar_width == 16) {
         const IR::U16 value = ir.LoadBufferU16(handle, address, buffer_info);
-        ir.SetVectorReg(dst_reg,
-                        IR::U32{is_signed ? ir.SConvert(32, value) : ir.UConvert(32, value)});
+        SetVectorRegPart(
+            dst_reg, IR::U32{is_signed ? ir.SConvert(32, value) : ir.UConvert(32, value)}, part);
         return;
     }
     const IR::Value value = ir.LoadBufferU32(num_dwords, handle, address, buffer_info);
@@ -368,7 +445,7 @@ void Translator::FLAT_LOAD(u32 num_dwords, const GcnInst& inst, u32 scalar_width
 }
 
 void Translator::BUFFER_STORE(u32 num_dwords, bool is_inst_typed, bool is_buffer_typed,
-                              const GcnInst& inst, u32 scalar_width) {
+                              const GcnInst& inst, u32 scalar_width, RegPart part) {
     const auto& mubuf = inst.control.mubuf;
     const IR::VectorReg vaddr{inst.src[0].code};
     const IR::ScalarReg sharp{inst.src[2].code * 4};
@@ -404,7 +481,9 @@ void Translator::BUFFER_STORE(u32 num_dwords, bool is_inst_typed, bool is_buffer
     boost::container::static_vector<IR::Value, 4> comps;
     for (u32 i = 0; i < num_dwords; i++) {
         const auto src_reg_i = src_reg + i;
-        if (buffer_info.typed) {
+        if (buffer_info.typed && scalar_width == 16) {
+            comps.push_back(GetHalf(ir, src_reg, part == RegPart::High ? 1 : i));
+        } else if (buffer_info.typed) {
             comps.push_back(ir.GetVectorReg<IR::F32>(src_reg_i));
         } else {
             comps.push_back(ir.GetVectorReg<IR::U32>(src_reg_i));
@@ -417,6 +496,9 @@ void Translator::BUFFER_STORE(u32 num_dwords, bool is_inst_typed, bool is_buffer
         ir.StoreBufferFormat(handle, address, ir.CompositeConstruct(comps), buffer_info);
     } else {
         IR::Value value = num_dwords == 1 ? comps[0] : ir.CompositeConstruct(comps);
+        if (part == RegPart::High) {
+            value = ir.ShiftRightLogical(IR::U32{value}, ir.Imm32(16u));
+        }
         if (scalar_width != 32) {
             value = ir.UConvert(scalar_width, IR::U32{value});
         }
@@ -533,9 +615,21 @@ void Translator::BUFFER_ATOMIC(AtomicOp op, const GcnInst& inst) {
 template <typename T = IR::U32>
 T GetMimgAddress(IR::IREmitter& ir, const GcnInst& inst, u32 index) {
     if (index < inst.mimg_num_vaddr) {
-        return ir.GetVectorReg<T>(IR::VectorReg(inst.mimg_vaddr[index]));
+        const IR::VectorReg reg{inst.mimg_vaddr[index]};
+        const MimgHalf half = inst.mimg_half[index];
+        if (half == MimgHalf::None) {
+            return ir.GetVectorReg<T>(reg);
+        }
+        const u32 is_high = half == MimgHalf::High ? 1 : 0;
+        const IR::U32 both{ir.GetVectorReg<IR::U32>(reg)};
+        if constexpr (std::is_same_v<T, IR::F32>) {
+            return IR::F32{
+                ir.CompositeExtract(ir.Unpack2x16(AmdGpu::NumberFormat::Float, both), is_high)};
+        } else {
+            return ir.BitFieldExtract(both, ir.Imm32(is_high * 16), ir.Imm32(16u));
+        }
     }
-    if (inst.mimg_nsa) {
+    if (inst.mimg_nsa || inst.control.mimg.a16) {
         if constexpr (std::is_same_v<T, IR::F32>) {
             return ir.Imm32(0.f);
         } else {
@@ -543,6 +637,19 @@ T GetMimgAddress(IR::IREmitter& ir, const GcnInst& inst, u32 index) {
         }
     }
     return ir.GetVectorReg<T>(IR::VectorReg(inst.src[0].code) + index);
+}
+
+// The texel's components that an image instruction gives, in VGPRs from dst on. D16's are 16-bit
+// floats, two in each.
+static void SetTexel(IR::IREmitter& ir, const GcnInst& inst, IR::VectorReg dst,
+                     std::span<const IR::F32> components) {
+    if (inst.control.mimg.d16) {
+        // TODO: An image of integers has 16-bit integers.
+        return SetHalves(ir, dst, components);
+    }
+    for (const IR::F32& component : components) {
+        ir.SetVectorReg(dst++, component);
+    }
 }
 
 void Translator::IMAGE_LOAD(bool has_mip, const GcnInst& inst) {
@@ -571,13 +678,14 @@ void Translator::IMAGE_LOAD(bool has_mip, const GcnInst& inst) {
     const IR::Value texel =
         ir.ImageRead(ir.ImageHandle(tsharp_low, tsharp_high), body, {}, {}, info);
 
+    boost::container::static_vector<IR::F32, 4> components;
     for (u32 i = 0; i < 4; i++) {
         if (((mimg.dmask >> i) & 1) == 0) {
             continue;
         }
-        IR::F32 value = IR::F32{ir.CompositeExtract(texel, i)};
-        ir.SetVectorReg(dest_reg++, value);
+        components.push_back(IR::F32{ir.CompositeExtract(texel, i)});
     }
+    SetTexel(ir, inst, dest_reg, components);
 }
 
 void Translator::IMAGE_STORE(bool has_mip, const GcnInst& inst) {
@@ -605,12 +713,18 @@ void Translator::IMAGE_STORE(bool has_mip, const GcnInst& inst) {
     info.is_r128.Assign(mimg.r128);
 
     boost::container::static_vector<IR::F32, 4> comps;
+    u32 num_read = 0;
     for (u32 i = 0; i < 4; i++) {
         if (((mimg.dmask >> i) & 1) == 0) {
             comps.push_back(ir.Imm32(0.f));
             continue;
         }
-        comps.push_back(ir.GetVectorReg<IR::F32>(data_reg++));
+        const u32 index = num_read++;
+        if (mimg.d16) {
+            comps.push_back(GetHalf(ir, data_reg, index));
+        } else {
+            comps.push_back(ir.GetVectorReg<IR::F32>(data_reg + index));
+        }
     }
     const IR::Value value = ir.CompositeConstruct(comps[0], comps[1], comps[2], comps[3]);
     ir.ImageWrite(ir.ImageHandle(tsharp_low, tsharp_high), body, {}, {}, value, info);
@@ -622,7 +736,7 @@ void Translator::IMAGE_GET_RESINFO(const GcnInst& inst) {
     const IR::ScalarReg tsharp_reg{inst.src[2].code * 4};
     const auto flags = ImageResFlags(inst.control.mimg.dmask);
     const bool has_mips = flags.test(ImageResComponent::MipCount);
-    const IR::U32 lod = ir.GetVectorReg(IR::VectorReg(inst.src[0].code));
+    const IR::U32 lod = GetMimgAddress(ir, inst, 0);
     const IR::Value tsharp_low =
         ir.CompositeConstruct(ir.GetScalarReg(tsharp_reg), ir.GetScalarReg(tsharp_reg + 1),
                               ir.GetScalarReg(tsharp_reg + 2), ir.GetScalarReg(tsharp_reg + 3));
@@ -814,6 +928,7 @@ void Translator::IMAGE_SAMPLE(const GcnInst& inst) {
     const auto flags = MimgModifierFlags(mimg.mod);
 
     const IR::Value texel = EmitImageSample(ir, inst, tsharp_reg, sampler_reg, addr_reg, false, pc);
+    boost::container::static_vector<IR::F32, 4> components;
     for (u32 i = 0; i < 4; i++) {
         if (((mimg.dmask >> i) & 1) == 0) {
             continue;
@@ -824,8 +939,9 @@ void Translator::IMAGE_SAMPLE(const GcnInst& inst) {
         } else {
             value = IR::F32{ir.CompositeExtract(texel, i)};
         }
-        ir.SetVectorReg(dest_reg++, value);
+        components.push_back(value);
     }
+    SetTexel(ir, inst, dest_reg, components);
 }
 
 void Translator::IMAGE_GATHER(const GcnInst& inst) {
@@ -843,10 +959,11 @@ void Translator::IMAGE_GATHER(const GcnInst& inst) {
     ASSERT(!flags.test(MimgModifier::Pcf) || mimg.dmask & 1);
 
     const IR::Value texel = EmitImageSample(ir, inst, tsharp_reg, sampler_reg, addr_reg, true, pc);
+    boost::container::static_vector<IR::F32, 4> components;
     for (u32 i = 0; i < 4; i++) {
-        const IR::F32 value = IR::F32{ir.CompositeExtract(texel, i)};
-        ir.SetVectorReg(dest_reg++, value);
+        components.push_back(IR::F32{ir.CompositeExtract(texel, i)});
     }
+    SetTexel(ir, inst, dest_reg, components);
 }
 
 void Translator::IMAGE_GET_LOD(const GcnInst& inst) {

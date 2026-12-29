@@ -44,14 +44,15 @@ enum class Qualifier : u8 {
 };
 
 // What a compute shader that only fills a buffer with one dword fills it with: a constant, or a
-// dword of a constant buffer.
+// dword of a constant buffer or of the flattened user data.
 struct BufferFill {
     static constexpr u8 None = 0xff;
+    static constexpr u8 UserData = 0xfe;
 
     u8 dst = None;         // the buffer it writes
-    u8 src = None;         // the constant buffer, or none for a constant
+    u8 src = None;         // the constant buffer, UserData, or none for a constant
     u8 num_dwords{};       // that each of its threads writes
-    u32 value_or_offset{}; // the constant, or the dword of the constant buffer
+    u32 value_or_offset{}; // the constant, or the dword of what src says
 };
 
 /**
@@ -226,7 +227,7 @@ struct Info : InfoPersistent {
         ASSERT(user_data.size() <= NUM_USER_DATA_REGS);
         std::memcpy(flattened_ud_buf.data(), user_data.data(), user_data.size_bytes());
         if (srt_info.walker_func) {
-            srt_info.walker_func(user_data.data(), flattened_ud_buf.data());
+            RunSrtWalker(srt_info.walker_func, user_data.data(), flattened_ud_buf.data());
         }
         srt_info.sharp_program.Run(flattened_ud_buf);
     }

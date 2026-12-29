@@ -10,11 +10,17 @@
 //               pass.
 //   2026-12-18  ValidationErrorCount.
 //   2026-12-18  shadPS4's Check helpers, which stop on a failed Vulkan call, for the caches.
+//   2026-12-29  AddressLog.
 
 #pragma once
 
+#include <deque>
+#include <map>
+#include <mutex>
+#include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 #include <fmt/format.h>
 
 #include "common/assert.h"
@@ -38,6 +44,35 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::WindowSDL& e
 vk::UniqueInstance CreateInstance(bool enable_validation);
 
 vk::UniqueDebugUtilsMessengerEXT CreateDebugCallback(vk::Instance instance);
+
+/// What the device's addresses are and were of, as VK_EXT_device_address_binding_report gives it.
+class AddressLog {
+public:
+    /// The messenger that fills it in, or none. It's made after the device and gone before this.
+    vk::UniqueDebugUtilsMessengerEXT CreateMessenger(vk::Instance instance);
+
+    /// What a range of addresses is of, or what's right before it, and what it was of.
+    std::vector<std::string> Describe(u64 address, u64 size) const;
+
+    /// The callback's: a range that an object got or lost.
+    void Add(const vk::DeviceAddressBindingCallbackDataEXT& data, vk::ObjectType type, u64 handle);
+
+private:
+    struct Range {
+        u64 address;
+        u64 size;
+        vk::ObjectType type;
+        u64 handle;
+        // The bindings and unbindings until it was lost.
+        u64 lost_at;
+    };
+    static constexpr size_t MaxLost = 0x10000;
+
+    mutable std::mutex mutex;
+    std::multimap<u64, Range> ranges;
+    std::deque<Range> lost;
+    u64 num_events{};
+};
 
 /// The errors the debug callback has had since the program started.
 u64 ValidationErrorCount();

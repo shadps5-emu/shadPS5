@@ -28,6 +28,7 @@
 //   2026-12-25  libSceAjm.native decodes.
 //   2026-12-27  libSceRandom loads as LLE.
 //   2026-12-27  libSceErrorDialog is HLE.
+//   2026-12-29  libSceHttp2 and libSceSsl load as LLE.
 
 #include <algorithm>
 #include <array>
@@ -91,7 +92,8 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
 
 // System modules that load as LLE when the game ships them or the firmware has them, with the HLE
 // module to use when they don't: shadPS4's list, by the PS5 sysmodule table's names, less the
-// ones with no PS5 module, and libSceHttp and libSceRandom. None has an HLE yet.
+// ones with no PS5 module, and libSceHttp, libSceHttp2, libSceSsl and libSceRandom. None has
+// an HLE yet.
 static constexpr HleSysModule ALLOWED_LLE_MODULES[] = {
     // TODO fill the list
     {"libSceNgs2.native.sprx", nullptr},
@@ -112,6 +114,8 @@ static constexpr HleSysModule ALLOWED_LLE_MODULES[] = {
     {"libSceFiber.sprx", nullptr},
     {"libSceAmpr.sprx", nullptr},
     {"libSceHttp.sprx", nullptr},
+    {"libSceHttp2.sprx", nullptr},
+    {"libSceSsl.sprx", nullptr},
     {"libSceRandom.sprx", nullptr},
 };
 

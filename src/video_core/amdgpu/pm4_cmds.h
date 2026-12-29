@@ -12,6 +12,7 @@
 //   2026-12-19  The waits read their memory through a non-const atomic_ref, which libc++ has.
 //   2026-12-24  The PS5's branch, an INDIRECT_BUFFER of 14 dwords.
 //   2026-12-25  The waits test a value of the caller's too.
+//   2026-12-29  shadPS4's COPY_DATA.
 
 #pragma once
 
@@ -401,6 +402,38 @@ struct PM4CmdDrawIndirect {
 };
 static_assert(sizeof(PM4CmdDrawIndirect) == 0x14);
 
+// Several of them, stride bytes apart: as many as count, or as the dword at the count's address
+// when that's less.
+struct PM4CmdDrawIndirectMulti {
+    PM4Type3Header header;
+    u32 data_offset; ///< From the address SET_BASE set
+    union {
+        BitField<0, 16, u32> base_vtx_loc;
+        BitField<16, 16, u32> start_index_loc;
+        u32 dw2;
+    };
+    union {
+        BitField<0, 16, u32> start_inst_loc;
+        u32 dw3;
+    };
+    union {
+        BitField<0, 16, u32> draw_index_loc;
+        BitField<30, 1, u32> count_indirect_enable;
+        BitField<31, 1, u32> draw_index_enable;
+        u32 dw4;
+    };
+    u32 count;
+    u32 count_addr_lo;
+    u32 count_addr_hi;
+    u32 stride;
+    u32 draw_initiator;
+
+    VAddr CountAddress() const {
+        return count_indirect_enable ? count_addr_lo | (u64{count_addr_hi} << 32) : 0;
+    }
+};
+static_assert(sizeof(PM4CmdDrawIndirectMulti) == 0x28);
+
 struct DrawIndirectArgs {
     u32 vertex_count_per_instance;
     u32 instance_count;
@@ -451,6 +484,53 @@ struct PM4CmdWriteData {
     template <typename T>
     T Address() const {
         return std::bit_cast<T>(dst_addr_lo | u64(dst_addr_hi) << 32);
+    }
+};
+
+enum class CopyDataSrc : u32 {
+    MappedRegister = 0,
+    Memory = 1,
+    TCL2 = 2,
+    Gds = 3,
+    PfpClock = 4, // the PFP's: the same clock as GpuClock
+    Immediate = 5,
+    GpuClock = 9,
+};
+
+enum class CopyDataDst : u32 {
+    MappedRegister = 0,
+    MemorySync = 1,
+    TCL2 = 2,
+    Gds = 3,
+    MemoryAsync = 5,
+};
+
+struct PM4CmdCopyData {
+    PM4Type3Header header;
+    union {
+        BitField<0, 4, CopyDataSrc> src_sel;
+        BitField<8, 4, CopyDataDst> dst_sel;
+        BitField<16, 1, u32> count_sel; ///< 64 bits, or 32
+        BitField<20, 1, u32> wr_confirm;
+        BitField<30, 2, u32> engine_sel; ///< 0 the ME, 1 the PFP
+        u32 control;
+    };
+    u32 src_addr_lo;
+    u32 src_addr_hi;
+    u32 dst_addr_lo;
+    u32 dst_addr_hi;
+
+    u32 NumBytes() const {
+        return count_sel != 0 ? sizeof(u64) : sizeof(u32);
+    }
+
+    // The address, or the immediate.
+    u64 Src() const {
+        return src_addr_lo | u64(src_addr_hi) << 32;
+    }
+
+    u64 Dst() const {
+        return dst_addr_lo | u64(dst_addr_hi) << 32;
     }
 };
 

@@ -19,6 +19,9 @@
 //   2026-12-18  Boost's containers, as in shadPS4.
 //   2026-12-24  VK_EXT_mesh_shader, where the device has it.
 //   2026-12-27  LogDeviceLost, with VK_EXT_device_fault and VK_NV_device_diagnostic_checkpoints.
+//   2026-12-29  It gives the resources of the last work, and what the address of a fault is or was
+//               of, with VK_EXT_device_address_binding_report.
+//   2026-12-29  The checkpoints are off unless vkcrash_diagnostic_enabled is on.
 
 #include <algorithm>
 #include <bit>
@@ -30,6 +33,7 @@
 #include <fmt/ranges.h>
 
 #include "common/logging/log.h"
+#include "core/emulator_settings.h"
 #include "video_core/renderer_vulkan/oberon_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -222,6 +226,7 @@ Instance::~Instance() {
         vmaDestroyAllocator(allocator);
     }
     device.reset();
+    address_messenger.reset();
     debug_callback.reset();
     const bool loaded = static_cast<bool>(instance);
     instance.reset();
@@ -259,7 +264,8 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceShaderAtomicFloat2FeaturesEXT,
         vk::PhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR,
         vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT, vk::PhysicalDeviceShaderClockFeaturesKHR,
-        vk::PhysicalDeviceMeshShaderFeaturesEXT, vk::PhysicalDeviceFaultFeaturesEXT>();
+        vk::PhysicalDeviceMeshShaderFeaturesEXT, vk::PhysicalDeviceFaultFeaturesEXT,
+        vk::PhysicalDeviceAddressBindingReportFeaturesEXT>();
     features = feature_chain.get().features;
 
     const vk::StructureChain properties_chain = physical_device.getProperties2<
@@ -409,7 +415,16 @@ bool Instance::CreateDevice() {
                   add_extension(VK_EXT_MESH_SHADER_EXTENSION_NAME);
     device_fault = feature_chain.get<vk::PhysicalDeviceFaultFeaturesEXT>().deviceFault &&
                    add_extension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
-    checkpoints = add_extension(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
+    checkpoints = EmulatorSettings.IsVkCrashDiagnosticEnabled() &&
+                  add_extension(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
+    if (checkpoints) {
+        checkpoint_resources.resize(NumCheckpointResources);
+    }
+    const bool address_report =
+        device_fault &&
+        feature_chain.get<vk::PhysicalDeviceAddressBindingReportFeaturesEXT>()
+            .reportAddressBinding &&
+        add_extension(VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME);
 
     const auto family_properties = physical_device.getQueueFamilyProperties();
     if (family_properties.empty()) {
@@ -602,6 +617,9 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceFaultFeaturesEXT{
             .deviceFault = true,
         },
+        vk::PhysicalDeviceAddressBindingReportFeaturesEXT{
+            .reportAddressBinding = true,
+        },
     };
 
     if (!custom_border_color) {
@@ -662,6 +680,9 @@ bool Instance::CreateDevice() {
     if (!device_fault) {
         device_chain.unlink<vk::PhysicalDeviceFaultFeaturesEXT>();
     }
+    if (!address_report) {
+        device_chain.unlink<vk::PhysicalDeviceAddressBindingReportFeaturesEXT>();
+    }
 
     auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
     if (device_result != vk::Result::eSuccess) {
@@ -671,6 +692,9 @@ bool Instance::CreateDevice() {
     device = std::move(dev);
 
     VULKAN_HPP_DEFAULT_DISPATCHER.init(*device);
+    if (address_report) {
+        address_messenger = address_log.CreateMessenger(*instance);
+    }
 
     graphics_queue = device->getQueue(queue_family_index, 0);
     present_queue = device->getQueue(queue_family_index, 0);
@@ -686,6 +710,17 @@ void Instance::SetCheckpoint(vk::CommandBuffer cmdbuf, std::string_view kind,
     const u64 index = ++num_checkpoints;
     recent_checkpoints[index % recent_checkpoints.size()] = {index, kind, hashes, size};
     cmdbuf.setCheckpointNV(std::bit_cast<const void*>(index));
+}
+
+void Instance::SetCheckpointResources(std::span<const CheckpointResource> resources) const {
+    if (!checkpoints) {
+        return;
+    }
+    std::scoped_lock lock{device_lost_mutex};
+    auto& entry = checkpoint_resources[num_checkpoints % checkpoint_resources.size()];
+    entry.index = num_checkpoints;
+    entry.count = static_cast<u32>(std::min(resources.size(), entry.resources.size()));
+    std::copy_n(resources.begin(), entry.count, entry.resources.begin());
 }
 
 void Instance::LogDeviceLost() const {
@@ -704,11 +739,13 @@ void Instance::LogDeviceLost() const {
         // can be that, one of the emulator's own right after it, or a dispatch before it that the
         // GPU still ran beside the others.
         u64 last{};
+        u64 finished = ~u64{0};
         for (const auto& checkpoint : graphics_queue.getCheckpointDataNV()) {
             const u64 index = std::bit_cast<u64>(checkpoint.pCheckpointMarker);
             LOG_ERROR(Render_Vulkan, "GPU checkpoint at {}: {}", vk::to_string(checkpoint.stage),
                       index);
             last = std::max(last, index);
+            finished = std::min(finished, index);
         }
         const u64 first = last > MaxLoggedCheckpoints ? last - MaxLoggedCheckpoints : 0;
         for (u64 index = first + 1; index <= last; ++index) {
@@ -719,6 +756,23 @@ void Instance::LogDeviceLost() const {
                           recent.size[1], recent.size[2]);
             }
         }
+        // Those the GPU was at: any of them can be the one.
+        constexpr u64 MaxLoggedResources = 16;
+        const u64 first_running = std::max(finished, last - std::min(last, MaxLoggedResources));
+        for (u64 index = first_running; index <= last; ++index) {
+            const auto& work = checkpoint_resources[index % checkpoint_resources.size()];
+            for (u32 i = 0; work.index == index && i < work.count; ++i) {
+                const auto& resource = work.resources[i];
+                LOG_ERROR(Render_Vulkan, "GPU work {}'s {} {:#x}: {:#x}, {:#x}, {}x{}x{} {}", index,
+                          resource.kind, resource.handle, resource.address, resource.size,
+                          resource.extent[0], resource.extent[1], resource.extent[2],
+                          vk::to_string(resource.format));
+            }
+        }
+    }
+    if (!checkpoints) {
+        LOG_ERROR(Render_Vulkan, "With vkcrash_diagnostic_enabled on, the last draws and "
+                                 "dispatches are logged here, if the driver can tell");
     }
     if (!device_fault) {
         return;
@@ -744,10 +798,30 @@ void Instance::LogDeviceLost() const {
     LOG_ERROR(Render_Vulkan, "GPU fault: {}", info.description.data());
     addresses.resize(counts.addressInfoCount);
     vendor_infos.resize(counts.vendorInfoCount);
+    // A busy GPU gives the place of each of its threads.
+    constexpr u32 MaxLoggedPointers = 4;
+    u32 num_pointers = 0;
     for (const auto& address : addresses) {
+        const bool is_access =
+            address.addressType == vk::DeviceFaultAddressTypeEXT::eReadInvalid ||
+            address.addressType == vk::DeviceFaultAddressTypeEXT::eWriteInvalid ||
+            address.addressType == vk::DeviceFaultAddressTypeEXT::eExecuteInvalid;
+        if (!is_access && ++num_pointers > MaxLoggedPointers) {
+            continue;
+        }
         LOG_ERROR(Render_Vulkan, "GPU fault address: {} {:#x}, precision {:#x}",
                   vk::to_string(address.addressType), address.reportedAddress,
                   address.addressPrecision);
+        if (is_access && address_messenger) {
+            const u64 precision = std::max<u64>(address.addressPrecision, 1);
+            for (const auto& line :
+                 address_log.Describe(address.reportedAddress & ~(precision - 1), precision)) {
+                LOG_ERROR(Render_Vulkan, "  {}", line);
+            }
+        }
+    }
+    if (num_pointers > MaxLoggedPointers) {
+        LOG_ERROR(Render_Vulkan, "And {} more shader threads", num_pointers - MaxLoggedPointers);
     }
     for (const auto& vendor : vendor_infos) {
         LOG_ERROR(Render_Vulkan, "GPU fault: {}, code {:#x}, data {:#x}", vendor.description.data(),

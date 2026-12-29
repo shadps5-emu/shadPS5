@@ -74,8 +74,9 @@ public:
         return &gds_buffer;
     }
 
-    [[nodiscard]] const Buffer* GetNullIndexBuffer() const noexcept {
-        return null_index_buffer.get();
+    /// Zeros, for the index or vertex buffers that a draw doesn't have.
+    [[nodiscard]] const Buffer* GetNullInputBuffer() const noexcept {
+        return null_input_buffer.get();
     }
 
     /// Retrieves the device local DBA page table buffer.
@@ -186,7 +187,7 @@ private:
 
     StreamBuffer stream_buffer;
     Buffer gds_buffer;
-    std::unique_ptr<Buffer> null_index_buffer;
+    std::unique_ptr<Buffer> null_input_buffer;
     RangeSet gpu_modified_ranges;
     RangeSet copied_ranges;
 

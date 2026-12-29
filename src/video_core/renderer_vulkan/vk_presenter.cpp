@@ -28,6 +28,8 @@
 //               scheduler's submit lock, as both use the graphics queue. The game frame's present
 //               fence is reset, submitted and handed to the frame under a lock, and the GPU thread
 //               polls it under that lock.
+//   2026-12-29  A 10-bit sRGB buffer's gamma is undone before the post-process pass encodes it, as
+//               no 10-bit view does it.
 
 #include <algorithm>
 #include <chrono>
@@ -101,6 +103,11 @@ static vk::Format GetFrameViewFormat(u64 pixel_format) {
     }
     UNREACHABLE_MSG("Unknown format={:#x}", pixel_format);
     return {};
+}
+
+// Whether a buffer has sRGB values that its view gives as they are: there's no 10-bit sRGB format.
+static bool HasEncodedView(u64 pixel_format) {
+    return pixel_format == 0x8100000022000000ULL || pixel_format == 0x8100000000000000ULL;
 }
 
 std::unique_ptr<Presenter> Presenter::Create(const Frontend::WindowSDL& window,
@@ -619,6 +626,7 @@ u64 Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttribute2& attribu
                      vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderRead);
     runtime->FlushBarriers();
 
+    pp_settings.srgb_input = HasEncodedView(attribute.pixel_format);
     pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
 
     // Flush frame creation commands.

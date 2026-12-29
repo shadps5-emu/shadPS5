@@ -20,6 +20,9 @@
 //   2026-12-25  shadPS4's DispatchIndirect. One sized in threads has its size read by the CPU.
 //   2026-12-27  Checkpoints with the shader's hash, for a lost device.
 //   2026-12-29  A DCC decompression isn't drawn: Unity's has a white pixel shader.
+//   2026-12-29  The checkpoints have the buffers and images of their draw or dispatch.
+//   2026-12-29  Vertex buffers are bound with their sizes in any case, and a buffer of zeros in
+//               place of a missing vertex or index buffer: a draw can't read past them.
 
 #include "common/div_ceil.h"
 #include "core/debug_state.h"
@@ -68,6 +71,51 @@ static std::array<u64, 2> GetCheckpoint(const Pipeline* pipeline) {
         }
     }
     return hashes;
+}
+
+void Rasterizer::SetCheckpointResources(const Pipeline* pipeline) {
+    if (!instance.HasCheckpoints()) {
+        return;
+    }
+    using Resource = Instance::CheckpointResource;
+    boost::container::static_vector<Resource, 48> resources;
+    const auto add = [&](const Resource& resource) {
+        if (resources.size() < resources.capacity()) {
+            resources.push_back(resource);
+        }
+    };
+    const auto to_u64 = [](auto handle) {
+        return std::bit_cast<u64>(static_cast<typename decltype(handle)::NativeType>(handle));
+    };
+    for (const auto& buffer : buffer_infos) {
+        add({"buffer", to_u64(buffer.buffer), buffer.offset, buffer.range, {}, {}});
+    }
+    // With the vertices, indices and arguments.
+    for (const auto& buffer : bound_buffers) {
+        if (!(buffer.src_access & vk::AccessFlagBits2::eShaderRead)) {
+            add({"input", to_u64(buffer.buffer->Handle()), buffer.offset, buffer.size, {}, {}});
+        }
+    }
+    u32 index = 0;
+    for (const auto* stage : pipeline->GetStages()) {
+        const size_t num_images = stage ? stage->images.size() : 0;
+        for (size_t i = 0; i < num_images && index < image_bindings.size(); ++i, ++index) {
+            const auto& [image_id, desc] = image_bindings[index];
+            if (!image_id) {
+                add({"null image", 0, 0, 0, {}, {}});
+                continue;
+            }
+            const auto& image = texture_cache.GetImage(image_id);
+            const auto& size = image.info.size;
+            add({"image",
+                 to_u64(image.GetImage()),
+                 image.info.guest_address,
+                 image.info.guest_size,
+                 {size.width, size.height, size.depth},
+                 image.info.pixel_format});
+        }
+    }
+    instance.SetCheckpointResources(resources);
 }
 
 Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime& runtime_,
@@ -329,7 +377,9 @@ void Rasterizer::RecordFill(const Pipeline* pipeline, const std::array<u32, 3>& 
         return;
     }
     u32 value = fill.value_or_offset;
-    if (fill.src != Shader::BufferFill::None) {
+    if (fill.src == Shader::BufferFill::UserData) {
+        value = info.flattened_ud_buf[fill.value_or_offset];
+    } else if (fill.src != Shader::BufferFill::None) {
         if (fill.src >= info.buffers.size()) {
             return;
         }
@@ -368,6 +418,13 @@ void Rasterizer::ApplyDccClear(VideoCore::ImageId image_id,
     }
     fills.erase(it);
     if (!IsDccClear(code)) {
+        // 0xFF is no clear.
+        static std::atomic<u32> num_others{};
+        if (code != 0xFF && num_others < 8 && num_others++ < 8) {
+            LOG_WARNING(Render_Vulkan, "(STUBBED) A clear by DCC: {:#x} {} {}x{}, code = {:#x}",
+                        image.info.guest_address, vk::to_string(image.info.pixel_format),
+                        image.info.size.width, image.info.size.height, code);
+        }
         return;
     }
 
@@ -469,6 +526,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
     instance.SetCheckpoint(cmdbuf, "draw", GetCheckpoint(pipeline),
                            {regs.num_indices, regs.num_instances.NumInstances(), 1});
+    SetCheckpointResources(pipeline);
 
     if (pipeline->IsMesh()) {
         DrawMesh(pipeline);
@@ -507,6 +565,12 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     if (!IsMapped(arg_address + offset, u64{stride} * max_count)) {
         LOG_ERROR(Render_Vulkan, "A draw's arguments at {:#x} aren't mapped for the GPU",
                   arg_address + offset);
+        return;
+    }
+    if (count_address != 0 && !IsMapped(count_address, sizeof(u32))) {
+        LOG_ERROR(Render_Vulkan,
+                  "The count of a draw's arguments at {:#x} isn't mapped for the GPU",
+                  count_address);
         return;
     }
     FlushPeriodically();
@@ -562,9 +626,10 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
     instance.SetCheckpoint(cmdbuf, "indirect draw", GetCheckpoint(pipeline), {max_count, 1, 1});
+    SetCheckpointResources(pipeline);
 
     if (is_indexed) {
-        ASSERT(sizeof(VkDrawIndexedIndirectCommand) == stride);
+        ASSERT(sizeof(VkDrawIndexedIndirectCommand) <= stride);
 
         if (count_address != 0) {
             cmdbuf.drawIndexedIndirectCount(buffer->Handle(), base, count_buffer->Handle(),
@@ -573,7 +638,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
             cmdbuf.drawIndexedIndirect(buffer->Handle(), base, max_count, stride);
         }
     } else {
-        ASSERT(sizeof(VkDrawIndirectCommand) == stride);
+        ASSERT(sizeof(VkDrawIndirectCommand) <= stride);
 
         if (count_address != 0) {
             cmdbuf.drawIndirectCount(buffer->Handle(), base, count_buffer->Handle(), count_offset,
@@ -655,6 +720,7 @@ void Rasterizer::DispatchDirect() {
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->Handle());
     instance.SetCheckpoint(cmdbuf, "dispatch", GetCheckpoint(pipeline), groups);
+    SetCheckpointResources(pipeline);
     cmdbuf.dispatch(groups[0], groups[1], groups[2]);
 
     ResetBindings(true);
@@ -701,6 +767,7 @@ void Rasterizer::DispatchIndirect(VAddr address) {
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->Handle());
     instance.SetCheckpoint(cmdbuf, "indirect dispatch", GetCheckpoint(pipeline), {});
+    SetCheckpointResources(pipeline);
     cmdbuf.dispatchIndirect(buffer->Handle(), base);
 
     ResetBindings(true);
@@ -868,22 +935,31 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
             host_buffers.emplace_back(host_buffer_info->buffer->Handle());
             host_offsets.push_back(host_buffer_info->offset + buffer.base_address -
                                    host_buffer_info->base_address);
+            host_sizes.push_back(mapped_size);
         } else {
-            host_buffers.emplace_back(VK_NULL_HANDLE);
+            static std::atomic<u32> num_logged{};
+            if (num_logged < 16 && num_logged++ < 16) {
+                LOG_WARNING(Render_Vulkan,
+                            "Shader {:#x} has no vertex buffer {}: address {:#x}, stride {}, "
+                            "{} records",
+                            GetCheckpoint(pipeline)[0], host_buffers.size(),
+                            static_cast<u64>(buffer.base_address), buffer.GetStride(),
+                            buffer.num_records);
+            }
+            const auto* null_buffer = buffer_cache.GetNullInputBuffer();
+            host_buffers.emplace_back(null_buffer->Handle());
             host_offsets.push_back(0);
+            host_sizes.push_back(null_buffer->SizeBytes());
         }
-        host_sizes.push_back(mapped_size);
         host_strides.push_back(buffer.GetStride());
     }
 
     const auto cmdbuf = scheduler.CommandBuffer();
     const auto num_buffers = guest_buffers.size();
-    if (instance.IsVertexInputDynamicState()) {
-        cmdbuf.bindVertexBuffers(0, num_buffers, host_buffers.data(), host_offsets.data());
-    } else {
-        cmdbuf.bindVertexBuffers2(0, num_buffers, host_buffers.data(), host_offsets.data(),
-                                  host_sizes.data(), host_strides.data());
-    }
+    // The strides are part of the vertex inputs where those are dynamic.
+    cmdbuf.bindVertexBuffers2(0, num_buffers, host_buffers.data(), host_offsets.data(),
+                              host_sizes.data(),
+                              instance.IsVertexInputDynamicState() ? nullptr : host_strides.data());
 }
 
 void Rasterizer::BindMeshIndexBuffer(Shader::PushData& push_data) {
@@ -944,8 +1020,13 @@ void Rasterizer::BindIndexBuffer(u32 index_offset, bool is_indirect) {
                                    vk::AccessFlagBits2::eIndexRead);
         index_buffer = buffer->Handle();
         buffer_offset = offset;
-    } else if (!instance.IsMaintenance6Supported()) {
-        const auto* null_buffer = buffer_cache.GetNullIndexBuffer();
+    } else {
+        static std::atomic<u32> num_logged{};
+        if (num_logged < 16 && num_logged++ < 16) {
+            LOG_WARNING(Render_Vulkan, "A draw has no index buffer: address {:#x}, {} indices",
+                        index_address, num_indices);
+        }
+        const auto* null_buffer = buffer_cache.GetNullInputBuffer();
         index_buffer_size = static_cast<u32>(null_buffer->SizeBytes());
         needs_barrier |= runtime.IsBufferAccessed(null_buffer, 0, index_buffer_size);
         bound_buffers.emplace_back(null_buffer, 0, index_buffer_size,

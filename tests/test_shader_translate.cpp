@@ -707,6 +707,37 @@ TEST_F(ShaderCompileTest, TexturedPixelShader) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// image_sample_a, whose sampler has a mask of the wave's quads in its last dword: it's the user
+// data's sampler without it.
+TEST_F(ShaderCompileTest, SamplesWithQuadsInTheSampler) {
+    alignas(256) static constexpr auto Code = [] {
+        std::array<u32, PsTexture.size() + 3> code{};
+        constexpr size_t Sample = 9;
+        std::copy_n(PsTexture.begin(), Sample, code.begin());
+        code[Sample] = 0xBE982D6A;     // s_quadmask_b64 s[24:25], vcc
+        code[Sample + 1] = 0x8F188C18; // s_lshl_b32 s24, s24, 12
+        code[Sample + 2] = 0x880B180B; // s_or_b32 s11, s11, s24
+        std::copy(PsTexture.begin() + Sample, PsTexture.end(), code.begin() + Sample + 3);
+        code[Sample + 3] |= 1; // the opcode's eighth bit
+        return code;
+    }();
+    static_assert(Code[12] == 0xF0800F09);
+    SetPixelShader(Code, 16, u32(AmdGpu::ShaderExportFormat::ABGR_FP16));
+    SetTextureUserData();
+    SetVertexTables();
+    SetVertexShader(VsFetch, true);
+    ASSERT_TRUE(Compile());
+    const auto* ps = StageInfo(Shader::SwStage::Fragment);
+    ASSERT_NE(ps, nullptr);
+    EXPECT_EQ(ps->images.size(), 1u);
+    ASSERT_EQ(ps->samplers.size(), 1u);
+    const auto sampler = ps->samplers[0].GetSharp(*ps);
+    EXPECT_EQ(std::memcmp(&sampler, ps->user_data.data() + 8, sizeof(sampler)), 0);
+    EXPECT_TRUE(NoValidationErrors());
+    EXPECT_EQ(BuildPipeline(), vk::Result::eSuccess);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 TEST_F(ShaderCompileTest, Ps5AluInstructions) {
     SetPixelShader(PsAlu, 6, u32(AmdGpu::ShaderExportFormat::ABGR_32));
     SetVertexTables();
@@ -938,8 +969,9 @@ TEST_F(ShaderCompileTest, RunsShiftsWithAnAdd) {
             0x7E000268,                            // v_mov_b32 v0, s104
             0x7E020269,                            // v_mov_b32 v1, s105
             0x7E040267,                            // v_mov_b32 v2, s103
-            0xF8001807, 0x00020100,                // exp mrt0 v0, v1, v2, off done vm
-            0xBF810000,                            // s_endpgm
+            0xF8001807,
+            0x00020100, // exp mrt0 v0, v1, v2, off done vm
+            0xBF810000, // s_endpgm
         }});
     }
     for (u32 shift = 1; shift <= 4; shift++) {
@@ -1033,6 +1065,124 @@ TEST_F(ShaderCompileTest, RunsHighMultiplies) {
         EXPECT_EQ((*pixel)[0], static_cast<u32>(product >> 32));
         EXPECT_EQ((*pixel)[1], static_cast<u32>(static_cast<u64>(signed_product) >> 32));
         EXPECT_EQ((*pixel)[2], user_data[0] < user_data[1] ? 7u : 9u);
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A constant whose place is in memory itself, behind another pointer. The index of nothing gives
+// zero, as does a null pointer, and neither keeps the next draw from what it has there.
+TEST_F(ShaderCompileTest, ReadsConstantsAtOffsetsInMemory) {
+    alignas(256) constexpr std::array<u32, 10> Code = {
+        0xF4000181, 0xFA000004, // s_load_dword s6, s[2:3], 0x4
+        0xBF8C0000, // s_waitcnt 0
+        0xF40001C0, 0x0C000000, // s_load_dword s7, s[0:1], s6
+        0xBF8C0000, // s_waitcnt 0
+        0x7E000207, // v_mov_b32 v0, s7
+        0xF8001801, 0x00000000, // exp mrt0 v0, off, off, off done vm
+        0xBF810000, // s_endpgm
+    };
+    alignas(16) static constexpr std::array<u32, 4> Table = {11, 22, 33, 44};
+    alignas(16) std::array<u32, 2> place{};
+    const auto run = [&](const u32* table, u32 offset) -> u32 {
+        place[1] = offset;
+        std::array<u32, 4> user_data{};
+        const std::array<u64, 2> pointers{reinterpret_cast<u64>(table),
+                                          reinterpret_cast<u64>(place.data())};
+        std::memcpy(user_data.data(), pointers.data(), sizeof(pointers));
+        SetRenderShaders(Code, user_data);
+        EXPECT_TRUE(Compile());
+        const auto pixel = Render();
+        return pixel ? (*pixel)[0] : ~0u;
+    };
+    EXPECT_EQ(run(Table.data(), static_cast<u32>(-4)), 0u);
+    EXPECT_EQ(run(Table.data(), 8), 33u);
+    EXPECT_EQ(run(nullptr, 8), 0u);
+    EXPECT_EQ(run(Table.data(), 12), 44u);
+    // Memory that isn't there.
+    EXPECT_EQ(run(reinterpret_cast<const u32*>(0x700000000000), 4), 0u);
+    EXPECT_EQ(run(Table.data(), 4), 22u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The index of a buffer in a table, that the lanes load and one of them gives: the buffer is found
+// when the draw's bound.
+TEST_F(ShaderCompileTest, FindsBuffersByALanesIndex) {
+    alignas(256) constexpr std::array<u32, 16> Code = {
+        0x7E020284, // v_mov_b32 v1, 4
+        0xE0301000, 0x80000201, // buffer_load_dword v2, v1, s[0:3], 0 offen
+        0xBF8C0000, // s_waitcnt 0
+        0x7E0C0502, // v_readfirstlane_b32 s6, v2
+        0x8F068406, // s_lshl_b32 s6, s6, 4
+        0xF4080202, 0x0C000000, // s_load_dwordx4 s[8:11], s[4:5], s6
+        0xBF8C0000, // s_waitcnt 0
+        0xF42001C4, 0xFA000004, // s_buffer_load_dword s7, s[8:11], 0x4
+        0xBF8C0000, // s_waitcnt 0
+        0x7E000207, // v_mov_b32 v0, s7
+        0xF8001801, 0x00000000, // exp mrt0 v0, off, off, off done vm
+        0xBF810000, // s_endpgm
+    };
+    alignas(16) static constexpr std::array<u32, 4> First = {1, 2, 3, 4};
+    alignas(16) static constexpr std::array<u32, 4> Second = {5, 6, 7, 8};
+    alignas(16) std::array<u32, 4> index{};
+    alignas(16) const std::array table = {MakeBuffer(First.data(), 0, 16, Format32Float),
+                                          MakeBuffer(Second.data(), 0, 16, Format32Float)};
+    std::array<u32, 6> user_data{};
+    const auto index_buffer = MakeBuffer(index.data(), 0, 16, Format32Float);
+    const u64 table_address = reinterpret_cast<u64>(table.data());
+    std::memcpy(user_data.data(), &index_buffer, sizeof(index_buffer));
+    std::memcpy(user_data.data() + 4, &table_address, sizeof(table_address));
+    for (const u32 i : {0u, 1u, 0u}) {
+        index[1] = i;
+        SetRenderShaders(Code, user_data);
+        ASSERT_TRUE(Compile());
+        const auto* ps = StageInfo(Shader::SwStage::Fragment);
+        ASSERT_NE(ps, nullptr);
+        EXPECT_TRUE(std::ranges::any_of(ps->buffers, [&](const auto& buffer) {
+            return !buffer.IsSpecial() && buffer.GetSharp(*ps) == table[i];
+        })) << i;
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A bit for each four of the source, and SCC if there is any.
+TEST_F(ShaderCompileTest, RunsQuadMasks) {
+    alignas(256) constexpr std::array<u32, 10> Code = {
+        0xBE842C01,             // s_quadmask_b32 s4, s1
+        0x85058081,             // s_cselect_b32 s5, 1, 0
+        0xBE862D00,             // s_quadmask_b64 s[6:7], s[0:1]
+        0x7E000204,             // v_mov_b32 v0, s4
+        0x7E020205,             // v_mov_b32 v1, s5
+        0x7E040206,             // v_mov_b32 v2, s6
+        0x7E060207,             // v_mov_b32 v3, s7
+        0xF800180F, 0x03020100, // exp mrt0 v0, v1, v2, v3 done vm
+        0xBF810000,             // s_endpgm
+    };
+    constexpr std::array<std::array<u32, 2>, 5> Cases = {{
+        {0, 0},
+        {0x80000012, 0x300},
+        {0xFFFFFFFF, 0xFFFFFFFF},
+        {0x84210000, 0x00001248},
+        {0x10101010, 0},
+    }};
+    for (const auto& user_data : Cases) {
+        SCOPED_TRACE(testing::Message() << std::hex << user_data[1] << " " << user_data[0]);
+        AmdGpu::ShaderMapReset();
+        SetRenderShaders(Code, user_data);
+        AmdGpu::ShaderMapAdd(reinterpret_cast<VAddr>(Code.data()),
+                             {.code_size_bytes = sizeof(Code), .hash = 0x9280});
+        ASSERT_TRUE(Compile());
+        const auto pixel = Render();
+        ASSERT_TRUE(pixel.has_value());
+        u32 low = 0;
+        u32 high = 0;
+        for (u32 i = 0; i < 8; ++i) {
+            low |= ((user_data[0] >> (i * 4)) & 0xF) != 0 ? 1u << i : 0u;
+            high |= ((user_data[1] >> (i * 4)) & 0xF) != 0 ? 1u << i : 0u;
+        }
+        EXPECT_EQ((*pixel)[0], high);
+        EXPECT_EQ((*pixel)[1], high != 0 ? 1u : 0u);
+        EXPECT_EQ((*pixel)[2], low | (high << 8));
+        EXPECT_EQ((*pixel)[3], 0u);
     }
     EXPECT_TRUE(NoValidationErrors());
 }
@@ -1133,6 +1283,169 @@ TEST_F(ShaderCompileTest, EndsLoopsThatDoNotEnd) {
     pixel = Render();
     ASSERT_TRUE(pixel.has_value());
     EXPECT_EQ((*pixel)[0], 0x2000u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// The compares of 16-bit integers that write EXEC.
+TEST_F(ShaderCompileTest, Runs16BitComparesToExec) {
+    // v_cmpx_{lt,eq,le,gt,ne,ge}_{i,u}16 v4, v5, and whether each lets the lanes go on.
+    struct Case {
+        u32 opcode;
+        std::array<bool, 3> passes; // less, equal and greater
+        bool is_signed;
+    };
+    std::vector<Case> cases;
+    for (const bool is_signed : {true, false}) {
+        const u32 first = is_signed ? 0x99 : 0xB9;
+        cases.push_back({first, {true, false, false}, is_signed});
+        cases.push_back({first + 1, {false, true, false}, is_signed});
+        cases.push_back({first + 2, {true, true, false}, is_signed});
+        cases.push_back({first + 3, {false, false, true}, is_signed});
+        cases.push_back({first + 4, {true, false, true}, is_signed});
+        cases.push_back({first + 5, {false, true, true}, is_signed});
+    }
+    // The high halves don't count. The first and the last are the other way around unsigned.
+    constexpr std::array<std::array<u32, 2>, 3> Values = {{
+        {0x5FFFF, 0x10001},
+        {0x1FFFF, 0x2FFFF},
+        {0x10001, 0x5FFFF},
+    }};
+    struct alignas(256) Code {
+        std::array<u32, 9> words;
+    };
+    std::vector<Code> programs;
+    for (const auto& test : cases) {
+        programs.push_back({{
+            0x7E080200,                       // v_mov_b32 v4, s0
+            0x7E0A0201,                       // v_mov_b32 v5, s1
+            0x7E0C0281,                       // v_mov_b32 v6, 1
+            0x7C000B04 | (test.opcode << 17), // v_cmpx v4, v5
+            0x7E0C0282,                       // v_mov_b32 v6, 2
+            0xBEFE04C1,                       // s_mov_b64 exec, -1
+            0xF800180F,
+            0x06060606, // exp mrt0 v6, v6, v6, v6 done vm
+            0xBF810000, // s_endpgm
+        }});
+    }
+    for (size_t i = 0; i < cases.size(); i++) {
+        for (size_t j = 0; j < Values.size(); j++) {
+            SCOPED_TRACE(i * 10 + j);
+            AmdGpu::ShaderMapReset();
+            SetRenderShaders(programs[i].words, Values[j]);
+            const auto address = reinterpret_cast<VAddr>(programs[i].words.data());
+            AmdGpu::ShaderMapAdd(
+                address, {.code_size_bytes = sizeof(programs[i].words), .hash = 0xC000 + i});
+            ASSERT_TRUE(Compile());
+            const auto pixel = Render();
+            ASSERT_TRUE(pixel.has_value());
+            const size_t order = cases[i].is_signed ? j : 2 - j;
+            EXPECT_EQ((*pixel)[0], cases[i].passes[order] ? 2u : 1u);
+        }
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// V_CMP_CLASS_F16 and V_CMPX_CLASS_F16: each of the ten classes is its bit of the mask alone.
+TEST_F(ShaderCompileTest, RunsClassesOf16BitFloats) {
+    // Bit 0 is a signaling NaN, then a quiet one, the negatives from infinity to zero and the
+    // positives from zero to infinity.
+    constexpr std::array<u32, 10> Values = {0x7C01, 0x7E00, 0xFC00, 0xBC00, 0x8001,
+                                            0x8000, 0x0000, 0x0001, 0x3C00, 0x7C00};
+    struct alignas(256) Code {
+        std::array<u32, 10> words;
+    };
+    const std::array<Code, 2> programs = {{
+        {{
+            0x7E080200, // v_mov_b32 v4, s0
+            0x7E0A0201, // v_mov_b32 v5, s1
+            0x7D1E0B04, // v_cmp_class_f16 vcc, v4, v5
+            0xD5010006,
+            0x01A90481, // v_cndmask_b32_e64 v6, 1, 2, vcc
+            0xBF800000, // s_nop
+            0xBF800000, // s_nop
+            0xF800180F,
+            0x06060606, // exp mrt0 v6, v6, v6, v6 done vm
+            0xBF810000, // s_endpgm
+        }},
+        {{
+            0x7E080200, // v_mov_b32 v4, s0
+            0x7E0A0201, // v_mov_b32 v5, s1
+            0x7E0C0281, // v_mov_b32 v6, 1
+            0x7D3E0B04, // v_cmpx_class_f16 v4, v5
+            0x7E0C0282, // v_mov_b32 v6, 2
+            0xBEFE04C1, // s_mov_b64 exec, -1
+            0xBF800000, // s_nop
+            0xF800180F,
+            0x06060606, // exp mrt0 v6, v6, v6, v6 done vm
+            0xBF810000, // s_endpgm
+        }},
+    }};
+    for (size_t i = 0; i < programs.size(); i++) {
+        for (u32 j = 0; j < Values.size(); j++) {
+            for (const bool is_it : {false, true}) {
+                SCOPED_TRACE(i * 100 + j * 10 + is_it);
+                const u32 mask = is_it ? 1u << j : 0x3FFu & ~(1u << j);
+                AmdGpu::ShaderMapReset();
+                // The high half doesn't count.
+                SetRenderShaders(programs[i].words,
+                                 std::array<u32, 2>{0x3C000000 | Values[j], mask});
+                const auto address = reinterpret_cast<VAddr>(programs[i].words.data());
+                AmdGpu::ShaderMapAdd(
+                    address, {.code_size_bytes = sizeof(programs[i].words), .hash = 0xE000 + i});
+                ASSERT_TRUE(Compile());
+                const auto pixel = Render();
+                ASSERT_TRUE(pixel.has_value());
+                EXPECT_EQ((*pixel)[0], is_it ? 2u : 1u);
+            }
+        }
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// V_MAD_MIX_F32 of VCC_HI and M0, as a float and as either half's 16-bit one.
+TEST_F(ShaderCompileTest, RunsMixedPrecisionOfSpecialRegisters) {
+    struct Case {
+        u32 source;    // 107 VCC_HI, 124 M0
+        u32 op_sel;    // the high half
+        u32 op_sel_hi; // 16 bits
+        u32 value;
+        float expected;
+    };
+    const std::vector<Case> cases = {
+        {107, 0, 0, std::bit_cast<u32>(2.5f), 2.5f},
+        {107, 0, 1, 0x42004000, 2.0f},
+        {107, 1, 1, 0x42004000, 3.0f},
+        {124, 0, 0, std::bit_cast<u32>(2.5f), 2.5f},
+        {124, 0, 1, 0x42004000, 2.0f},
+        {124, 1, 1, 0x42004000, 3.0f},
+    };
+    struct alignas(256) Code {
+        std::array<u32, 6> words;
+    };
+    std::vector<Code> programs;
+    for (const auto& test : cases) {
+        programs.push_back({{
+            0xBE800300 | (test.source << 16), // s_mov_b32 vcc_hi or m0, s0
+            // v_mad_mix_f32 v6, source, 1.0, 0
+            0xCC200006 | (test.op_sel << 11),
+            test.source | (242 << 9) | (128 << 18) | (test.op_sel_hi << 27),
+            0xF800180F,
+            0x06060606, // exp mrt0 v6, v6, v6, v6 done vm
+            0xBF810000, // s_endpgm
+        }});
+    }
+    for (size_t i = 0; i < cases.size(); i++) {
+        SCOPED_TRACE(i);
+        AmdGpu::ShaderMapReset();
+        SetRenderShaders(programs[i].words, std::array<u32, 1>{cases[i].value});
+        const auto address = reinterpret_cast<VAddr>(programs[i].words.data());
+        AmdGpu::ShaderMapAdd(address,
+                             {.code_size_bytes = sizeof(programs[i].words), .hash = 0xD000 + i});
+        ASSERT_TRUE(Compile());
+        const auto pixel = Render();
+        ASSERT_TRUE(pixel.has_value());
+        EXPECT_EQ(std::bit_cast<float>((*pixel)[0]), cases[i].expected);
+    }
     EXPECT_TRUE(NoValidationErrors());
 }
 
@@ -1340,7 +1653,8 @@ TEST_F(ShaderCompileTest, RunsSubDwordInstructions) {
             0x7E080200, // v_mov_b32 v4, s0
             0x7E0A0201, // v_mov_b32 v5, s1
             0x7E0C0202, // v_mov_b32 v6, s2
-            test.instruction[0], test.instruction[1],
+            test.instruction[0],
+            test.instruction[1],
             0xF800180F, // exp mrt0 v6, v6, v6, v6 done vm
             0x06060606,
             0xBF810000, // s_endpgm
@@ -1445,6 +1759,7 @@ TEST_F(ShaderCompileTest, RunsFusedMultiplyAdds) {
         std::array<u32, 2> instruction;
         std::array<u32, 3> user_data;
         u32 expected;
+        u32 literal = 0xBF800000; // or an s_nop
     };
     const auto f = [](float value) { return std::bit_cast<u32>(value); };
     // 16-bit floats.
@@ -1463,9 +1778,94 @@ TEST_F(ShaderCompileTest, RunsFusedMultiplyAdds) {
         {"v_fmamk_f16 v6, v4, 10.0, v5", {0x6E0C0B04, 0x4900}, {Two, Three, 0}, 0x4DC0},
         {"v_fmaak_f16 v6, v4, v5, 10.0", {0x700C0B04, 0x4900}, {Two, Three, 0}, 0x4C00},
         {"v_fma_f16 v6, v4, v5, v6", {0xD74B0006, 0x041A0B04}, {Two, Three, Half}, 0x4680},
+        // The two halves by themselves, with an inline constant in the low one alone.
+        {"v_pk_fmac_f16 v6, v4, v5",
+         {0x780C0B04, Nop},
+         {0x42004000, 0x38004200, 0x40003800},
+         0x43004680},
+        {"v_pk_fmac_f16 v6, 1.0, v5", {0x780C0AF2, Nop}, {0, 0x42004200, 0x40003800}, 0x40004300},
+        {"v_sub_nc_i16 v6, v4, v5", {0xD70E0006, 0x00020B04}, {3, 5, 0x70000}, 0x7FFFE},
+        {"v_sub_nc_u16 v6, v4, v5 op_sel:[1,0,1]",
+         {0xD7044806, 0x00020B04},
+         {0x90001, 5, 0x7},
+         0x40007},
+        {"v_mul_lo_u16 v6, v4, v5", {0xD7050006, 0x00020B04}, {0x1234, 0x5678, 0}, 0x0060},
+        {"v_mad_i16 v6, v4, v5, v6", {0xD75E0006, 0x041A0B04}, {0xFFFE, 3, 1}, 0xFFFB},
+        {"v_mad_u16 v6, v4, v5, v6", {0xD7400006, 0x041A0B04}, {7, 3, 1}, 22},
+        {"v_max_i16 v6, v4, v5", {0xD70A0006, 0x00020B04}, {0xFFFF, 1, 0}, 1},
+        {"v_max_u16 v6, v4, v5", {0xD7090006, 0x00020B04}, {0xFFFF, 1, 0}, 0xFFFF},
+        {"v_min_i16 v6, v4, v5", {0xD70C0006, 0x00020B04}, {0xFFFF, 1, 0}, 0xFFFF},
+        {"v_min_u16 v6, v4, v5", {0xD70B0006, 0x00020B04}, {0xFFFF, 1, 0}, 1},
+        {"v_med3_i16 v6, v4, v5, v6", {0xD7580006, 0x041A0B04}, {0xFFFF, 9, 2}, 2},
+        {"v_max3_u16 v6, v4, v5, v6", {0xD7560006, 0x041A0B04}, {0xFFFF, 9, 2}, 0xFFFF},
+        {"v_min3_i16 v6, v4, v5, v6", {0xD7520006, 0x041A0B04}, {0xFFFF, 9, 2}, 0xFFFF},
+        {"v_subrev_f16 v6, v4, v5", {0x680C0B04, Nop}, {Two, Three, 0}, 0x3C00},
+        {"v_rsq_f16 v6, v4", {0x7E0CAD04, Nop}, {0x4400, 0, 0}, Half},
+        {"v_sqrt_f16 v6, v4", {0x7E0CAB04, Nop}, {0x4400, 0, 0}, Two},
+        {"v_log_f16 v6, v4", {0x7E0CAF04, Nop}, {0x4400, 0, 0}, Two},
+        {"v_exp_f16 v6, v4", {0x7E0CB104, Nop}, {Two, 0, 0}, 0x4400},
+        {"v_fract_f16 v6, v4", {0x7E0CBF04, Nop}, {0x4100, 0, 0}, Half},
+        {"v_trunc_f16 v6, v4", {0x7E0CBB04, Nop}, {0xC100, 0, 0}, 0xC000},
+        {"v_rndne_f16 v6, v4", {0x7E0CBD04, Nop}, {0x4300, 0, 0}, 0x4400},
+        {"v_sin_f16 v6, v4", {0x7E0CC104, Nop}, {0, 0, 0}, 0},
+        {"v_cos_f16 v6, v4", {0x7E0CC304, Nop}, {0, 0, 0}, 0x3C00},
+        {"v_cvt_f16_i16 v6, v4", {0x7E0CA304, Nop}, {0xFFFE, 0, 0}, 0xC000},
+        {"v_cvt_f16_u16 v6, v4", {0x7E0CA104, Nop}, {3, 0, 0}, Three},
+        {"v_cvt_i16_f16 v6, v4", {0x7E0CA704, Nop}, {0xC100, 0, 0}, 0xFFFE},
+        {"v_cvt_u16_f16 v6, v4", {0x7E0CA504, Nop}, {0x4100, 0, 0}, 2},
+        {"v_pack_b32_f16 v6, v4, v5",
+         {0xD7110006, 0x00020B04},
+         {0x11117E01, 0x22220001, 0},
+         0x00017E01},
+        {"v_pack_b32_f16 v6, -v4, v5 op_sel:[1,0,0]",
+         {0xD7110806, 0x20020B04},
+         {0x3C000000, 0x4000, 0},
+         0x4000BC00},
+        {"v_perm_b32 v6, v4, v5, v6",
+         {0xD7440006, 0x041A0B04},
+         {0x88776655, 0x44332211, 0x0C070200},
+         0x00883311},
+        {"v_perm_b32 v6, v4, v5, v6, the signs",
+         {0xD7440006, 0x041A0B04},
+         {0x80000000, 0x00008000, 0x0B0A0908},
+         0xFF0000FF},
+        {"v_perm_b32 v6, v4, v5, v6, the constants",
+         {0xD7440006, 0x041A0B04},
+         {0x88776655, 0x44332211, 0xFF0D0504},
+         0xFFFF6655},
+        {"v_xnor_b32 v6, v4, v5", {0x3C0C0B04, Nop}, {0xFF00FF00, 0x0F0F0F0F, 0}, 0x0FF00FF0},
+        // The scalar ones, and v_mov_b32 v6, s6.
+        {"s_orn2_b32 s6, s0, s1", {0x8B060100, 0x7E0C0206}, {1, 0xFFFFFFF0, 0}, 0xF},
+        {"s_xnor_b32 s6, s0, s1", {0x8E060100, 0x7E0C0206}, {1, 3, 0}, 0xFFFFFFFD},
+        {"s_sext_i32_i8 s6, s0", {0xBE861900, 0x7E0C0206}, {0x180, 0, 0}, 0xFFFFFF80},
+        {"s_sext_i32_i16 s6, s0", {0xBE861A00, 0x7E0C0206}, {0x18000, 0, 0}, 0xFFFF8000},
+        {"s_bcnt0_i32_b32 s6, s0", {0xBE860D00, 0x7E0C0206}, {0xFFFFFF0F, 0, 0}, 4},
+        {"s_ff0_i32_b32 s6, s0", {0xBE861100, 0x7E0C0206}, {0xF, 0, 0}, 4},
+        // A literal has both halves, wherever it is.
+        {"v_pk_fma_f16 v6, 0x40004200, v4, v5",
+         {0xCC0E4006, 0x1C1608FF},
+         {0x3C003C00, 0x3C003C00, 0},
+         0x42004400,
+         0x40004200},
+        {"v_pk_fma_f16 v6, 0x40004200, v4, 0x40004200",
+         {0xCC0E4006, 0x1BFE08FF},
+         {0x3C003C00, 0, 0},
+         0x44004600,
+         0x40004200},
+        {"v_pk_add_u16 v6, v4, 0x20001",
+         {0xCC0A4006, 0x1801FF04},
+         {0x00050005, 0, 0},
+         0x00070006,
+         0x00020001},
+        {"v_pk_add_i16 v6, v4, -1", {0xCC024006, 0x18018304}, {0x00050005, 0, 0}, 0x00040004},
+        {"v_fma_mix_f32 v6, 0x4200, v4, v5",
+         {0xCC200006, 0x0C1608FF},
+         {f(2), f(1), 0},
+         f(7),
+         0x4200},
     };
     struct alignas(256) Code {
-        std::array<u32, 8> words;
+        std::array<u32, 9> words;
     };
     std::vector<Code> programs;
     for (const auto& test : cases) {
@@ -1473,7 +1873,9 @@ TEST_F(ShaderCompileTest, RunsFusedMultiplyAdds) {
             0x7E080200, // v_mov_b32 v4, s0
             0x7E0A0201, // v_mov_b32 v5, s1
             0x7E0C0202, // v_mov_b32 v6, s2
-            test.instruction[0], test.instruction[1],
+            test.instruction[0],
+            test.instruction[1],
+            test.literal,
             0xF800180F, // exp mrt0 v6, v6, v6, v6 done vm
             0x06060606,
             0xBF810000, // s_endpgm

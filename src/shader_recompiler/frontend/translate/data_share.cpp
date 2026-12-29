@@ -8,6 +8,8 @@
 //   2026-12-25  The PS5's DS_READ_ADDTID_B32 and DS_WRITE_ADDTID_B32.
 //   2026-12-25  Those in a pixel shader, and DS_BPERMUTE_B32.
 //   2026-12-25  A vertex shader that culls its primitives has no shared memory.
+//   2026-12-29  DS_READ_I16, and the PS5's that read or write a half of a register.
+//   2026-12-29  DS_OR_B64 and DS_MAX_RTN_U64.
 
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/reg.h"
@@ -21,7 +23,14 @@ static u32 SharedReadDwords(Opcode opcode) {
     case Opcode::DS_READ_B32:
     case Opcode::DS_READ_I8:
     case Opcode::DS_READ_U8:
+    case Opcode::DS_READ_I16:
     case Opcode::DS_READ_U16:
+    case Opcode::DS_READ_U8_D16:
+    case Opcode::DS_READ_U8_D16_HI:
+    case Opcode::DS_READ_I8_D16:
+    case Opcode::DS_READ_I8_D16_HI:
+    case Opcode::DS_READ_U16_D16:
+    case Opcode::DS_READ_U16_D16_HI:
     case Opcode::DS_READ_ADDTID_B32:
         return 1;
     case Opcode::DS_READ_B64:
@@ -54,6 +63,10 @@ void Translator::EmitDataShare(const GcnInst& inst) {
         return DS_OP(inst, AtomicOp::Add, false);
     case Opcode::DS_ADD_U64:
         return DS_OP<IR::U64>(inst, AtomicOp::Add, false);
+    case Opcode::DS_OR_B64:
+        return DS_OP<IR::U64>(inst, AtomicOp::Or, false);
+    case Opcode::DS_MAX_RTN_U64:
+        return DS_OP<IR::U64>(inst, AtomicOp::Umax, true);
     case Opcode::DS_SUB_U32:
         return DS_OP(inst, AtomicOp::Sub, false);
     case Opcode::DS_INC_U32:
@@ -120,6 +133,20 @@ void Translator::EmitDataShare(const GcnInst& inst) {
         return DS_READ(8, false, false, false, inst);
     case Opcode::DS_READ_U16:
         return DS_READ(16, false, false, false, inst);
+    case Opcode::DS_READ_I16:
+        return DS_READ(16, true, false, false, inst);
+    case Opcode::DS_READ_U8_D16:
+        return DS_READ(8, false, false, false, inst, RegPart::Low);
+    case Opcode::DS_READ_U8_D16_HI:
+        return DS_READ(8, false, false, false, inst, RegPart::High);
+    case Opcode::DS_READ_I8_D16:
+        return DS_READ(8, true, false, false, inst, RegPart::Low);
+    case Opcode::DS_READ_I8_D16_HI:
+        return DS_READ(8, true, false, false, inst, RegPart::High);
+    case Opcode::DS_READ_U16_D16:
+        return DS_READ(16, false, false, false, inst, RegPart::Low);
+    case Opcode::DS_READ_U16_D16_HI:
+        return DS_READ(16, false, false, false, inst, RegPart::High);
     case Opcode::DS_CONSUME:
         return DS_CONSUME(inst);
     case Opcode::DS_APPEND:
@@ -128,6 +155,10 @@ void Translator::EmitDataShare(const GcnInst& inst) {
         return DS_WRITE(8, false, false, false, inst);
     case Opcode::DS_WRITE_B16:
         return DS_WRITE(16, false, false, false, inst);
+    case Opcode::DS_WRITE_B8_D16_HI:
+        return DS_WRITE(8, false, false, false, inst, RegPart::High);
+    case Opcode::DS_WRITE_B16_D16_HI:
+        return DS_WRITE(16, false, false, false, inst, RegPart::High);
     case Opcode::DS_WRITE_B64:
         return DS_WRITE(64, false, false, false, inst);
     case Opcode::DS_WRITE2_B64:
@@ -288,7 +319,7 @@ void Translator::DS_CMPST(int bit_size, bool rtn, const GcnInst& inst) {
 }
 
 void Translator::DS_WRITE(int bit_size, bool is_signed, bool is_pair, bool stride64,
-                          const GcnInst& inst) {
+                          const GcnInst& inst, RegPart part) {
     const bool is_gds = inst.control.ds.gds;
     const IR::U32 addr{ir.GetVectorReg(IR::VectorReg(inst.src[0].code))};
     const IR::VectorReg data0{inst.src[1].code};
@@ -326,6 +357,11 @@ void Translator::DS_WRITE(int bit_size, bool is_signed, bool is_pair, bool strid
         }
     } else {
         const IR::U32 addr0 = ir.IAdd(addr, ir.Imm32(offset));
+        const auto short_data = [&] -> IR::U32 {
+            const IR::U32 value{ir.GetVectorReg(data0)};
+            return part == RegPart::High ? IR::U32{ir.ShiftRightLogical(value, ir.Imm32(16u))}
+                                         : value;
+        };
         if (bit_size > 64) {
             for (int i = 0; i < bit_size / 32; i++) {
                 const IR::U32 dword_addr = ir.IAdd(addr, ir.Imm32(offset + i * 4));
@@ -338,13 +374,13 @@ void Translator::DS_WRITE(int bit_size, bool is_signed, bool is_pair, bool strid
         } else if (bit_size == 32) {
             ir.WriteShared(bit_size, ir.GetVectorReg(data0), addr0, is_gds);
         } else if (bit_size == 16) {
-            ir.WriteShared(bit_size, ir.UConvert(16, ir.GetVectorReg(data0)), addr0, is_gds);
+            ir.WriteShared(bit_size, ir.UConvert(16, short_data()), addr0, is_gds);
         } else if (bit_size == 8) {
             // Its dword's other bytes may be other lanes': they're only touched by atomics.
             const IR::U32 dword_addr = ir.BitwiseAnd(addr0, ir.Imm32(~3u));
             const IR::U32 shift =
                 ir.ShiftLeftLogical(ir.BitwiseAnd(addr0, ir.Imm32(3u)), ir.Imm32(3u));
-            const IR::U32 byte = ir.BitwiseAnd(ir.GetVectorReg(data0), ir.Imm32(0xFFu));
+            const IR::U32 byte = ir.BitwiseAnd(short_data(), ir.Imm32(0xFFu));
             const IR::U32 mask = ir.ShiftLeftLogical(ir.Imm32(0xFFu), shift);
             ir.SharedAtomicAnd(dword_addr, ir.BitwiseNot(mask), is_gds);
             ir.SharedAtomicOr(dword_addr, ir.ShiftLeftLogical(byte, shift), is_gds);
@@ -396,7 +432,7 @@ void Translator::DS_ADDTID(const GcnInst& inst, bool is_write) {
 }
 
 void Translator::DS_READ(int bit_size, bool is_signed, bool is_pair, bool stride64,
-                         const GcnInst& inst) {
+                         const GcnInst& inst, RegPart part) {
     const bool is_gds = inst.control.ds.gds;
     const IR::U32 addr{ir.GetVectorReg(IR::VectorReg(inst.src[0].code))};
     IR::VectorReg dst_reg{inst.dst[0].code};
@@ -444,7 +480,8 @@ void Translator::DS_READ(int bit_size, bool is_signed, bool is_pair, bool stride
                 ir.LoadShared(32, false, ir.BitwiseAnd(addr0, ir.Imm32(~3u)), is_gds)};
             const IR::U32 shift =
                 ir.ShiftLeftLogical(ir.BitwiseAnd(addr0, ir.Imm32(3u)), ir.Imm32(3u));
-            ir.SetVectorReg(dst_reg, ir.BitFieldExtract(dword, shift, ir.Imm32(8u), is_signed));
+            SetVectorRegPart(dst_reg, ir.BitFieldExtract(dword, shift, ir.Imm32(8u), is_signed),
+                             part);
             return;
         }
         const IR::Value data = ir.LoadShared(bit_size, is_signed, addr0, is_gds);
@@ -455,7 +492,10 @@ void Translator::DS_READ(int bit_size, bool is_signed, bool is_pair, bool stride
         } else if (bit_size == 32) {
             ir.SetVectorReg(dst_reg, IR::U32{data});
         } else if (bit_size == 16) {
-            ir.SetVectorReg(dst_reg++, IR::U32{ir.UConvert(32, IR::U16{data})});
+            const IR::U16 value{data};
+            SetVectorRegPart(dst_reg,
+                             IR::U32{is_signed ? ir.SConvert(32, value) : ir.UConvert(32, value)},
+                             part);
         }
     }
 }

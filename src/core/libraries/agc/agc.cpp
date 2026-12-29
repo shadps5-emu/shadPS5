@@ -58,6 +58,8 @@
 //   2026-12-26  AgcDcbJump, AgcDcbSetPredication, AgcSetPacketPredication and
 //               AgcDcbStallCommandBufferParser.
 //   2026-12-29  AgcDriverGetEqContextId.
+//   2026-12-29  AgcDcbCopyData and its size.
+//   2026-12-29  AgcGetGsOversubscription and AgcDcbSetCxRegisterDirect.
 
 #include <algorithm>
 #include <array>
@@ -512,6 +514,20 @@ Register* FindRegister(Register* regs, u32 num_regs, u32 offset, u32 skip = 0) {
 
 } // namespace
 
+void PS5_SYSV_ABI sceAgcGetGsOversubscription(ShaderRegister* regs, const Shader* gs, u32 unknown,
+                                              float factor) {
+    LOG_DEBUG(Lib_Agc, "regs = {}, gs = {}, unknown = {:#x}, factor = {}", fmt::ptr(regs),
+              fmt::ptr(gs), unknown, factor);
+    if (regs == nullptr) {
+        LOG_ERROR(Lib_Agc, "No registers");
+        return;
+    }
+    // How far the geometry shaders get ahead of what takes their output only matters to the
+    // hardware: neither does.
+    regs[0] = {Pm4::GE_PC_ALLOC, 0};
+    regs[1] = {SPI_SHADER_PGM_RSRC4_GS, 0};
+}
+
 s32 PS5_SYSV_ABI sceAgcGetFusedShaderSize(SizeAlign* size, const Shader* front,
                                           const Shader* back) {
     LOG_DEBUG(Lib_Agc, "front = {}, back = {}", fmt::ptr(front), fmt::ptr(back));
@@ -788,6 +804,10 @@ u32* PS5_SYSV_ABI sceAgcCbSetUcRegistersDirect(CommandBuffer* buf,
 
 u32* PS5_SYSV_ABI sceAgcDcbSetShRegisterDirect(CommandBuffer* buf, ShaderRegister reg) {
     return SetRegistersDirect(buf, &reg, 1, Pm4::IT_SET_SH_REG);
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbSetCxRegisterDirect(CommandBuffer* buf, ShaderRegister reg) {
+    return SetRegistersDirect(buf, &reg, 1, Pm4::IT_SET_CONTEXT_REG);
 }
 
 // The shader's modifier can size the dispatch in threads, order its appends, and make its waves 32
@@ -1442,6 +1462,37 @@ u32* PS5_SYSV_ABI sceAgcDcbDmaData(CommandBuffer* buf, u8 engine, u8 dst, u8 dst
     return cmd;
 }
 
+u32* PS5_SYSV_ABI sceAgcDcbCopyData(CommandBuffer* buf, u8 dst, u8 dst_cache_policy,
+                                    u64 dst_address, u8 src, u8 src_cache_policy,
+                                    u64 src_address_or_immediate, u8 item_size, u8 write_confirm) {
+    LOG_DEBUG(Lib_Agc,
+              "dst = {:#x}, dst_address = {:#x}, src = {:#x}, src_address = {:#x}, item_size = {}",
+              dst, dst_address, src, src_address_or_immediate, item_size);
+    if (buf == nullptr) {
+        LOG_ERROR(Lib_Agc, "No command buffer");
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, 6);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    // The bit 0 of a source is the engine that copies, the ME or the PFP. The others, and a
+    // destination's, are the packet's selector.
+    cmd[0] = Pm4Header(6, Pm4::IT_COPY_DATA, 0);
+    cmd[1] = ((src >> 1) & 0xFu) | (((dst >> 1) & 0xFu) << 8) | ((src_cache_policy & 0x3u) << 13) |
+             ((item_size & 0x1u) << 16) | ((write_confirm & 0x1u) << 20) |
+             ((dst_cache_policy & 0x3u) << 25) | ((src & 0x1u) << 30);
+    cmd[2] = static_cast<u32>(src_address_or_immediate);
+    cmd[3] = static_cast<u32>(src_address_or_immediate >> 32);
+    cmd[4] = static_cast<u32>(dst_address);
+    cmd[5] = static_cast<u32>(dst_address >> 32);
+    return cmd;
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbCopyDataGetSize() {
+    return 6 * sizeof(u32);
+}
+
 u32* PS5_SYSV_ABI sceAgcDcbWriteData(CommandBuffer* buf, u8 dst, u8 cache_policy,
                                      u64 address_or_offset, const void* data, u32 num_dwords,
                                      u8 increment, u8 write_confirm) {
@@ -1906,12 +1957,13 @@ const char* Pm4OpcodeName(u32 opcode) {
 
 namespace {
 
-// The SH registers that get an indirect draw's first vertex, first index and first instance, as its
-// modifier has them, or one that isn't there.
+// The SH registers that get an indirect draw's first vertex, first index, first instance and
+// number, as its modifier has them, or one that isn't there.
 struct IndirectRegisters {
     u32 vertex;
     u32 index;
     u32 instance;
+    u32 draw; // which of a packet's draws it is
 };
 
 IndirectRegisters DecodeIndirectRegisters(u64 modifier) {
@@ -1923,7 +1975,7 @@ IndirectRegisters DecodeIndirectRegisters(u64 modifier) {
     const auto decode = [&](u32 enable, u32 shift) {
         return (low & enable) != 0 ? user_data + ((low >> shift) & 0x1Fu) : None;
     };
-    return {decode(0x1, 9), decode(0x2, 14), decode(0x4, 19)};
+    return {decode(0x1, 9), decode(0x2, 14), decode(0x4, 19), decode(0x8, 24)};
 }
 
 } // namespace
@@ -1989,6 +2041,62 @@ u32* PS5_SYSV_ABI sceAgcDcbDrawIndexIndirect(CommandBuffer* buf, u32 offset, u64
     cmd[3] = regs.instance | (u32{has_index} << 28);
     cmd[4] = DrawIndexInitiator(modifier);
     return cmd;
+}
+
+// Several draws, whose arguments are stride bytes apart. With a count's address the GPU reads how
+// many there are, and count is the most.
+static u32* WriteDrawIndirectMulti(CommandBuffer* buf, bool is_indexed, u32 offset,
+                                   u32 has_count_address, u32 count,
+                                   const volatile void* count_address, u32 stride, u64 modifier) {
+    if (buf == nullptr) {
+        LOG_ERROR(Lib_Agc, "No command buffer");
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, 10);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    const auto regs = DecodeIndirectRegisters(modifier);
+    const bool has_index = is_indexed && (modifier & 0x2) != 0;
+    const bool has_draw = (modifier & 0x8) != 0;
+    const auto address = reinterpret_cast<u64>(count_address);
+    cmd[0] = Pm4Header(
+        10, is_indexed ? Pm4::IT_DRAW_INDEX_INDIRECT_MULTI : Pm4::IT_DRAW_INDIRECT_MULTI, 0);
+    cmd[1] = offset;
+    cmd[2] = regs.vertex | (has_index ? regs.index << 16 : 0u);
+    cmd[3] = regs.instance;
+    cmd[4] = regs.draw | (u32{has_index} << 28) | ((has_count_address & 0x1u) << 30) |
+             (u32{has_draw} << 31);
+    cmd[5] = count;
+    cmd[6] = static_cast<u32>(address) & ~0x3u;
+    cmd[7] = static_cast<u32>(address >> 32);
+    cmd[8] = stride;
+    // Auto index: the indices are generated.
+    cmd[9] = DrawIndexInitiator(modifier) | (is_indexed ? 0u : 0x2u);
+    return cmd;
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndirectMulti(CommandBuffer* buf, u32 offset, u32 has_count_address,
+                                             u32 count, const volatile void* count_address,
+                                             u32 stride, u64 modifier) {
+    LOG_TRACE(Lib_Agc, "offset = {:#x}, count = {}, count_address = {:#x} ({}), stride = {:#x}",
+              offset, count, reinterpret_cast<u64>(count_address), has_count_address, stride);
+    return WriteDrawIndirectMulti(buf, false, offset, has_count_address, count, count_address,
+                                  stride, modifier);
+}
+
+u32* PS5_SYSV_ABI sceAgcDcbDrawIndexIndirectMulti(CommandBuffer* buf, u32 offset,
+                                                  u32 has_count_address, u32 count,
+                                                  const volatile void* count_address, u32 stride,
+                                                  u64 modifier) {
+    LOG_TRACE(Lib_Agc, "offset = {:#x}, count = {}, count_address = {:#x} ({}), stride = {:#x}",
+              offset, count, reinterpret_cast<u64>(count_address), has_count_address, stride);
+    return WriteDrawIndirectMulti(buf, true, offset, has_count_address, count, count_address,
+                                  stride, modifier);
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbDrawIndexIndirectMultiGetSize() {
+    return u64{10} * 4;
 }
 
 u32* PS5_SYSV_ABI sceAgcDcbDispatchIndirect(CommandBuffer* buf, u32 offset, u32 modifier) {
@@ -2227,6 +2335,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcCreatePrimState>("D9sr1xGUriE");
     lib.Export<&sceAgcCreateInterpolantMapping>("HV4j+E0MBHE");
     lib.Export<&sceAgcCreateInterpolantMapping2>("dbOlWdppb4o");
+    lib.Export<&sceAgcGetGsOversubscription>("NKIzURsgV7I");
     lib.Export<&sceAgcGetFusedShaderSize>("dolOmWH+huQ");
     lib.Export<&sceAgcFuseShaderHalves>("fd5Bp5tGTgo");
     lib.Export<&sceAgcGetDataPacketPayloadAddress>("V++UgBtQhn0");
@@ -2235,6 +2344,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcCbSetShRegistersDirect>("UZbQjYAwwXM");
     lib.Export<&sceAgcCbSetUcRegistersDirect>("03RZmELWWzw");
     lib.Export<&sceAgcDcbSetShRegisterDirect>("pFLArOT53+w");
+    lib.Export<&sceAgcDcbSetCxRegisterDirect>("LHFXRrlTPD8");
     lib.Export<&sceAgcDcbWaitOnAddressGetSize>("43WJ08sSugE");
     lib.Export<&sceAgcAcbWaitOnAddressGetSize>("idlaArvdXEs");
     lib.Export<&sceAgcCbDispatch>("k3GhuSNmBLU");
@@ -2276,6 +2386,8 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDcbStallCommandBufferParser>("u2T2DiA5hRI");
     lib.Export<&sceAgcCbReleaseMem>("wr23dPKyWc0");
     lib.Export<&sceAgcDcbDmaData>("WmAc2MEj6Io");
+    lib.Export<&sceAgcDcbCopyData>("1rZSWUv1IRc");
+    lib.Export<&sceAgcDcbCopyDataGetSize>("b5u0Jzm8TF8");
     lib.Export<&sceAgcDcbWriteData>("i1jyy49AjXU");
     lib.Export<&sceAgcDcbWaitRegMem>("VmW0Tdpy420");
     lib.Export<&sceAgcDcbPushMarker>("+kSrjIVxKFE");
@@ -2293,6 +2405,9 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDcbDrawIndirect>("1q1titRBL6o");
     lib.Export<&sceAgcDcbDrawIndirectGetSize>("cxPZ4Wgvdj8");
     lib.Export<&sceAgcDcbDrawIndexIndirect>("t1vNu082-jM");
+    lib.Export<&sceAgcDcbDrawIndirectMulti>("kUlvghKs-mA");
+    lib.Export<&sceAgcDcbDrawIndexIndirectMulti>("ypVBz4uPKcQ");
+    lib.Export<&sceAgcDcbDrawIndexIndirectMultiGetSize>("r98I08t+LOg");
     lib.Export<&sceAgcDcbDispatchIndirect>("CtB+A9-VxO0");
     lib.Export<&sceAgcDcbDispatchIndirectGetSize>("w8HVkEeXPv8");
     lib.Export<&sceAgcAcbDispatchIndirect>("j3EtxFkSIhQ");

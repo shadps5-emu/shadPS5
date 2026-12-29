@@ -429,10 +429,13 @@ TEST(VideoOutTest, SettingTheFlipCallbackWaitsForItsCalls) {
 
 namespace {
 
-// A pair of tiled 1920 by 1080 display buffers of 8_8_8_8 sRGB in memory, as buffers 0 and 1.
+// The buffers' format: 8_8_8_8 sRGB, or a 10-bit one.
+u64 buffer_format = 0x8000000022000000ULL;
+
+// A pair of tiled 1920 by 1080 display buffers in memory, as buffers 0 and 1.
 s32 PS5_SYSV_ABI RegisterBuffers(s32 handle, u32* memory, size_t size) {
     Libraries::VideoOut::BufferAttribute2 attribute{};
-    Libraries::VideoOut::sceVideoOutSetBufferAttribute2(&attribute, 0x8000000022000000ULL,
+    Libraries::VideoOut::sceVideoOutSetBufferAttribute2(&attribute, buffer_format,
                                                         Libraries::VideoOut::TilingModeTile, 1920,
                                                         1080, 0, 0, 0);
     const Libraries::VideoOut::Buffers buffers[2] = {{memory, nullptr, {}},
@@ -699,11 +702,14 @@ u32 DemoOffset(u32 x, u32 y) {
 
 } // namespace
 
-// What the window shows: the flipped buffer, detiled, fitted and with its sRGB values kept.
-TEST_F(PresenterTest, FlipsShowTheBuffersPixels) {
-    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
-        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
-    }
+// Shows a buffer with a left half of one pixel and a right half of another, which are red and a mid
+// grey in its format.
+class PixelsTest : public PresenterTest {
+protected:
+    void ShowBuffersPixels(u32 red, u32 grey);
+};
+
+void PixelsTest::ShowBuffersPixels(u32 red, u32 grey) {
     GameBuffers game{presenter, *window};
     u32* memory = game.Pixels();
     ASSERT_NE(memory, nullptr);
@@ -712,7 +718,7 @@ TEST_F(PresenterTest, FlipsShowTheBuffersPixels) {
     // The left half red, the right half a mid grey, as R, G, B, A bytes.
     for (u32 y = 0; y < 1080; y++) {
         for (u32 x = 0; x < 1920; x++) {
-            memory[DemoOffset(x, y)] = x < 960 ? 0xFF0000FFu : 0xFF808080u;
+            memory[DemoOffset(x, y)] = x < 960 ? red : grey;
         }
     }
     ASSERT_EQ(CallSysv(RegisterBuffers, handle, memory, GameBuffers::Size / sizeof(u32)), 0);
@@ -749,6 +755,45 @@ TEST_F(PresenterTest, FlipsShowTheBuffersPixels) {
         }
     }
     EXPECT_EQ(CallSysv(DeleteQueue, eq), 0);
+}
+
+// What the window shows: the flipped buffer, detiled, fitted and with its sRGB values kept.
+TEST_F(PixelsTest, FlipsShowTheBuffersPixels) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+    }
+    ShowBuffersPixels(0xFF0000FFu, 0xFF808080u);
+}
+
+// A 10-bit buffer's are kept too.
+TEST_F(PixelsTest, FlipsShowTenBitPixels) {
+    if constexpr (!Core::CAN_RESERVE_GUEST_RANGES) {
+        GTEST_SKIP() << "this sanitizer's shadow memory is where the guest's ranges are";
+    }
+    buffer_format = 0x8100000022000000ULL;
+    ShowBuffersPixels(0xC00003FFu, 0xC0000000u | 0x202u * 0x100401u);
+    buffer_format = 0x8000000022000000ULL;
+}
+
+// What a lost device's log says of an address.
+TEST(AddressLogTest, Describes) {
+    Vulkan::AddressLog log;
+    const auto set = [&](vk::DeviceAddressBindingTypeEXT type, u64 address, u64 handle) {
+        log.Add({.baseAddress = address, .size = 0x1000, .bindingType = type},
+                vk::ObjectType::eImage, handle);
+    };
+    EXPECT_EQ(log.Describe(0x5000, 0x1000),
+              (std::vector<std::string>{"0x5000 is in none of 0 ranges"}));
+    set(vk::DeviceAddressBindingTypeEXT::eBind, 0x1000, 1);
+    set(vk::DeviceAddressBindingTypeEXT::eBind, 0x5000, 2);
+    EXPECT_EQ(log.Describe(0x5800, 1),
+              (std::vector<std::string>{"0x5800 is in Image 0x2, 0x1000 bytes at 0x5000"}));
+    set(vk::DeviceAddressBindingTypeEXT::eUnbind, 0x5000, 2);
+    set(vk::DeviceAddressBindingTypeEXT::eUnbind, 0x9000, 3); // it never had it
+    EXPECT_EQ(log.Describe(0x5800, 1),
+              (std::vector<std::string>{
+                  "0x5800 is in none of 1 ranges, and after Image 0x1, 0x1000 bytes at 0x1000",
+                  "0x5800 was in Image 0x2, 0x1000 bytes at 0x5000, until 1 changes ago"}));
 }
 
 TEST_F(PresenterTest, NullGpuNotice) {

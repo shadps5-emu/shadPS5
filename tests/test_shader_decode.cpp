@@ -77,6 +77,65 @@ TEST(ShaderDecodeTest, ScalarAlu) {
               "0x0054: S_LSHL3_ADD_U32 s104, s0, s1\n");
 }
 
+// MIMG's A16 and D16: which VGPRs, or halves of them, the addresses are.
+TEST(ShaderDecodeTest, ShortImageAddresses) {
+    const std::vector<u32> words = {
+        // image_load v[2:3], v1, s[0:7] dmask:0xf 2D unorm a16 d16
+        0xF0001F08,
+        0xC0000201,
+        // image_load_mip v0, [v4, v9], s[0:7] dmask:0x1 2D a16
+        0xF004010A,
+        0x40000004,
+        0x00000009,
+        // image_sample_b v0, [v1, v9], s[0:7], s[8:11] dmask:0x1 2D a16
+        0xF094010A,
+        0x40400001,
+        0x00000009,
+        // image_sample_d v0, [v1, v2, v3, v4, v5, v6, v17, v8], s[0:7], s[8:11] dmask:0x1 3D a16
+        0xF0880114,
+        0x40400001,
+        0x05040302,
+        0x00081106,
+        // image_sample_c_b_cl_o v0, [v1, v2, v3, v14, v5], s[0:7], s[8:11] dmask:0x1 2D a16
+        0xF0F8010A,
+        0x40400001,
+        0x050E0302,
+        // image_get_resinfo v[0:1], v1, s[0:7] dmask:0x3 2D a16
+        0xF0380308,
+        0x40000001,
+    };
+    EXPECT_EQ(Shader::Gcn::DisassembleProgram(words),
+              "0x0000: IMAGE_LOAD v2, [v1.l, v1.h], s[0:7], s[0:3] dmask:0xf unorm a16 d16\n"
+              "0x0008: IMAGE_LOAD_MIP v0, [v4.l, v4.h, v9.l], s[0:7], s[0:3] dmask:0x1 a16\n"
+              "0x0014: IMAGE_SAMPLE_B v0, [v1.l, v9.l, v9.h], s[0:7], s[8:11] dmask:0x1 a16\n"
+              "0x0020: IMAGE_SAMPLE_D v0, [v1, v2, v3, v4, v5, v6, v17.l, v17.h, v8.l], s[0:7], "
+              "s[8:11] dmask:0x1 a16\n"
+              "0x0030: IMAGE_SAMPLE_C_B_CL_O v0, [v1, v2.l, v3, v14.l, v14.h, v5.l], s[0:7], "
+              "s[8:11] dmask:0x1 a16\n"
+              "0x003c: IMAGE_GET_RESINFO v0, [v1.l], s[0:7], s[0:3] dmask:0x3 a16\n");
+}
+
+// MIMG's eighth opcode bit: 16-bit gradients, a pair for each direction, or a sample's _A variant.
+TEST(ShaderDecodeTest, SampleVariants) {
+    const std::vector<u32> words = {
+        // image_sample_d_g16 v0, v[1:4], s[0:7], s[8:11] dmask:0x1 2D
+        0xF0880109,
+        0x00400001,
+        // image_sample_c_d_cl_o_g16 v0, v[1:10], s[0:7], s[8:11] dmask:0x1 3D
+        0xF0EC0111,
+        0x00400001,
+        // image_sample_b_a v[16:18], v[63:65], s[44:51], s[68:71] dmask:0x7 2D
+        0xF0940709,
+        0x022B103F,
+    };
+    EXPECT_EQ(Shader::Gcn::DisassembleProgram(words),
+              "0x0000: IMAGE_SAMPLE_D v0, [v1.l, v1.h, v2.l, v2.h, v3, v4], s[0:7], s[8:11] "
+              "dmask:0x1\n"
+              "0x0008: IMAGE_SAMPLE_C_D_CL_O v0, [v1, v2, v3.l, v3.h, v4.l, v5.l, v5.h, v6.l, v7, "
+              "v8, v9, v10], s[0:7], s[8:11] dmask:0x1\n"
+              "0x0010: IMAGE_SAMPLE_B v16, [v63, v64, v65], s[44:51], s[68:71] dmask:0x7\n");
+}
+
 // SMEM: an immediate in dwords, an SGPR, or a literal for a large offset; a time without one.
 TEST(ShaderDecodeTest, ScalarMemory) {
     const std::vector<u32> words = {
@@ -379,8 +438,10 @@ TEST(ShaderDecodeTest, Fields) {
     inst = DecodeOne({0xf0800f18, 0x00400001}); // image_sample, cube
     EXPECT_EQ(inst.mimg_num_vaddr, 3u);
     EXPECT_EQ(inst.control.mimg.da, 1u);
-    // The eighth opcode bit, which no PS4 image instruction has.
-    inst = DecodeOne({0xf0800f09, 0x00400001}, false);
+    // The eighth opcode bit: a sample's, and one that no PS4 image instruction has.
+    inst = DecodeOne({0xf0800f09, 0x00400001}); // image_sample_a
+    EXPECT_EQ(inst.opcode, Opcode::IMAGE_SAMPLE);
+    inst = DecodeOne({0xf0000f01, 0x00000001}, false);
     EXPECT_EQ(inst.opcode, Opcode::UNKNOWN);
 
     // Literals after VOP2's FMA, a carry in and out, and a PS5 instruction promoted to VOP3 with

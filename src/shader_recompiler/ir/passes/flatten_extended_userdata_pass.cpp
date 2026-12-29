@@ -5,11 +5,17 @@
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-24  The dumps go to the game's folder.
 //   2026-12-26  Sharps that the shader works out from user data and constants.
+//   2026-12-29  The walker reads an offset that's in memory itself before what's there, wherever
+//   the
+//               shader has them. Offsets past the end give zeros, as do pointers that are null, and
+//               a read that faults is tried again for the next draw.
 
 #include <algorithm>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <boost/container/flat_map.hpp>
+#include <boost/container/static_vector.hpp>
 #include <queue>
 #include <xbyak/xbyak.h>
 #include <xbyak/xbyak_util.h>
@@ -26,6 +32,7 @@
 #include "shader_recompiler/ir/ir_emitter.h"
 #include "shader_recompiler/ir/opcodes.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
+#include "shader_recompiler/ir/passes/resource_pass.h"
 #include "shader_recompiler/ir/passes/srt.h"
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/ir/reg.h"
@@ -183,8 +190,24 @@ void SharpProgram::Run(std::span<u32> flatbuf) const {
 
 using namespace Xbyak::util;
 
-static Xbyak::CodeGenerator g_srt_codegen(32_MB);
+static Xbyak::CodeGenerator g_srt_codegen(128_MB);
 static const u8* g_srt_codegen_start = nullptr;
+
+// A pointer below this is null, and reads through it are zeros. So are those with an offset of more
+// than the other in bytes: it's the index of nothing, -1, that a shader has for a descriptor.
+static constexpr u32 MIN_POINTER = 0x10000;
+static constexpr u32 MAX_OFFSET = 0x10000000;
+
+// Where null pointers go.
+alignas(8) static constexpr std::array<u8, MIN_POINTER> g_null_memory{};
+
+// The walker's reads that faulted since it was called, with the instructions that were there.
+struct FaultedRead {
+    u8* code;
+    std::array<u8, 15> bytes;
+    u8 length;
+};
+static boost::container::static_vector<FaultedRead, 256> g_faulted_reads;
 
 namespace Shader {
 
@@ -193,6 +216,15 @@ PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
     g_srt_codegen.db(ptr, size);
     g_srt_codegen.ready();
     return func_addr;
+}
+
+void RunSrtWalker(PFN_SrtWalker walker, const u32* user_data, u32* flat_dst) {
+    walker(user_data, flat_dst, 0, 0, g_null_memory.data());
+    // What another draw has there may be good.
+    for (const FaultedRead& read : g_faulted_reads) {
+        std::memcpy(read.code, read.bytes.data(), read.length);
+    }
+    g_faulted_reads.clear();
 }
 
 } // namespace Shader
@@ -244,6 +276,11 @@ static bool SrtWalkerSignalHandler(void* context, void* fault_address) {
     const size_t patch_size = 3;
     u8* code_patch = const_cast<u8*>(reinterpret_cast<const u8*>(code));
 
+    if (g_faulted_reads.size() < g_faulted_reads.capacity()) {
+        auto& read = g_faulted_reads.emplace_back(code_patch, std::array<u8, 15>{}, len);
+        std::memcpy(read.bytes.data(), code_patch, len);
+    }
+
     // We can only encounter rdi or r10d as the first operand in a
     // fault memory access for SRT walker.
     switch (operands[0].reg.value) {
@@ -267,8 +304,12 @@ static bool SrtWalkerSignalHandler(void* context, void* fault_address) {
     // Fill nops
     memset(code_patch + patch_size, 0x90, len - patch_size);
 
-    LOG_WARNING(Render_Recompiler, "Patched SRT walker at {}, fault address {}", code,
-                fault_address);
+    static u32 num_logged = 0;
+    if (num_logged < 64) {
+        num_logged++;
+        LOG_WARNING(Render_Recompiler, "Patched SRT walker at {}, fault address {}", code,
+                    fault_address);
+    }
 
     return true;
 }
@@ -319,6 +360,9 @@ struct PassInfo {
 
     // pick a single inst for a given value number
     std::unordered_map<u32, IR::Inst*> vn_to_inst;
+
+    // The values that the walker can work out by now.
+    std::unordered_set<const IR::Inst*> known_offsets;
 
     // Bumped during codegen to assign offsets to readconsts
     u16 dst_off_dw;
@@ -638,6 +682,16 @@ static bool EmitComputeOffsetBitFieldUExtract(Xbyak::CodeGenerator& c, Xbyak::Re
     return true;
 }
 
+static bool IsReadConstSource(const IR::Value base) {
+    auto* inst = base.TryInst();
+    if (!inst) {
+        return false;
+    }
+    return inst->GetOpcode() == IR::Opcode::GetUserData ||
+           inst->GetOpcode() == IR::Opcode::ReadConst ||
+           inst->GetOpcode() == IR::Opcode::ReadConstBuffer;
+}
+
 static bool IsAllowedOffsetInstruction(const IR::Inst* inst) {
     switch (inst->GetOpcode()) {
     case IR::Opcode::GetUserData:
@@ -664,7 +718,12 @@ static bool IsAllowedOffsetInstruction(const IR::Inst* inst) {
 static bool ComputeOffset(Xbyak::CodeGenerator& c, Xbyak::Reg32 reg, PassInfo& pass_info,
                           const IR::Value& off_dw) {
     ASSERT(reg != ecx && reg != edx);
-    auto inst = off_dw.Inst();
+    const IR::Value value = SeeThroughPhis(off_dw);
+    if (value.IsImmediate()) {
+        c.mov(reg, value.U32());
+        return true;
+    }
+    auto inst = value.Inst();
     switch (inst->GetOpcode()) {
     case IR::Opcode::GetUserData:
         c.mov(reg, ptr[rsi + (static_cast<u32>(inst->Arg(0).ScalarReg()) << 2)]);
@@ -719,18 +778,69 @@ static bool ComputeOffset(Xbyak::CodeGenerator& c, Xbyak::Reg32 reg, PassInfo& p
     }
 }
 
-static inline bool PushPtr(Xbyak::CodeGenerator& c, PassInfo& pass_info, const IR::Value& off_dw) {
-    c.push(rdi);
-    if (off_dw.IsImmediate()) {
-        c.mov(rdi, ptr[rdi + (off_dw.U32() << 2)]);
-    } else {
-        ABORT_ON_FAILURE(ComputeOffset(c, r10d, pass_info, off_dw));
-        c.shl(r10d, 2);
-        c.mov(r10d, r10d);
-        c.mov(rdi, ptr[rdi + r10]);
+// Whether the walker has all that an offset is worked out from.
+static bool IsOffsetKnown(PassInfo& pass_info, const IR::Value& off_dw) {
+    const IR::Value value = SeeThroughPhis(off_dw);
+    if (value.IsImmediate()) {
+        return true;
     }
+    IR::Inst* inst = value.Inst();
+    if (const auto it = pass_info.known_offsets.find(inst); it != pass_info.known_offsets.end()) {
+        return true;
+    }
+    const bool is_known = [&] {
+        switch (inst->GetOpcode()) {
+        case IR::Opcode::GetUserData:
+            return true;
+        case IR::Opcode::ReadConst:
+        case IR::Opcode::ReadConstBuffer:
+            return GetFlatbufOffset(pass_info.DeduplicateInstruction(inst)) != 0;
+        default:
+            break;
+        }
+        if (!IsAllowedOffsetInstruction(inst)) {
+            return false;
+        }
+        for (size_t i = 0; i < inst->NumArgs(); i++) {
+            if (!IsOffsetKnown(pass_info, inst->Arg(i))) {
+                return false;
+            }
+        }
+        return true;
+    }();
+    if (is_known) {
+        pass_info.known_offsets.insert(inst);
+    }
+    return is_known;
+}
+
+// Reads what's at an offset from the pointer in rdi.
+static bool ReadPtr(Xbyak::CodeGenerator& c, PassInfo& pass_info, const Xbyak::Reg& dst,
+                    const IR::Value& off_dw) {
+    if (off_dw.IsImmediate()) {
+        c.mov(dst, ptr[rdi + (off_dw.U32() << 2)]);
+        return true;
+    }
+    ABORT_ON_FAILURE(ComputeOffset(c, r10d, pass_info, off_dw));
+    Xbyak::Label is_in_range, end;
+    c.shl(r10d, 2);
+    c.cmp(r10d, MAX_OFFSET);
+    c.jb(is_in_range);
+    c.xor_(dst.cvt32(), dst.cvt32());
+    c.jmp(end);
+    c.L(is_in_range);
+    c.mov(dst, ptr[rdi + r10]);
+    c.L(end);
+    return true;
+}
+
+static bool PushPtr(Xbyak::CodeGenerator& c, PassInfo& pass_info, const IR::Value& off_dw) {
+    c.push(rdi);
+    ABORT_ON_FAILURE(ReadPtr(c, pass_info, rdi, off_dw));
     c.mov(r10, 0xFFFFFFFFFFFFULL);
     c.and_(rdi, r10);
+    c.cmp(rdi, MIN_POINTER);
+    c.cmovb(rdi, r8);
     return true;
 }
 
@@ -738,20 +848,28 @@ static inline void PopPtr(Xbyak::CodeGenerator& c) {
     c.pop(rdi);
 }
 
+// Whether there's something behind a pointer that wasn't read yet and can be now.
+static bool HasReads(IR::Inst* subtree, PassInfo& pass_info) {
+    const auto* use_list = pass_info.GetUsesAsPointer(subtree);
+    if (use_list == nullptr) {
+        return false;
+    }
+    return std::ranges::any_of(*use_list, [&](const auto& entry) {
+        const auto& [src_off_dw, use] = entry;
+        return IsOffsetKnown(pass_info, src_off_dw) &&
+               (GetFlatbufOffset(use) == 0 || HasReads(use, pass_info));
+    });
+}
+
+// Reads all that's behind a pointer whose place is known.
 static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& pass_info,
                          Xbyak::CodeGenerator& c) {
-    if (subtree->GetOpcode() == IR::Opcode::ReadConst && subtree->Flags<u16>() == 0 ||
-        subtree->GetOpcode() == IR::Opcode::ReadConstBuffer &&
-            subtree->Flags<IR::BufferInstInfo>().flatbuf_off_dw == 0) {
+    if (!HasReads(subtree, pass_info)) {
         return;
     }
-
-    if (!PushPtr(c, pass_info, off_dw)) {
-        LOG_ERROR(Render_Recompiler, "Failed to compute offset for SRT walker");
-        return;
-    }
+    const bool is_pushed = PushPtr(c, pass_info, off_dw);
+    ASSERT(is_pushed);
     PassInfo::PtrUserList* use_list = pass_info.GetUsesAsPointer(subtree);
-    ASSERT(use_list);
 
     // First copy all the src data from this tree level
     // That way, all data that was contiguous in the guest SRT is also contiguous in the
@@ -759,17 +877,11 @@ static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& p
     // TODO src and dst are contiguous. Optimize with wider loads/stores
     // TODO if this subtree is dynamically indexed, don't compact it (keep it sparse)
     for (auto [src_off_dw, use] : *use_list) {
-        if (src_off_dw.IsImmediate()) {
-            c.mov(r10d, ptr[rdi + (src_off_dw.U32() << 2)]);
-        } else {
-            if (!ComputeOffset(c, r10d, pass_info, src_off_dw)) {
-                LOG_ERROR(Render_Recompiler, "Failed to compute offset for SRT walker");
-                continue;
-            }
-            c.shl(r10d, 2);
-            c.mov(r10d, r10d);
-            c.mov(r10d, dword[rdi + r10]);
+        if (GetFlatbufOffset(use) != 0 || !IsOffsetKnown(pass_info, src_off_dw)) {
+            continue;
         }
+        const bool is_read = ReadPtr(c, pass_info, r10d, src_off_dw);
+        ASSERT(is_read);
         c.mov(ptr[rsi + (pass_info.dst_off_dw << 2)], r10d);
 
         SetFlatbufOffset(use, pass_info.dst_off_dw);
@@ -778,12 +890,45 @@ static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& p
 
     // Then visit any children used as pointers
     for (const auto [src_off_dw, use] : *use_list) {
-        if (pass_info.GetUsesAsPointer(use)) {
+        if (GetFlatbufOffset(use) != 0) {
             VisitPointer(src_off_dw, use, pass_info, c);
         }
     }
 
     PopPtr(c);
+}
+
+// Logs what kept the walker from the constants that it left out.
+static void LogUnknownReads(const Info& info, PassInfo& pass_info) {
+    u32 num_reads = 0;
+    IR::Opcode reason{};
+    for (const auto& [pointer, use_list] : pass_info.pointer_uses) {
+        for (const auto& [off_dw, use] : use_list) {
+            if (GetFlatbufOffset(use) != 0) {
+                continue;
+            }
+            num_reads++;
+            const IR::Inst* inst = SeeThroughPhis(off_dw).TryInst();
+            while (inst != nullptr && IsAllowedOffsetInstruction(inst) &&
+                   !IsReadConstSource(IR::Value{const_cast<IR::Inst*>(inst)})) {
+                const IR::Inst* next = nullptr;
+                for (size_t i = 0; i < inst->NumArgs() && next == nullptr; i++) {
+                    if (!IsOffsetKnown(pass_info, inst->Arg(i))) {
+                        next = SeeThroughPhis(inst->Arg(i)).TryInst();
+                    }
+                }
+                inst = next;
+            }
+            if (inst != nullptr && !IsReadConstSource(IR::Value{const_cast<IR::Inst*>(inst)})) {
+                reason = inst->GetOpcode();
+            }
+        }
+    }
+    if (num_reads != 0) {
+        LOG_ERROR(Render_Recompiler,
+                  "Shader {:#x}: {} constants' places are only known when it runs, as they take {}",
+                  info.pgm_hash, num_reads, IR::NameOf(reason));
+    }
 }
 
 static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
@@ -806,9 +951,17 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
     pass_info.dst_off_dw = NUM_USER_DATA_REGS;
     ASSERT(pass_info.dst_off_dw == info.srt_info.flattened_bufsize_dw);
 
-    for (const auto& [sgpr_base, root] : pass_info.srt_roots) {
-        VisitPointer(IR::Value(static_cast<u32>(sgpr_base)), root, pass_info, c);
-    }
+    // An offset may be in memory that's behind another root: what's left out is visited again, for
+    // as long as there's more to read.
+    u32 last_dst_off_dw;
+    do {
+        last_dst_off_dw = pass_info.dst_off_dw;
+        for (const auto& [sgpr_base, root] : pass_info.srt_roots) {
+            VisitPointer(IR::Value(static_cast<u32>(sgpr_base)), root, pass_info, c);
+        }
+    } while (pass_info.dst_off_dw != last_dst_off_dw);
+
+    LogUnknownReads(info, pass_info);
 
     c.ret();
     c.ready();
@@ -822,16 +975,6 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
     }
 
     info.srt_info.flattened_bufsize_dw = pass_info.dst_off_dw;
-}
-
-static bool IsReadConstSource(const IR::Value base) {
-    auto* inst = base.TryInst();
-    if (!inst) {
-        return false;
-    }
-    return inst->GetOpcode() == IR::Opcode::GetUserData ||
-           inst->GetOpcode() == IR::Opcode::ReadConst ||
-           inst->GetOpcode() == IR::Opcode::ReadConstBuffer;
 }
 
 void SimplifyReadConstAddressAdd(IR::Inst& inst) {
@@ -910,7 +1053,8 @@ static void ComputeSharps(Info& info, ResourceDiscoveryList& resources) {
         }
         return index;
     };
-    const auto visit = [&](auto&& self, const IR::Value& value) -> std::optional<u16> {
+    const auto visit = [&](auto&& self, const IR::Value& any_value) -> std::optional<u16> {
+        const IR::Value value = SeeThroughPhis(any_value);
         if (value.IsImmediate()) {
             const u64 constant = value.Type() == IR::Type::U64  ? value.U64()
                                  : value.Type() == IR::Type::U1 ? u64{value.U1()}
@@ -1000,12 +1144,18 @@ void FlattenExtendedUserdataPass(IR::Program& program, ResourceDiscoveryList& re
 
             all_readconsts.push_back(&inst);
 
-            auto offset = inst.Arg(1);
-            if (offset.IsImmediate()) {
-                continue;
-            }
-
-            queue.push(offset.Inst());
+            // What its place takes, and its pointer.
+            const auto visit_place = [&](const IR::Inst* read) {
+                const IR::Inst* base = read->Arg(0).Inst();
+                for (const IR::Value& value : {read->Arg(1), base->Arg(0), base->Arg(1)}) {
+                    IR::Inst* value_inst = SeeThroughPhis(value).TryInst();
+                    if (value_inst && std::ranges::find(visited, value_inst) == visited.end()) {
+                        visited.push_back(value_inst);
+                        queue.push(value_inst);
+                    }
+                }
+            };
+            visit_place(&inst);
             while (!queue.empty()) {
                 IR::Inst* inst{queue.front()};
                 queue.pop();
@@ -1014,14 +1164,7 @@ void FlattenExtendedUserdataPass(IR::Program& program, ResourceDiscoveryList& re
                     auto buffer_inst_info = inst->Flags<IR::BufferInstInfo>();
                     if (!buffer_inst_info.sharp_source.Value()) {
                         all_readconsts.push_back(inst);
-                        auto offset = inst->Arg(1);
-                        if (!offset.IsImmediate()) {
-                            auto arg_inst = offset.Inst();
-                            if (std::ranges::find(visited, arg_inst) == visited.end()) {
-                                visited.push_back(arg_inst);
-                                queue.push(arg_inst);
-                            }
-                        }
+                        visit_place(inst);
                     }
                     continue;
                 }
@@ -1031,7 +1174,7 @@ void FlattenExtendedUserdataPass(IR::Program& program, ResourceDiscoveryList& re
                     continue;
                 }
                 for (size_t arg = inst->NumArgs(); arg--;) {
-                    const IR::Value arg_value = inst->Arg(arg);
+                    const IR::Value arg_value = SeeThroughPhis(inst->Arg(arg));
                     if (arg_value.IsImmediate()) {
                         continue;
                     }
@@ -1052,24 +1195,29 @@ void FlattenExtendedUserdataPass(IR::Program& program, ResourceDiscoveryList& re
         }
 
         IR::Inst* base = inst->Arg(0).Inst();
-        if (auto* inst = base->Arg(0).TryInst();
+        const IR::Value base_lo = SeeThroughPhis(base->Arg(0));
+        if (auto* inst = base_lo.TryInst();
             inst && inst->GetOpcode() == IR::Opcode::ReadFirstLane) {
             continue;
         }
-        if (!IsReadConstSource(base->Arg(0)) || !IsReadConstSource(base->Arg(1))) {
+        if (!IsReadConstSource(base_lo) || !IsReadConstSource(SeeThroughPhis(base->Arg(1)))) {
             // The walker only follows pointers that are in memory as they are.
             LOG_ERROR(Render_Recompiler, "(STUBBED) A constant's pointer is worked out by the "
                                          "shader: it isn't read");
             continue;
         }
 
-        IR::Inst* ptr_lo = base->Arg(0).Inst();
+        IR::Inst* ptr_lo = base_lo.Inst();
         ptr_lo = pass_info.DeduplicateInstruction(ptr_lo);
 
         auto ptr_uses_kv = pass_info.pointer_uses.try_emplace(ptr_lo, PassInfo::PtrUserList{});
         PassInfo::PtrUserList& user_list = ptr_uses_kv.first->second;
 
-        user_list[inst->Arg(1)] = inst;
+        const auto [it, is_new] = user_list.try_emplace(inst->Arg(1), inst);
+        if (!is_new) {
+            // Another kind of read of the same place.
+            pass_info.vn_to_inst[pass_info.gvn_table.GetValueNumber(inst)] = it->second;
+        }
 
         if (ptr_lo->GetOpcode() == IR::Opcode::GetUserData) {
             IR::ScalarReg ud_reg = ptr_lo->Arg(0).ScalarReg();
@@ -1099,6 +1247,10 @@ namespace Shader {
 
 PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
     UNREACHABLE_MSG("RegisterWalkerCode unimplemented for target architecture.");
+}
+
+void RunSrtWalker(PFN_SrtWalker walker, const u32* user_data, u32* flat_dst) {
+    UNREACHABLE_MSG("RunSrtWalker unimplemented for target architecture.");
 }
 
 namespace Optimization {

@@ -16,6 +16,7 @@
 //   2026-12-25  The compute queues, which take turns with the graphics queue. Each keeps its own
 //               compute registers.
 //   2026-12-25  DrawIndirect and DispatchIndirect.
+//   2026-12-29  CopyData.
 
 #pragma once
 
@@ -168,6 +169,7 @@ private:
     // A draw, which the rasterizer draws if there's one.
     void Draw(bool is_indexed, u32 index_offset = 0);
     void DrawIndirect(bool is_indexed, const PM4CmdDrawIndirect* draw);
+    void DrawIndirectMulti(bool is_indexed, const PM4CmdDrawIndirectMulti* draw);
     void DispatchIndirect(VAddr args_address, u32 dispatch_initiator);
 
     // The PS5's: a SET_UCONFIG_REG of USERDATA_2 that resets the queue clears the state it names.
@@ -178,8 +180,11 @@ private:
     void ContextState(u32 op);
     // shadPS4's DMA_DATA: to the rasterizer's buffers, or memory on the CPU if there's none.
     void DmaData(const PM4DmaData* dma_data);
+    // COPY_DATA: 32 or 64 bits of memory, GDS, the packet or the GPU's clock.
+    void CopyData(const PM4CmdCopyData* copy_data);
     // The PS5's register indirect packets.
-    void SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 num_regs,
+    /// Whether all of the registers are there. Those that aren't are skipped.
+    bool SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 num_regs,
                          const char* space);
 
     struct GpuQueue {
@@ -189,6 +194,10 @@ private:
         std::array<u32, NumComputeRegs> compute_regs{};
     };
     void Submit(GpuQueue& queue, std::span<const u32> commands);
+    static size_t NumSubmits(GpuQueue& queue);
+    // Whether the graphics queue runs and compute queues have buffers, which go first before what
+    // tells the game that its frame is over.
+    bool HasOthersToRun() const;
     // Runs a queue's next buffer until it ends or waits. False if it has none.
     bool RunQueue(u32 index);
     // The compute registers of the running queue, in the register file.
@@ -206,6 +215,8 @@ private:
 
     std::jthread process_thread{};
     std::atomic<u32> num_submits{};
+    // Those of the compute queues.
+    std::atomic<u32> num_compute_submits{};
     // For the log, if the game stops: what the GPU's thread has done.
     u64 num_finished{};
     u64 num_interrupts{};

@@ -223,10 +223,12 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
         }
     }
     Shader::IR::DumpProgram(program, info, "pre-res-discover.");
-    auto resources = Shader::Optimization::ResourceDiscoverPass(program, profile);
+    std::vector<IR::Inst*> guesses;
+    auto resources = Shader::Optimization::ResourceDiscoverPass(program, profile, guesses);
     Shader::Optimization::FlattenExtendedUserdataPass(program, resources);
     Shader::IR::DumpProgram(program, info, "pre-res-patch.");
     Shader::Optimization::ResourcePatchingPass(program.info, resources, profile);
+    Shader::Optimization::RemoveGuessesPass(guesses);
     Shader::Optimization::LowerBufferFormatToRaw(program);
     Shader::Optimization::SharedMemorySimplifyPass(program, profile);
     Shader::Optimization::SharedMemoryToStoragePass(program, runtime_info, profile);
