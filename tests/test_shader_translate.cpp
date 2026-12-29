@@ -1069,6 +1069,41 @@ TEST_F(ShaderCompileTest, RunsHighMultiplies) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// A constant whose place is in memory itself, behind another pointer. The index of nothing gives
+// zero, as does a null pointer, and neither keeps the next draw from what it has there.
+TEST_F(ShaderCompileTest, ReadsConstantsAtOffsetsInMemory) {
+    alignas(256) constexpr std::array<u32, 10> Code = {
+        0xF4000181, 0xFA000004, // s_load_dword s6, s[2:3], 0x4
+        0xBF8C0000, // s_waitcnt 0
+        0xF40001C0, 0x0C000000, // s_load_dword s7, s[0:1], s6
+        0xBF8C0000, // s_waitcnt 0
+        0x7E000207, // v_mov_b32 v0, s7
+        0xF8001801, 0x00000000, // exp mrt0 v0, off, off, off done vm
+        0xBF810000, // s_endpgm
+    };
+    alignas(16) static constexpr std::array<u32, 4> Table = {11, 22, 33, 44};
+    alignas(16) std::array<u32, 2> place{};
+    const auto run = [&](const u32* table, u32 offset) -> u32 {
+        place[1] = offset;
+        std::array<u32, 4> user_data{};
+        const std::array<u64, 2> pointers{reinterpret_cast<u64>(table),
+                                          reinterpret_cast<u64>(place.data())};
+        std::memcpy(user_data.data(), pointers.data(), sizeof(pointers));
+        SetRenderShaders(Code, user_data);
+        EXPECT_TRUE(Compile());
+        const auto pixel = Render();
+        return pixel ? (*pixel)[0] : ~0u;
+    };
+    EXPECT_EQ(run(Table.data(), static_cast<u32>(-4)), 0u);
+    EXPECT_EQ(run(Table.data(), 8), 33u);
+    EXPECT_EQ(run(nullptr, 8), 0u);
+    EXPECT_EQ(run(Table.data(), 12), 44u);
+    // Memory that isn't there.
+    EXPECT_EQ(run(reinterpret_cast<const u32*>(0x700000000000), 4), 0u);
+    EXPECT_EQ(run(Table.data(), 4), 22u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // A bit for each four of the source, and SCC if there is any.
 TEST_F(ShaderCompileTest, RunsQuadMasks) {
     alignas(256) constexpr std::array<u32, 10> Code = {

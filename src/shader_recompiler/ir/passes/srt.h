@@ -22,8 +22,11 @@ struct Archive;
 
 namespace Shader {
 
-using PFN_SrtWalker = void PS5_SYSV_ABI (*)(const u32* /*user_data*/, u32* /*flat_dst*/);
+using PFN_SrtWalker = void PS5_SYSV_ABI (*)(const u32* /*user_data*/, u32* /*flat_dst*/,
+                                            u64 /*unused*/, u64 /*unused*/,
+                                            const u8* /*null_memory*/);
 PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size);
+void RunSrtWalker(PFN_SrtWalker walker, const u32* user_data, u32* flat_dst);
 
 // What a shader does to user data and constants to make a sharp's dwords of them. It's done again
 // for each draw once those are in the flattened buffer, and the results follow them there.
