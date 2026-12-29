@@ -303,6 +303,8 @@ public:
     void V_CMP_U32(ConditionOp op, bool is_signed, bool set_exec, const GcnInst& inst);
     void V_CMP_U64(ConditionOp op, bool is_signed, bool set_exec, const GcnInst& inst);
     void V_CMP_CLASS_F32(bool set_exec, const GcnInst& inst);
+    void V_CMP_CLASS_F16(bool set_exec, const GcnInst& inst);
+    void V_PERM_B32(const GcnInst& inst);
     void V_CMP_U16(ConditionOp op, bool is_signed, bool set_exec, const GcnInst& inst);
 
     // VOP3a
@@ -374,6 +376,7 @@ public:
     void V_PK_MIN_U16(const GcnInst& inst);
     void V_PK_FMA_F16(const GcnInst& inst);
     void V_PK_FMAC_F16(const GcnInst& inst);
+    IR::U32 GetSrc16Bits(const InstOperand& operand);
     void V_PK_ADD_F16(const GcnInst& inst);
     void V_PK_MUL_F16(const GcnInst& inst);
     void V_PK_MIN_F16(const GcnInst& inst);

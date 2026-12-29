@@ -13,6 +13,8 @@
 //   2026-12-25  S_CMP_EQ_U64, S_CMP_LG_U64, S_NOR_B32 and S_BREV_B64.
 //   2026-12-25  A vertex shader that culls its primitives counts them all.
 //   2026-12-26  The unsigned S_CMPKs' constants from 0x8000 on had their sign extended.
+//   2026-12-29  S_XNOR_B32, S_ORN2_B32, S_FF0_I32_B32, S_BCNT0_I32_B32, S_SEXT_I32_I8 and
+//               S_SEXT_I32_I16.
 
 #include <magic_enum/magic_enum.hpp>
 #include "common/assert.h"
@@ -67,6 +69,18 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             return S_OR_B64(NegateMode::None, false, inst);
         case Opcode::S_XOR_B32:
             return S_XOR_B32(inst);
+        case Opcode::S_XNOR_B32: {
+            const IR::U32 result{
+                ir.BitwiseNot(ir.BitwiseXor(GetSrc(inst.src[0]), GetSrc(inst.src[1])))};
+            SetDst(inst.dst[0], result);
+            return ir.SetScc(ir.INotEqual(result, ir.Imm32(0)));
+        }
+        case Opcode::S_ORN2_B32: {
+            const IR::U32 result{
+                ir.BitwiseOr(GetSrc(inst.src[0]), ir.BitwiseNot(GetSrc(inst.src[1])))};
+            SetDst(inst.dst[0], result);
+            return ir.SetScc(ir.INotEqual(result, ir.Imm32(0)));
+        }
         case Opcode::S_NOT_B32:
             return S_NOT_B32(inst);
         case Opcode::S_XOR_B64:
@@ -160,6 +174,19 @@ void Translator::EmitScalarAlu(const GcnInst& inst) {
             return S_FLBIT_I32_B32(inst);
         case Opcode::S_FLBIT_I32_B64:
             return S_FLBIT_I32_B64(inst);
+        case Opcode::S_FF0_I32_B32:
+            return SetDst(inst.dst[0], ir.FindILsb(ir.BitwiseNot(GetSrc(inst.src[0]))));
+        case Opcode::S_BCNT0_I32_B32: {
+            const IR::U32 result{ir.BitCount(ir.BitwiseNot(GetSrc(inst.src[0])))};
+            SetDst(inst.dst[0], result);
+            return ir.SetScc(ir.INotEqual(result, ir.Imm32(0)));
+        }
+        case Opcode::S_SEXT_I32_I8:
+            return SetDst(inst.dst[0], ir.BitFieldExtract(GetSrc(inst.src[0]), ir.Imm32(0u),
+                                                          ir.Imm32(8u), true));
+        case Opcode::S_SEXT_I32_I16:
+            return SetDst(inst.dst[0], ir.BitFieldExtract(GetSrc(inst.src[0]), ir.Imm32(0u),
+                                                          ir.Imm32(16u), true));
         case Opcode::S_BITSET0_B32:
             return S_BITSET_B32(inst, 0);
         case Opcode::S_BITSET1_B32:

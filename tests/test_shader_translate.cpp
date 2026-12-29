@@ -1196,6 +1196,63 @@ TEST_F(ShaderCompileTest, Runs16BitComparesToExec) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// V_CMP_CLASS_F16 and V_CMPX_CLASS_F16: each of the ten classes is its bit of the mask alone.
+TEST_F(ShaderCompileTest, RunsClassesOf16BitFloats) {
+    // Bit 0 is a signaling NaN, then a quiet one, the negatives from infinity to zero and the
+    // positives from zero to infinity.
+    constexpr std::array<u32, 10> Values = {0x7C01, 0x7E00, 0xFC00, 0xBC00, 0x8001,
+                                            0x8000, 0x0000, 0x0001, 0x3C00, 0x7C00};
+    struct alignas(256) Code {
+        std::array<u32, 10> words;
+    };
+    const std::array<Code, 2> programs = {{
+        {{
+            0x7E080200, // v_mov_b32 v4, s0
+            0x7E0A0201, // v_mov_b32 v5, s1
+            0x7D1E0B04, // v_cmp_class_f16 vcc, v4, v5
+            0xD5010006,
+            0x01A90481, // v_cndmask_b32_e64 v6, 1, 2, vcc
+            0xBF800000, // s_nop
+            0xBF800000, // s_nop
+            0xF800180F,
+            0x06060606, // exp mrt0 v6, v6, v6, v6 done vm
+            0xBF810000, // s_endpgm
+        }},
+        {{
+            0x7E080200, // v_mov_b32 v4, s0
+            0x7E0A0201, // v_mov_b32 v5, s1
+            0x7E0C0281, // v_mov_b32 v6, 1
+            0x7D3E0B04, // v_cmpx_class_f16 v4, v5
+            0x7E0C0282, // v_mov_b32 v6, 2
+            0xBEFE04C1, // s_mov_b64 exec, -1
+            0xBF800000, // s_nop
+            0xF800180F,
+            0x06060606, // exp mrt0 v6, v6, v6, v6 done vm
+            0xBF810000, // s_endpgm
+        }},
+    }};
+    for (size_t i = 0; i < programs.size(); i++) {
+        for (u32 j = 0; j < Values.size(); j++) {
+            for (const bool is_it : {false, true}) {
+                SCOPED_TRACE(i * 100 + j * 10 + is_it);
+                const u32 mask = is_it ? 1u << j : 0x3FFu & ~(1u << j);
+                AmdGpu::ShaderMapReset();
+                // The high half doesn't count.
+                SetRenderShaders(programs[i].words,
+                                 std::array<u32, 2>{0x3C000000 | Values[j], mask});
+                const auto address = reinterpret_cast<VAddr>(programs[i].words.data());
+                AmdGpu::ShaderMapAdd(
+                    address, {.code_size_bytes = sizeof(programs[i].words), .hash = 0xE000 + i});
+                ASSERT_TRUE(Compile());
+                const auto pixel = Render();
+                ASSERT_TRUE(pixel.has_value());
+                EXPECT_EQ((*pixel)[0], is_it ? 2u : 1u);
+            }
+        }
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // V_MAD_MIX_F32 of VCC_HI and M0, as a float and as either half's 16-bit one.
 TEST_F(ShaderCompileTest, RunsMixedPrecisionOfSpecialRegisters) {
     struct Case {
@@ -1607,6 +1664,34 @@ TEST_F(ShaderCompileTest, RunsFusedMultiplyAdds) {
         {"v_cvt_f16_u16 v6, v4", {0x7E0CA104, Nop}, {3, 0, 0}, Three},
         {"v_cvt_i16_f16 v6, v4", {0x7E0CA704, Nop}, {0xC100, 0, 0}, 0xFFFE},
         {"v_cvt_u16_f16 v6, v4", {0x7E0CA504, Nop}, {0x4100, 0, 0}, 2},
+        {"v_pack_b32_f16 v6, v4, v5",
+         {0xD7110006, 0x00020B04},
+         {0x11117E01, 0x22220001, 0},
+         0x00017E01},
+        {"v_pack_b32_f16 v6, -v4, v5 op_sel:[1,0,0]",
+         {0xD7110806, 0x20020B04},
+         {0x3C000000, 0x4000, 0},
+         0x4000BC00},
+        {"v_perm_b32 v6, v4, v5, v6",
+         {0xD7440006, 0x041A0B04},
+         {0x88776655, 0x44332211, 0x0C070200},
+         0x00883311},
+        {"v_perm_b32 v6, v4, v5, v6, the signs",
+         {0xD7440006, 0x041A0B04},
+         {0x80000000, 0x00008000, 0x0B0A0908},
+         0xFF0000FF},
+        {"v_perm_b32 v6, v4, v5, v6, the constants",
+         {0xD7440006, 0x041A0B04},
+         {0x88776655, 0x44332211, 0xFF0D0504},
+         0xFFFF6655},
+        {"v_xnor_b32 v6, v4, v5", {0x3C0C0B04, Nop}, {0xFF00FF00, 0x0F0F0F0F, 0}, 0x0FF00FF0},
+        // The scalar ones, and v_mov_b32 v6, s6.
+        {"s_orn2_b32 s6, s0, s1", {0x8B060100, 0x7E0C0206}, {1, 0xFFFFFFF0, 0}, 0xF},
+        {"s_xnor_b32 s6, s0, s1", {0x8E060100, 0x7E0C0206}, {1, 3, 0}, 0xFFFFFFFD},
+        {"s_sext_i32_i8 s6, s0", {0xBE861900, 0x7E0C0206}, {0x180, 0, 0}, 0xFFFFFF80},
+        {"s_sext_i32_i16 s6, s0", {0xBE861A00, 0x7E0C0206}, {0x18000, 0, 0}, 0xFFFF8000},
+        {"s_bcnt0_i32_b32 s6, s0", {0xBE860D00, 0x7E0C0206}, {0xFFFFFF0F, 0, 0}, 4},
+        {"s_ff0_i32_b32 s6, s0", {0xBE861100, 0x7E0C0206}, {0xF, 0, 0}, 4},
         // A literal has both halves, wherever it is.
         {"v_pk_fma_f16 v6, 0x40004200, v4, v5",
          {0xCC0E4006, 0x1C1608FF},
