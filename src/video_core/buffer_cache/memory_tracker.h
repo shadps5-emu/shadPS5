@@ -130,8 +130,8 @@ public:
                 const bool state = is_modified(page);
                 while (++page <= bounds.end_page && is_modified(page) == state) {
                 }
-                const VAddr start = std::max(cpu_addr, region + first * BYTES_PER_PAGE);
-                const VAddr end = std::min(range_end, region + page * BYTES_PER_PAGE);
+                const VAddr start = std::max<VAddr>(cpu_addr, region + first * BYTES_PER_PAGE);
+                const VAddr end = std::min<VAddr>(range_end, region + page * BYTES_PER_PAGE);
                 func(start, end - start, state);
             }
             manager->Unlock(bounds);

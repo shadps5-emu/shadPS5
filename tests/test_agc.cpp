@@ -124,7 +124,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(driver.libraries.front().name, "libSceAgcDriver");
     EXPECT_EQ(driver.libraries.front().module, "libSceAgcDriver");
     const auto& exports = driver.libraries.front().exports;
-    ASSERT_EQ(exports.size(), 16u);
+    ASSERT_EQ(exports.size(), 17u);
     EXPECT_STREQ(exports[0].nid, "UglJIZjGssM");
     EXPECT_STREQ(exports[1].nid, "6UzEidRZwkg");
     EXPECT_STREQ(exports[2].nid, "AhGvpITrf4M");

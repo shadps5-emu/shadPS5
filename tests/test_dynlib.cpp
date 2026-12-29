@@ -25,6 +25,7 @@
 #include "core/kernel/dynlib.h"
 #include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
+#include "core/kernel/nid.h"
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/kernel/prospero_error.h"
@@ -413,6 +414,29 @@ TEST_F(DynlibTest, ImportsSyncOnAddress) {
     EXPECT_EQ(reinterpret_cast<Wait>(Read(got))(&word, 5, &timeout, "word"),
               PROSPERO_KERNEL_ERROR_ETIMEDOUT);
     EXPECT_EQ(reinterpret_cast<Wake>(Read(got + 8))(&word, 1), 0);
+}
+
+// IL2CPP has a default in the address, for an eboot without the function it asks for.
+TEST_F(DynlibTest, DlsymKeepsTheAddressOfWhatIsntThere) {
+    auto module = GameLibrary("eboot");
+    module.options.type = 0xFE10;
+    module.import_modules = {{"libkernel", 1}};
+    module.import_libraries = {{"libkernel", 1}};
+    const std::string nid = Core::Kernel::ComputeNidString("scriptingGetMem");
+    module.exports = {{"eboot", 0}};
+    module.symbols = {{"LwG8g3niqwA", 1, 1}, {nid.c_str(), 0, 0, 2, 0x20}};
+    module.jmprels = {{Ps5Module::PLTGOT, TestElf::R_JUMP_SLOT, 1}};
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    ASSERT_EQ(Link(), KernelError::Ok);
+    const VAddr base = dl().libprogram->relocbase;
+    using Dlsym = s32(PS5_SYSV_ABI*)(s32, const char*, void**);
+    const auto dlsym = reinterpret_cast<Dlsym>(Read(base + Ps5Module::PLTGOT));
+    int preset = 0;
+    void* address = &preset;
+    EXPECT_EQ(dlsym(0, "somethingElse", &address), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(address, &preset);
+    ASSERT_EQ(dlsym(0, "scriptingGetMem", &address), PROSPERO_OK);
+    EXPECT_EQ(reinterpret_cast<VAddr>(address), base + 0x20);
 }
 
 TEST_F(DynlibTest, GnuRelroIsReadOnlyOnceRelocated) {

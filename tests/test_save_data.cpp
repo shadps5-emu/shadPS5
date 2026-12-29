@@ -707,11 +707,11 @@ TEST_F(SaveDataTest, Params) {
 TEST_F(SaveDataTest, Icon) {
     ASSERT_EQ(Mount("save", SAVE_DATA_MOUNT_MODE_CREATE), PROSPERO_OK);
     const auto point = Point("/savedata0");
-    std::string data(SAVE_DATA_ICON_MAX_SIZE + 1, 'i');
+    std::string data(9_MB, 'i');
     ProsperoSaveDataIcon icon{data.data(), data.size(), 5, {}};
     EXPECT_EQ(sceSaveDataSaveIcon(&point, &icon), PROSPERO_OK);
     EXPECT_EQ(ReadHost(saves / "save" / "sce_sys" / "icon0.png"), "iiiii");
-    icon.data_size = SAVE_DATA_ICON_MAX_SIZE;
+    icon.data_size = data.size();
     EXPECT_EQ(sceSaveDataSaveIcon(&point, &icon), PROSPERO_OK);
     constexpr s32 BAD = PROSPERO_SAVE_DATA_ERROR_PARAMETER;
     icon.data_size++;
@@ -868,6 +868,81 @@ TEST_F(SaveDataTest, Deleting) {
 }
 
 // By the NIDs Dreaming Sarah asks for them by, from the module it names.
+// As Unity keeps its settings: it reads them, and sets the memory up when it isn't ready.
+TEST_F(SaveDataTest, Memory) {
+    std::array<char, 16> text{};
+    ProsperoSaveDataMemoryData data{text.data(), text.size(), 0, {}};
+    ProsperoSaveDataMemoryGet2 get{};
+    get.user_id = user;
+    get.data = &data;
+    EXPECT_EQ(sceSaveDataGetSaveDataMemory2(&get), PROSPERO_SAVE_DATA_ERROR_MEMORY_NOT_READY);
+    EXPECT_EQ(sceSaveDataGetSaveDataMemory2(nullptr), PROSPERO_SAVE_DATA_ERROR_PARAMETER);
+
+    ProsperoSaveDataParam param{};
+    std::strcpy(param.title, "Settings");
+    ProsperoSaveDataMemorySetup2 setup{};
+    setup.user_id = user;
+    setup.memory_size = 0x10000;
+    setup.init_param = &param;
+    ProsperoSaveDataMemorySetupResult result{};
+    result.existed_memory_size = 5;
+    ASSERT_EQ(sceSaveDataSetupSaveDataMemory2(&setup, &result), PROSPERO_OK);
+    EXPECT_EQ(result.existed_memory_size, 0u);
+    text.fill('x');
+    ASSERT_EQ(sceSaveDataGetSaveDataMemory2(&get), PROSPERO_OK);
+    EXPECT_EQ(text[0], 0) << "a new one is clear";
+
+    // Two parts at once.
+    char volume[] = "volume=7";
+    char last[] = "end";
+    std::array<ProsperoSaveDataMemoryData, 2> parts{};
+    parts[0] = {volume, sizeof(volume), 4, {}};
+    parts[1] = {last, sizeof(last), 0x10000 - sizeof(last), {}};
+    ProsperoSaveDataMemorySet2 set{};
+    set.user_id = user;
+    set.data = parts.data();
+    set.data_num = 2;
+    ASSERT_EQ(sceSaveDataSetSaveDataMemory2(&set), PROSPERO_OK);
+    parts[1].offset++;
+    volume[7] = '9';
+    EXPECT_EQ(sceSaveDataSetSaveDataMemory2(&set), PROSPERO_SAVE_DATA_ERROR_PARAMETER)
+        << "past the end, and nothing of it is written";
+    const ProsperoSaveDataMemorySync sync{user, 0, 0, {}};
+    ASSERT_EQ(sceSaveDataSyncSaveDataMemory(&sync), PROSPERO_OK);
+    ProsperoSaveDataEvent event{};
+    ASSERT_EQ(sceSaveDataGetEventResult(nullptr, &event), PROSPERO_OK);
+    EXPECT_EQ(event.type, ProsperoSaveDataEventType::MemorySyncEnd);
+    EXPECT_STREQ(event.dir_name.data, "sce_sdmemory");
+
+    // The next run has it.
+    Reset();
+    ASSERT_EQ(sceSaveDataInitialize3(nullptr), PROSPERO_OK);
+    EXPECT_EQ(sceSaveDataGetSaveDataMemory2(&get), PROSPERO_SAVE_DATA_ERROR_MEMORY_NOT_READY);
+    ASSERT_EQ(sceSaveDataSetupSaveDataMemory2(&setup, &result), PROSPERO_OK);
+    EXPECT_EQ(result.existed_memory_size, 0x10000u);
+    ProsperoSaveDataParam read_param{};
+    std::array<char, 64> icon_data{};
+    ProsperoSaveDataIcon icon{icon_data.data(), icon_data.size(), 0, {}};
+    data.offset = 4;
+    get.param = &read_param;
+    get.icon = &icon;
+    ASSERT_EQ(sceSaveDataGetSaveDataMemory2(&get), PROSPERO_OK);
+    EXPECT_STREQ(text.data(), "volume=7");
+    EXPECT_STREQ(read_param.title, "Settings");
+    EXPECT_EQ(std::string_view(icon_data.data(), icon.data_size), "the game's icon");
+
+    // The slots are apart, a search doesn't find them, and there are four.
+    get.slot_id = 1;
+    EXPECT_EQ(sceSaveDataGetSaveDataMemory2(&get), PROSPERO_SAVE_DATA_ERROR_MEMORY_NOT_READY);
+    EXPECT_EQ(Search(), Names{});
+    setup.slot_id = SAVE_DATA_MEMORY_SLOTS;
+    EXPECT_EQ(sceSaveDataSetupSaveDataMemory2(&setup, nullptr), PROSPERO_SAVE_DATA_ERROR_PARAMETER);
+    setup.slot_id = 1;
+    setup.user_id = user + 1;
+    EXPECT_EQ(sceSaveDataSetupSaveDataMemory2(&setup, nullptr),
+              PROSPERO_SAVE_DATA_ERROR_INVALID_LOGIN_USER);
+}
+
 TEST_F(SaveDataTest, Exports) {
     Libraries::HleModuleRegistry registry;
     Libraries::InitHLELibs(registry);

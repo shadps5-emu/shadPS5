@@ -31,6 +31,7 @@
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/kernel/prospero_error.h"
+#include "core/libraries/kernel/threads/exception.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/threads/sleepq.h"
 #include "core/libraries/kernel/threads/tcb.h"
@@ -3819,6 +3820,159 @@ TEST_F(PthreadTest, SyncOnAddressGivesTheTimeLeft) {
     EXPECT_EQ(wait.result, PROSPERO_OK);
     EXPECT_GT(timeout, 0u);
     EXPECT_LT(timeout, 10'000'000u);
+}
+
+namespace {
+
+// A thread stopped as a garbage collector stops it: the handler says it's there, then waits.
+struct StopTheWorld {
+    std::atomic<u32> stopped{0};
+    std::atomic<u32> resume{0};
+    std::atomic<u64> rsp{0};
+    std::atomic<PthreadT> thread{nullptr};
+} g_stop;
+
+void PS5_SYSV_ABI StopHandler(s32 sig, void* context) {
+    EXPECT_EQ(sig, POSIX_SIGUSR1);
+    g_stop.rsp = static_cast<Ucontext*>(context)->uc_mcontext.mc_rsp;
+    g_stop.thread = g_curthread;
+    *__Error() = 77;
+    g_stop.stopped = 1;
+    while (g_stop.resume == 0) {
+        SyncWait()(&g_stop.resume, 0, nullptr, "resume");
+    }
+}
+
+struct SpinningThread {
+    std::atomic<bool> stop{false};
+    std::atomic<u64> count{0};
+    s32 error = 0;
+};
+
+void* PS5_SYSV_ABI Spin(void* arg) {
+    auto& spin = *static_cast<SpinningThread*>(arg);
+    *__Error() = 5;
+    while (!spin.stop) {
+        spin.count++;
+    }
+    spin.error = *__Error();
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(PthreadTest, RaisedExceptionsStopAThread) {
+    const auto wait_for_stop = [] {
+        for (int i = 0; i < 5000 && g_stop.stopped == 0; i++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return g_stop.stopped == 1;
+    };
+    const auto resume = [] {
+        g_stop.resume = 1;
+        SyncWake()(&g_stop.resume, 0x7FFFFFFF);
+    };
+    ResetExceptionHandlers();
+    EXPECT_EQ(sceKernelInstallExceptionHandler(2, StopHandler), PROSPERO_KERNEL_ERROR_EINVAL);
+    ASSERT_EQ(sceKernelInstallExceptionHandler(POSIX_SIGUSR1, StopHandler), PROSPERO_OK);
+    EXPECT_EQ(sceKernelInstallExceptionHandler(POSIX_SIGUSR1, StopHandler),
+              PROSPERO_KERNEL_ERROR_EAGAIN);
+    EXPECT_EQ(sceKernelRaiseException(nullptr, POSIX_SIGUSR1), PROSPERO_KERNEL_ERROR_ESRCH);
+
+    // One that runs doesn't get further until it's resumed.
+    g_stop.stopped = g_stop.resume = 0;
+    SpinningThread spin;
+    PthreadT thread = nullptr;
+    ASSERT_EQ(posix_pthread_create_name_np(&thread, nullptr, Spin, &spin, nullptr), 0);
+    while (spin.count == 0) {
+        std::this_thread::yield();
+    }
+    EXPECT_EQ(sceKernelRaiseException(thread, POSIX_SIGSEGV), PROSPERO_KERNEL_ERROR_EINVAL);
+    ASSERT_EQ(sceKernelRaiseException(thread, POSIX_SIGUSR1), PROSPERO_OK);
+    ASSERT_TRUE(wait_for_stop());
+    EXPECT_EQ(g_stop.thread, thread);
+    const auto stack = reinterpret_cast<u64>(thread->attr.stackaddr_attr);
+    EXPECT_GT(g_stop.rsp, stack);
+    EXPECT_LT(g_stop.rsp, stack + thread->attr.stacksize_attr);
+    const u64 count = spin.count;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(spin.count, count);
+    resume();
+    while (spin.count == count) {
+        std::this_thread::yield();
+    }
+    spin.stop = true;
+    Join(thread);
+    EXPECT_EQ(spin.error, 5) << "the handler's errno isn't the thread's";
+
+    // One that waits goes on waiting.
+    g_stop.stopped = g_stop.resume = 0;
+    std::atomic<u32> word{0};
+    AddressWait wait{.word = &word};
+    thread = StartAddressWait(wait);
+    ASSERT_EQ(sceKernelRaiseException(thread, POSIX_SIGUSR1), PROSPERO_OK);
+    ASSERT_TRUE(wait_for_stop());
+    resume();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(wait.result, 1) << "still in it";
+    EXPECT_EQ(SyncWake()(&word, 1), 1);
+    Join(thread);
+    EXPECT_EQ(wait.result, PROSPERO_OK);
+
+    EXPECT_EQ(sceKernelRemoveExceptionHandler(POSIX_SIGUSR1), PROSPERO_OK);
+    EXPECT_EQ(sceKernelInstallExceptionHandler(POSIX_SIGUSR1, StopHandler), PROSPERO_OK);
+    ResetExceptionHandlers();
+}
+
+TEST_F(PthreadTest, UmtxOpWaitsAndWakes) {
+    using namespace std::chrono;
+    constexpr s32 WAIT = 2, WAKE = 3, WAIT_UINT = 11, WAIT_UINT_PRIVATE = 15, WAKE_PRIVATE = 16;
+    constexpr s32 NWAKE_PRIVATE = 21;
+    alignas(8) u64 value = 0x1122334455667788;
+    ProsperoKernelTimespec time{0, 2'000'000};
+    auto* time_size = reinterpret_cast<void*>(sizeof(time));
+
+    // Another value is no error, and doesn't wait.
+    EXPECT_EQ(_umtx_op(&value, WAIT, 0x55667788, nullptr, nullptr), 0);
+    EXPECT_EQ(_umtx_op(&value, WAIT_UINT, 1, nullptr, nullptr), 0);
+    for (const s32 op : {WAIT, WAIT_UINT, WAIT_UINT_PRIVATE}) {
+        const auto start = steady_clock::now();
+        *__Error() = 0;
+        EXPECT_EQ(_umtx_op(&value, op, value, time_size, &time), -1);
+        EXPECT_EQ(*__Error(), POSIX_ETIMEDOUT);
+        EXPECT_GE(steady_clock::now() - start, microseconds(1900));
+    }
+    // A time that has passed.
+    struct {
+        ProsperoKernelTimespec time{1, 0};
+        u32 flags = 1;
+        u32 clock = 4;
+    } absolute;
+    EXPECT_EQ(_umtx_op(&value, WAIT, value, reinterpret_cast<void*>(sizeof(absolute)), &absolute),
+              -1);
+    EXPECT_EQ(*__Error(), POSIX_ETIMEDOUT);
+    time.tv_nsec = 1'000'000'000;
+    EXPECT_EQ(_umtx_op(&value, WAIT, value, time_size, &time), -1);
+    EXPECT_EQ(*__Error(), POSIX_EINVAL);
+    EXPECT_EQ(_umtx_op(nullptr, WAIT, 0, nullptr, nullptr), -1);
+    EXPECT_EQ(*__Error(), POSIX_EFAULT);
+    EXPECT_EQ(_umtx_op(&value, 5, 0, nullptr, nullptr), -1) << "a mutex";
+
+    void* wake_all[] = {&value};
+    for (const s32 op : {WAKE, WAKE_PRIVATE, NWAKE_PRIVATE}) {
+        std::atomic<bool> done{false};
+        std::thread waiter{[&] {
+            EXPECT_EQ(_umtx_op(&value, WAIT, 0x1122334455667788, nullptr, nullptr), 0);
+            done = true;
+        }};
+        while (!done) {
+            EXPECT_EQ(_umtx_op(op == NWAKE_PRIVATE ? static_cast<void*>(wake_all) : &value, op, 1,
+                               nullptr, nullptr),
+                      0);
+            std::this_thread::sleep_for(milliseconds(1));
+        }
+        waiter.join();
+    }
 }
 
 TEST_F(PthreadTest, SyncOnAddressWaitersWakeForTheNextGame) {

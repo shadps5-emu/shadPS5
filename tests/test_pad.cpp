@@ -189,6 +189,18 @@ TEST_F(PadTest, OpensReadsAndLightsPlayer1sPad) {
     EXPECT_EQ(data.analogButtons.l2, 255);
     EXPECT_NE(data.timestamp, 0u);
 
+    // The same as reports, for a game that reads several.
+    std::array<ProsperoPadData, 3> reports{};
+    EXPECT_EQ(scePadRead(handle, reports.data(), 3), 1);
+    EXPECT_EQ(Bit(reports[0].buttons), Bit(data.buttons));
+    EXPECT_EQ(reports[0].leftStick.x, 0);
+    EXPECT_TRUE(reports[0].connected);
+    EXPECT_FALSE(reports[1].connected) << "untouched";
+    EXPECT_EQ(scePadRead(handle, nullptr, 1), PROSPERO_PAD_ERROR_INVALID_ARG);
+    EXPECT_EQ(scePadRead(handle, reports.data(), 0), PROSPERO_PAD_ERROR_INVALID_ARG);
+    EXPECT_EQ(scePadRead(handle, reports.data(), 65), PROSPERO_PAD_ERROR_INVALID_ARG);
+    EXPECT_EQ(scePadRead(handle + 1, reports.data(), 1), PROSPERO_PAD_ERROR_INVALID_HANDLE);
+
     EXPECT_EQ(ReadState()(handle, nullptr), PROSPERO_PAD_ERROR_INVALID_ARG);
     EXPECT_EQ(ReadState()(handle + 1, &data), PROSPERO_PAD_ERROR_INVALID_HANDLE);
 }

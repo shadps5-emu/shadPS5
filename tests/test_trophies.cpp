@@ -360,7 +360,9 @@ TEST_F(TrophyTest, ServiceLabels) {
     EXPECT_EQ(post(1, 5), Ids{}) << "already";
     EXPECT_EQ(post(2, 1), Ids{});
 
-    // And with no trophies at all.
+    // And with no trophies at all. The sets keep their containers open, and Windows doesn't delete
+    // open files.
+    Reset();
     fs::remove_all(trophy2());
     Load();
     EXPECT_EQ(post(0, 3), Ids{});

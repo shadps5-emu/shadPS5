@@ -8,6 +8,7 @@
 //   2026-12-23  sceSaveDataDelete.
 //   2026-12-23  DescribeSave, for the save data dialog.
 //   2026-12-25  sceSaveDataGetEventResult.
+//   2026-12-29  The save data memory, with shadPS4's structs.
 
 #pragma once
 
@@ -30,7 +31,6 @@ constexpr u64 SAVE_DATA_BLOCKS_MAX = 32768;
 constexpr u32 SAVE_DATA_DIRNAME_MAX_COUNT = 1024;
 constexpr size_t SAVE_DATA_MOUNT_MAX_COUNT = 16;
 constexpr size_t SAVE_DATA_TRANSACTION_RESOURCE_MAX_COUNT = 16;
-constexpr size_t SAVE_DATA_ICON_MAX_SIZE = 776 * 436 * 4;
 
 // Mount3's modes. A save that's mounted read-only is writable from Prepare to the end of the
 // update: RDWR isn't used.
@@ -205,6 +205,67 @@ struct ProsperoSaveDataEvent {
 };
 static_assert(sizeof(ProsperoSaveDataEvent) == 0x68);
 
+// A user's save data memory: saves of the library's own, one for each slot, that a game reads and
+// writes without mounting them.
+constexpr u32 SAVE_DATA_MEMORY_SLOTS = 4;
+
+struct ProsperoSaveDataMemoryData {
+    void* buf;
+    u64 buf_size;
+    s64 offset;
+    u8 reserved[40];
+};
+static_assert(sizeof(ProsperoSaveDataMemoryData) == 0x40);
+
+struct ProsperoSaveDataMemorySetup2 {
+    u32 option;
+    s32 user_id;
+    u64 memory_size;
+    u64 icon_memory_size;
+    const ProsperoSaveDataParam* init_param;
+    const ProsperoSaveDataIcon* init_icon;
+    u32 slot_id;
+    u8 reserved[20];
+};
+static_assert(sizeof(ProsperoSaveDataMemorySetup2) == 0x40);
+
+struct ProsperoSaveDataMemorySetupResult {
+    u64 existed_memory_size;
+    u8 reserved[16];
+};
+static_assert(sizeof(ProsperoSaveDataMemorySetupResult) == 0x18);
+
+struct ProsperoSaveDataMemoryGet2 {
+    s32 user_id;
+    s32 pad;
+    ProsperoSaveDataMemoryData* data;
+    ProsperoSaveDataParam* param;
+    ProsperoSaveDataIcon* icon;
+    u32 slot_id;
+    u8 reserved[28];
+};
+static_assert(sizeof(ProsperoSaveDataMemoryGet2) == 0x40);
+
+struct ProsperoSaveDataMemorySet2 {
+    s32 user_id;
+    s32 pad;
+    const ProsperoSaveDataMemoryData* data;
+    const ProsperoSaveDataParam* param;
+    const ProsperoSaveDataIcon* icon;
+    u32 data_num;
+    u32 slot_id;
+    u8 reserved[32];
+};
+static_assert(sizeof(ProsperoSaveDataMemorySet2) == 0x48);
+
+struct ProsperoSaveDataMemorySync {
+    s32 user_id;
+    u32 slot_id;
+    u32 option;
+    u8 reserved[28];
+};
+static_assert(sizeof(ProsperoSaveDataMemorySync) == 0x28);
+
 s32 PS5_SYSV_ABI sceSaveDataInitialize3(const void* init);
 s32 PS5_SYSV_ABI sceSaveDataTerminate();
 s32 PS5_SYSV_ABI sceSaveDataCreateTransactionResource(u32 size);
@@ -223,6 +284,13 @@ s32 PS5_SYSV_ABI sceSaveDataSetParam(const ProsperoSaveDataMountPoint* mount_poi
                                      const void* param_buf, std::size_t param_buf_size);
 s32 PS5_SYSV_ABI sceSaveDataSaveIcon(const ProsperoSaveDataMountPoint* mount_point,
                                      const ProsperoSaveDataIcon* icon);
+
+// Makes a slot's memory ready. The result is the size it had, 0 if it's new.
+s32 PS5_SYSV_ABI sceSaveDataSetupSaveDataMemory2(const ProsperoSaveDataMemorySetup2* setup,
+                                                 ProsperoSaveDataMemorySetupResult* result);
+s32 PS5_SYSV_ABI sceSaveDataGetSaveDataMemory2(ProsperoSaveDataMemoryGet2* get);
+s32 PS5_SYSV_ABI sceSaveDataSetSaveDataMemory2(const ProsperoSaveDataMemorySet2* set);
+s32 PS5_SYSV_ABI sceSaveDataSyncSaveDataMemory(const ProsperoSaveDataMemorySync* sync);
 
 // Takes the oldest event. param must be null.
 s32 PS5_SYSV_ABI sceSaveDataGetEventResult(const void* param, ProsperoSaveDataEvent* event);

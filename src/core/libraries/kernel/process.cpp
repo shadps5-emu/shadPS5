@@ -19,6 +19,8 @@
 //               it. The dynlib load and object-member wrappers are declared for libSceSysmodule.
 //   2026-12-17  exit logs the stub calls before it ends the emulator.
 //   2026-12-22  sceKernelGetCurrentCpu gives a CPU of the thread's affinity.
+//   2026-12-29  sceKernelDlsym leaves the address as it was when there's no such symbol: Unity
+//               has a default there.
 
 #include <algorithm>
 #include <array>
@@ -345,11 +347,8 @@ s32 PS5_SYSV_ABI sceKernelStopUnloadModule(s32 handle, u64 args, const void* arg
 }
 
 s32 PS5_SYSV_ABI sceKernelDlsym(s32 handle, const char* symbol, void** addrp) {
-    const auto result = Core::SysDynlibDlsym(Core::CurProc(), handle, symbol, addrp);
-    if (result == Core::KernelError::Srch && addrp) {
-        *addrp = nullptr;
-    }
-    return ToProsperoError(result);
+    // Without the symbol, what's at addrp stays.
+    return ToProsperoError(Core::SysDynlibDlsym(Core::CurProc(), handle, symbol, addrp));
 }
 
 s32 PS5_SYSV_ABI sceKernelGetModuleInfoForUnwind(VAddr addr, s32 flags,

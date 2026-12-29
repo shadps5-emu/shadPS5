@@ -19,6 +19,7 @@
 //   2026-12-24  Geometry shaders are drawn as mesh shaders.
 //   2026-12-25  shadPS4's DispatchIndirect. One sized in threads has its size read by the CPU.
 //   2026-12-27  Checkpoints with the shader's hash, for a lost device.
+//   2026-12-29  A DCC decompression isn't drawn: Unity's has a white pixel shader.
 
 #include "common/div_ceil.h"
 #include "core/debug_state.h"
@@ -119,6 +120,13 @@ bool Rasterizer::FilterDraw() {
         LOG_TRACE(Render_Vulkan, "FMask decompression pass skipped");
         ScopedMarkerInsert("FmaskDecompress");
         EliminateFastClear();
+        return false;
+    }
+    if (regs.color_control.mode == AmdGpu::ColorControl::OperationMode::DccDecompress) {
+        // The host's images have no DCC. What the pixel shader exports isn't written.
+        LOG_TRACE(Render_Vulkan, "DCC decompression pass skipped");
+        ScopedMarkerInsert("DccDecompress");
+        DecompressDcc();
         return false;
     }
     if (regs.color_control.mode == AmdGpu::ColorControl::OperationMode::Resolve) {
@@ -274,6 +282,21 @@ void Rasterizer::EliminateFastClear() {
                                  col_buf.CmaskAddress()));
     runtime.ClearImage(&image, desc.view_info.range, clear_value);
     ScopeMarkerEnd();
+}
+
+// Clears the targets that are only cleared in their DCC so far.
+void Rasterizer::DecompressDcc() {
+    for (u32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+        const auto col_buf = oberon->regs.GetColorBuffer(cb);
+        if (!col_buf || !col_buf.info.dcc_enable || !fills.contains(col_buf.DccAddress())) {
+            continue;
+        }
+        VideoCore::TextureCache::ImageDesc desc(col_buf, oberon->last_cb_extent[cb]);
+        const auto image_id = texture_cache.FindImage(desc);
+        texture_cache.FindRenderTarget(image_id, desc);
+        ApplyDccClear(image_id, desc);
+    }
+    EliminateFastClear();
 }
 
 // A byte of DCC is for 256 bytes of the image. These say that they're cleared to a color that needs

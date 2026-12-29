@@ -57,6 +57,7 @@
 //               shader these hadn't filled in.
 //   2026-12-26  AgcDcbJump, AgcDcbSetPredication, AgcSetPacketPredication and
 //               AgcDcbStallCommandBufferParser.
+//   2026-12-29  AgcDriverGetEqContextId.
 
 #include <algorithm>
 #include <array>
@@ -2357,6 +2358,10 @@ s32 PS5_SYSV_ABI sceAgcDriverDeleteEqEvent(s64 eq, s32 id) {
                : PROSPERO_KERNEL_ERROR_ENOENT;
 }
 
+u32 PS5_SYSV_ABI sceAgcDriverGetEqContextId(const Kernel::ProsperoKernelEvent* event) {
+    return event != nullptr ? static_cast<u32>(event->data) : 0;
+}
+
 s32 PS5_SYSV_ABI sceAgcDriverQueryResourceRegistrationUserMemoryRequirements(u64* size) {
     LOG_DEBUG(Lib_Agc, "No resource registration");
     if (size != nullptr) {
@@ -2382,6 +2387,7 @@ void RegisterDriverLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDriverSubmitAcb>("gSRnr79F8tQ");
     lib.Export<&sceAgcDriverAddEqEvent>("w2rJhmD+dsE");
     lib.Export<&sceAgcDriverDeleteEqEvent>("DL2RXaXOy88");
+    lib.Export<&sceAgcDriverGetEqContextId>("Zw7uUVPulbw");
     lib.Export<&NoResourceRegistration>("F0Y42t-3e18"); // InitResourceRegistration
     lib.Export<&NoResourceRegistration>("uJziRsODk1c"); // GetResourceRegistrationMaxNameLength
     lib.Export<&NoResourceRegistration>("U9ueyEhSkF4"); // RegisterDefaultOwner

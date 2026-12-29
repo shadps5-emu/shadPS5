@@ -82,6 +82,7 @@ struct ColorControl {
         Resolve = 3u,
         Err = 4u,
         FmaskDecompress = 5u,
+        DccDecompress = 6u,
     };
     enum class LogicOp : u32 {
         Clear = 0x00,

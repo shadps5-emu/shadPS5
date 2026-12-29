@@ -48,7 +48,8 @@ u64 PatchTscReads(u64 segment_addr, u64 segment_size, u64 multiplier);
 /// Keeps what a registered module's functions have below their stack pointers from being
 /// overwritten when they access memory that faults: see RedZone::Protect. After the other patches,
 /// before the code runs, and while it's writable. segments is what's loaded of the module.
-RedZone::Result ProtectRedZones(u64 segment_addr, u64 segment_size, std::span<const u64> functions,
+RedZone::Result ProtectRedZones(u64 segment_addr, u64 segment_size,
+                                std::span<const VAddr> functions,
                                 std::span<const std::span<const u8>> segments);
 
 } // namespace Core

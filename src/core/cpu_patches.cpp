@@ -1142,7 +1142,8 @@ u64 PrePatchInstructions(u64 segment_addr, u64 segment_size) {
     return patched + PrePatchSse4a(segment_addr, segment_size);
 }
 
-RedZone::Result ProtectRedZones(u64 segment_addr, u64 segment_size, std::span<const u64> functions,
+RedZone::Result ProtectRedZones(u64 segment_addr, u64 segment_size,
+                                std::span<const VAddr> functions,
                                 std::span<const std::span<const u8>> segments) {
     auto* code = reinterpret_cast<u8*>(segment_addr);
     std::scoped_lock modules_lock{modules_mutex};

@@ -13,6 +13,9 @@
 //               //Void Terrarium++ writes all of its saves so.
 //   2026-12-25  sceSaveDataGetEventResult, with the events of Umount2's and Commit's backups. No
 //               backup is made: they end at once.
+//   2026-12-29  An icon can be of any size.
+//   2026-12-29  The save data memory, as shadPS4 has it. Unity's settings are in it. It's written
+//               to its save's memory.dat each time it's set, so Sync has nothing left to write.
 
 #include <algorithm>
 #include <array>
@@ -21,6 +24,7 @@
 #include <deque>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -72,6 +76,13 @@ std::set<s32> g_resources;
 // What GetEventResult gives, oldest first. A game that never asks loses the oldest ones.
 constexpr size_t MAX_EVENTS = 20;
 std::deque<ProsperoSaveDataEvent> g_events;
+
+struct SaveMemory {
+    fs::path path;
+    std::vector<u8> data;
+};
+// By user and slot, those that were set up.
+std::map<std::pair<s32, u32>, SaveMemory> g_memories;
 
 std::string MountPointName(size_t slot) {
     return fmt::format("/savedata{}", slot);
@@ -353,6 +364,23 @@ void AddBackupEvent(ProsperoSaveDataEventType type, const MountedSave& save) {
     g_events.push_back(event);
 }
 
+std::string MemoryDirName(u32 slot_id) {
+    return slot_id == 0 ? "sce_sdmemory" : fmt::format("sce_sdmemory{}", slot_id);
+}
+
+fs::path MemoryPath(const fs::path& save) {
+    return save / "memory.dat";
+}
+
+SaveMemory* FindMemory(s32 user_id, u32 slot_id) {
+    const auto it = g_memories.find({user_id, slot_id});
+    if (it == g_memories.end()) {
+        LOG_INFO(Lib_SaveData, "The memory of user {:#x}, slot {} isn't set up", user_id, slot_id);
+        return nullptr;
+    }
+    return &it->second;
+}
+
 bool CreateSave(const fs::path& save, u64 blocks, bool copy_icon) {
     std::error_code ec;
     fs::create_directories(SysDir(save), ec);
@@ -403,6 +431,7 @@ s32 PS5_SYSV_ABI sceSaveDataTerminate() {
     }
     g_resources.clear();
     g_events.clear();
+    g_memories.clear();
     g_initialized = false;
     return PROSPERO_OK;
 }
@@ -913,10 +942,15 @@ s32 PS5_SYSV_ABI sceSaveDataSaveIcon(const ProsperoSaveDataMountPoint* mount_poi
     if (!g_initialized) {
         return PROSPERO_SAVE_DATA_ERROR_NOT_INITIALIZED;
     }
-    if (mount_point == nullptr || icon == nullptr || icon->buf == nullptr || icon->data_size == 0 ||
-        icon->data_size > icon->buf_size || icon->data_size > SAVE_DATA_ICON_MAX_SIZE) {
+    if (mount_point == nullptr || icon == nullptr) {
         LOG_ERROR(Lib_SaveData, "mount_point = {}, icon = {}", fmt::ptr(mount_point),
                   fmt::ptr(icon));
+        return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    }
+    // Any size: Silksong's is a PNG of 776x436 that takes 8 MB.
+    if (icon->buf == nullptr || icon->data_size == 0 || icon->data_size > icon->buf_size) {
+        LOG_ERROR(Lib_SaveData, "Bad icon: buf = {}, data size = {}, buffer size = {}",
+                  fmt::ptr(icon->buf), icon->data_size, icon->buf_size);
         return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
     }
     LOG_INFO(Lib_SaveData, "mount_point = {}, size = {}",
@@ -931,6 +965,174 @@ s32 PS5_SYSV_ABI sceSaveDataSaveIcon(const ProsperoSaveDataMountPoint* mount_poi
     return WriteSaveFile(SysDir(g_mounts[*slot]->path) / "icon0.png", icon->buf, icon->data_size)
                ? PROSPERO_OK
                : PROSPERO_SAVE_DATA_ERROR_INTERNAL;
+}
+
+s32 PS5_SYSV_ABI sceSaveDataSetupSaveDataMemory2(const ProsperoSaveDataMemorySetup2* setup,
+                                                 ProsperoSaveDataMemorySetupResult* result) {
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_SAVE_DATA_ERROR_NOT_INITIALIZED;
+    }
+    if (setup == nullptr) {
+        LOG_ERROR(Lib_SaveData, "setup is null");
+        return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    }
+    LOG_INFO(Lib_SaveData, "user_id = {:#x}, slot_id = {}, memory_size = {:#x}, option = {:#x}",
+             setup->user_id, setup->slot_id, setup->memory_size, setup->option);
+    if (setup->slot_id >= SAVE_DATA_MEMORY_SLOTS || setup->memory_size == 0 ||
+        setup->memory_size > SAVE_DATA_BLOCKS_MAX * SAVE_DATA_BLOCK_SIZE) {
+        LOG_ERROR(Lib_SaveData, "Bad slot or size");
+        return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    }
+    if (!IsLoggedIn(setup->user_id)) {
+        LOG_ERROR(Lib_SaveData, "User {:#x} isn't logged in", setup->user_id);
+        return PROSPERO_SAVE_DATA_ERROR_INVALID_LOGIN_USER;
+    }
+    const auto save = SaveUserDir(TitleId(), setup->user_id) / MemoryDirName(setup->slot_id);
+    if (IsMounted(save)) {
+        LOG_ERROR(Lib_SaveData, "It's mounted");
+        return PROSPERO_SAVE_DATA_ERROR_BUSY;
+    }
+
+    SaveMemory memory{.path = save, .data = {}};
+    std::error_code ec;
+    if (fs::is_regular_file(MemoryPath(save), ec)) {
+        std::ifstream file(MemoryPath(save), std::ios::binary);
+        memory.data.assign(std::istreambuf_iterator<char>(file), {});
+    }
+    const u64 existed_size = memory.data.size();
+    if (existed_size == 0) {
+        const u64 blocks =
+            std::max(SAVE_DATA_BLOCKS_MIN,
+                     (setup->memory_size + SAVE_DATA_BLOCK_SIZE - 1) / SAVE_DATA_BLOCK_SIZE);
+        const auto* icon = setup->init_icon;
+        const bool has_icon =
+            icon != nullptr && icon->buf != nullptr && icon->data_size <= icon->buf_size;
+        if (!CreateSave(save, blocks, !has_icon) ||
+            (setup->init_param != nullptr &&
+             !WriteSaveFile(ParamPath(save), setup->init_param, sizeof(*setup->init_param))) ||
+            (has_icon && !WriteSaveFile(SysDir(save) / "icon0.png", icon->buf, icon->data_size))) {
+            return PROSPERO_SAVE_DATA_ERROR_INTERNAL;
+        }
+    }
+    // What a game saved stays, if it asks for less now.
+    memory.data.resize(std::max(existed_size, setup->memory_size));
+    g_memories[{setup->user_id, setup->slot_id}] = std::move(memory);
+    if (result != nullptr) {
+        *result = {};
+        result->existed_memory_size = existed_size;
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceSaveDataGetSaveDataMemory2(ProsperoSaveDataMemoryGet2* get) {
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_SAVE_DATA_ERROR_NOT_INITIALIZED;
+    }
+    if (get == nullptr) {
+        LOG_ERROR(Lib_SaveData, "get is null");
+        return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    }
+    const auto* memory = FindMemory(get->user_id, get->slot_id);
+    if (memory == nullptr) {
+        return PROSPERO_SAVE_DATA_ERROR_MEMORY_NOT_READY;
+    }
+    if (const auto* data = get->data; data != nullptr) {
+        LOG_DEBUG(Lib_SaveData, "offset = {:#x}, size = {:#x}", data->offset, data->buf_size);
+        const u64 size = memory->data.size();
+        if (data->buf == nullptr || data->offset < 0 || static_cast<u64>(data->offset) > size) {
+            LOG_ERROR(Lib_SaveData, "Bad data: buf = {}, offset = {:#x} of {:#x}",
+                      fmt::ptr(data->buf), data->offset, size);
+            return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+        }
+        const auto offset = static_cast<u64>(data->offset);
+        std::memcpy(data->buf, memory->data.data() + offset,
+                    std::min(data->buf_size, size - offset));
+    }
+    if (get->param != nullptr && !ReadSaveFile(ParamPath(memory->path), *get->param)) {
+        *get->param = {};
+    }
+    if (get->icon != nullptr) {
+        std::ifstream file(SysDir(memory->path) / "icon0.png", std::ios::binary);
+        const std::vector<u8> icon{std::istreambuf_iterator<char>(file), {}};
+        get->icon->data_size = 0;
+        if (get->icon->buf != nullptr && !icon.empty()) {
+            get->icon->data_size = std::min(get->icon->buf_size, icon.size());
+            std::memcpy(get->icon->buf, icon.data(), get->icon->data_size);
+        }
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceSaveDataSetSaveDataMemory2(const ProsperoSaveDataMemorySet2* set) {
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_SAVE_DATA_ERROR_NOT_INITIALIZED;
+    }
+    if (set == nullptr) {
+        LOG_ERROR(Lib_SaveData, "set is null");
+        return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    }
+    auto* memory = FindMemory(set->user_id, set->slot_id);
+    if (memory == nullptr) {
+        return PROSPERO_SAVE_DATA_ERROR_MEMORY_NOT_READY;
+    }
+    if (set->data != nullptr) {
+        // 0 is one too.
+        const std::span parts{set->data, std::max(set->data_num, 1u)};
+        const u64 size = memory->data.size();
+        for (const auto& part : parts) {
+            if (part.buf == nullptr || part.offset < 0 || static_cast<u64>(part.offset) > size ||
+                part.buf_size > size - static_cast<u64>(part.offset)) {
+                LOG_ERROR(Lib_SaveData, "Bad data: buf = {}, offset = {:#x}, size = {:#x} of {:#x}",
+                          fmt::ptr(part.buf), part.offset, part.buf_size, size);
+                return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+            }
+        }
+        for (const auto& part : parts) {
+            LOG_DEBUG(Lib_SaveData, "offset = {:#x}, size = {:#x}", part.offset, part.buf_size);
+            std::memcpy(memory->data.data() + part.offset, part.buf, part.buf_size);
+        }
+        if (!WriteSaveFile(MemoryPath(memory->path), memory->data.data(), size)) {
+            return PROSPERO_SAVE_DATA_ERROR_INTERNAL;
+        }
+    }
+    if (set->param != nullptr &&
+        !WriteSaveFile(ParamPath(memory->path), set->param, sizeof(*set->param))) {
+        return PROSPERO_SAVE_DATA_ERROR_INTERNAL;
+    }
+    if (const auto* icon = set->icon; icon != nullptr) {
+        if (icon->buf == nullptr || icon->data_size > icon->buf_size) {
+            LOG_ERROR(Lib_SaveData, "Bad icon");
+            return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+        }
+        if (!WriteSaveFile(SysDir(memory->path) / "icon0.png", icon->buf, icon->data_size)) {
+            return PROSPERO_SAVE_DATA_ERROR_INTERNAL;
+        }
+    }
+    return PROSPERO_OK;
+}
+
+s32 PS5_SYSV_ABI sceSaveDataSyncSaveDataMemory(const ProsperoSaveDataMemorySync* sync) {
+    std::scoped_lock lock{g_mutex};
+    if (!g_initialized) {
+        return PROSPERO_SAVE_DATA_ERROR_NOT_INITIALIZED;
+    }
+    if (sync == nullptr) {
+        LOG_ERROR(Lib_SaveData, "sync is null");
+        return PROSPERO_SAVE_DATA_ERROR_PARAMETER;
+    }
+    const auto* memory = FindMemory(sync->user_id, sync->slot_id);
+    if (memory == nullptr) {
+        return PROSPERO_SAVE_DATA_ERROR_MEMORY_NOT_READY;
+    }
+    AddBackupEvent(ProsperoSaveDataEventType::MemorySyncEnd, MountedSave{.user_id = sync->user_id,
+                                                                         .path = memory->path,
+                                                                         .mount_point = {},
+                                                                         .read_only = false,
+                                                                         .update = {}});
+    return PROSPERO_OK;
 }
 
 std::optional<SaveDescription> DescribeSave(s32 user_id, std::string_view title_id,
@@ -969,6 +1171,7 @@ void Reset() {
     }
     g_resources.clear();
     g_events.clear();
+    g_memories.clear();
     g_initialized = false;
 }
 
@@ -988,6 +1191,10 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceSaveDataDelete>("S1GkePI17zQ");
     lib.Export<&sceSaveDataTerminate>("yKDy8S5yLA0");
     lib.Export<&sceSaveDataUmount2>("uW4vfTwMQVo");
+    lib.Export<&sceSaveDataSetupSaveDataMemory2>("oQySEUfgXRA");
+    lib.Export<&sceSaveDataGetSaveDataMemory2>("QwOO7vegnV8");
+    lib.Export<&sceSaveDataSetSaveDataMemory2>("cduy9v4YmT4");
+    lib.Export<&sceSaveDataSyncSaveDataMemory>("wiT9jeC7xPw");
 }
 
 } // namespace Libraries::SaveData

@@ -28,6 +28,7 @@
 //   2026-12-22  A thread's CPU affinity.
 //   2026-12-22  Barriers and spinlocks registered, and the kernel semaphores opened by name.
 //   2026-12-24  sceKernelSyncOnAddressWait* and Wake.
+//   2026-12-29  _umtx_op.
 
 #pragma once
 
@@ -535,6 +536,8 @@ s32 PS5_SYSV_ABI sceKernelSyncOnAddressWait64(const void* address, u64 expected,
                                               const char* name);
 // Wakes up to count of the threads waiting on address, oldest first, and returns how many.
 s32 PS5_SYSV_ABI sceKernelSyncOnAddressWake(const void* ptr, s32 count);
+// FreeBSD's wait on an address, its waits and wakes only. -1 with the reason in errno.
+s32 PS5_SYSV_ABI _umtx_op(void* obj, s32 op, u64 value, void* uaddr, void* uaddr2);
 
 // Wakes every thread waiting on an address, for the next game.
 void ResetSyncOnAddress();

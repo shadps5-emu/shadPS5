@@ -30,6 +30,8 @@
 //   2026-12-25  scePadSetTriggerEffect, for a DualSense's triggers. They're let go when the
 //               game closes the pad or ends. scePadOpen logs a pad that's open already as Debug:
 //               Dead Cells opens it again every frame.
+//   2026-12-29  shadPS4's scePadRead, which Unity reads its pads with. The reports between two
+//               reads aren't kept, so it gives one: the pad as it is now.
 
 #include <algorithm>
 #include <array>
@@ -376,6 +378,14 @@ int PS5_SYSV_ABI scePadReadState(s32 handle, ProsperoPadData* pData) {
     return PROSPERO_OK;
 }
 
+int PS5_SYSV_ABI scePadRead(s32 handle, ProsperoPadData* pData, s32 num) {
+    if (pData == nullptr || num < 1 || num > PROSPERO_PAD_MAX_DATA_NUM) {
+        return PROSPERO_PAD_ERROR_INVALID_ARG;
+    }
+    const int result = scePadReadState(handle, pData);
+    return result == PROSPERO_OK ? 1 : result;
+}
+
 int PS5_SYSV_ABI scePadSetLightBar(s32 handle, const ProsperoPadLightBarParam* pParam) {
     std::scoped_lock lock{g_mutex};
     if (!g_initialized) {
@@ -565,6 +575,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&scePadOpen>("xk0AcarP3V4");
     lib.Export<&scePadClose>("6ncge5+l5Qs");
     lib.Export<&scePadGetHandle>("u1GRHp+oWoY");
+    lib.Export<&scePadRead>("q1cHNfGycLI");
     lib.Export<&scePadReadState>("YndgXqQVV7c");
     lib.Export<&scePadSetLightBar>("RR4novUEENY");
     lib.Export<&scePadResetLightBar>("DscD1i9HX1w");
