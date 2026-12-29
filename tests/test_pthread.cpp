@@ -3821,6 +3821,57 @@ TEST_F(PthreadTest, SyncOnAddressGivesTheTimeLeft) {
     EXPECT_LT(timeout, 10'000'000u);
 }
 
+TEST_F(PthreadTest, UmtxOpWaitsAndWakes) {
+    using namespace std::chrono;
+    constexpr s32 WAIT = 2, WAKE = 3, WAIT_UINT = 11, WAIT_UINT_PRIVATE = 15, WAKE_PRIVATE = 16;
+    constexpr s32 NWAKE_PRIVATE = 21;
+    alignas(8) u64 value = 0x1122334455667788;
+    ProsperoKernelTimespec time{0, 2'000'000};
+    auto* time_size = reinterpret_cast<void*>(sizeof(time));
+
+    // Another value is no error, and doesn't wait.
+    EXPECT_EQ(_umtx_op(&value, WAIT, 0x55667788, nullptr, nullptr), 0);
+    EXPECT_EQ(_umtx_op(&value, WAIT_UINT, 1, nullptr, nullptr), 0);
+    for (const s32 op : {WAIT, WAIT_UINT, WAIT_UINT_PRIVATE}) {
+        const auto start = steady_clock::now();
+        *__Error() = 0;
+        EXPECT_EQ(_umtx_op(&value, op, value, time_size, &time), -1);
+        EXPECT_EQ(*__Error(), POSIX_ETIMEDOUT);
+        EXPECT_GE(steady_clock::now() - start, microseconds(1900));
+    }
+    // A time that has passed.
+    struct {
+        ProsperoKernelTimespec time{1, 0};
+        u32 flags = 1;
+        u32 clock = 4;
+    } absolute;
+    EXPECT_EQ(_umtx_op(&value, WAIT, value, reinterpret_cast<void*>(sizeof(absolute)), &absolute),
+              -1);
+    EXPECT_EQ(*__Error(), POSIX_ETIMEDOUT);
+    time.tv_nsec = 1'000'000'000;
+    EXPECT_EQ(_umtx_op(&value, WAIT, value, time_size, &time), -1);
+    EXPECT_EQ(*__Error(), POSIX_EINVAL);
+    EXPECT_EQ(_umtx_op(nullptr, WAIT, 0, nullptr, nullptr), -1);
+    EXPECT_EQ(*__Error(), POSIX_EFAULT);
+    EXPECT_EQ(_umtx_op(&value, 5, 0, nullptr, nullptr), -1) << "a mutex";
+
+    void* wake_all[] = {&value};
+    for (const s32 op : {WAKE, WAKE_PRIVATE, NWAKE_PRIVATE}) {
+        std::atomic<bool> done{false};
+        std::thread waiter{[&] {
+            EXPECT_EQ(_umtx_op(&value, WAIT, 0x1122334455667788, nullptr, nullptr), 0);
+            done = true;
+        }};
+        while (!done) {
+            EXPECT_EQ(_umtx_op(op == NWAKE_PRIVATE ? static_cast<void*>(wake_all) : &value, op, 1,
+                               nullptr, nullptr),
+                      0);
+            std::this_thread::sleep_for(milliseconds(1));
+        }
+        waiter.join();
+    }
+}
+
 TEST_F(PthreadTest, SyncOnAddressWaitersWakeForTheNextGame) {
     std::atomic<u32> word{0};
     AddressWait wait{.word = &word};
