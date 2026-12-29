@@ -40,9 +40,12 @@
 //   2026-12-28  A wait that takes 2 s is logged, and a GPU with nothing to do for 5 s.
 //   2026-12-29  An indirect register that isn't there is skipped in every space, and the first ones
 //               are logged with their array and the packets before.
+//   2026-12-29  COPY_DATA between memory and GDS, and of an immediate or the GPU's clock to memory.
+//               Any other is logged and skipped, as shadPS4 does with all of them.
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <functional>
@@ -526,6 +529,50 @@ bool Oberon::SyncMemory(VAddr address, u64 size) {
     return address != 0 && rasterizer->ReadMemory(address, size, true);
 }
 
+void Oberon::CopyData(const PM4CmdCopyData* copy_data) {
+    const CopyDataSrc src_sel = copy_data->src_sel;
+    const CopyDataDst dst_sel = copy_data->dst_sel;
+    const u32 num_bytes = copy_data->NumBytes();
+    const u64 src = copy_data->Src();
+    const u64 dst = copy_data->Dst();
+    const bool is_pfp = copy_data->engine_sel == 1;
+    const bool src_memory =
+        (src_sel == CopyDataSrc::Memory && !is_pfp) || src_sel == CopyDataSrc::TCL2;
+    const bool dst_memory = dst_sel == CopyDataDst::MemorySync || dst_sel == CopyDataDst::TCL2 ||
+                            dst_sel == CopyDataDst::MemoryAsync;
+    const bool is_clock =
+        src_sel == CopyDataSrc::GpuClock || (src_sel == CopyDataSrc::PfpClock && is_pfp);
+    const auto skip = [&] {
+        LOG_ERROR(Render, "Skipping a COPY_DATA: control = {:#x}, src = {:#x}, dst = {:#x}",
+                  copy_data->control, src, dst);
+    };
+    if ((dst_memory && dst == 0) || (src_memory && src == 0)) {
+        skip();
+        return;
+    }
+    std::scoped_lock lock{rasterizer_mutex};
+    if (dst_memory && (is_clock || src_sel == CopyDataSrc::Immediate)) {
+        if (rasterizer) {
+            rasterizer->OnFence();
+        }
+        const u64 value = is_clock ? GetGpuClock64() : src;
+        std::memcpy(std::bit_cast<void*>(dst), &value, num_bytes);
+        return;
+    }
+    const bool src_gds = src_sel == CopyDataSrc::Gds;
+    const bool dst_gds = dst_sel == CopyDataDst::Gds;
+    if ((src_memory && dst_memory) ||
+        (rasterizer && ((src_memory && dst_gds) || (src_gds && dst_memory)))) {
+        if (rasterizer) {
+            rasterizer->CopyBuffer(dst, src, num_bytes, dst_gds, src_gds);
+        } else {
+            std::memmove(std::bit_cast<void*>(dst), std::bit_cast<const void*>(src), num_bytes);
+        }
+        return;
+    }
+    skip();
+}
+
 // Whether a jump's target has packets from its start to its end. The jump is left out if not.
 bool Oberon::CanRun(std::span<const u32> commands) {
     using namespace Libraries::Agc;
@@ -848,6 +895,11 @@ Oberon::Task Oberon::ProcessPackets(std::span<const u32> dcb) {
             case PM4ItOpcode::DmaData: {
                 const auto* dma_data = reinterpret_cast<const PM4DmaData*>(header);
                 DmaData(dma_data);
+                break;
+            }
+            case PM4ItOpcode::CopyData: {
+                ASSERT_MSG(count == 5, "CopyData of {} dwords", count + 1);
+                CopyData(reinterpret_cast<const PM4CmdCopyData*>(header));
                 break;
             }
             case PM4ItOpcode::WriteData: {

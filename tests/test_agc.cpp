@@ -107,7 +107,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 94u);
+    EXPECT_EQ(lib.exports.size(), 96u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -1315,6 +1315,32 @@ TEST(AgcTest, WriteData) {
     EXPECT_EQ(write(&cb.buf, 4, 0, 0x1000, &value, 0, 0, 1), nullptr);
     EXPECT_EQ(write(&cb.buf, 0, 0, 0x1000, &value, 2, 0, 1), nullptr) << "not to memory";
     EXPECT_EQ(cb.Used(), 6u);
+}
+
+using CopyDataFn = u32*(PS5_SYSV_ABI*)(CommandBuffer*, u8, u8, u64, u8, u8, u64, u8, u8);
+
+TEST(AgcTest, CopyData) {
+    TestCommandBuffer cb{16};
+    const auto copy = Agc<CopyDataFn>("1rZSWUv1IRc");
+    // The GPU's clock through L2, 64 bits.
+    u32* cmd = copy(&cb.buf, 4, 1, 0x12'3456'7898ull, 18, 2, 0, 1, 1);
+    ASSERT_EQ(cmd, cb.memory.data());
+    EXPECT_EQ(cmd[0], Header(6, 0x40));
+    EXPECT_EQ(cmd[1], 9u | (2u << 8) | (2u << 13) | (1u << 16) | (1u << 20) | (1u << 25));
+    EXPECT_EQ(cmd[2], 0u);
+    EXPECT_EQ(cmd[3], 0u);
+    EXPECT_EQ(cmd[4], 0x34567898u);
+    EXPECT_EQ(cmd[5], 0x12u);
+    EXPECT_EQ(cb.Used(), 6u);
+    EXPECT_EQ(Agc<SizeFn>("b5u0Jzm8TF8")(), 6 * sizeof(u32));
+
+    // An immediate by the PFP, 32 bits.
+    cmd = copy(&cb.buf, 2, 0, 0x1000, 11, 0, 0x5'0000'0006ull, 0, 0);
+    ASSERT_NE(cmd, nullptr);
+    EXPECT_EQ(cmd[1], 5u | (1u << 8) | (1u << 30));
+    EXPECT_EQ(cmd[2], 6u);
+    EXPECT_EQ(cmd[3], 5u);
+    EXPECT_EQ(copy(nullptr, 4, 0, 0x1000, 18, 0, 0, 1, 1), nullptr);
 }
 
 TEST(AgcTest, WaitRegMem) {

@@ -12,6 +12,7 @@
 //   2026-12-19  The waits read their memory through a non-const atomic_ref, which libc++ has.
 //   2026-12-24  The PS5's branch, an INDIRECT_BUFFER of 14 dwords.
 //   2026-12-25  The waits test a value of the caller's too.
+//   2026-12-29  shadPS4's COPY_DATA.
 
 #pragma once
 
@@ -451,6 +452,53 @@ struct PM4CmdWriteData {
     template <typename T>
     T Address() const {
         return std::bit_cast<T>(dst_addr_lo | u64(dst_addr_hi) << 32);
+    }
+};
+
+enum class CopyDataSrc : u32 {
+    MappedRegister = 0,
+    Memory = 1,
+    TCL2 = 2,
+    Gds = 3,
+    PfpClock = 4, // the PFP's: the same clock as GpuClock
+    Immediate = 5,
+    GpuClock = 9,
+};
+
+enum class CopyDataDst : u32 {
+    MappedRegister = 0,
+    MemorySync = 1,
+    TCL2 = 2,
+    Gds = 3,
+    MemoryAsync = 5,
+};
+
+struct PM4CmdCopyData {
+    PM4Type3Header header;
+    union {
+        BitField<0, 4, CopyDataSrc> src_sel;
+        BitField<8, 4, CopyDataDst> dst_sel;
+        BitField<16, 1, u32> count_sel; ///< 64 bits, or 32
+        BitField<20, 1, u32> wr_confirm;
+        BitField<30, 2, u32> engine_sel; ///< 0 the ME, 1 the PFP
+        u32 control;
+    };
+    u32 src_addr_lo;
+    u32 src_addr_hi;
+    u32 dst_addr_lo;
+    u32 dst_addr_hi;
+
+    u32 NumBytes() const {
+        return count_sel != 0 ? sizeof(u64) : sizeof(u32);
+    }
+
+    // The address, or the immediate.
+    u64 Src() const {
+        return src_addr_lo | u64(src_addr_hi) << 32;
+    }
+
+    u64 Dst() const {
+        return dst_addr_lo | u64(dst_addr_hi) << 32;
     }
 };
 

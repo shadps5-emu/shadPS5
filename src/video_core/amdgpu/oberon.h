@@ -16,6 +16,7 @@
 //   2026-12-25  The compute queues, which take turns with the graphics queue. Each keeps its own
 //               compute registers.
 //   2026-12-25  DrawIndirect and DispatchIndirect.
+//   2026-12-29  CopyData.
 
 #pragma once
 
@@ -178,6 +179,8 @@ private:
     void ContextState(u32 op);
     // shadPS4's DMA_DATA: to the rasterizer's buffers, or memory on the CPU if there's none.
     void DmaData(const PM4DmaData* dma_data);
+    // COPY_DATA: 32 or 64 bits of memory, GDS, the packet or the GPU's clock.
+    void CopyData(const PM4CmdCopyData* copy_data);
     // The PS5's register indirect packets.
     /// Whether all of the registers are there. Those that aren't are skipped.
     bool SetRegsIndirect(const PM4CmdSetRegIndirect* packet, u32 base, u32 num_regs,

@@ -370,6 +370,47 @@ TEST(OberonTest, DmaDataWithoutARasterizer) {
     EXPECT_EQ(dst, (std::vector<u32>{4, 0x5A5A5A5A, 0x5A5A5A5A, 0xDEADBEEF, 1, 2, 3, 0xDEADBEEF}));
 }
 
+// The time on the GPU's clock.
+static u64 GpuTicksNow() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::high_resolution_clock::now().time_since_epoch())
+           .count();
+}
+
+TEST(OberonTest, CopyData) {
+    Oberon gpu;
+    alignas(8) std::array<u64, 7> dst;
+    dst.fill(~0ull);
+    const std::array<u64, 2> src{0x1'0000'0002ull, 0x3'0000'0004ull};
+    Dcb dcb;
+    const auto copy = [&](u32 control, u64 from, const void* to) {
+        dcb.Put({Pm4Header(6, 0x40, 0), control, static_cast<u32>(from),
+                 static_cast<u32>(from >> 32), Lo(to), Hi(to)});
+    };
+    constexpr u32 Wide = 1u << 16;
+    constexpr u32 Pfp = 1u << 30;
+    const u64 before = GpuTicksNow();
+    copy(9u | (2u << 8) | Wide, 0, &dst[0]);                              // the clock
+    copy(4u | (1u << 8) | Wide | Pfp, 0, &dst[1]);                        // the PFP's
+    copy(1u | (5u << 8), reinterpret_cast<u64>(&src[0]), &dst[2]);        // memory, 32 bits
+    copy(2u | (2u << 8) | Wide, reinterpret_cast<u64>(&src[1]), &dst[3]); // and 64
+    copy(5u | (2u << 8) | Wide, 0x5'0000'0006ull, &dst[4]);               // an immediate
+    // From GDS, from a register and to null: skipped.
+    copy(3u | (2u << 8), 0, &dst[5]);
+    copy(0u | (2u << 8), 0x2000, &dst[6]);
+    copy(5u | (2u << 8), 1, nullptr);
+    RunOn(gpu, dcb);
+    const u64 after = GpuTicksNow();
+    EXPECT_GE(dst[0], before);
+    EXPECT_LE(dst[0], dst[1]);
+    EXPECT_LE(dst[1], after);
+    EXPECT_EQ(dst[2], 0xFFFFFFFF'00000002ull);
+    EXPECT_EQ(dst[3], src[1]);
+    EXPECT_EQ(dst[4], 0x5'0000'0006ull);
+    EXPECT_EQ(dst[5], ~0ull);
+    EXPECT_EQ(dst[6], ~0ull);
+}
+
 TEST(OberonTest, ReleaseMemWrites) {
     Oberon gpu;
     alignas(8) u64 labels[6] = {~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
@@ -379,9 +420,7 @@ TEST(OberonTest, ReleaseMemWrites) {
                  Lo(address), Hi(address), static_cast<u32>(data), static_cast<u32>(data >> 32),
                  3});
     };
-    const u64 before = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                           std::chrono::high_resolution_clock::now().time_since_epoch())
-                           .count();
+    const u64 before = GpuTicksNow();
     release(0, 1, &labels[0], 0x1'0000'0002ull);
     release(3, 2, &labels[1], 0x1'0000'0002ull);
     release(0, 3, &labels[2], 0);
@@ -393,7 +432,7 @@ TEST(OberonTest, ReleaseMemWrites) {
     EXPECT_EQ(labels[0], 0xFFFFFFFF'00000002ull) << "32 bits";
     EXPECT_EQ(labels[1], 0x1'0000'0002ull);
     EXPECT_GE(labels[2], before) << "the time";
-    EXPECT_NE(labels[2], ~0ull);
+    EXPECT_LE(labels[2], GpuTicksNow());
     EXPECT_EQ(labels[3], ~0ull);
     EXPECT_EQ(labels[4], ~0ull);
     EXPECT_EQ(labels[5], ~0ull);

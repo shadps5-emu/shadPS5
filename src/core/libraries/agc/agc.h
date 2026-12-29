@@ -24,6 +24,7 @@
 //   2026-12-25  sceAgcCreateInterpolantMapping2.
 //   2026-12-25  The indirect draws and dispatches.
 //   2026-12-25  sceAgcGetFusedShaderSize and sceAgcFuseShaderHalves.
+//   2026-12-29  sceAgcDcbCopyData and its size.
 
 #pragma once
 
@@ -218,6 +219,7 @@ constexpr u32 IT_WAIT_REG_MEM = 0x3C;
 constexpr u32 IT_INDIRECT_BUFFER = 0x3F;
 constexpr u32 IT_EVENT_WRITE = 0x46;
 constexpr u32 IT_RELEASE_MEM = 0x49;
+constexpr u32 IT_COPY_DATA = 0x40;
 constexpr u32 IT_DMA_DATA = 0x50;
 constexpr u32 IT_ACQUIRE_MEM = 0x58;
 constexpr u32 IT_SET_SH_REG_INDIRECT = 0x63;
@@ -362,6 +364,10 @@ u32* PS5_SYSV_ABI sceAgcDcbDmaData(CommandBuffer* buf, u8 engine, u8 dst, u8 dst
                                    u64 dst_address_or_offset, u8 src, u8 src_cache_policy,
                                    u64 src_address_or_offset_or_immediate, u32 num_bytes,
                                    u8 wait_for_previous, u8 write_confirm, u8 block_engine);
+u32* PS5_SYSV_ABI sceAgcDcbCopyData(CommandBuffer* buf, u8 dst, u8 dst_cache_policy,
+                                    u64 dst_address, u8 src, u8 src_cache_policy,
+                                    u64 src_address_or_immediate, u8 item_size, u8 write_confirm);
+u64 PS5_SYSV_ABI sceAgcDcbCopyDataGetSize();
 u32* PS5_SYSV_ABI sceAgcCbSetShRegistersDirect(CommandBuffer* buf,
                                                const volatile ShaderRegister* regs, u32 num_regs);
 u32* PS5_SYSV_ABI sceAgcCbSetUcRegistersDirect(CommandBuffer* buf,

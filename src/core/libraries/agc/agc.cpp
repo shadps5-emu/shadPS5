@@ -58,6 +58,7 @@
 //   2026-12-26  AgcDcbJump, AgcDcbSetPredication, AgcSetPacketPredication and
 //               AgcDcbStallCommandBufferParser.
 //   2026-12-29  AgcDriverGetEqContextId.
+//   2026-12-29  AgcDcbCopyData and its size.
 
 #include <algorithm>
 #include <array>
@@ -1442,6 +1443,37 @@ u32* PS5_SYSV_ABI sceAgcDcbDmaData(CommandBuffer* buf, u8 engine, u8 dst, u8 dst
     return cmd;
 }
 
+u32* PS5_SYSV_ABI sceAgcDcbCopyData(CommandBuffer* buf, u8 dst, u8 dst_cache_policy,
+                                    u64 dst_address, u8 src, u8 src_cache_policy,
+                                    u64 src_address_or_immediate, u8 item_size, u8 write_confirm) {
+    LOG_DEBUG(Lib_Agc,
+              "dst = {:#x}, dst_address = {:#x}, src = {:#x}, src_address = {:#x}, item_size = {}",
+              dst, dst_address, src, src_address_or_immediate, item_size);
+    if (buf == nullptr) {
+        LOG_ERROR(Lib_Agc, "No command buffer");
+        return nullptr;
+    }
+    u32* cmd = AllocateDW(buf, 6);
+    if (cmd == nullptr) {
+        return nullptr;
+    }
+    // The bit 0 of a source is the engine that copies, the ME or the PFP. The others, and a
+    // destination's, are the packet's selector.
+    cmd[0] = Pm4Header(6, Pm4::IT_COPY_DATA, 0);
+    cmd[1] = ((src >> 1) & 0xFu) | (((dst >> 1) & 0xFu) << 8) | ((src_cache_policy & 0x3u) << 13) |
+             ((item_size & 0x1u) << 16) | ((write_confirm & 0x1u) << 20) |
+             ((dst_cache_policy & 0x3u) << 25) | ((src & 0x1u) << 30);
+    cmd[2] = static_cast<u32>(src_address_or_immediate);
+    cmd[3] = static_cast<u32>(src_address_or_immediate >> 32);
+    cmd[4] = static_cast<u32>(dst_address);
+    cmd[5] = static_cast<u32>(dst_address >> 32);
+    return cmd;
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbCopyDataGetSize() {
+    return 6 * sizeof(u32);
+}
+
 u32* PS5_SYSV_ABI sceAgcDcbWriteData(CommandBuffer* buf, u8 dst, u8 cache_policy,
                                      u64 address_or_offset, const void* data, u32 num_dwords,
                                      u8 increment, u8 write_confirm) {
@@ -2276,6 +2308,8 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDcbStallCommandBufferParser>("u2T2DiA5hRI");
     lib.Export<&sceAgcCbReleaseMem>("wr23dPKyWc0");
     lib.Export<&sceAgcDcbDmaData>("WmAc2MEj6Io");
+    lib.Export<&sceAgcDcbCopyData>("1rZSWUv1IRc");
+    lib.Export<&sceAgcDcbCopyDataGetSize>("b5u0Jzm8TF8");
     lib.Export<&sceAgcDcbWriteData>("i1jyy49AjXU");
     lib.Export<&sceAgcDcbWaitRegMem>("VmW0Tdpy420");
     lib.Export<&sceAgcDcbPushMarker>("+kSrjIVxKFE");
