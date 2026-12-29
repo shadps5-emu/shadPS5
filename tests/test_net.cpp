@@ -26,6 +26,10 @@ TEST(NetTest, Addresses) {
     EXPECT_EQ(sceNetInetPton(1, "1.2.3.4", addr), PROSPERO_NET_ERROR_EAFNOSUPPORT);
     EXPECT_EQ(sceNetHtons(0x1234), 0x3412);
     EXPECT_EQ(sceNetNtohs(0x3412), 0x1234);
+    EXPECT_EQ(sceNetHtonl(0x12345678), 0x78563412u);
+    EXPECT_EQ(sceNetNtohl(0x78563412), 0x12345678u);
+    EXPECT_EQ(sceNetHtonll(0x123456789ABCDEF0), 0xF0DEBC9A78563412u);
+    EXPECT_EQ(sceNetNtohll(0xF0DEBC9A78563412), 0x123456789ABCDEF0u);
 }
 
 // No name resolves, no socket opens, and the outputs stay as they were.
@@ -43,6 +47,8 @@ TEST(NetTest, NoNetwork) {
     s32 result = 0;
     EXPECT_EQ(sceNetResolverGetError(resolver, &result), PROSPERO_OK);
     EXPECT_EQ(result, PROSPERO_NET_ERROR_RESOLVER_ENODNS);
+    EXPECT_EQ(sceNetResolverStartNtoa6(resolver, "host", &addr, 0, 0, 0),
+              PROSPERO_NET_ERROR_RESOLVER_ENODNS);
     EXPECT_EQ(sceNetResolverDestroy(pool), PROSPERO_NET_ERROR_EBADF);
     EXPECT_EQ(sceNetResolverDestroy(resolver), PROSPERO_OK);
     EXPECT_EQ(sceNetResolverDestroy(resolver), PROSPERO_NET_ERROR_EBADF);

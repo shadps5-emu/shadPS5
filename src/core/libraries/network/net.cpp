@@ -3,7 +3,9 @@
 // History:
 //   2026-12-24  What the firmware's libSceHttp and Arkanoid - Eternal Battle import. Nothing goes
 //               out, as on a console with no network: no name resolves and no socket opens.
+//   2026-12-29  What the firmware's libSceHttp2 imports.
 
+#include <bit>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -72,6 +74,22 @@ u16 PS5_SYSV_ABI sceNetHtons(u16 host16) {
 
 u16 PS5_SYSV_ABI sceNetNtohs(u16 net16) {
     return sceNetHtons(net16);
+}
+
+u32 PS5_SYSV_ABI sceNetHtonl(u32 host32) {
+    return std::byteswap(host32);
+}
+
+u32 PS5_SYSV_ABI sceNetNtohl(u32 net32) {
+    return std::byteswap(net32);
+}
+
+u64 PS5_SYSV_ABI sceNetHtonll(u64 host64) {
+    return std::byteswap(host64);
+}
+
+u64 PS5_SYSV_ABI sceNetNtohll(u64 net64) {
+    return std::byteswap(net64);
 }
 
 const char* PS5_SYSV_ABI sceNetInetNtop(s32 af, const void* src, char* dst, u32 size) {
@@ -164,6 +182,12 @@ s32 PS5_SYSV_ABI sceNetResolverStartNtoa(s32 resolver_id, const char* hostname, 
     return Error(PROSPERO_NET_ERROR_RESOLVER_ENODNS);
 }
 
+// For addresses of IPv6 too, wherever they go: no name has one.
+s32 PS5_SYSV_ABI sceNetResolverStartNtoa6(s32 resolver_id, const char* hostname, void* addr,
+                                          s32 timeout, s32 retry, s32 flags) {
+    return sceNetResolverStartNtoa(resolver_id, hostname, addr, timeout, retry, flags);
+}
+
 s32 PS5_SYSV_ABI sceNetResolverGetError(s32 resolver_id, s32* result) {
     if (result == nullptr) {
         return Error(PROSPERO_NET_ERROR_EINVAL);
@@ -235,6 +259,10 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceNetErrnoLoc>("HQOwnfMGipQ");
     lib.Export<&sceNetHtons>("iWQWrwiSt8A");
     lib.Export<&sceNetNtohs>("Rbvt+5Y2iEw");
+    lib.Export<&sceNetHtonl>("9T2pDF2Ryqg");
+    lib.Export<&sceNetNtohl>("pQGpHYopAIY");
+    lib.Export<&sceNetHtonll>("3CHi1K1wsCQ");
+    lib.Export<&sceNetNtohll>("tOrRi-v3AOM");
     lib.Export<&sceNetInetNtop>("9vA2aW+CHuA");
     lib.Export<&sceNetInetPton>("8Kcp5d-q1Uo");
     lib.Export<&sceNetInetPtonEx>("Xn2TA2QhxHc");
@@ -242,6 +270,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceNetPoolDestroy>("K7RlrTkI-mw");
     lib.Export<&sceNetResolverCreate>("C4UgDHHPvdw");
     lib.Export<&sceNetResolverStartNtoa>("Nd91WaWmG2w");
+    lib.Export<&sceNetResolverStartNtoa6>("zl35YNs9jnI");
     lib.Export<&sceNetResolverGetError>("J5i3hiLJMPk");
     lib.Export<&sceNetResolverAbort>("AzqoBha7js4");
     lib.Export<&sceNetResolverDestroy>("kJlYH5uMAWI");
@@ -252,8 +281,8 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceNetEpollDestroy>("Inp1lfL+Jdw");
     lib.Export<&sceNetSocket>("Q4qBuN-c0ZM");
     // sceNetSocketClose, sceNetSocketAbort, sceNetBind, sceNetConnect, sceNetSend, sceNetSendto,
-    // sceNetRecv, sceNetRecvfrom, sceNetSetsockopt, sceNetGetsockopt, sceNetGetsockname and
-    // sceNetGetSockInfo.
+    // sceNetRecv, sceNetRecvfrom, sceNetSetsockopt, sceNetGetsockopt, sceNetGetsockname,
+    // sceNetGetSockInfo and sceNetGetSockInfo6.
     lib.Export<&NoSocket>("45ggEzakPJQ");
     lib.Export<&NoSocket>("zJGf8xjFnQE");
     lib.Export<&NoSocket>("bErx49PgxyY");
@@ -266,6 +295,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&NoSocket>("xphrZusl78E");
     lib.Export<&NoSocket>("hoOAofhhRvE");
     lib.Export<&NoSocket>("hLuXdjHnhiI");
+    lib.Export<&NoSocket>("Cidi9Y65mP8");
 }
 
 } // namespace Libraries::Net

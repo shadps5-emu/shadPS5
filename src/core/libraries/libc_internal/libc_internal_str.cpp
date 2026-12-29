@@ -5,6 +5,7 @@
 //   2026-12-24  strlen, from libc_internal.cpp, shadPS4's strchr, strncmp and strncpy, and the
 //               others that libSceHttp imports. Results are the PS5's libSceLibcInternal's:
 //               bcmp's 1, strncasecmp's -1 and 1, and strtoll's end and errno.
+//   2026-12-29  strcasecmp, which libSceHttp2 imports.
 
 #include <algorithm>
 #include <cstring>
@@ -73,6 +74,10 @@ static s32 PS5_SYSV_ABI internal_strncasecmp(const char* s1, const char* s2, siz
         }
     }
     return 0;
+}
+
+static s32 PS5_SYSV_ABI internal_strcasecmp(const char* s1, const char* s2) {
+    return internal_strncasecmp(s1, s2, std::numeric_limits<size_t>::max());
 }
 
 static char* PS5_SYSV_ABI internal_strncpy(char* dest, const char* src, size_t n) {
@@ -180,6 +185,7 @@ void RegisterStr(HleLibraryDefinition& lib) {
     lib.Export<&internal_strchr>("ob5xAW4ln-0");
     lib.Export<&internal_strrchr>("9yDWMxEFdJU");
     lib.Export<&internal_strncmp>("aesyjrHVWy4");
+    lib.Export<&internal_strcasecmp>("AV6ipCNa4Rw");
     lib.Export<&internal_strncasecmp>("pXvbDfchu6k");
     lib.Export<&internal_strncpy>("6sJWiWSRuqk");
     lib.Export<&internal_strncat>("kHg45qPC6f0");
