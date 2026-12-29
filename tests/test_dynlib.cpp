@@ -416,49 +416,27 @@ TEST_F(DynlibTest, ImportsSyncOnAddress) {
     EXPECT_EQ(reinterpret_cast<Wake>(Read(got + 8))(&word, 1), 0);
 }
 
-TEST_F(DynlibTest, DlsymFindsTheEbootsOwnFunctions) {
-    // Unity's code module asks the eboot (handle 0) for functions by name.
-    const std::string same = Core::Kernel::ComputeNidString("inItsLibrary");
-    const std::string other = Core::Kernel::ComputeNidString("scriptingGetMem");
+// IL2CPP has a default in the address, for an eboot without the function it asks for.
+TEST_F(DynlibTest, DlsymKeepsTheAddressOfWhatIsntThere) {
     auto module = GameLibrary("eboot");
     module.options.type = 0xFE10;
-    module.exports = {{"eboot", 0}, {"scripting", 1}};
-    module.symbols = {{same.c_str(), 0, 0, 2, 0x20}, {other.c_str(), 1, 0, 2, 0x30}};
-    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
-    ASSERT_EQ(Link(), KernelError::Ok);
-    const VAddr base = dl().libprogram->relocbase;
-    void* address = nullptr;
-    EXPECT_EQ(SysDynlibDlsym(CurProc(), 0, "inItsLibrary", &address), KernelError::Ok);
-    EXPECT_EQ(reinterpret_cast<VAddr>(address), base + 0x20);
-    EXPECT_EQ(SysDynlibDlsym(CurProc(), 0, "scriptingGetMem", &address), KernelError::Ok);
-    EXPECT_EQ(reinterpret_cast<VAddr>(address), base + 0x30);
-    EXPECT_EQ(SysDynlibDlsym(CurProc(), 0, "notThere", &address), KernelError::Srch);
-    EXPECT_NE(Log().find("'notThere' ("), std::string::npos);
-}
-
-TEST_F(DynlibTest, DlsymGivesTheMemoryFunctionAnEbootLacks) {
-    auto module = Eboot();
-    module.symbols = {{"LwG8g3niqwA", 1, 1}};
+    module.import_modules = {{"libkernel", 1}};
+    module.import_libraries = {{"libkernel", 1}};
+    const std::string nid = Core::Kernel::ComputeNidString("scriptingGetMem");
+    module.exports = {{"eboot", 0}};
+    module.symbols = {{"LwG8g3niqwA", 1, 1}, {nid.c_str(), 0, 0, 2, 0x20}};
     module.jmprels = {{Ps5Module::PLTGOT, TestElf::R_JUMP_SLOT, 1}};
     ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
     ASSERT_EQ(Link(), KernelError::Ok);
+    const VAddr base = dl().libprogram->relocbase;
     using Dlsym = s32(PS5_SYSV_ABI*)(s32, const char*, void**);
-    using GetMem = void*(PS5_SYSV_ABI*)(u32, u64);
-    const auto dlsym =
-        reinterpret_cast<Dlsym>(Read(dl().libprogram->relocbase + Ps5Module::PLTGOT));
-    void* address = nullptr;
+    const auto dlsym = reinterpret_cast<Dlsym>(Read(base + Ps5Module::PLTGOT));
+    int preset = 0;
+    void* address = &preset;
     EXPECT_EQ(dlsym(0, "somethingElse", &address), PROSPERO_KERNEL_ERROR_ESRCH);
-    EXPECT_EQ(address, nullptr);
+    EXPECT_EQ(address, &preset);
     ASSERT_EQ(dlsym(0, "scriptingGetMem", &address), PROSPERO_OK);
-    ASSERT_NE(address, nullptr);
-    // As IL2CPP's garbage collector asks for it: aligned, and cleared.
-    auto* memory_block = static_cast<u8*>(reinterpret_cast<GetMem>(address)(0x1000, 0x40000));
-    ASSERT_NE(memory_block, nullptr);
-    EXPECT_EQ(reinterpret_cast<VAddr>(memory_block) % 0x4000, 0u);
-    EXPECT_EQ(memory_block[0], 0);
-    memory_block[0x3FFFF] = 1;
-    // The only direct memory there is, unmapped with it.
-    EXPECT_EQ(Libraries::Kernel::sceKernelReleaseDirectMemory(0, 0x40000), PROSPERO_OK);
+    EXPECT_EQ(reinterpret_cast<VAddr>(address), base + 0x20);
 }
 
 TEST_F(DynlibTest, GnuRelroIsReadOnlyOnceRelocated) {
