@@ -14,6 +14,7 @@
 //   2026-12-26  Every V_CMPX of 64-bit integers.
 //   2026-12-26  The compares of 16-bit floats, V_RCP_F16, V_FLOOR_F16, V_CEIL_F16 and V_ADD_NC_I16.
 //   2026-12-29  Every V_CMPX of 16-bit integers.
+//   2026-12-29  V_PK_FMAC_F16, and the rest of the one operation 16-bit instructions.
 
 #include <limits>
 #include "shader_recompiler/frontend/opcodes.h"
@@ -736,6 +737,85 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
     case Opcode::V_MAD_MIXHI_F16:
         return V_MAD_MIXHI_F16(inst);
 
+    default:
+        EmitShortVectorAlu(inst);
+    }
+}
+
+// The PS5's instructions of 16 bits that are one operation.
+void Translator::EmitShortVectorAlu(const GcnInst& inst) {
+    const auto f16 = [&](u32 i) -> IR::F32 { return GetSrc16<IR::F32>(inst.src[i]); };
+    const auto u16 = [&](u32 i) -> IR::U32 { return GetSrc16<IR::U32, false>(inst.src[i]); };
+    const auto i16 = [&](u32 i) -> IR::U32 { return GetSrc16<IR::U32, true>(inst.src[i]); };
+    const auto set_f16 = [&](const IR::F32& value) { SetDst16(inst.dst[0], value); };
+    const auto set_u16 = [&](const IR::U32& value) { SetDst16<false>(inst.dst[0], value); };
+    const auto set_i16 = [&](const IR::U32& value) { SetDst16<true>(inst.dst[0], value); };
+
+    switch (inst.opcode) {
+    case Opcode::V_SUBREV_F16:
+        return set_f16(IR::F32{ir.FPSub(f16(1), f16(0))});
+    case Opcode::V_SQRT_F16:
+        return set_f16(ir.FPSqrt(f16(0)));
+    case Opcode::V_RSQ_F16:
+        return set_f16(IR::F32{ir.FPRecipSqrt(f16(0))});
+    case Opcode::V_LOG_F16:
+        return set_f16(ir.FPLog2(f16(0)));
+    case Opcode::V_EXP_F16:
+        return set_f16(ir.FPExp2(f16(0)));
+    case Opcode::V_SIN_F16:
+        return set_f16(ir.FPSin(f16(0)));
+    case Opcode::V_COS_F16:
+        return set_f16(ir.FPCos(f16(0)));
+    case Opcode::V_FRACT_F16:
+        return set_f16(IR::F32{ir.FPFract(f16(0))});
+    case Opcode::V_TRUNC_F16:
+        return set_f16(IR::F32{ir.FPTrunc(f16(0))});
+    case Opcode::V_RNDNE_F16:
+        return set_f16(IR::F32{ir.FPRoundEven(f16(0))});
+    case Opcode::V_CVT_F16_U16:
+        return set_f16(IR::F32{ir.ConvertUToF(32, 32, u16(0))});
+    case Opcode::V_CVT_F16_I16:
+        return set_f16(IR::F32{ir.ConvertSToF(32, 32, i16(0))});
+    case Opcode::V_CVT_U16_F16:
+        return set_u16(
+            IR::U32{ir.ConvertFToU(32, ir.FPClamp(f16(0), ir.Imm32(0.0f), ir.Imm32(65535.0f)))});
+    case Opcode::V_CVT_I16_F16:
+        return set_i16(IR::U32{
+            ir.ConvertFToS(32, ir.FPClamp(f16(0), ir.Imm32(-32768.0f), ir.Imm32(32767.0f)))});
+
+    case Opcode::V_SUB_NC_U16:
+        return set_u16(ir.ISub(u16(0), u16(1)));
+    case Opcode::V_SUB_NC_I16:
+        return set_i16(ir.ISub(i16(0), i16(1)));
+    case Opcode::V_MUL_LO_U16:
+        return set_u16(ir.IMul(u16(0), u16(1)));
+    case Opcode::V_MAD_U16:
+        return set_u16(ir.IAdd(ir.IMul(u16(0), u16(1)), u16(2)));
+    case Opcode::V_MAD_I16:
+        return set_i16(ir.IAdd(ir.IMul(i16(0), i16(1)), i16(2)));
+    case Opcode::V_MIN_U16:
+        return set_u16(ir.IMin(u16(0), u16(1), false));
+    case Opcode::V_MIN_I16:
+        return set_i16(ir.IMin(i16(0), i16(1), true));
+    case Opcode::V_MAX_U16:
+        return set_u16(ir.IMax(u16(0), u16(1), false));
+    case Opcode::V_MAX_I16:
+        return set_i16(ir.IMax(i16(0), i16(1), true));
+    case Opcode::V_MIN3_U16:
+        return set_u16(ir.IMinTri(u16(0), u16(1), u16(2), false));
+    case Opcode::V_MIN3_I16:
+        return set_i16(ir.IMinTri(i16(0), i16(1), i16(2), true));
+    case Opcode::V_MAX3_U16:
+        return set_u16(ir.IMaxTri(u16(0), u16(1), u16(2), false));
+    case Opcode::V_MAX3_I16:
+        return set_i16(ir.IMaxTri(i16(0), i16(1), i16(2), true));
+    case Opcode::V_MED3_U16:
+        return set_u16(ir.IMedTri(u16(0), u16(1), u16(2), false));
+    case Opcode::V_MED3_I16:
+        return set_i16(ir.IMedTri(i16(0), i16(1), i16(2), true));
+
+    case Opcode::V_PK_FMAC_F16:
+        return V_PK_FMAC_F16(inst);
     default:
         LogMissingOpcode(inst);
     }
@@ -2204,6 +2284,20 @@ void Translator::V_PK_FMA_F16(const GcnInst& inst) {
     const auto result_hi = ir.FPFma(src0.second, src1.second, src2.second);
 
     SetDstPk<IR::F32>(inst.dst[0], {result_lo, result_hi});
+}
+
+void Translator::V_PK_FMAC_F16(const GcnInst& inst) {
+    // It isn't VOP3P: each half of the result is of the sources' same halves.
+    const auto halves = [&](InstOperand operand) {
+        operand.op_sel.op_sel = false;
+        operand.op_sel.op_sel_hi = true;
+        return GetSrcPk<IR::F32>(operand);
+    };
+    const auto src0 = halves(inst.src[0]);
+    const auto src1 = halves(inst.src[1]);
+    const auto dst = halves(inst.dst[0]);
+    SetDstPk<IR::F32>(inst.dst[0], {ir.FPFma(src0.first, src1.first, dst.first),
+                                    ir.FPFma(src0.second, src1.second, dst.second)});
 }
 
 void Translator::V_PK_ADD_F16(const GcnInst& inst) {

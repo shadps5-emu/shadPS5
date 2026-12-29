@@ -23,6 +23,7 @@
 //               what the SGPRs have on both sides of a branch.
 //   2026-12-26  ScanVertexFetch finds the user data with a draw's first vertex and instance.
 //   2026-12-29  The mixed precision instructions read VCC_HI and M0.
+//   2026-12-29  A packed instruction's literal has both halves.
 
 #include "common/div_ceil.h"
 #include "common/io_file.h"
@@ -858,7 +859,7 @@ IR::F32 Translator::GetSrcMix(const InstOperand& operand) {
         value = get_imm(-s32(operand.code) + SignedConstIntNegMin - 1);
         break;
     case OperandField::LiteralConst:
-        value = get_imm(operand.code);
+        value = extract_special(ir.Imm32(operand.code));
         break;
     case OperandField::ConstFloatPos_1_0:
         value = get_imm(1.f);
@@ -1040,18 +1041,6 @@ template <typename T, bool is_signed>
 pk_type<T> Translator::GetSrcPk(const InstOperand& operand) {
     constexpr bool is_float = std::is_same_v<T, IR::F32>;
 
-    const auto get_imm = [&](auto value) -> pk_type<T> {
-        if constexpr (is_float) {
-            auto imm = ir.Imm32(std::bit_cast<float>(value));
-            return {operand.op_sel.op_sel ? ir.Imm32(0.f) : imm,
-                    operand.op_sel.op_sel_hi ? ir.Imm32(0.f) : imm};
-        } else {
-            auto imm = ir.Imm32(std::bit_cast<u32>(value));
-            return {operand.op_sel.op_sel ? ir.Imm32(0U) : imm,
-                    operand.op_sel.op_sel_hi ? ir.Imm32(0U) : imm};
-        }
-    };
-
     constexpr auto number_format = [&]() {
         if constexpr (is_float) {
             return AmdGpu::NumberFormat::Float;
@@ -1073,6 +1062,17 @@ pk_type<T> Translator::GetSrcPk(const InstOperand& operand) {
         auto v_unpacked = ir.Unpack2x16(number_format, value);
         return {cast(IR::F32{ir.CompositeExtract(v_unpacked, operand.op_sel.op_sel)}),
                 cast(IR::F32{ir.CompositeExtract(v_unpacked, operand.op_sel.op_sel_hi)})};
+    };
+
+    // An inline constant: a 16-bit float with zeros above it, or 32 bits.
+    const auto get_imm = [&](auto value) -> pk_type<T> {
+        if constexpr (is_float) {
+            auto imm = ir.Imm32(std::bit_cast<float>(value));
+            return {operand.op_sel.op_sel ? ir.Imm32(0.f) : imm,
+                    operand.op_sel.op_sel_hi ? ir.Imm32(0.f) : imm};
+        } else {
+            return extract(ir.Imm32(std::bit_cast<u32>(value)));
+        }
     };
 
     pk_type<T> value{};
@@ -1098,7 +1098,8 @@ pk_type<T> Translator::GetSrcPk(const InstOperand& operand) {
         break;
     }
     case OperandField::LiteralConst: {
-        value = get_imm(operand.code);
+        // It has both halves.
+        value = extract(ir.Imm32(operand.code));
         break;
     }
     case OperandField::ConstFloatPos_1_0: {
@@ -1139,6 +1140,12 @@ pk_type<T> Translator::GetSrcPk(const InstOperand& operand) {
     }
     case OperandField::VccLo:
         value = extract(ir.GetVccLo());
+        break;
+    case OperandField::VccHi:
+        value = extract(ir.GetVccHi());
+        break;
+    case OperandField::M0:
+        value = extract(ir.GetM0());
         break;
     default:
         UNREACHABLE_MSG("Unexpected operand: {}", std::to_underlying(operand.field));

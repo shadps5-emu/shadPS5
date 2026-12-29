@@ -99,6 +99,7 @@ public:
     void EmitScalarAlu(const GcnInst& inst);
     void EmitScalarMemory(const GcnInst& inst);
     void EmitVectorAlu(const GcnInst& inst);
+    void EmitShortVectorAlu(const GcnInst& inst);
     void EmitVectorInterpolation(const GcnInst& inst);
     void EmitDataShare(const GcnInst& inst);
     void EmitVectorMemory(const GcnInst& inst);
@@ -372,6 +373,7 @@ public:
     void V_PK_MAX_U16(const GcnInst& inst);
     void V_PK_MIN_U16(const GcnInst& inst);
     void V_PK_FMA_F16(const GcnInst& inst);
+    void V_PK_FMAC_F16(const GcnInst& inst);
     void V_PK_ADD_F16(const GcnInst& inst);
     void V_PK_MUL_F16(const GcnInst& inst);
     void V_PK_MIN_F16(const GcnInst& inst);

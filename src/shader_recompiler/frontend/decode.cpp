@@ -12,6 +12,7 @@
 //   2026-12-25  DPP isn't logged: the translator does all of it.
 //   2026-12-26  DPP8.
 //   2026-12-24  SMEM may have an immediate offset as well as an SGPR one.
+//   2026-12-29  Every source that's the literal gets it, not only the first.
 
 #include <algorithm>
 #include "common/assert.h"
@@ -615,12 +616,17 @@ void GcnDecodeContext::decodeLiteralConstant(InstEncoding encoding, GcnCodeSlice
         return;
     }
 
-    // Find if the instruction contains a literal constant
-    const auto it = std::ranges::find_if(m_instruction.src, [](InstOperand& src) {
+    // Find if the instruction contains a literal constant. More than one source may be it.
+    const auto is_literal = [](const InstOperand& src) {
         return src.field == OperandField::LiteralConst;
-    });
-    if (it != m_instruction.src.end()) {
-        it->code = code.readu32();
+    };
+    if (std::ranges::any_of(m_instruction.src, is_literal)) {
+        const u32 literal = code.readu32();
+        for (auto& src : m_instruction.src) {
+            if (is_literal(src)) {
+                src.code = literal;
+            }
+        }
         m_instruction.length += sizeof(u32);
     }
 }
