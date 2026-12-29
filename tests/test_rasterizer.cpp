@@ -1660,6 +1660,35 @@ TEST_F(RasterizerTest, ClearsTargetsByTheirCompressionData) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// A game decompresses a target with a draw whose pixel shader's color isn't written.
+TEST_F(RasterizerTest, DccDecompressionsKeepTheTarget) {
+    constexpr u64 DccOffset = 3_MB;
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    SetVertexShader(VsTriangle, false);
+    const VAddr dcc = guest + DccOffset;
+    Regs().color_buffers[0].info.dcc_enable = 1;
+    Regs().color_buffers[0].dcc_base_address = static_cast<u32>(dcc >> 8);
+    Regs().color_dcc_base_address_ext[0] = static_cast<u32>(dcc >> 40);
+    const auto draw = [&](AmdGpu::ColorControl::OperationMode mode) {
+        Regs().color_control.mode = mode;
+        Submit(DrawAuto());
+        Regs().color_control.mode = AmdGpu::ColorControl::OperationMode::Normal;
+    };
+    draw(AmdGpu::ColorControl::OperationMode::DccDecompress);
+    EXPECT_EQ(Pixel(30, 20), Cleared);
+
+    // One after a clear leaves the target cleared.
+    draw(AmdGpu::ColorControl::OperationMode::Normal);
+    EXPECT_NE(Pixel(30, 20), Cleared);
+    rasterizer->FillBuffer(dcc, 256, 0x40404040, false);
+    draw(AmdGpu::ColorControl::OperationMode::DccDecompress);
+    EXPECT_EQ(Rgba(Pixel(30, 20))[0], 0u);
+    EXPECT_EQ(Rgba(Pixel(30, 20))[3], 0xFFu);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // A texture cleared by its compression data is sampled cleared, with no draw to it between.
 TEST_F(RasterizerTest, SamplesTexturesClearedByTheirCompressionData) {
     constexpr u64 DccOffset = 3_MB;

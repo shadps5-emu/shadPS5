@@ -126,6 +126,7 @@ private:
     void Resolve();
     void DepthStencilCopy(bool is_depth, bool is_stencil);
     void EliminateFastClear();
+    void DecompressDcc();
 
     /// Remembers a fill of memory that can be a color image's compression data (DCC), or the
     /// stencil of a depth image.
