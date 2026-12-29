@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -146,8 +147,10 @@ TEST(OberonTest, ContextStateOperations) {
     static const std::vector<u32> seven = {0x20, 7};
     const auto value = [](const Oberon& gpu) { return gpu.regs.reg_array[Cx(0x20)]; };
 
+    // On the heap: four of them are more than the 1 MB stack that Windows gives the main thread.
     // A push saves the context, a pop puts it back.
-    Oberon gpu;
+    const auto gpu_owner = std::make_unique<Oberon>();
+    Oberon& gpu = *gpu_owner;
     RunOn(gpu, Dcb{}.Indirect(0x9F, three, 1).Tag(0xCA000001u).Indirect(0x9F, five, 1));
     EXPECT_EQ(value(gpu), 5u);
     RunOn(gpu, Dcb{}.Tag(0xCA000002u));
@@ -157,7 +160,8 @@ TEST(OberonTest, ContextStateOperations) {
     EXPECT_EQ(value(gpu), 5u) << "nothing pushed";
 
     // One context is pushed: a second push is ignored.
-    Oberon once;
+    const auto once_owner = std::make_unique<Oberon>();
+    Oberon& once = *once_owner;
     RunOn(once, Dcb{}
                     .Indirect(0x9F, three, 1)
                     .Tag(0xCA000001u)
@@ -168,7 +172,8 @@ TEST(OberonTest, ContextStateOperations) {
     EXPECT_EQ(value(once), 3u);
 
     // A clear zeros the context; a push and clear saves first.
-    Oberon cleared;
+    const auto cleared_owner = std::make_unique<Oberon>();
+    Oberon& cleared = *cleared_owner;
     RunOn(cleared, Dcb{}.Indirect(0x9F, three, 1).Tag(0xCA000003u));
     EXPECT_EQ(value(cleared), 0u);
     RunOn(cleared, Dcb{}.Tag(0xCA000002u));
@@ -179,7 +184,8 @@ TEST(OberonTest, ContextStateOperations) {
     EXPECT_EQ(value(cleared), 5u) << "an operation it doesn't know";
 
     // A queue reset pops a pushed context first, then clears what it names.
-    Oberon popped;
+    const auto popped_owner = std::make_unique<Oberon>();
+    Oberon& popped = *popped_owner;
     RunOn(popped, Dcb{}
                       .Indirect(0x9F, three, 1)
                       .Tag(0xCA000001u)
@@ -846,7 +852,6 @@ TEST(OberonTest, ComputeQueues) {
     const auto check = [](Dcb& dcb, u32 value) {
         dcb.Put({Pm4Header(7, 0x3C, 0), 3, 0x2E01, 0, value, ~0u, 1});
     };
-    Oberon gpu;
     Dcb first;
     set(first, 11);
     wait(first, &labels[0]);
@@ -867,6 +872,9 @@ TEST(OberonTest, ComputeQueues) {
     write(graphics, &labels[0], 1);
     wait(graphics, &labels[2]);
     check(graphics, 33);
+    // After the buffers: the last one is still waiting when the test ends, and the GPU may read it
+    // until it stops.
+    Oberon gpu;
     gpu.SubmitCompute(0x20, first.dwords);
     gpu.SubmitCompute(0x57, second.dwords);
     gpu.SubmitCompute(0x20, after.dwords);
