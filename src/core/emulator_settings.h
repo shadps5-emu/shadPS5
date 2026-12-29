@@ -19,6 +19,7 @@
 //   2026-12-28  shadPS4's redzone_patches, but on by default.
 //   2026-12-29  The games' own settings, as shadPS4's custom_configs, but only the values that a
 //               game has are in its file.
+//   2026-12-29  shadPS4's vkcrash_diagnostic_enabled.
 
 #pragma once
 
@@ -380,6 +381,8 @@ struct VulkanSettings {
     Setting<bool> vkhost_markers{false};
     // Labels the guest's command buffers for graphics debuggers.
     Setting<bool> vkguest_markers{false};
+    // Marks each draw and dispatch for the driver, so that the log has them if the device is lost.
+    Setting<bool> vkcrash_diagnostic_enabled{false};
 
     static constexpr auto GameSettings() {
         return std::tuple{
@@ -387,11 +390,12 @@ struct VulkanSettings {
             GAME_SETTING(VulkanSettings, vkvalidation_enabled),
             GAME_SETTING(VulkanSettings, vkhost_markers),
             GAME_SETTING(VulkanSettings, vkguest_markers),
+            GAME_SETTING(VulkanSettings, vkcrash_diagnostic_enabled),
         };
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(VulkanSettings, gpu_id, vkvalidation_enabled, vkhost_markers,
-                                   vkguest_markers)
+                                   vkguest_markers, vkcrash_diagnostic_enabled)
 
 #undef GAME_SETTING
 
@@ -543,6 +547,7 @@ public:
     SETTING_FORWARD_BOOL(m_vulkan, VkValidationEnabled, vkvalidation_enabled)
     SETTING_FORWARD_BOOL(m_vulkan, VkHostMarkersEnabled, vkhost_markers)
     SETTING_FORWARD_BOOL(m_vulkan, VkGuestMarkersEnabled, vkguest_markers)
+    SETTING_FORWARD_BOOL(m_vulkan, VkCrashDiagnosticEnabled, vkcrash_diagnostic_enabled)
 
 #undef SETTING_FORWARD
 #undef SETTING_FORWARD_BOOL

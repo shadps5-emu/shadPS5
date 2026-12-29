@@ -136,6 +136,7 @@ TEST_F(SettingsTest, GpuAndVulkanDefaults) {
     EXPECT_EQ(settings.GetPresentMode(), "Mailbox");
     EXPECT_EQ(settings.GetGpuId(), -1);
     EXPECT_FALSE(settings.IsVkValidationEnabled());
+    EXPECT_FALSE(settings.IsVkCrashDiagnosticEnabled());
 }
 
 TEST_F(SettingsTest, Aslr) {

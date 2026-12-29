@@ -21,6 +21,7 @@
 //   2026-12-27  LogDeviceLost, with VK_EXT_device_fault and VK_NV_device_diagnostic_checkpoints.
 //   2026-12-29  It gives the resources of the last work, and what the address of a fault is or was
 //               of, with VK_EXT_device_address_binding_report.
+//   2026-12-29  The checkpoints are off unless vkcrash_diagnostic_enabled is on.
 
 #include <algorithm>
 #include <bit>
@@ -32,6 +33,7 @@
 #include <fmt/ranges.h>
 
 #include "common/logging/log.h"
+#include "core/emulator_settings.h"
 #include "video_core/renderer_vulkan/oberon_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -413,7 +415,8 @@ bool Instance::CreateDevice() {
                   add_extension(VK_EXT_MESH_SHADER_EXTENSION_NAME);
     device_fault = feature_chain.get<vk::PhysicalDeviceFaultFeaturesEXT>().deviceFault &&
                    add_extension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
-    checkpoints = add_extension(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
+    checkpoints = EmulatorSettings.IsVkCrashDiagnosticEnabled() &&
+                  add_extension(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
     if (checkpoints) {
         checkpoint_resources.resize(NumCheckpointResources);
     }
@@ -767,6 +770,10 @@ void Instance::LogDeviceLost() const {
             }
         }
     }
+    if (!checkpoints) {
+        LOG_ERROR(Render_Vulkan, "With vkcrash_diagnostic_enabled on, the last draws and "
+                                 "dispatches are logged here, if the driver can tell");
+    }
     if (!device_fault) {
         return;
     }
@@ -791,17 +798,30 @@ void Instance::LogDeviceLost() const {
     LOG_ERROR(Render_Vulkan, "GPU fault: {}", info.description.data());
     addresses.resize(counts.addressInfoCount);
     vendor_infos.resize(counts.vendorInfoCount);
+    // A busy GPU gives the place of each of its threads.
+    constexpr u32 MaxLoggedPointers = 4;
+    u32 num_pointers = 0;
     for (const auto& address : addresses) {
+        const bool is_access =
+            address.addressType == vk::DeviceFaultAddressTypeEXT::eReadInvalid ||
+            address.addressType == vk::DeviceFaultAddressTypeEXT::eWriteInvalid ||
+            address.addressType == vk::DeviceFaultAddressTypeEXT::eExecuteInvalid;
+        if (!is_access && ++num_pointers > MaxLoggedPointers) {
+            continue;
+        }
         LOG_ERROR(Render_Vulkan, "GPU fault address: {} {:#x}, precision {:#x}",
                   vk::to_string(address.addressType), address.reportedAddress,
                   address.addressPrecision);
-        if (address_messenger) {
+        if (is_access && address_messenger) {
             const u64 precision = std::max<u64>(address.addressPrecision, 1);
             for (const auto& line :
                  address_log.Describe(address.reportedAddress & ~(precision - 1), precision)) {
                 LOG_ERROR(Render_Vulkan, "  {}", line);
             }
         }
+    }
+    if (num_pointers > MaxLoggedPointers) {
+        LOG_ERROR(Render_Vulkan, "And {} more shader threads", num_pointers - MaxLoggedPointers);
     }
     for (const auto& vendor : vendor_infos) {
         LOG_ERROR(Render_Vulkan, "GPU fault: {}, code {:#x}, data {:#x}", vendor.description.data(),

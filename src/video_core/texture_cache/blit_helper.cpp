@@ -135,6 +135,7 @@ void BlitHelper::ReinterpretColorAsMsDepth(u32 width, u32 height, u32 num_sample
     };
     cmdbuf.setScissorWithCount(scissor);
 
+    instance.SetCheckpoint(cmdbuf, "blit", {}, {});
     cmdbuf.draw(3, 1, 0, 0);
 
     scheduler.EndRendering();
@@ -238,6 +239,7 @@ void BlitHelper::CopyBetweenMsImages(u32 width, u32 height, u32 num_samples,
     };
     cmdbuf.setScissorWithCount(scissor);
 
+    instance.SetCheckpoint(cmdbuf, "blit", {}, {});
     cmdbuf.draw(3, 1, 0, 0);
 
     scheduler.EndRendering();
