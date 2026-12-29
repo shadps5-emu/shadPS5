@@ -436,6 +436,31 @@ TEST_F(DynlibTest, DlsymFindsTheEbootsOwnFunctions) {
     EXPECT_NE(Log().find("'notThere' ("), std::string::npos);
 }
 
+TEST_F(DynlibTest, DlsymGivesTheMemoryFunctionAnEbootLacks) {
+    auto module = Eboot();
+    module.symbols = {{"LwG8g3niqwA", 1, 1}};
+    module.jmprels = {{Ps5Module::PLTGOT, TestElf::R_JUMP_SLOT, 1}};
+    ASSERT_EQ(Exec(module.Build()), KernelError::Ok);
+    ASSERT_EQ(Link(), KernelError::Ok);
+    using Dlsym = s32(PS5_SYSV_ABI*)(s32, const char*, void**);
+    using GetMem = void*(PS5_SYSV_ABI*)(u32, u64);
+    const auto dlsym =
+        reinterpret_cast<Dlsym>(Read(dl().libprogram->relocbase + Ps5Module::PLTGOT));
+    void* address = nullptr;
+    EXPECT_EQ(dlsym(0, "somethingElse", &address), PROSPERO_KERNEL_ERROR_ESRCH);
+    EXPECT_EQ(address, nullptr);
+    ASSERT_EQ(dlsym(0, "scriptingGetMem", &address), PROSPERO_OK);
+    ASSERT_NE(address, nullptr);
+    // As IL2CPP's garbage collector asks for it: aligned, and cleared.
+    auto* memory_block = static_cast<u8*>(reinterpret_cast<GetMem>(address)(0x1000, 0x40000));
+    ASSERT_NE(memory_block, nullptr);
+    EXPECT_EQ(reinterpret_cast<VAddr>(memory_block) % 0x4000, 0u);
+    EXPECT_EQ(memory_block[0], 0);
+    memory_block[0x3FFFF] = 1;
+    // The only direct memory there is, unmapped with it.
+    EXPECT_EQ(Libraries::Kernel::sceKernelReleaseDirectMemory(0, 0x40000), PROSPERO_OK);
+}
+
 TEST_F(DynlibTest, GnuRelroIsReadOnlyOnceRelocated) {
     auto module = Eboot();
     module.relas = {{Ps5Module::RELRO, TestElf::R_RELATIVE, 0, 0x10}};

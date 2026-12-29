@@ -19,6 +19,7 @@
 //               it. The dynlib load and object-member wrappers are declared for libSceSysmodule.
 //   2026-12-17  exit logs the stub calls before it ends the emulator.
 //   2026-12-22  sceKernelGetCurrentCpu gives a CPU of the thread's affinity.
+//   2026-12-29  A Unity game whose eboot doesn't export scriptingGetMem gets one from here.
 
 #include <algorithm>
 #include <array>
@@ -27,7 +28,9 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 
+#include "common/alignment.h"
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/aerolib/stubs.h"
@@ -344,9 +347,36 @@ s32 PS5_SYSV_ABI sceKernelStopUnloadModule(s32 handle, u64 args, const void* arg
     return PROSPERO_OK;
 }
 
+// What Unity's player exports to its IL2CPP module, for the memory of the garbage collector: it's
+// called without a check. Direct memory for the CPU and the GPU, in whole pages.
+static void* PS5_SYSV_ABI scriptingGetMem(u32 alignment, u64 size) {
+    constexpr s32 MEMORY_TYPE = 12;
+    constexpr s32 PROT_CPU_GPU_RW = 0x33;
+    const u64 length = Common::AlignUp(size, 16_KB);
+    const u64 page_alignment = std::bit_ceil(std::max<u64>(alignment, 16_KB));
+    s64 phys_addr{};
+    if (sceKernelAllocateMainDirectMemory(length, page_alignment, MEMORY_TYPE, &phys_addr) !=
+        PROSPERO_OK) {
+        return nullptr;
+    }
+    void* address = nullptr;
+    if (sceKernelMapNamedDirectMemory(&address, length, PROT_CPU_GPU_RW, 0, phys_addr,
+                                      page_alignment, "scriptingGetMem") != PROSPERO_OK) {
+        sceKernelReleaseDirectMemory(phys_addr, length);
+        return nullptr;
+    }
+    return address;
+}
+
 s32 PS5_SYSV_ABI sceKernelDlsym(s32 handle, const char* symbol, void** addrp) {
     const auto result = Core::SysDynlibDlsym(Core::CurProc(), handle, symbol, addrp);
     if (result == Core::KernelError::Srch && addrp) {
+        const auto* eboot = Core::CurProc().p_dynlib.libprogram;
+        if (eboot && handle == eboot->id && std::string_view{symbol} == "scriptingGetMem") {
+            LOG_WARNING(Lib_Kernel, "The game exports no scriptingGetMem: using shadPS5's");
+            *addrp = reinterpret_cast<void*>(HleFunctionAddress<&scriptingGetMem>());
+            return PROSPERO_OK;
+        }
         *addrp = nullptr;
     }
     return ToProsperoError(result);
