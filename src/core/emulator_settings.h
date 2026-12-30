@@ -22,6 +22,7 @@
 //   2026-12-29  shadPS4's vkcrash_diagnostic_enabled.
 //   2026-12-30  sys_fw_dir, the PS5's root folder, and addon_install_dir, the DLC folder.
 //   2026-12-30  shadPS4's pipeline_cache_enabled, but on by default.
+//   2026-12-30  shadPS4's sdl_mic_device and openal_mic_device, by name.
 
 #pragma once
 
@@ -297,9 +298,13 @@ struct AudioSettings {
     // An SDL playback device's name, "Default Device" or "None".
     Setting<std::string> sdl_main_output_device{"Default Device"};
     Setting<std::string> sdl_padSpk_output_device{"Default Device"};
+    // An SDL recording device's name, "Default Device" or "None".
+    Setting<std::string> sdl_mic_device{"Default Device"};
     // An OpenAL device's name, "Default Device" or "None".
     Setting<std::string> openal_main_output_device{"Default Device"};
     Setting<std::string> openal_padSpk_output_device{"Default Device"};
+    // An OpenAL recording device's name, "Default Device" or "None".
+    Setting<std::string> openal_mic_device{"Default Device"};
     // OpenALHrtfMode and OpenALOutputMode.
     Setting<u32> openal_hrtf{OpenALHrtfMode::HrtfAuto};
     Setting<u32> openal_output_mode{OpenALOutputMode::OutputAuto};
@@ -309,16 +314,19 @@ struct AudioSettings {
             GAME_SETTING(AudioSettings, audio_backend),
             GAME_SETTING(AudioSettings, sdl_main_output_device),
             GAME_SETTING(AudioSettings, sdl_padSpk_output_device),
+            GAME_SETTING(AudioSettings, sdl_mic_device),
             GAME_SETTING(AudioSettings, openal_main_output_device),
             GAME_SETTING(AudioSettings, openal_padSpk_output_device),
+            GAME_SETTING(AudioSettings, openal_mic_device),
             GAME_SETTING(AudioSettings, openal_hrtf),
             GAME_SETTING(AudioSettings, openal_output_mode),
         };
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(AudioSettings, audio_backend, sdl_main_output_device,
-                                   sdl_padSpk_output_device, openal_main_output_device,
-                                   openal_padSpk_output_device, openal_hrtf, openal_output_mode)
+                                   sdl_padSpk_output_device, sdl_mic_device,
+                                   openal_main_output_device, openal_padSpk_output_device,
+                                   openal_mic_device, openal_hrtf, openal_output_mode)
 
 // -------------------------------
 // GPU settings
@@ -541,8 +549,10 @@ public:
     SETTING_FORWARD(m_audio, AudioBackend, audio_backend)
     SETTING_FORWARD(m_audio, SDLMainOutputDevice, sdl_main_output_device)
     SETTING_FORWARD(m_audio, SDLPadSpkOutputDevice, sdl_padSpk_output_device)
+    SETTING_FORWARD(m_audio, SDLMicDevice, sdl_mic_device)
     SETTING_FORWARD(m_audio, OpenALMainOutputDevice, openal_main_output_device)
     SETTING_FORWARD(m_audio, OpenALPadSpkOutputDevice, openal_padSpk_output_device)
+    SETTING_FORWARD(m_audio, OpenALMicDevice, openal_mic_device)
     SETTING_FORWARD(m_audio, OpenALHrtf, openal_hrtf)
     SETTING_FORWARD(m_audio, OpenALOutputMode, openal_output_mode)
 

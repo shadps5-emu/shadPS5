@@ -5,6 +5,7 @@
 //   2026-11-26  Copied from shadPS4 Emulator Project (Logging classes reduced to neccesary ones)
 //   2026-12-22  shadPS4's Lib_LibcInternal, for libSceLibcInternal.
 //   2026-12-24  shadPS4's Lib_Net and Lib_NetCtl.
+//   2026-12-30  shadPS4's Lib_AudioIn.
 
 #pragma once
 
@@ -35,6 +36,7 @@ enum class Class {
     Lib_Agc,           ///< The LibSceAgc implementation.
     Lib_Ajm,           ///< The LibSceAjm implementation.
     Lib_AppContent,    ///< The LibSceAppContent implementation.
+    Lib_AudioIn,       ///< The LibSceAudioIn implementation.
     Lib_AudioOut,      ///< The LibSceAudioOut implementation.
     Lib_CommonDlg,     ///< The LibSceCommonDialog implementation.
     Lib_Kernel,        ///< The LibKernel implementation.

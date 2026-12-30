@@ -3,7 +3,7 @@
 
 include(GoogleTest)
 
-# libSceAudioOut, in GAME_CODE_SOURCES, plays through SDL or OpenAL.
+# libSceAudioOut, in GAME_CODE_SOURCES, plays through SDL or OpenAL, and libSceAudioIn records through them.
 # libSceVideodec2 and libSceAjm, there too, decode with FFmpeg, and the last with LibAtrac9.
 link_libraries(SDL3::SDL3 OpenAL::OpenAL FFmpeg::ffmpeg LibAtrac9 magic_enum::magic_enum)
 
@@ -235,9 +235,13 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libc_internal/libc_internal_memory.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libc_internal/libc_internal_str.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/libs.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/audioin.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/audioout.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/audioout2.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/microphone.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/openal_audio_in.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/openal_audio_out.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/sdl_audio_in.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/sdl_audio_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/audio/vibration_audio_out.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/agc/agc.cpp
@@ -714,7 +718,7 @@ add_executable(shadps5_equeue_test ${EQUEUE_TEST_SOURCES})
 target_link_libraries(shadps5_equeue_test PRIVATE GTest::gtest_main spdlog::spdlog fmt::fmt Boost::headers)
 
 set(AUDIO_TEST_SOURCES
-    # Under test: libSceAudioOut on SDL's dummy and disk drivers and OpenAL's wave writer, with what it needs
+    # Under test: libSceAudioIn and libSceAudioOut on SDL's dummy and disk drivers and OpenAL's wave writer, with what it needs
     ${GAME_CODE_SOURCES}
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}

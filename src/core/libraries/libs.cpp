@@ -29,6 +29,7 @@
 //   2026-12-27  libSceRandom loads as LLE.
 //   2026-12-27  libSceErrorDialog is HLE.
 //   2026-12-30  libSceIme and libSceImeDialog are HLE.
+//   2026-12-30  libSceAudioIn is HLE.
 //   2026-12-29  libSceHttp2 and libSceSsl load as LLE.
 
 #include <algorithm>
@@ -38,6 +39,7 @@
 #include "common/logging/log.h"
 #include "core/libraries/ajm/ajm.h"
 #include "core/libraries/app_content/app_content.h"
+#include "core/libraries/audio/audioin.h"
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/dialogs/error_dialog.h"
@@ -72,6 +74,7 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
     {"libSceAjm.native.sprx", Libraries::Ajm::RegisterLib},
     {"libSceAjmi.sprx", Libraries::Ajm::RegisterInternalLib},
     {"libSceAppContent.sprx", Libraries::AppContent::RegisterLib},
+    {"libSceAudioIn.sprx", Libraries::AudioIn::RegisterLib},
     {"libSceAudioOut.sprx", Libraries::AudioOut::RegisterLib},
     {"libSceCommonDialog.sprx", Libraries::CommonDialog::RegisterLib},
     {"libSceLibcInternal.sprx", Libraries::LibcInternal::RegisterLib},

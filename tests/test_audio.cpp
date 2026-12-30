@@ -33,6 +33,8 @@
 #include "core/kernel/dynlib.h"
 #include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
+#include "core/libraries/audio/audioin.h"
+#include "core/libraries/audio/audioin_error.h"
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/audio/audioout2.h"
 #include "core/libraries/audio/audioout_error.h"
@@ -135,6 +137,7 @@ protected:
             return;
         }
         Reset();
+        Libraries::AudioIn::Reset();
         if (audio_started) {
             SDL_QuitSubSystem(SDL_INIT_AUDIO);
         }
@@ -923,4 +926,234 @@ TEST_F(AudioOutTest, OpenALPortsOnTwoDevicesAndNone) {
     EXPECT_EQ(sceAudioOutSetVolume(none, 3, volume), PROSPERO_OK);
     EXPECT_EQ(sceAudioOutOutput(none, samples.data()), 256);
     EXPECT_EQ(sceAudioOutClose(none), PROSPERO_OK);
+}
+
+// ---- libSceAudioIn ----
+
+namespace {
+
+constexpr u32 MIC_MONO = 0;
+constexpr u32 MIC_STEREO = 2;
+
+// SDL's disk driver as the microphone: a sound that rises by one each sample, at 48 kHz, from
+// MIC_START.
+constexpr int MIC_START = -30000;
+constexpr int MIC_SAMPLES = 60000;
+
+void UseMicFile(const fs::path& file) {
+    SDL_SetHint(SDL_HINT_AUDIO_DISK_INPUT_FILE, file.string().c_str());
+    SDL_SetHint(SDL_HINT_AUDIO_FORMAT, "S16");
+    SDL_SetHint(SDL_HINT_AUDIO_CHANNELS, "1");
+    SDL_SetHint(SDL_HINT_AUDIO_FREQUENCY, "48000");
+}
+
+void WriteMicFile(const fs::path& file) {
+    std::ofstream out{file, std::ios::binary};
+    for (int i = 0; i < MIC_SAMPLES; i++) {
+        const s16 sample = static_cast<s16>(MIC_START + i);
+        out.write(reinterpret_cast<const char*>(&sample), sizeof(sample));
+    }
+}
+
+} // namespace
+
+TEST_F(AudioOutTest, MicrophoneChecks) {
+    using namespace Libraries::AudioIn;
+    std::vector<s16> samples(2048 * 2);
+    EXPECT_EQ(sceAudioInInit(), PROSPERO_OK);
+    EXPECT_EQ(sceAudioInOpen(USER, 1, 0, 0, 16000, MIC_MONO), PROSPERO_AUDIO_IN_ERROR_INVALID_SIZE);
+    EXPECT_EQ(sceAudioInOpen(USER, 1, 0, 2049, 16000, MIC_MONO),
+              PROSPERO_AUDIO_IN_ERROR_INVALID_SIZE);
+    EXPECT_EQ(sceAudioInOpen(USER, 1, 0, 256, 44100, MIC_MONO),
+              PROSPERO_AUDIO_IN_ERROR_INVALID_FREQ);
+    EXPECT_EQ(sceAudioInOpen(USER, 1, 0, 256, 16000, 1), PROSPERO_AUDIO_IN_ERROR_INVALID_PARAM);
+    EXPECT_EQ(sceAudioInInput(0x20000000, samples.data()), PROSPERO_AUDIO_IN_ERROR_INVALID_HANDLE);
+    EXPECT_EQ(sceAudioInInput(0x30000007, samples.data()), PROSPERO_AUDIO_IN_ERROR_INVALID_HANDLE);
+    EXPECT_EQ(sceAudioInInput(0x30010000, samples.data()), PROSPERO_AUDIO_IN_ERROR_NOT_OPENED);
+    EXPECT_EQ(sceAudioInGetSilentState(0x30010000), PROSPERO_AUDIO_IN_ERROR_NOT_OPENED);
+    EXPECT_EQ(sceAudioInClose(0x30010000), PROSPERO_AUDIO_IN_ERROR_NOT_OPENED);
+    EXPECT_EQ(sceAudioInClose(-1), PROSPERO_AUDIO_IN_ERROR_INVALID_HANDLE);
+
+    std::vector<s32> handles;
+    for (int i = 0; i < 7; i++) {
+        handles.push_back(sceAudioInHqOpen(USER, 1, 0, 256, 16000, MIC_MONO));
+        EXPECT_EQ(handles.back(), 0x30010000 | i);
+    }
+    EXPECT_EQ(sceAudioInOpen(USER, 1, 0, 256, 16000, MIC_MONO), PROSPERO_AUDIO_IN_ERROR_PORT_FULL);
+    EXPECT_EQ(sceAudioInInput(handles[0], nullptr), PROSPERO_AUDIO_IN_ERROR_INVALID_POINTER);
+    EXPECT_EQ(sceAudioInClose(handles[3]), PROSPERO_OK);
+    EXPECT_EQ(sceAudioInClose(handles[3]), PROSPERO_AUDIO_IN_ERROR_NOT_OPENED);
+    EXPECT_EQ(sceAudioInOpen(USER, 0, 0, 256, 48000, MIC_STEREO), 0x30000003);
+    // The next game finds them all closed.
+    Libraries::AudioIn::Reset();
+    EXPECT_EQ(sceAudioInInput(handles[0], samples.data()), PROSPERO_AUDIO_IN_ERROR_NOT_OPENED);
+}
+
+// What the microphone hears reaches the game, all of it and in order.
+TEST_F(AudioOutTest, MicrophoneIsHeard) {
+    using namespace Libraries::AudioIn;
+    const auto file = root / "mic.raw";
+    WriteMicFile(file);
+    UseMicFile(file);
+    StartAudio("disk");
+    const s32 handle = sceAudioInOpen(USER, 1, 0, 256, 48000, MIC_MONO);
+    ASSERT_GT(handle, 0);
+    EXPECT_EQ(sceAudioInGetSilentState(handle), 0);
+    std::vector<s16> heard;
+    std::vector<s16> samples(256);
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 40; i++) {
+        ASSERT_EQ(sceAudioInInput(handle, samples.data()), 256);
+        heard.insert(heard.end(), samples.begin(), samples.end());
+    }
+    // It waits for them: 40 blocks are 213 ms, though the driver gives a block early.
+    EXPECT_GT(std::chrono::steady_clock::now() - start, 120ms);
+    for (size_t i = 0; i < heard.size(); i++) {
+        ASSERT_NEAR(heard[i], MIC_START + static_cast<int>(i), 1) << i;
+    }
+
+    // Another port has the same microphone: at 16 kHz it rises three times as fast.
+    const s32 voice = sceAudioInOpen(USER, 0, 0, 512, 16000, MIC_MONO);
+    ASSERT_GT(voice, 0);
+    std::vector<s16> block(512);
+    ASSERT_EQ(sceAudioInInput(voice, block.data()), 512);
+    ASSERT_EQ(sceAudioInInput(voice, block.data()), 512);
+    EXPECT_NEAR(block[400] - block[100], 900, 5);
+    EXPECT_EQ(sceAudioInClose(voice), PROSPERO_OK);
+
+    // A game that didn't read for a while hears what's said now, not then.
+    ASSERT_EQ(sceAudioInInput(handle, samples.data()), 256);
+    const int before = samples.back();
+    std::this_thread::sleep_for(500ms);
+    ASSERT_EQ(sceAudioInInput(handle, samples.data()), 256);
+    EXPECT_GT(samples[0], before + 48 * 400);
+    EXPECT_EQ(sceAudioInClose(handle), PROSPERO_OK);
+
+    // For stereo SDL has the driver read the file again, in stereo: left, right, left.
+    const s32 stereo = sceAudioInOpen(USER, 1, 0, 256, 48000, MIC_STEREO);
+    ASSERT_GT(stereo, 0);
+    std::vector<s16> both(256 * 2);
+    ASSERT_EQ(sceAudioInInput(stereo, both.data()), 256);
+    for (size_t i = 0; i < both.size(); i++) {
+        ASSERT_NEAR(both[i], MIC_START + static_cast<int>(i), 1) << i;
+    }
+    EXPECT_EQ(sceAudioInClose(stereo), PROSPERO_OK);
+}
+
+// Without a microphone a game hears silence, which takes as long as sound.
+TEST_F(AudioOutTest, NoMicrophoneIsSilence) {
+    using namespace Libraries::AudioIn;
+    EmulatorSettings.SetSDLMicDevice("None");
+    const s32 handle = sceAudioInOpen(USER, 1, 0, 256, 16000, MIC_MONO);
+    ASSERT_GT(handle, 0);
+    EXPECT_EQ(sceAudioInGetSilentState(handle), PROSPERO_AUDIO_IN_SILENT_STATE_DEVICE_NONE);
+    std::vector<s16> samples(257, 77);
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; i++) {
+        ASSERT_EQ(sceAudioInInput(handle, samples.data()), 256);
+    }
+    const auto took = std::chrono::steady_clock::now() - start;
+    EXPECT_GT(took, 300ms);
+    EXPECT_LT(took, 600ms);
+    EXPECT_TRUE(std::all_of(samples.begin(), samples.begin() + 256, [](s16 s) { return s == 0; }));
+    EXPECT_EQ(samples[256], 77);
+
+    // Reset while a thread reads.
+    std::atomic<bool> reading{false};
+    std::thread reader{[&] {
+        while (sceAudioInInput(handle, samples.data()) == 256) {
+            reading = true;
+        }
+    }};
+    while (!reading) {
+        std::this_thread::sleep_for(1ms);
+    }
+    Libraries::AudioIn::Reset();
+    reader.join();
+}
+
+// One that's connected while the game runs is found.
+TEST_F(AudioOutTest, AMicrophoneCanComeLater) {
+    using namespace Libraries::AudioIn;
+    const auto file = root / "later.raw";
+    UseMicFile(file);
+    StartAudio("disk");
+    EmulatorSettings.SetSDLMicDevice("A microphone that isn't there");
+    const s32 handle = sceAudioInOpen(USER, 1, 0, 256, 48000, MIC_MONO);
+    ASSERT_GT(handle, 0);
+    EXPECT_EQ(sceAudioInGetSilentState(handle), PROSPERO_AUDIO_IN_SILENT_STATE_DEVICE_NONE);
+    WriteMicFile(file);
+    std::vector<s16> samples(256);
+    bool heard = false;
+    for (int i = 0; i < 1000 && !heard; i++) {
+        ASSERT_EQ(sceAudioInInput(handle, samples.data()), 256);
+        heard = std::any_of(samples.begin(), samples.end(), [](s16 s) { return s != 0; });
+    }
+    EXPECT_TRUE(heard);
+    EXPECT_EQ(sceAudioInGetSilentState(handle), 0);
+}
+
+// With the OpenAL backend it's OpenAL's microphone. Its wave writer has none.
+TEST_F(AudioOutTest, OpenALWithoutAMicrophone) {
+    using namespace Libraries::AudioIn;
+    OpenALWaveFile();
+    EmulatorSettings.SetAudioBackend(AudioBackend::OpenAL);
+    for (const char* name : {"Default Device", "A microphone that isn't there", "None"}) {
+        EmulatorSettings.SetOpenALMicDevice(name);
+        const s32 handle = sceAudioInOpen(USER, 1, 0, 256, 16000, MIC_STEREO);
+        ASSERT_GT(handle, 0) << name;
+        EXPECT_EQ(sceAudioInGetSilentState(handle), PROSPERO_AUDIO_IN_SILENT_STATE_DEVICE_NONE);
+        std::vector<s16> samples(256 * 2 + 1, 77);
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < 5; i++) {
+            ASSERT_EQ(sceAudioInInput(handle, samples.data()), 256);
+        }
+        EXPECT_GT(std::chrono::steady_clock::now() - start, 70ms);
+        EXPECT_TRUE(std::all_of(samples.begin(), samples.end() - 1, [](s16 s) { return s == 0; }));
+        EXPECT_EQ(samples.back(), 77);
+        EXPECT_EQ(sceAudioInClose(handle), PROSPERO_OK);
+    }
+}
+
+// OpenAL can't record from a file, so this one is run by hand, with a microphone that hears a sound
+// as loud as SHADPS5_TEST_MIC_LEVEL and is named SHADPS5_TEST_MIC.
+TEST_F(AudioOutTest, OpenALMicrophoneIsHeard) {
+    using namespace Libraries::AudioIn;
+    const char* name = std::getenv("SHADPS5_TEST_MIC");
+    const char* level = std::getenv("SHADPS5_TEST_MIC_LEVEL");
+    if (name == nullptr || level == nullptr) {
+        GTEST_SKIP() << "needs a microphone";
+    }
+    EmulatorSettings.SetAudioBackend(AudioBackend::OpenAL);
+    EmulatorSettings.SetOpenALMicDevice(name);
+    for (const auto& [freq, format] :
+         {std::pair{48000u, MIC_STEREO}, {48000u, MIC_MONO}, {16000u, MIC_MONO}}) {
+        const s32 handle = sceAudioInOpen(USER, 1, 0, 256, freq, format);
+        ASSERT_GT(handle, 0);
+        EXPECT_EQ(sceAudioInGetSilentState(handle), 0);
+        const u32 channels = format == MIC_STEREO ? 2 : 1;
+        const int blocks = static_cast<int>(2 * freq / 256);
+        std::vector<s16> samples(256 * channels);
+        std::vector<s16> heard;
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < blocks; i++) {
+            ASSERT_EQ(sceAudioInInput(handle, samples.data()), 256);
+            heard.insert(heard.end(), samples.begin(), samples.end());
+        }
+        const auto took = std::chrono::steady_clock::now() - start;
+        // Though it can take a second to start.
+        EXPECT_GT(took, 1700ms);
+        EXPECT_LT(took, 2500ms);
+        EXPECT_NEAR(*std::max_element(heard.end() - heard.size() / 4, heard.end()),
+                    std::atoi(level), 700)
+            << freq << " Hz, " << channels << " channels";
+        // Left unread for longer than OpenAL keeps, it goes on with what's new.
+        std::this_thread::sleep_for(1500ms);
+        ASSERT_EQ(sceAudioInInput(handle, samples.data()), 256);
+        const auto next = std::chrono::steady_clock::now();
+        ASSERT_EQ(sceAudioInInput(handle, samples.data()), 256);
+        ASSERT_EQ(sceAudioInInput(handle, samples.data()), 256);
+        EXPECT_LT(std::chrono::steady_clock::now() - next, 200ms);
+        EXPECT_EQ(sceAudioInClose(handle), PROSPERO_OK);
+    }
 }

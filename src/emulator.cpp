@@ -39,6 +39,7 @@
 #include "core/libraries/agc/agc.h"
 #include "core/libraries/app_content/addcont.h"
 #include "core/libraries/app_content/app_content.h"
+#include "core/libraries/audio/audioin.h"
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/dialogs/error_dialog.h"
@@ -108,6 +109,7 @@ const LibraryInfo* Emulator::GetEboot() const {
 
 void Emulator::ReleaseGame() {
     // The audio ports, whose output threads are the game's, before its memory goes.
+    Libraries::AudioIn::Reset();
     Libraries::AudioOut::Reset();
     if (m_loaded) {
         auto& process = CurProc();
@@ -683,6 +685,7 @@ bool Emulator::OpenWindow() {
 
 void Emulator::CloseWindow() {
     // The audio ports first: closing the window ends SDL's audio, which their threads play to.
+    Libraries::AudioIn::Reset();
     Libraries::AudioOut::Reset();
     // The gamepads' light bars go out, and SDL lets go of them before its gamepads stop.
     Input::Shutdown();

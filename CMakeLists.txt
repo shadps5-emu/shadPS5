@@ -318,14 +318,21 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/agc/agc_register_defaults.inc
          src/core/libraries/agc/shader_dump.cpp
          src/core/libraries/agc/shader_dump.h
+         src/core/libraries/audio/audioin.cpp
+         src/core/libraries/audio/audioin.h
+         src/core/libraries/audio/audioin_error.h
          src/core/libraries/audio/audioout.cpp
          src/core/libraries/audio/audioout.h
          src/core/libraries/audio/audioout2.cpp
          src/core/libraries/audio/audioout2.h
          src/core/libraries/audio/audioout_backend.h
          src/core/libraries/audio/audioout_error.h
+         src/core/libraries/audio/microphone.cpp
+         src/core/libraries/audio/microphone.h
+         src/core/libraries/audio/openal_audio_in.cpp
          src/core/libraries/audio/openal_audio_out.cpp
          src/core/libraries/audio/openal_manager.h
+         src/core/libraries/audio/sdl_audio_in.cpp
          src/core/libraries/audio/sdl_audio_out.cpp
          src/core/libraries/audio/vibration_audio_out.cpp
          src/core/libraries/videoout/video_out.cpp
