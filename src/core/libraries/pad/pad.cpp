@@ -32,9 +32,11 @@
 //               Dead Cells opens it again every frame.
 //   2026-12-29  shadPS4's scePadRead, which Unity reads its pads with. The reports between two
 //               reads aren't kept, so it gives one: the pad as it is now.
+//   2026-12-30  The fingers on the touchpad.
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -258,6 +260,14 @@ void FillData(ProsperoPadData* data, const Input::ControllerState& state, bool c
         static_cast<u8>(state.axes[static_cast<int>(Input::Axis::TriggerLeft)]);
     data->analogButtons.r2 =
         static_cast<u8>(state.axes[static_cast<int>(Input::Axis::TriggerRight)]);
+    data->touchData.touchNum = static_cast<u8>(state.touch_count);
+    data->touchData.time_since_touch_held_down = state.touch_duration;
+    for (std::size_t i = 0; i < state.touch_count; ++i) {
+        auto& touch = data->touchData.touch[i];
+        touch.x = state.touches[i].x;
+        touch.y = state.touches[i].y;
+        touch.id = state.touches[i].id;
+    }
 }
 
 } // namespace

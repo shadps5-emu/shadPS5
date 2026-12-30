@@ -22,12 +22,16 @@
 //   2026-12-25  SetTriggerEffect and ReleaseTriggers, for a DualSense.
 //   2026-12-25  SetVibration for a time, and GetActiveId, for the audio library's vibration ports.
 //   2026-12-27  GetTriggerStates.
+//   2026-12-30  The touchpad: the gamepads' own fingers, a finger where a bound region is, and
+//               one that swipes.
 
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -60,17 +64,58 @@ static constexpr Input::Colour g_user_colours[4]{
 /// The id the keyboard connects with. SDL's joystick ids are never negative.
 constexpr int HOST_INPUT_CONTROLLER_ID = -1000;
 
+/// The touchpad's size, in the guest's points.
+constexpr int TouchpadWidth = 1920;
+constexpr int TouchpadHeight = 942;
+/// The fingers it follows.
+constexpr std::size_t MaxTouches = 2;
+
+/// A finger on the touchpad. It keeps its id until it's lifted.
+struct Touch {
+    u16 x = 0;
+    u16 y = 0;
+    u8 id = 0;
+};
+
 /// The pad, as the guest reads it.
 struct ControllerState {
     u64 time = 0;
     u32 buttons = 0;
     int axes[std::to_underlying(Axis::AxisMax)] = {128, 128, 128, 128, 0, 0};
+    std::size_t touch_count = 0;
+    std::array<Touch, MaxTouches> touches{};
+    /// How long there has been a finger, in microseconds: 0 without one.
+    u32 touch_duration = 0;
+};
+
+/// What the bindings do on the touchpad: a finger that rests on a region while its key is down,
+/// and one that swipes once for each press.
+enum TouchBinding : u32 {
+    TouchLeft = 1 << 0,
+    TouchCenter = 1 << 1,
+    TouchRight = 1 << 2,
+    TouchSwipeUp = 1 << 3,
+    TouchSwipeDown = 1 << 4,
+    TouchSwipeLeft = 1 << 5,
+    TouchSwipeRight = 1 << 6,
+};
+
+/// How long a swipe takes, in microseconds.
+constexpr u64 TouchSwipeTime = 200'000;
+
+/// A finger on a gamepad's own touchpad: 0 to 1 from its left and its top. The source tells it
+/// from the others.
+struct HostFinger {
+    u64 source = 0;
+    float x = 0.0f;
+    float y = 0.0f;
 };
 
 /// The whole pad as the window's keys and gamepads make it, written in one go. Buttons are the
 /// ProsperoPadButtonDataOffset mask, axes 0..255 with the sticks centred on 128.
 struct PadInputState {
     u32 buttons = 0;
+    u32 touch = 0; // of TouchBinding
     int axes[std::to_underlying(Axis::AxisMax)] = {128, 128, 128, 128, 0, 0};
 };
 
@@ -106,6 +151,9 @@ public:
     void Disconnect(int id);
 
     void SetWholeState(const PadInputState& in);
+    /// All the fingers on the gamepads' touchpads. While there is one, the bindings' regions press
+    /// the touchpad where it is.
+    void SetFingers(std::span<const HostFinger> fingers);
 
     void SetLightBar(u8 r, u8 g, u8 b);
     Colour GetLightBar();
@@ -130,6 +178,18 @@ public:
 private:
     void CheckActive();
     void UpdateTriggerStates();
+    void UpdateTouches(u64 now);
+
+    /// What a followed finger is.
+    struct FollowedTouch {
+        u64 source = 0; // 0 for none
+        Touch touch;
+    };
+    struct Swipe {
+        u32 binding = 0; // 0 for none
+        u64 start = 0;
+        u64 source = 0;
+    };
 
     std::mutex m_mutex;
     std::vector<int> m_connected_ids;
@@ -140,6 +200,13 @@ private:
     bool m_has_trigger_effect = false;
     std::array<TriggerEffect, 2> m_trigger_effects{{{TriggerOff}, {TriggerOff}}};
     std::array<TriggerState, 2> m_trigger_states{};
+    std::vector<HostFinger> m_fingers;
+    u32 m_touch_bindings = 0;
+    Swipe m_swipe;
+    u64 m_swipe_count = 0;
+    std::array<FollowedTouch, MaxTouches> m_touches{};
+    u64 m_touch_start = 0;
+    u8 m_last_touch_id = 0;
     ControllerState m_state;
 };
 
@@ -189,6 +256,9 @@ void Disconnect(int id);
 bool PadButton(int id, int sdl_button, bool down);
 /// A gamepad's axis, as SDL gives it, -32768 to 32767.
 void PadAxis(int id, int sdl_axis, int value);
+/// A finger on a gamepad's touchpad, as SDL gives it: put down or moved, or lifted. Does nothing
+/// for a gamepad without a user.
+void PadTouch(int id, int sdl_touchpad, int finger, bool down, float x, float y);
 /// A key, mouse button or turn of the wheel, as SDL numbers them: the keyboard's player's.
 void KeyEvent(int sdl_key, bool down);
 void MouseButtonEvent(int sdl_button, bool down);

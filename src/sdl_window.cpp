@@ -21,6 +21,7 @@
 //               they come; the hotkeys are hotkeys.json's, not fixed keys. F3 shows the port
 //               overlay.
 //   2026-12-29  Post, for the launcher's commands.
+//   2026-12-30  The gamepads' touchpads.
 
 #include <memory>
 #include <string>
@@ -252,6 +253,13 @@ void WindowSDL::HandleInputEvent(const SDL_Event& event) {
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         Input::PadAxis(static_cast<int>(event.gaxis.which), event.gaxis.axis, event.gaxis.value);
         break;
+    case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
+    case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
+    case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
+        Input::PadTouch(static_cast<int>(event.gtouchpad.which), event.gtouchpad.touchpad,
+                        event.gtouchpad.finger, event.type != SDL_EVENT_GAMEPAD_TOUCHPAD_UP,
+                        event.gtouchpad.x, event.gtouchpad.y);
+        return;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         // A key or button whose release the window won't see would stay down.
         Input::ReleaseAll();

@@ -4,12 +4,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 #include <gtest/gtest.h>
@@ -1735,4 +1737,204 @@ TEST_F(PadTest, SigningInLeavesAnothersSavedGamepad) {
     EXPECT_EQ(Input::PlayerOfDevice(Pad1), 4);
     Input::RemoveUser();
     Input::RemoveUser();
+}
+
+// ---- The touchpad ----
+
+namespace {
+
+ProsperoPadTouchData TouchesOf(int handle) {
+    ProsperoPadData data{};
+    EXPECT_EQ(ReadState()(handle, &data), PROSPERO_OK);
+    return data.touchData;
+}
+
+} // namespace
+
+// A region's key presses the touchpad there.
+TEST_F(PadTest, RegionsTouchWhereTheyAre) {
+    WriteFile(root / "default.json", R"({ "bindings": [
+        { "output": "touchpad_left", "input": "1" },
+        { "output": "touchpad_center", "input": "2" },
+        { "output": "touchpad_right", "input": "3" }
+    ] })");
+    Input::LoadBindings("");
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    const int handle = Open()(Player1()->user_id, 0, 0, nullptr);
+    ASSERT_GT(handle, 0);
+    EXPECT_EQ(TouchesOf(handle).touchNum, 0);
+
+    Input::KeyEvent(SDLK_1, true);
+    EXPECT_EQ(Pad().buttons, Bit(ProsperoPadButtonDataOffset::TouchPad));
+    auto touches = TouchesOf(handle);
+    ASSERT_EQ(touches.touchNum, 1);
+    EXPECT_EQ(touches.touch[0].x, 480);
+    EXPECT_EQ(touches.touch[0].y, 471);
+    const u8 left = touches.touch[0].id;
+
+    // Two at once are two fingers, and a third is one too many.
+    Input::KeyEvent(SDLK_3, true);
+    Input::KeyEvent(SDLK_2, true);
+    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    touches = TouchesOf(handle);
+    ASSERT_EQ(touches.touchNum, 2);
+    EXPECT_GE(touches.time_since_touch_held_down, 5000u);
+    EXPECT_EQ(touches.touch[0].id, left);
+    EXPECT_EQ(touches.touch[1].x, 1439);
+    const u8 right = touches.touch[1].id;
+    EXPECT_NE(right, left);
+    Input::KeyEvent(SDLK_2, false);
+
+    // The first one lifted: the other comes first, the same finger still.
+    Input::KeyEvent(SDLK_1, false);
+    touches = TouchesOf(handle);
+    ASSERT_EQ(touches.touchNum, 1);
+    EXPECT_EQ(touches.touch[0].id, right);
+
+    // A dialog takes the touchpad too.
+    Libraries::CommonDialog::SetOpen(true);
+    EXPECT_EQ(TouchesOf(handle).touchNum, 0);
+    Libraries::CommonDialog::SetOpen(false);
+    Input::KeyEvent(SDLK_3, false);
+    touches = TouchesOf(handle);
+    EXPECT_EQ(touches.touchNum, 0);
+    EXPECT_EQ(touches.time_since_touch_held_down, 0u);
+}
+
+// A gamepad's fingers are where they are, and its click presses there.
+TEST_F(PadTest, GamepadsHaveTheirFingers) {
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    const int handle = Open()(Player1()->user_id, 0, 0, nullptr);
+    Input::Connect(Pad1, DualSense);
+    Input::PadTouch(Pad1, 0, 0, true, 0.5f, 0.5f);
+    EXPECT_FALSE(Input::GetPicker().open) << "a finger isn't a button";
+    EXPECT_EQ(TouchesOf(handle).touchNum, 0) << "no one's gamepad";
+    Input::PadTouch(Pad1, 0, 0, false, 0.5f, 0.5f);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH);
+    Press(Pad1, SDL_GAMEPAD_BUTTON_SOUTH); // player 1
+
+    Input::PadTouch(Pad1, 0, 0, true, 0.0f, 0.0f);
+    auto touches = TouchesOf(handle);
+    ASSERT_EQ(touches.touchNum, 1);
+    EXPECT_EQ(touches.touch[0].x, 0);
+    EXPECT_EQ(touches.touch[0].y, 0);
+    const u8 first = touches.touch[0].id;
+    Input::PadTouch(Pad1, 0, 0, true, 1.0f, 1.0f);
+    Input::PadButton(Pad1, SDL_GAMEPAD_BUTTON_TOUCHPAD, true);
+    touches = TouchesOf(handle);
+    EXPECT_EQ(Pad().buttons, Bit(ProsperoPadButtonDataOffset::TouchPad));
+    ASSERT_EQ(touches.touchNum, 1) << "the click has no finger of its own";
+    EXPECT_EQ(touches.touch[0].x, 1919);
+    EXPECT_EQ(touches.touch[0].y, 941);
+    EXPECT_EQ(touches.touch[0].id, first);
+    Input::PadButton(Pad1, SDL_GAMEPAD_BUTTON_TOUCHPAD, false);
+
+    Input::PadTouch(Pad1, 0, 1, true, 0.5f, 0.0f);
+    EXPECT_EQ(TouchesOf(handle).touchNum, 2);
+    Input::PadTouch(Pad1, 0, 0, false, 1.0f, 1.0f);
+    Input::PadTouch(Pad1, 0, 0, true, 0.0f, 0.0f);
+    touches = TouchesOf(handle);
+    ASSERT_EQ(touches.touchNum, 2);
+    EXPECT_NE(touches.touch[0].id, first) << "put down again";
+
+    // One that goes takes its fingers with it, and so does the window's focus.
+    Input::ReleaseAll();
+    EXPECT_EQ(TouchesOf(handle).touchNum, 0);
+    Input::PadTouch(Pad1, 0, 0, true, 0.5f, 0.5f);
+    EXPECT_EQ(TouchesOf(handle).touchNum, 1);
+    Input::Disconnect(Pad1);
+    EXPECT_EQ(TouchesOf(handle).touchNum, 0);
+}
+
+// A press of a swipe's key moves a finger once, however short or long it is, and doesn't press
+// the touchpad.
+TEST_F(PadTest, SwipesMoveAFinger) {
+    WriteFile(root / "default.json", R"({ "bindings": [
+        { "output": "touchpad_swipe_up", "input": "1" },
+        { "output": "touchpad_swipe_down", "input": "2" },
+        { "output": "touchpad_swipe_left", "input": "3" },
+        { "output": "touchpad_swipe_right", "input": "4" }
+    ] })");
+    Input::LoadBindings("");
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    const int handle = Open()(Player1()->user_id, 0, 0, nullptr);
+    ASSERT_GT(handle, 0);
+    const auto swipe = [&](int key, bool hold) {
+        Input::KeyEvent(key, true);
+        if (!hold) {
+            Input::KeyEvent(key, false);
+        }
+        std::vector<ProsperoPadData> seen;
+        ProsperoPadData data{};
+        for (int i = 0; i < 1000; i++) {
+            EXPECT_EQ(ReadState()(handle, &data), PROSPERO_OK);
+            if (data.touchData.touchNum == 0) {
+                break;
+            }
+            seen.push_back(data);
+            std::this_thread::sleep_for(std::chrono::milliseconds{4});
+        }
+        EXPECT_EQ(data.touchData.touchNum, 0) << "lifted";
+        std::this_thread::sleep_for(std::chrono::milliseconds{20});
+        EXPECT_EQ(TouchesOf(handle).touchNum, 0) << "once";
+        Input::KeyEvent(key, false);
+        EXPECT_EQ(TouchesOf(handle).touchNum, 0);
+        return seen;
+    };
+    struct Case {
+        int key;
+        int x;
+        int y;
+    };
+    u8 last_id = 0;
+    for (const auto& [key, x, y] :
+         {Case{SDLK_1, 0, -1}, Case{SDLK_2, 0, 1}, Case{SDLK_3, -1, 0}, Case{SDLK_4, 1, 0}}) {
+        for (const bool hold : {false, true}) {
+            const auto seen = swipe(key, hold);
+            ASSERT_GE(seen.size(), 5u);
+            for (std::size_t i = 0; i < seen.size(); i++) {
+                const auto& touch = seen[i].touchData.touch[0];
+                EXPECT_EQ(Bit(seen[i].buttons), 0u);
+                EXPECT_EQ(seen[i].touchData.touchNum, 1);
+                EXPECT_EQ(touch.id, seen[0].touchData.touch[0].id);
+                if (i > 0) {
+                    const auto& before = seen[i - 1].touchData.touch[0];
+                    EXPECT_GT(seen[i].timestamp, seen[i - 1].timestamp);
+                    EXPECT_GE((touch.x - before.x) * x + (touch.y - before.y) * y, 0);
+                }
+                if (x == 0) {
+                    EXPECT_EQ(touch.x, 960);
+                } else {
+                    EXPECT_EQ(touch.y, 471);
+                }
+            }
+            const auto& from = seen.front().touchData.touch[0];
+            const auto& to = seen.back().touchData.touch[0];
+            EXPECT_NE(from.id, last_id);
+            last_id = from.id;
+            EXPECT_GT((to.x - from.x) * x + (to.y - from.y) * y, x != 0 ? 600 : 300);
+        }
+    }
+
+    // Another one takes the place of the last.
+    Input::KeyEvent(SDLK_3, true);
+    const u8 left = TouchesOf(handle).touch[0].id;
+    Input::KeyEvent(SDLK_4, true);
+    const auto touches = TouchesOf(handle);
+    EXPECT_EQ(touches.touchNum, 1);
+    EXPECT_NE(touches.touch[0].id, left);
+}
+
+// The ids go from 1 to 127 and round.
+TEST_F(PadTest, FingerIdsGoRound) {
+    ASSERT_EQ(Init()(), PROSPERO_OK);
+    const int handle = Open()(Player1()->user_id, 0, 0, nullptr);
+    for (int i = 0; i < 300; i++) {
+        Input::KeyEvent(SDLK_SPACE, true);
+        const auto touches = TouchesOf(handle);
+        ASSERT_EQ(touches.touchNum, 1);
+        EXPECT_GE(touches.touch[0].id, 1);
+        EXPECT_LE(touches.touch[0].id, 127);
+        Input::KeyEvent(SDLK_SPACE, false);
+    }
 }

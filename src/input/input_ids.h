@@ -49,8 +49,8 @@ constexpr u32 PAD_TOUCHPAD_CENTER = 28; // SDL_GAMEPAD_BUTTON_COUNT + 2
 constexpr u32 PAD_TOUCHPAD_RIGHT = 29;  // SDL_GAMEPAD_BUTTON_COUNT + 3
 
 // Not in upstream: touch pad swipes, as outputs next to the regions.
-// Holding one is meant to move a finger across the touchpad in that direction;
-// the pad reads no touch yet, so for now they do nothing.
+// Pressing one moves a finger across the touchpad in that direction, once, and
+// lifts it: see GameController in controller.cpp.
 constexpr u32 PAD_TOUCHPAD_SWIPE_UP = 30;
 constexpr u32 PAD_TOUCHPAD_SWIPE_DOWN = 31;
 constexpr u32 PAD_TOUCHPAD_SWIPE_LEFT = 32;

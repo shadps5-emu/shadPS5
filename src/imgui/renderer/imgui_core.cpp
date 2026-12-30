@@ -10,6 +10,7 @@
 //               saved at quick_exit: ImGui saves it itself, every 5 seconds and at shutdown.
 //   2026-12-23  The layers are told of the shutdown.
 //   2026-12-30  Square doesn't open ImGui's menu, now that the gamepads give it.
+//   2026-12-30  A finger lifted from a touchpad always reaches the pad.
 
 #include <algorithm>
 #include <atomic>
@@ -226,7 +227,6 @@ bool ProcessEvent(SDL_Event* event) {
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
     case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
-    case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
     case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
     case SDL_EVENT_GAMEPAD_SENSOR_UPDATE: {
         if (IsGamepadInputCaptured()) {

@@ -30,15 +30,20 @@
 //   2026-12-25  trigger effects, for a DualSense. One that leaves its player lets go of
 //               its triggers.
 //   2026-12-25  SetVibration for a time, and GetActiveId.
+//   2026-12-30  The touchpad. A gamepad's fingers are where they are. Without one, the bound
+//               regions put a finger on the left, middle or right, as shadPS4 does, and a swipe
+//               moves one across half the touchpad in 200 ms, then lifts it.
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -64,6 +69,8 @@ struct Device {
     int player = 0; // 0 while no one has it
     // What it holds now, as the engine knows it, to let go of when it leaves its player.
     std::vector<Bindings::InputID> held;
+    // The fingers on its touchpad.
+    std::vector<HostFinger> fingers;
 };
 
 std::mutex g_controller_mutex;
@@ -121,6 +128,15 @@ void SetHostPadTriggers(SDL_Gamepad* pad, const std::optional<TriggerEffect>& l2
     if (!SDL_SendGamepadEffect(pad, &effects, sizeof(effects))) {
         LOG_WARNING(Input, "No trigger effects: {}", SDL_GetError());
     }
+}
+
+// The sources of the fingers no gamepad has. A gamepad's are between the two: FingerSource.
+constexpr u64 RegionSource = 0x100;
+constexpr u64 SwipeSource = u64{1} << 63;
+
+u64 FingerSource(int id, int sdl_touchpad, int finger) {
+    return (static_cast<u64>(static_cast<u32>(id)) + 1) << 24 |
+           static_cast<u64>(sdl_touchpad & 0xFF) << 8 | static_cast<u64>(finger & 0xFF);
 }
 
 void ReleaseHostPadTriggers(SDL_Gamepad* pad) {
@@ -182,6 +198,9 @@ void GameController::CheckActive() {
     m_active_id = new_active_id;
     m_connected = new_connected;
     m_state = {};
+    m_swipe = {};
+    m_touches = {};
+    m_touch_start = 0;
 }
 
 // The whole pad at once: the window has already merged every device.
@@ -191,12 +210,117 @@ void GameController::SetWholeState(const PadInputState& in) {
     if (!m_connected) {
         return;
     }
-    m_state.time = Now();
+    const u64 now = Now();
+    m_state.time = now;
     m_state.buttons = in.buttons;
     std::copy_n(in.axes, std::to_underlying(Axis::AxisMax), m_state.axes);
     // At each input, as a weapon stays fired though the game asks once the trigger's on its way
     // back.
     UpdateTriggerStates();
+    // One swipe for each press, however long it's held: a finger that stays isn't a swipe to most
+    // games. A new one takes the place of the last.
+    constexpr u32 swipes = TouchSwipeUp | TouchSwipeDown | TouchSwipeLeft | TouchSwipeRight;
+    const u32 pressed = in.touch & ~m_touch_bindings & swipes;
+    m_touch_bindings = in.touch;
+    if (pressed != 0) {
+        m_swipe = {.binding = pressed & (~pressed + 1),
+                   .start = now,
+                   .source = SwipeSource + m_swipe_count++};
+    }
+    UpdateTouches(now);
+}
+
+void GameController::SetFingers(std::span<const HostFinger> fingers) {
+    std::scoped_lock lock{m_mutex};
+    if (!m_connected) {
+        return;
+    }
+    m_fingers.assign(fingers.begin(), fingers.end());
+    m_state.time = Now();
+    UpdateTouches(m_state.time);
+}
+
+// The fingers as they are now: the gamepads', else the bound regions', and the swipe's.
+void GameController::UpdateTouches(u64 now) {
+    std::vector<HostFinger> fingers = m_fingers;
+    if (fingers.empty()) {
+        static constexpr std::pair<TouchBinding, float> regions[] = {
+            {TouchLeft, 0.25f}, {TouchCenter, 0.5f}, {TouchRight, 0.75f}};
+        for (const auto& [binding, x] : regions) {
+            if ((m_touch_bindings & binding) != 0) {
+                fingers.push_back({RegionSource + binding, x, 0.5f});
+            }
+        }
+    }
+    if (m_swipe.binding != 0 && now - m_swipe.start >= TouchSwipeTime) {
+        m_swipe = {};
+    }
+    if (m_swipe.binding != 0) {
+        const float moved = static_cast<float>(now - m_swipe.start) / TouchSwipeTime;
+        const float forward = 0.25f + 0.5f * moved;
+        HostFinger finger{m_swipe.source, 0.5f, 0.5f};
+        switch (m_swipe.binding) {
+        case TouchSwipeUp:
+            finger.y = 1.0f - forward;
+            break;
+        case TouchSwipeDown:
+            finger.y = forward;
+            break;
+        case TouchSwipeLeft:
+            finger.x = 1.0f - forward;
+            break;
+        default:
+            finger.x = forward;
+            break;
+        }
+        fingers.push_back(finger);
+    }
+
+    // The lifted ones make room first.
+    for (auto& followed : m_touches) {
+        if (std::none_of(fingers.begin(), fingers.end(),
+                         [&](const auto& finger) { return finger.source == followed.source; })) {
+            followed = {};
+        }
+    }
+    for (const auto& finger : fingers) {
+        const auto find = [this](u64 source) {
+            return std::find_if(m_touches.begin(), m_touches.end(),
+                                [source](const auto& t) { return t.source == source; });
+        };
+        auto followed = find(finger.source);
+        if (followed == m_touches.end()) {
+            followed = find(0);
+            if (followed == m_touches.end()) {
+                continue; // one more than it follows
+            }
+            m_last_touch_id = m_last_touch_id >= 127 ? 1 : m_last_touch_id + 1;
+            followed->source = finger.source;
+            followed->touch.id = m_last_touch_id;
+        }
+        const auto point = [](float at, int size) {
+            return static_cast<u16>(std::lround(std::clamp(at, 0.0f, 1.0f) * (size - 1)));
+        };
+        followed->touch.x = point(finger.x, TouchpadWidth);
+        followed->touch.y = point(finger.y, TouchpadHeight);
+    }
+
+    m_state.touch_count = 0;
+    m_state.touches = {};
+    for (const auto& followed : m_touches) {
+        if (followed.source != 0) {
+            m_state.touches[m_state.touch_count++] = followed.touch;
+        }
+    }
+    if (m_state.touch_count == 0) {
+        m_touch_start = 0;
+        m_state.touch_duration = 0;
+        return;
+    }
+    if (m_touch_start == 0) {
+        m_touch_start = now;
+    }
+    m_state.touch_duration = static_cast<u32>(now - m_touch_start);
 }
 
 void GameController::UpdateTriggerStates() {
@@ -324,6 +448,11 @@ Colour GameController::GetLightBar() {
 
 void GameController::ReadState(ControllerState* state, bool* connected, int* count) {
     std::scoped_lock lock{m_mutex};
+    // Fingers go on between inputs: a swipe moves, the others stay longer.
+    if (m_connected && m_state.touch_count != 0) {
+        m_state.time = Now();
+        UpdateTouches(m_state.time);
+    }
     *connected = m_connected;
     *count = m_connected_count;
     *state = m_state;
@@ -452,15 +581,29 @@ PadInputState ToPadInputState(const Bindings::PadState& state) {
         {SDL_GAMEPAD_BUTTON_DPAD_DOWN, Button::Down},
         {SDL_GAMEPAD_BUTTON_DPAD_LEFT, Button::Left},
         {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, Button::Right},
-        // The touchpad's regions press it; where is touch, which the pad doesn't read yet.
+        // The touchpad's regions press it as they touch it. Swipes only touch it.
         {Bindings::PAD_TOUCHPAD_LEFT, Button::TouchPad},
         {Bindings::PAD_TOUCHPAD_CENTER, Button::TouchPad},
         {Bindings::PAD_TOUCHPAD_RIGHT, Button::TouchPad},
+    };
+    static constexpr std::pair<u32, TouchBinding> touch[] = {
+        {Bindings::PAD_TOUCHPAD_LEFT, TouchLeft},
+        {Bindings::PAD_TOUCHPAD_CENTER, TouchCenter},
+        {Bindings::PAD_TOUCHPAD_RIGHT, TouchRight},
+        {Bindings::PAD_TOUCHPAD_SWIPE_UP, TouchSwipeUp},
+        {Bindings::PAD_TOUCHPAD_SWIPE_DOWN, TouchSwipeDown},
+        {Bindings::PAD_TOUCHPAD_SWIPE_LEFT, TouchSwipeLeft},
+        {Bindings::PAD_TOUCHPAD_SWIPE_RIGHT, TouchSwipeRight},
     };
     PadInputState out;
     for (const auto& [id, button] : buttons) {
         if ((state.buttons >> id) & 1) {
             out.buttons |= static_cast<u32>(button);
+        }
+    }
+    for (const auto& [id, binding] : touch) {
+        if ((state.buttons >> id) & 1) {
+            out.touch |= binding;
         }
     }
     for (int axis = 0; axis < std::to_underlying(Axis::AxisMax); axis++) {
@@ -539,8 +682,26 @@ void Feed(Device& device, Bindings::InputType type, u32 id, bool active, int axi
     RefreshHotkeys();
 }
 
+// The fingers on all of a player's gamepads.
+void UpdateFingers(int player) {
+    if (player < 1 || player > MaxPlayers || !g_controllers[player - 1]) {
+        return;
+    }
+    std::vector<HostFinger> fingers;
+    for (const auto& [id, device] : g_devices) {
+        if (device.player == player) {
+            fingers.insert(fingers.end(), device.fingers.begin(), device.fingers.end());
+        }
+    }
+    g_controllers[player - 1]->SetFingers(fingers);
+}
+
 // The device leaves its player: what it holds is let go, or it would stay down.
 void LetGo(Device& device) {
+    if (!device.fingers.empty()) {
+        device.fingers.clear();
+        UpdateFingers(device.player);
+    }
     for (const auto& input : device.held) {
         Bindings::InputEvent release;
         release.input = input;
@@ -882,6 +1043,28 @@ void PadAxis(int id, int sdl_axis, int value) {
          std::clamp(value * 127 / 32767, -127, 127));
 }
 
+void PadTouch(int id, int sdl_touchpad, int finger, bool down, float x, float y) {
+    std::scoped_lock lock{g_controller_mutex};
+    const auto it = g_devices.find(id);
+    if (it == g_devices.end() || it->second.player == 0) {
+        return;
+    }
+    auto& fingers = it->second.fingers;
+    const u64 source = FingerSource(id, sdl_touchpad, finger);
+    const auto known = std::find_if(fingers.begin(), fingers.end(),
+                                    [source](const auto& f) { return f.source == source; });
+    if (down && known != fingers.end()) {
+        *known = {source, x, y};
+    } else if (down) {
+        fingers.push_back({source, x, y});
+    } else if (known != fingers.end()) {
+        fingers.erase(known);
+    } else {
+        return;
+    }
+    UpdateFingers(it->second.player);
+}
+
 void KeyEvent(int sdl_key, bool down) {
     std::scoped_lock lock{g_controller_mutex};
     const auto it = g_devices.find(HOST_INPUT_CONTROLLER_ID);
@@ -926,10 +1109,12 @@ void ReleaseAll() {
     std::scoped_lock lock{g_controller_mutex};
     for (auto& [id, device] : g_devices) {
         device.held.clear();
+        device.fingers.clear();
     }
     g_engine.ReleaseAll();
     g_fired_before.clear();
     for (int player = 1; player <= MaxPlayers; player++) {
+        UpdateFingers(player);
         UpdatePlayer(player);
     }
 }
