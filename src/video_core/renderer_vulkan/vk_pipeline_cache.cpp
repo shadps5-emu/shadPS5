@@ -26,6 +26,7 @@
 //   2026-12-26  A shader's two halves are joined into one program.
 //   2026-12-26  A compute shader that can't be translated has its dispatches skipped.
 //   2026-12-27  So have the ray tracing library's shaders that build its trees.
+//   2026-12-30  The shader cache on disk.
 
 #include <algorithm>
 #include <array>
@@ -396,9 +397,14 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     ASSERT_MSG(cache_result == vk::Result::eSuccess, "Failed to create pipeline cache: {}",
                vk::to_string(cache_result));
     pipeline_cache = std::move(cache);
+    OpenDiskCache();
 }
 
 PipelineCache::~PipelineCache() {
+    DestroyModules();
+}
+
+void PipelineCache::DestroyModules() {
     const auto device = instance.GetDevice();
     for (const auto& [_, program] : program_cache) {
         for (const auto& module : program->modules) {
@@ -421,6 +427,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         it.value() = std::make_unique<GraphicsPipeline>(
             instance, scheduler, desc_heap, profile, graphics_key, *pipeline_cache, infos,
             runtime_infos, fetch_shader, modules, sdata, false);
+        SaveGraphicsPipeline(sdata);
     }
     return it->second.get();
 }
@@ -473,6 +480,7 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
         it.value() = std::make_unique<ComputePipeline>(instance, scheduler, desc_heap, profile,
                                                        *pipeline_cache, key, *info, module,
                                                        cs_program.IsWave32());
+        SaveComputePipeline(key, *info, cs_program.IsWave32());
     }
     return it->second.get();
 }
@@ -717,13 +725,14 @@ void PipelineCache::SkipGeometryProgram(const Shader::ShaderParams& params,
 
 vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
                                               const std::span<const u32>& code, size_t perm_idx,
-                                              Shader::Backend::Bindings& binding) {
+                                              Shader::Backend::Bindings& binding,
+                                              std::vector<u32>& spv) {
     LOG_INFO(Render_Vulkan, "Compiling {} shader {:#x} {}", info.hw_stage, info.pgm_hash,
              perm_idx != 0 ? "(permutation)" : "");
     DumpShader(code, info.pgm_hash, info.hw_stage, perm_idx, "bin");
 
     const auto ir_program = Shader::TranslateProgram(code, pools, info, runtime_info, profile);
-    auto spv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir_program, binding);
+    spv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir_program, binding);
     DumpShader(spv, info.pgm_hash, info.hw_stage, perm_idx, "spv");
 
     const auto errors = ValidationErrorCount();
@@ -743,15 +752,18 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
                                                 const Shader::ShaderParams& params,
                                                 Shader::Backend::Bindings& binding) {
     auto runtime_info = BuildRuntimeInfo(hw_stage, sw_stage);
+    std::vector<u32> spv;
     auto [it_pgm, new_program] = program_cache.try_emplace(params.hash);
     if (new_program) {
         it_pgm.value() = std::make_unique<Program>(hw_stage, sw_stage, params);
         auto& program = it_pgm.value();
         auto start = binding;
-        const auto module = CompileModule(program->info, runtime_info, params.code, 0, binding);
+        const auto module =
+            CompileModule(program->info, runtime_info, params.code, 0, binding, spv);
         auto spec = Shader::StageSpecialization(program->info, runtime_info, profile, start);
         const auto perm_hash = HashCombine(params.hash, 0);
         program->AddPermut(module, std::move(spec));
+        SaveModule(*program, 0, spv);
         if (auto& fetch = program->modules[0].spec.fetch_shader_data; !fetch.Empty()) {
             fetch_shader = &fetch;
         }
@@ -762,6 +774,7 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
     auto& info = program->info;
     info.pgm_base = params.Base(); // Needs to be actualized for inline cbuffer address fixup
     info.user_data = params.user_data;
+    info.vertex_fetch = params.vertex_fetch;
     info.RefreshFlatBuf();
     auto spec = Shader::StageSpecialization(info, runtime_info, profile, binding);
 
@@ -773,8 +786,9 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
     const auto it = std::ranges::find(program->modules, spec, &Program::Module::spec);
     if (it == program->modules.end()) {
         auto new_info = Shader::Info(hw_stage, sw_stage, params);
-        module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding);
+        module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding, spv);
         program->AddPermut(module, std::move(spec));
+        SaveModule(*program, perm_idx, spv);
     } else {
         info.AddBindings(binding);
         module = it->module;

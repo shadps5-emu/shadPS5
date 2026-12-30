@@ -7,6 +7,7 @@
 //               pipeline disk cache.
 //   2026-12-18  Boost's containers, as in shadPS4.
 //   2026-12-24  GetMeshInfo, for a mesh shader's pipeline.
+//   2026-12-30  The serialization of the pipeline data, for the shader cache.
 
 #pragma once
 
@@ -18,6 +19,10 @@
 #include "video_core/amdgpu/regs_depth.h"
 #include "video_core/amdgpu/regs_primitive.h"
 #include "video_core/renderer_vulkan/vk_pipeline_common.h"
+
+namespace Serialization {
+struct Archive;
+}
 
 namespace VideoCore {
 class BufferCache;
@@ -90,6 +95,9 @@ public:
         std::vector<u32> tcs{};
         std::vector<u32> tes{};
         std::vector<u32> fragment{};
+
+        void Serialize(Serialization::Archive& ar) const;
+        bool Deserialize(Serialization::Archive& ar);
     };
 
     GraphicsPipeline(const Instance& instance, Scheduler& scheduler, DescriptorHeap& desc_heap,

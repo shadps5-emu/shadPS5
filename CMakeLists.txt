@@ -173,6 +173,7 @@ set(COMMON ${CMAKE_CURRENT_BINARY_DIR}/src/common/scm_rev.cpp
            src/common/recursive_lock.h
            src/common/scm_rev.h
            src/common/scope_exit.h
+           src/common/serdes.h
            src/common/sha1.h
            src/common/signal_context.cpp
            src/common/signal_context.h
@@ -633,6 +634,8 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/buffer_cache/region_manager.h
                src/video_core/page_manager.cpp
                src/video_core/page_manager.h
+               src/video_core/shader_cache_file.cpp
+               src/video_core/shader_cache_file.h
                src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
                src/video_core/renderer_vulkan/host_passes/pp_pass.h
                src/video_core/renderer_vulkan/oberon_to_vk.cpp
@@ -651,6 +654,7 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/renderer_vulkan/vk_pipeline_cache.h
                src/video_core/renderer_vulkan/vk_pipeline_common.cpp
                src/video_core/renderer_vulkan/vk_pipeline_common.h
+               src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
                src/video_core/renderer_vulkan/vk_platform.cpp
                src/video_core/renderer_vulkan/vk_platform.h
                src/video_core/renderer_vulkan/vk_presenter.cpp
@@ -768,6 +772,7 @@ set(SHADPS4_RENDERER_SOURCES src/common/number_utils.cpp
                              src/video_core/renderer_vulkan/vk_mesh_shader.cpp
                              src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
                              src/video_core/renderer_vulkan/vk_pipeline_common.cpp
+                             src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
                              src/video_core/renderer_vulkan/vk_presenter.cpp
                              src/video_core/renderer_vulkan/vk_rasterizer.cpp
                              src/video_core/renderer_vulkan/vk_resource_pool.cpp

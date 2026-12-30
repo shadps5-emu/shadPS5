@@ -21,6 +21,7 @@
 //               game has are in its file.
 //   2026-12-29  shadPS4's vkcrash_diagnostic_enabled.
 //   2026-12-30  sys_fw_dir, the PS5's root folder, and addon_install_dir, the DLC folder.
+//   2026-12-30  shadPS4's pipeline_cache_enabled, but on by default.
 
 #pragma once
 
@@ -389,6 +390,8 @@ struct VulkanSettings {
     Setting<bool> vkguest_markers{false};
     // Marks each draw and dispatch for the driver, so that the log has them if the device is lost.
     Setting<bool> vkcrash_diagnostic_enabled{false};
+    // Keeps the shaders and pipelines of each game in the user folder's cache, for its next start.
+    Setting<bool> pipeline_cache_enabled{true};
 
     static constexpr auto GameSettings() {
         return std::tuple{
@@ -397,11 +400,13 @@ struct VulkanSettings {
             GAME_SETTING(VulkanSettings, vkhost_markers),
             GAME_SETTING(VulkanSettings, vkguest_markers),
             GAME_SETTING(VulkanSettings, vkcrash_diagnostic_enabled),
+            GAME_SETTING(VulkanSettings, pipeline_cache_enabled),
         };
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(VulkanSettings, gpu_id, vkvalidation_enabled, vkhost_markers,
-                                   vkguest_markers, vkcrash_diagnostic_enabled)
+                                   vkguest_markers, vkcrash_diagnostic_enabled,
+                                   pipeline_cache_enabled)
 
 #undef GAME_SETTING
 
@@ -562,6 +567,7 @@ public:
     SETTING_FORWARD_BOOL(m_vulkan, VkHostMarkersEnabled, vkhost_markers)
     SETTING_FORWARD_BOOL(m_vulkan, VkGuestMarkersEnabled, vkguest_markers)
     SETTING_FORWARD_BOOL(m_vulkan, VkCrashDiagnosticEnabled, vkcrash_diagnostic_enabled)
+    SETTING_FORWARD_BOOL(m_vulkan, PipelineCacheEnabled, pipeline_cache_enabled)
 
 #undef SETTING_FORWARD
 #undef SETTING_FORWARD_BOOL

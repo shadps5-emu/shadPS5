@@ -6,6 +6,8 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <set>
@@ -15,6 +17,7 @@
 
 #include <SDL3/SDL_hints.h>
 
+#include "common/path_util.h"
 #include "core/emulator_settings.h"
 #include "core/kernel/address_space.h"
 #include "core/kernel/kernel.h"
@@ -32,6 +35,7 @@
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
+#include "running_game.h"
 #include "test_programs.h"
 #include "vulkan_window.h"
 
@@ -2325,6 +2329,142 @@ TEST_F(RasterizerTest, SamplesTiledTexturesFromTheGamesMemory) {
     EXPECT_EQ(Pixel(5, 5), 0x40302010u);
     EXPECT_EQ(Pixel(Width - 1, Height - 1), 0x40302010u);
     EXPECT_TRUE(NoValidationErrors());
+}
+
+// A game's second start, with the shader cache of its first.
+class ShaderCacheTest : public RasterizerTest {
+protected:
+    void SetUp() override {
+        std::filesystem::remove_all(cache_dir);
+        std::filesystem::create_directories(cache_dir);
+        Common::FS::SetUserPath(Common::FS::PathType::CacheDir, cache_dir);
+        RasterizerTest::SetUp();
+    }
+    void TearDown() override {
+        RasterizerTest::TearDown();
+        Common::FS::SetUserPath(Common::FS::PathType::CacheDir, saved_cache_dir);
+        std::filesystem::remove_all(cache_dir);
+    }
+
+    // The emulator ends and starts again.
+    void Restart() {
+        RasterizerTest::TearDown();
+        guest = 0;
+        phys = PAddr(-1);
+        RasterizerTest::SetUp();
+    }
+    u32 NumCompiled() {
+        return rasterizer->GetPipelineCache().NumModules();
+    }
+    // Two pipelines of two vertex shaders and a pixel shader.
+    void Draw() {
+        SetTarget();
+        SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+        Regs().num_interp = 0;
+        SetVertexShader(VsTriangle, false);
+        Submit(DrawAuto());
+        EXPECT_EQ(Rgba(Pixel(30, 20))[0], 0xFFu);
+        std::fill_n(Target(), Width * Height, Cleared);
+        constexpr std::array<float, 9> Corner = {-1.0f, -1.0f, 0.0f, 1.0f, -1.0f,
+                                                 0.0f,  -1.0f, 1.0f, 0.0f};
+        SetVertexShader(VsFetch, true, Corner);
+        Submit(DrawAuto());
+        EXPECT_EQ(Rgba(Pixel(2, 2))[0], 0xFFu);
+        EXPECT_EQ(Pixel(Width - 3, Height - 3), Cleared);
+        EXPECT_TRUE(NoValidationErrors());
+    }
+
+    const RunningGame game{"PPSA01234"};
+    const std::filesystem::path saved_cache_dir =
+        Common::FS::GetUserPath(Common::FS::PathType::CacheDir);
+    const std::filesystem::path cache_dir =
+        std::filesystem::path{testing::TempDir()} / "shadps5_shader_cache";
+    const std::filesystem::path file = cache_dir / "PPSA01234" / "shaders.bin";
+    const std::filesystem::path mark = cache_dir / "PPSA01234" / "shaders.loading";
+};
+
+TEST_F(ShaderCacheTest, CompilesNothingTheSecondTime) {
+    Draw();
+    EXPECT_EQ(NumCompiled(), 3u);
+    EXPECT_FALSE(std::filesystem::exists(mark));
+    Restart();
+    Draw();
+    EXPECT_EQ(NumCompiled(), 0u);
+
+    // A new shader is added to it, and the vertex shader with the bindings that come after its.
+    SetPixelShader(PsTexture, 16, AmdGpu::ShaderExportFormat::ABGR_FP16);
+    SetTexture(0x40302010);
+    Submit(DrawAuto());
+    EXPECT_EQ(Pixel(2, 2), 0x40302010u);
+    EXPECT_EQ(NumCompiled(), 2u);
+    Restart();
+    Draw();
+    SetPixelShader(PsTexture, 16, AmdGpu::ShaderExportFormat::ABGR_FP16);
+    SetTexture(0x40302010);
+    Submit(DrawAuto());
+    EXPECT_EQ(Pixel(2, 2), 0x40302010u);
+    EXPECT_EQ(NumCompiled(), 0u);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+TEST_F(ShaderCacheTest, KeepsWhatsBeforeABrokenRecord) {
+    Draw();
+    Restart();
+    const auto size = std::filesystem::file_size(file);
+    // The emulator ended while it wrote the last pipeline.
+    std::filesystem::resize_file(file, size - 1);
+    Restart();
+    Draw();
+    EXPECT_EQ(NumCompiled(), 0u);
+    EXPECT_EQ(std::filesystem::file_size(file), size);
+
+    // A byte in the middle changed: it isn't used from there on.
+    {
+        std::fstream stream{file, std::ios::in | std::ios::out | std::ios::binary};
+        stream.seekg(size / 2);
+        const char byte = static_cast<char>(stream.get() ^ 1);
+        stream.seekp(size / 2);
+        stream.put(byte);
+    }
+    Restart();
+    Draw();
+    EXPECT_GT(NumCompiled(), 0u);
+    Restart();
+    Draw();
+    EXPECT_EQ(NumCompiled(), 0u);
+}
+
+TEST_F(ShaderCacheTest, StartsAnew) {
+    Draw();
+    // The last run ended while it loaded the cache.
+    std::ofstream{mark} << 1;
+    Restart();
+    EXPECT_FALSE(std::filesystem::exists(mark));
+    Draw();
+    EXPECT_EQ(NumCompiled(), 3u);
+
+    // The file is from another computer.
+    std::filesystem::remove(cache_dir / "shader_cache.key");
+    Restart();
+    Draw();
+    EXPECT_EQ(NumCompiled(), 3u);
+
+    // Another setting that shaders are translated by.
+    const bool direct_memory = EmulatorSettings.IsDirectMemoryAccessEnabled();
+    EmulatorSettings.SetDirectMemoryAccessEnabled(!direct_memory);
+    Restart();
+    EmulatorSettings.SetDirectMemoryAccessEnabled(direct_memory);
+    Draw();
+    EXPECT_EQ(NumCompiled(), 3u);
+
+    // It's off.
+    std::filesystem::remove(file);
+    EmulatorSettings.SetPipelineCacheEnabled(false);
+    Restart();
+    Draw();
+    EmulatorSettings.SetPipelineCacheEnabled(true);
+    EXPECT_EQ(NumCompiled(), 3u);
+    EXPECT_FALSE(std::filesystem::exists(file));
 }
 
 // With a null GPU, the rasterizer isn't bound: nothing's compiled or drawn.

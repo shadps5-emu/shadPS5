@@ -9,6 +9,7 @@
 //   the
 //               shader has them. Offsets past the end give zeros, as do pointers that are null, and
 //               a read that faults is tried again for the next draw.
+//   2026-12-30  The shader cache's walkers have their faults handled too.
 
 #include <algorithm>
 #include <optional>
@@ -201,6 +202,21 @@ static constexpr u32 MAX_OFFSET = 0x10000000;
 // Where null pointers go.
 alignas(8) static constexpr std::array<u8, MIN_POINTER> g_null_memory{};
 
+namespace {
+bool SrtWalkerSignalHandler(void* context, void* fault_address);
+}
+
+// Before the first walker is there.
+static void RegisterSrtSignalHandler() {
+    if (g_srt_codegen_start == nullptr) {
+        g_srt_codegen_start = g_srt_codegen.getCurr();
+        auto* signals = Core::Signals::Instance();
+        // Call after the memory invalidation handler
+        constexpr u32 priority = 1;
+        signals->RegisterAccessViolationHandler(SrtWalkerSignalHandler, priority);
+    }
+}
+
 // The walker's reads that faulted since it was called, with the instructions that were there.
 struct FaultedRead {
     u8* code;
@@ -212,6 +228,7 @@ static boost::container::static_vector<FaultedRead, 256> g_faulted_reads;
 namespace Shader {
 
 PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
+    RegisterSrtSignalHandler();
     const auto func_addr = (PFN_SrtWalker)g_srt_codegen.getCurr();
     g_srt_codegen.db(ptr, size);
     g_srt_codegen.ready();
@@ -253,7 +270,7 @@ static void DumpSrtProgram(const Shader::Info& info, const u8* code, size_t code
     }
 }
 
-static bool SrtWalkerSignalHandler(void* context, void* fault_address) {
+bool SrtWalkerSignalHandler(void* context, void* fault_address) {
     // Only handle if the fault address is within the SRT code range
     const u8* code_start = g_srt_codegen_start;
     const u8* code_end = code_start + g_srt_codegen.getSize();
@@ -938,14 +955,7 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
         return;
     }
 
-    // Register the signal handler for SRT walker, if not already registered
-    if (g_srt_codegen_start == nullptr) {
-        g_srt_codegen_start = c.getCurr();
-        auto* signals = Core::Signals::Instance();
-        // Call after the memory invalidation handler
-        constexpr u32 priority = 1;
-        signals->RegisterAccessViolationHandler(SrtWalkerSignalHandler, priority);
-    }
+    RegisterSrtSignalHandler();
 
     info.srt_info.walker_func = c.getCurr<PFN_SrtWalker>();
     pass_info.dst_off_dw = NUM_USER_DATA_REGS;

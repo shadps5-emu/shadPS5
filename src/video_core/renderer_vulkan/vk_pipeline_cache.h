@@ -16,6 +16,7 @@
 //   2026-12-24  Geometry shaders run as mesh shaders; SkipGeometryProgram, for those that can't.
 //   2026-12-25  Whether the vertex shader culls its primitives.
 //   2026-12-26  JoinHalves.
+//   2026-12-30  The shader cache on disk.
 
 #pragma once
 
@@ -38,9 +39,14 @@
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
+#include "video_core/shader_cache_file.h"
 
 namespace AmdGpu {
 struct Oberon;
+}
+
+namespace Serialization {
+struct Archive;
 }
 
 namespace Shader {
@@ -121,7 +127,7 @@ public:
         return modules;
     }
 
-    /// The shader modules compiled so far, permutations included.
+    /// The shader modules compiled so far, permutations included, but not those of the disk cache.
     u32 NumModules() const {
         return num_modules;
     }
@@ -141,7 +147,21 @@ private:
                     std::string_view ext);
     vk::ShaderModule CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
                                    const std::span<const u32>& code, size_t perm_idx,
-                                   Shader::Backend::Bindings& binding);
+                                   Shader::Backend::Bindings& binding, std::vector<u32>& spv);
+    void DestroyModules();
+
+    /// Makes the shaders and pipelines the game had the last time, and saves new ones from then on.
+    void OpenDiskCache();
+    bool IsThisEnvironment(std::span<const u8> saved) const;
+    /// By their stage hashes in the pipelines' keys.
+    using CachedModules = std::unordered_map<u64, std::pair<Program*, vk::ShaderModule>>;
+    void SaveModule(const Program& program, size_t perm_idx, std::span<const u32> spv);
+    bool LoadModule(Serialization::Archive& ar, CachedModules& cached_modules);
+    void SaveGraphicsPipeline(const GraphicsPipeline::SerializationSupport& sdata);
+    bool LoadGraphicsPipeline(Serialization::Archive& ar, const CachedModules& cached_modules);
+    void SaveComputePipeline(const ComputePipelineKey& key, const Shader::Info& info, bool wave32);
+    bool LoadComputePipeline(Serialization::Archive& ar, const CachedModules& cached_modules);
+
     const Shader::RuntimeInfo& BuildRuntimeInfo(Shader::HwStage stage, Shader::SwStage l_stage);
 
 private:
@@ -171,6 +191,7 @@ private:
     Shader::Gcn::FetchShaderData* fetch_shader{};
     GraphicsPipelineKey graphics_key{};
     u32 num_modules{};
+    std::unique_ptr<VideoCore::ShaderCacheFile> disk_cache; // null when it isn't used
 };
 
 } // namespace Vulkan
