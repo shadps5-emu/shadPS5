@@ -9,6 +9,7 @@
 //               drawn over, not cleared. The layout isn't
 //               saved at quick_exit: ImGui saves it itself, every 5 seconds and at shutdown.
 //   2026-12-23  The layers are told of the shutdown.
+//   2026-12-30  Square doesn't open ImGui's menu, now that the gamepads give it.
 
 #include <algorithm>
 #include <atomic>
@@ -260,6 +261,7 @@ ImGuiID NewFrame(bool is_reusing_frame) {
     Sdl::NewFrame(is_reusing_frame);
     ImGui::NewFrame();
     SetKeyOwner(ImGuiKey_GamepadFaceUp, ImHashStr("shadps4/pad"));
+    SetKeyOwner(ImGuiKey_GamepadFaceLeft, ImHashStr("shadps4/pad"));
 
     ImGuiWindowFlags flags =
         ImGuiDockNodeFlags_PassthruCentralNode | ImGuiDockNodeFlags_AutoHideTabBar;

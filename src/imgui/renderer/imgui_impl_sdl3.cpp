@@ -9,6 +9,7 @@
 //   2026-12-08  Text input is started and stopped on the main thread without waiting for it:
 //               the main thread may be waiting for the frame's lock to pass on an event.
 //   2026-12-26  The frame rate is DebugState's.
+//   2026-12-30  Square too, for the keyboard dialog: NewFrame() keeps it from opening ImGui's menu.
 
 // Based on imgui_impl_sdl3.cpp from Dear ImGui repository
 
@@ -769,8 +770,8 @@ static void UpdateGamepads() {
         is_circle_enter ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST;
     UpdateGamepadButton(bd, io, ImGuiKey_GamepadStart, SDL_GAMEPAD_BUTTON_START);
     UpdateGamepadButton(bd, io, ImGuiKey_GamepadBack, SDL_GAMEPAD_BUTTON_BACK);
-    /*UpdateGamepadButton(bd, io, ImGuiKey_GamepadFaceLeft,
-                        SDL_GAMEPAD_BUTTON_WEST); // Xbox X, PS Square*/ // Disable to avoid menu toggle
+    UpdateGamepadButton(bd, io, ImGuiKey_GamepadFaceLeft,
+                        SDL_GAMEPAD_BUTTON_WEST); // Xbox X, PS Square
     UpdateGamepadButton(bd, io, ImGuiKey_GamepadFaceRight, back_button);
     UpdateGamepadButton(bd, io, ImGuiKey_GamepadFaceUp,
                         SDL_GAMEPAD_BUTTON_NORTH); // Xbox Y, PS Triangle

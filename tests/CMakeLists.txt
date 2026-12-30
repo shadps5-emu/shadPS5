@@ -260,6 +260,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/save_data/savedata.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/common_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/error_dialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/ime_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/message_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/save_data_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/system_service/system_service.cpp
@@ -392,6 +393,7 @@ set(PRESENT_SOURCES
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_instance.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_platform.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/error_dialog_ui.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/ime_dialog_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/message_dialog_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_presenter.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_shader_util.cpp
@@ -603,6 +605,7 @@ set(MESSAGE_DIALOG_TEST_SOURCES
     ${ADDRESS_SPACE_SOURCES}
     ${SETTINGS_AND_LOG_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/error_dialog_ui.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/ime_dialog_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/message_dialog_ui.cpp
     stubs/gamepad_capture.cpp
 

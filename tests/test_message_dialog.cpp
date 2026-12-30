@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS5 Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <array>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <utility>
@@ -9,6 +12,8 @@
 #include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/dialogs/error_dialog.h"
 #include "core/libraries/dialogs/error_dialog_ui.h"
+#include "core/libraries/dialogs/ime_dialog.h"
+#include "core/libraries/dialogs/ime_dialog_ui.h"
 #include "core/libraries/dialogs/message_dialog.h"
 #include "core/libraries/dialogs/message_dialog_ui.h"
 #include "core/user_settings.h"
@@ -466,4 +471,258 @@ TEST(ErrorDialogTest, OpensAndIsDismissed) {
     EXPECT_FALSE(CommonDialog::IsOpen());
     EXPECT_EQ(sceErrorDialogGetStatus(), Status::NONE);
     EXPECT_FALSE(GetOpenDialog());
+}
+
+// The keyboard dialog, whose namespace has names like the message dialog's.
+namespace Ime = Libraries::ImeDialog;
+
+class ImeDialogTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        Ime::Reset();
+        CommonDialog::Reset();
+        ImGuiIO& io = ImGui::GetIO();
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+        io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    }
+    void TearDown() override {
+        ui.OnShutdown();
+        Ime::Reset();
+        CommonDialog::Reset();
+    }
+
+    void Open(const char16_t* text = u"", u32 max_length = 20) {
+        buffer.fill(u'#');
+        std::u16string start = text;
+        std::ranges::copy(start, buffer.begin());
+        buffer[start.size()] = u'\0';
+        param.max_text_length = max_length;
+        ASSERT_EQ(Ime::sceImeDialogInit(&param, nullptr), Ime::Error::OK);
+        // The field gets the keyboard.
+        Frame();
+        Frame();
+        Frame();
+    }
+    std::string Frame() {
+        return session.Frame([&] { ui.Draw(); });
+    }
+    void Press(std::initializer_list<ImGuiKey> keys) {
+        for (const auto key : keys) {
+            ImGui::GetIO().AddKeyEvent(key, true);
+            Frame();
+            ImGui::GetIO().AddKeyEvent(key, false);
+            Frame();
+        }
+        Frame();
+    }
+    void Type(const char* text) {
+        ImGui::GetIO().AddInputCharactersUTF8(text);
+        Frame();
+        Frame();
+    }
+    // The text the game has once the dialog has ended.
+    std::u16string Result(Ime::EndStatus expected = Ime::EndStatus::OK) {
+        EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::FINISHED);
+        Ime::DialogResult result{};
+        EXPECT_EQ(Ime::sceImeDialogGetResult(&result), Ime::Error::OK);
+        EXPECT_EQ(result.end_status, expected);
+        EXPECT_EQ(Ime::sceImeDialogTerm(), Ime::Error::OK);
+        EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::NONE);
+        return buffer.data();
+    }
+
+    TestImGui::Session session;
+    Ime::ImeDialogUi ui;
+    std::array<char16_t, Ime::MAX_TEXT_LENGTH + 1> buffer{};
+    Ime::Param param{.user_id = 0x10000000,
+                     .input_text_buffer = buffer.data(),
+                     .placeholder = u"Your name",
+                     .title = u"Name the hero"};
+};
+
+TEST_F(ImeDialogTest, States) {
+    Ime::DialogResult result{};
+    EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::NONE);
+    EXPECT_EQ(Ime::sceImeDialogGetResult(&result), Ime::Error::DIALOG_NOT_IN_USE);
+    EXPECT_EQ(Ime::sceImeDialogTerm(), Ime::Error::DIALOG_NOT_IN_USE);
+    EXPECT_EQ(Ime::sceImeDialogAbort(), Ime::Error::DIALOG_NOT_IN_USE);
+    EXPECT_EQ(Ime::sceImeDialogInit(nullptr, nullptr), Ime::Error::INVALID_ADDRESS);
+    const auto init_with = [&](auto change) {
+        param.max_text_length = 20;
+        auto changed = param;
+        change(changed);
+        return Ime::sceImeDialogInit(&changed, nullptr);
+    };
+    EXPECT_EQ(init_with([](auto& p) { p.type = Ime::Type{5}; }), Ime::Error::INVALID_TYPE);
+    EXPECT_EQ(init_with([](auto& p) { p.user_id = -1; }), Ime::Error::INVALID_USER_ID);
+    EXPECT_EQ(init_with([](auto& p) { p.max_text_length = 0; }),
+              Ime::Error::INVALID_MAX_TEXT_LENGTH);
+    EXPECT_EQ(init_with([](auto& p) { p.max_text_length = 2049; }),
+              Ime::Error::INVALID_MAX_TEXT_LENGTH);
+    EXPECT_EQ(init_with([](auto& p) { p.input_text_buffer = nullptr; }),
+              Ime::Error::INVALID_INPUT_TEXT_BUFFER);
+    EXPECT_EQ(init_with([](auto& p) { p.option = 5; }), Ime::Error::INVALID_PARAM);
+    EXPECT_FALSE(ui.ShouldKeepDrawing());
+
+    Open(u"Old");
+    EXPECT_EQ(Ime::sceImeDialogInit(&param, nullptr), Ime::Error::BUSY);
+    EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::RUNNING);
+    EXPECT_EQ(Ime::sceImeDialogGetResult(&result), Ime::Error::DIALOG_NOT_FINISHED);
+    EXPECT_EQ(Ime::sceImeDialogTerm(), Ime::Error::DIALOG_NOT_FINISHED);
+    EXPECT_TRUE(CommonDialog::IsOpen());
+    EXPECT_TRUE(ImGui::Core::IsGamepadInputCaptured());
+    EXPECT_NE(Frame().find("Name the hero"), std::string::npos);
+    u32 width = 0;
+    u32 height = 0;
+    EXPECT_EQ(Ime::sceImeDialogGetPanelSize(&param, &width, &height), Ime::Error::OK);
+    EXPECT_EQ(width, 793u);
+    EXPECT_EQ(height, 528u);
+    Type("er");
+    EXPECT_EQ(Ime::sceImeDialogAbort(), Ime::Error::OK);
+    EXPECT_FALSE(CommonDialog::IsOpen());
+    EXPECT_EQ(Ime::sceImeDialogAbort(), Ime::Error::DIALOG_NOT_RUNNING);
+    EXPECT_EQ(Result(Ime::EndStatus::ABORTED), u"Old");
+    Frame();
+    EXPECT_FALSE(ImGui::Core::IsGamepadInputCaptured());
+
+    Open();
+    EXPECT_EQ(Ime::sceImeDialogForceClose(), Ime::Error::OK);
+    EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::NONE);
+    EXPECT_FALSE(CommonDialog::IsOpen());
+}
+
+TEST_F(ImeDialogTest, TheComputersKeyboard) {
+    // What's there stays, and the caret is after it. Greek, and a surrogate pair in the old text.
+    Open(u"A\U0001F600");
+    Type("b \u03B1\u03B2");
+    Press({ImGuiKey_Backspace, ImGuiKey_LeftArrow});
+    Type("c");
+    Press({ImGuiKey_Enter});
+    EXPECT_EQ(Result(), u"A\U0001F600b c\u03B1");
+
+    // Space and the letters don't press the window's keys, and escape leaves the text as it was.
+    Open(u"Old");
+    Press({ImGuiKey_Space});
+    Type("x");
+    EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::RUNNING);
+    Press({ImGuiKey_Escape});
+    EXPECT_EQ(Result(Ime::EndStatus::USER_CANCELED), u"Old");
+
+    // No more than there's room for.
+    Open(u"", 4);
+    Type("abcdefgh");
+    Press({ImGuiKey_Enter});
+    EXPECT_EQ(Result(), u"abcd");
+    EXPECT_EQ(buffer[5], u'#');
+
+    param.type = Ime::Type::NUMBER;
+    Open();
+    Type("1a2 3");
+    Press({ImGuiKey_Enter});
+    EXPECT_EQ(Result(), u"123");
+
+    // Enter is a new line in a text of more than one.
+    param.type = Ime::Type::DEFAULT;
+    param.option = Ime::OPTION_MULTILINE;
+    Open();
+    Type("a");
+    Press({ImGuiKey_Enter});
+    Type("b");
+    EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::RUNNING);
+    Press({ImGuiKey_GamepadStart});
+    EXPECT_EQ(Result(), u"a\nb");
+}
+
+TEST_F(ImeDialogTest, TheGamepad) {
+    // The first letter is a capital. From 1: down to Q, right to W; the next one is small.
+    Open();
+    Press({ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadFaceDown,
+           ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceUp,
+           ImGuiKey_GamepadL2, ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceDown,
+           ImGuiKey_GamepadFaceDown});
+    // The one before the last goes.
+    Press({ImGuiKey_GamepadL1, ImGuiKey_GamepadFaceLeft, ImGuiKey_GamepadR1});
+    Type("!");
+    Press({ImGuiKey_GamepadStart});
+    EXPECT_EQ(Result(), u"We Ee!");
+
+    // Up from 1 is the last row, where the last key ends it.
+    param.option = Ime::OPTION_NO_AUTO_CAPITALIZATION;
+    Open(u"", 2);
+    Press({ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceDown,
+           ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadFaceDown});
+    EXPECT_EQ(Result(), u"11");
+
+    Open(u"Old");
+    Press({ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceRight});
+    EXPECT_EQ(Result(Ime::EndStatus::USER_CANCELED), u"Old");
+}
+
+// The button that made the game open the dialog is still down.
+TEST_F(ImeDialogTest, HeldButtons) {
+    for (const auto key : {ImGuiKey_Enter, ImGuiKey_GamepadFaceDown}) {
+        ImGui::GetIO().AddKeyEvent(key, true);
+        Open(u"Old");
+        for (u32 frame = 0; frame < 120; frame++) {
+            Frame();
+        }
+        EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::RUNNING);
+        ImGui::GetIO().AddKeyEvent(key, false);
+        Frame();
+        Frame();
+        Frame();
+        Type("er");
+        Press({ImGuiKey_Enter});
+        EXPECT_EQ(Result(), u"Older");
+    }
+}
+
+// A click on a key types it, and the field keeps the keyboard.
+TEST_F(ImeDialogTest, TheMouse) {
+    param.option = Ime::OPTION_NO_AUTO_CAPITALIZATION;
+    Open(u"x");
+    ImVec2 min;
+    ImVec2 max;
+    session.Frame([&] {
+        ui.Draw();
+        const auto* window = ImGui::FindWindowByName("Keyboard##ImeDialog");
+        ASSERT_NE(window, nullptr);
+        min = window->WorkRect.Min;
+        max = window->WorkRect.Max;
+    });
+    const float line = ImGui::GetTextLineHeightWithSpacing();
+    const float letter = (max.x - min.x) / 10.0f;
+    const float keys = max.y - line - 5.0f * 45.0f;
+    const auto click = [&](float x, float key_row) {
+        session.Click({min.x + letter * x, keys + key_row * 45.0f + 15.0f}, [&] { ui.Draw(); });
+        Frame();
+    };
+    click(2.5f, 0.0f); // 3
+    click(0.5f, 1.0f); // q
+    Type("y");
+    click(5.0f, 4.0f); // the space bar
+    click(9.5f, 4.0f); // done
+    EXPECT_EQ(Result(), u"x3qy ");
+}
+
+static s32 PS5_SYSV_ABI FilterDigits(char16_t* out_text, u32* out_length, const char16_t* text,
+                                     u32 length) {
+    // It may ask for the dialog's status.
+    EXPECT_NE(Ime::sceImeDialogGetStatus(), Ime::Status::NONE);
+    u32 count = 0;
+    for (u32 i = 0; i < length; i++) {
+        if (text[i] < u'0' || text[i] > u'9') {
+            out_text[count++] = text[i];
+        }
+    }
+    *out_length = count;
+    return 0;
+}
+
+TEST_F(ImeDialogTest, TheGamesFilter) {
+    param.filter = FilterDigits;
+    Open(u"a1");
+    Type("2b");
+    Press({ImGuiKey_Enter});
+    EXPECT_EQ(Result(), u"ab");
 }
