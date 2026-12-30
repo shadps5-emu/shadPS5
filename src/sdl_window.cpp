@@ -22,7 +22,17 @@
 //               overlay.
 //   2026-12-29  Post, for the launcher's commands.
 //   2026-12-30  The gamepads' touchpads.
+//   2026-12-30  On macOS Vulkan is the KosmicKrisp driver next to the executable, as in shadPS4.
 
+#ifdef __APPLE__
+#include <array>
+#include <cstddef>
+#include <cstdlib>
+#include <filesystem>
+#include <system_error>
+#include <mach-o/dyld.h>
+#include <sys/sysctl.h>
+#endif
 #include <memory>
 #include <string>
 #include <utility>
@@ -43,6 +53,37 @@
 
 namespace Frontend {
 
+#ifdef __APPLE__
+// macOS has no Vulkan: the build puts the loader and the KosmicKrisp driver next to the executable.
+// SDL loads Vulkan as it makes the window, so this comes before. Without them, as with
+// ENABLE_SYSTEM_VULKAN, SDL looks for the Mac's own.
+static void UseBundledVulkan() {
+    std::array<char, 4096> path{};
+    u32 size = path.size();
+    if (_NSGetExecutablePath(path.data(), &size) != 0) {
+        return;
+    }
+    std::error_code ec;
+    const auto dir = std::filesystem::canonical(path.data(), ec).parent_path();
+    const auto loader = dir / "libvulkan.dylib";
+    const auto driver = dir / "kosmickrisp_mesa_icd.json";
+    if (ec || !std::filesystem::exists(loader, ec) || !std::filesystem::exists(driver, ec)) {
+        LOG_INFO(Frontend, "No Vulkan driver next to the emulator, using the Mac's own");
+        return;
+    }
+    // Even over a Vulkan SDK's, which has another driver.
+    setenv("VK_DRIVER_FILES", driver.c_str(), 1);
+    SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, loader.c_str());
+
+    int is_translated = 0;
+    std::size_t length = sizeof(is_translated);
+    if (sysctlbyname("sysctl.proc_translated", &is_translated, &length, nullptr, 0) != 0 ||
+        is_translated == 0) {
+        LOG_ERROR(Frontend, "The KosmicKrisp Vulkan driver only supports Macs with Apple Silicon");
+    }
+}
+#endif
+
 std::unique_ptr<WindowSDL> WindowSDL::Create(s32 width, s32 height, std::string_view window_title) {
     std::unique_ptr<WindowSDL> window{new WindowSDL(width, height)};
     if (!window->Init(window_title)) {
@@ -58,6 +99,9 @@ bool WindowSDL::Init(std::string_view window_title) {
         LOG_ERROR(Frontend, "Failed to set SDL window hint: {}", SDL_GetError());
         return false;
     }
+#ifdef __APPLE__
+    UseBundledVulkan();
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         LOG_ERROR(Frontend, "Failed to initialize SDL video subsystem: {}", SDL_GetError());
         return false;

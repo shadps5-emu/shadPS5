@@ -72,3 +72,9 @@
 [submodule "externals/LibAtrac9"]
 	path = externals/LibAtrac9
 	url = https://github.com/shadexternals/LibAtrac9.git
+[submodule "externals/mesa-kosmickrisp"]
+	path = externals/mesa-kosmickrisp
+	url = https://github.com/shadexternals/mesa-kosmickrisp.git
+[submodule "externals/vulkan-loader"]
+	path = externals/vulkan-loader
+	url = https://github.com/shadexternals/Vulkan-Loader.git

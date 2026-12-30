@@ -186,6 +186,13 @@ if (NOT TARGET Vulkan::Headers)
     add_subdirectory(vulkan-headers)
 endif()
 
+# macOS' Vulkan: the loader, and the KosmicKrisp driver
+if (APPLE AND NOT ENABLE_SYSTEM_VULKAN AND NOT ENABLE_TESTS)
+    add_subdirectory(vulkan-loader EXCLUDE_FROM_ALL)
+    add_subdirectory(mesa-kosmickrisp)
+    set(KOSMICKRISP_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/mesa-kosmickrisp/outputs" PARENT_SCOPE)
+endif()
+
 # Dear ImGui
 add_library(Dear_ImGui
         imgui/imgui.cpp

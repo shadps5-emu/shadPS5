@@ -9,6 +9,11 @@ include_directories(SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/externals/boost-pfr/incl
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
+if (APPLE)
+    # KosmicKrisp, the Vulkan driver, needs it.
+    set(CMAKE_OSX_DEPLOYMENT_TARGET 26.0 CACHE STRING "")
+endif()
+
 if (NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
@@ -16,6 +21,9 @@ endif()
 project(shadPS5 CXX C ASM)
 
 option(ENABLE_TESTS "Build unit tests (requires the externals/googletest submodule)" OFF)
+
+include(CMakeDependentOption)
+cmake_dependent_option(ENABLE_SYSTEM_VULKAN "Use the Mac's own Vulkan instead of building KosmicKrisp" OFF APPLE OFF)
 
 # generate git revision information
 include("${CMAKE_CURRENT_SOURCE_DIR}/externals/cmake-modules/GetGitRevisionDescription.cmake")
@@ -892,6 +900,26 @@ if (WIN32)
 endif()
 
 install(TARGETS shadPS5 RUNTIME DESTINATION .)
+
+# macOS has no Vulkan: the loader and the KosmicKrisp driver go next to the executable, as in
+# shadPS4. sdl_window.cpp finds them there.
+if (APPLE AND NOT ENABLE_SYSTEM_VULKAN)
+    set(VULKAN_FILES)
+    function(shadps5_vulkan_file name source)
+        set(dest "${CMAKE_CURRENT_BINARY_DIR}/${name}")
+        add_custom_command(OUTPUT "${dest}" DEPENDS ${ARGN}
+                           COMMAND ${CMAKE_COMMAND} -E copy "${source}" "${dest}")
+        set(VULKAN_FILES ${VULKAN_FILES} "${dest}" PARENT_SCOPE)
+    endfunction()
+    shadps5_vulkan_file(libvulkan.dylib "$<TARGET_FILE:vulkan>" vulkan)
+    foreach (name libvulkan_kosmickrisp.dylib kosmickrisp_mesa_icd.json)
+        set(source "${KOSMICKRISP_OUTPUT_DIR}/${name}")
+        shadps5_vulkan_file(${name} "${source}" "${source}" kosmickrisp)
+    endforeach()
+    add_custom_target(CopyVulkanDriver DEPENDS ${VULKAN_FILES})
+    add_dependencies(shadPS5 CopyVulkanDriver)
+    install(FILES ${VULKAN_FILES} DESTINATION .)
+endif()
 
 else()
     enable_testing()

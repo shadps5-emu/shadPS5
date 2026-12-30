@@ -5,7 +5,7 @@
 //   2026-12-07  From shadPS4's vk_platform.cpp: the debug callback and layer checks as they are.
 //               SDL loads Vulkan, names the instance's extensions and makes the surface, for
 //               every platform and SDL's offscreen driver. Failures return a null handle instead
-//               of stopping. No layer settings, crash diagnostics, HDR or MoltenVK path yet.
+//               of stopping. No layer settings, crash diagnostics or HDR yet.
 //   2026-12-18  ValidationErrorCount: the errors the debug callback has had, for tests and logs to
 //               check the SPIR-V the recompiler makes.
 //   2026-12-29  AddressLog: what the device's addresses are of, for a lost device.
