@@ -5,8 +5,13 @@
 //   2026-12-24  libSceNpEntitlementAccess's sceNpEntitlementAccessInitialize and
 //               sceNpEntitlementAccessGetAddcontEntitlementInfoList.
 //   2026-12-25  sceNpEntitlementAccessGetAddcontEntitlementInfo.
+//   2026-12-30  The additional content that's installed, the functions that ask for a user's, and
+//               sceNpEntitlementAccessGetEntitlementKey.
 
 #pragma once
+
+#include <algorithm>
+#include <string_view>
 
 #include "common/types.h"
 
@@ -28,6 +33,19 @@ struct ProsperoNpUnifiedEntitlementLabel {
     char data[17];
     u8 padding[3];
 };
+static_assert(sizeof(ProsperoNpUnifiedEntitlementLabel) == 20);
+
+[[nodiscard]] inline std::string_view LabelText(const ProsperoNpUnifiedEntitlementLabel& label) {
+    return {label.data, std::ranges::find(label.data, '\0')};
+}
+
+// With files of its own, or a license for what the game has already.
+constexpr u32 PROSPERO_NP_ENTITLEMENT_ACCESS_PACKAGE_TYPE_PSAC = 2;
+constexpr u32 PROSPERO_NP_ENTITLEMENT_ACCESS_PACKAGE_TYPE_PSAL = 3;
+
+struct ProsperoNpEntitlementAccessEntitlementKey {
+    u8 data[16];
+};
 
 struct ProsperoNpEntitlementAccessAddcontEntitlementInfo {
     ProsperoNpUnifiedEntitlementLabel entitlement_label;
@@ -46,6 +64,15 @@ s32 PS5_SYSV_ABI sceNpEntitlementAccessGetAddcontEntitlementInfoList(
 s32 PS5_SYSV_ABI sceNpEntitlementAccessGetAddcontEntitlementInfo(
     u32 service_label, const ProsperoNpUnifiedEntitlementLabel* entitlement_label,
     ProsperoNpEntitlementAccessAddcontEntitlementInfo* info);
+s32 PS5_SYSV_ABI sceNpEntitlementAccessGetAddcontEntitlementInfoListIndividual(
+    s32 user_id, u32 service_label, ProsperoNpEntitlementAccessAddcontEntitlementInfo* list,
+    u32 list_num, u32* hit_num);
+s32 PS5_SYSV_ABI sceNpEntitlementAccessGetAddcontEntitlementInfoIndividual(
+    s32 user_id, u32 service_label, const ProsperoNpUnifiedEntitlementLabel* entitlement_label,
+    ProsperoNpEntitlementAccessAddcontEntitlementInfo* info);
+s32 PS5_SYSV_ABI sceNpEntitlementAccessGetEntitlementKey(
+    u32 service_label, const ProsperoNpUnifiedEntitlementLabel* entitlement_label,
+    ProsperoNpEntitlementAccessEntitlementKey* key);
 
 void RegisterLib(HleModuleDefinition& module);
 

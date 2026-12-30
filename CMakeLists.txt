@@ -381,6 +381,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/libc_internal/libc_internal.cpp
          src/core/libraries/libc_internal/libc_internal.h
          src/core/libraries/libs.cpp
+         src/core/libraries/app_content/addcont.cpp
+         src/core/libraries/app_content/addcont.h
          src/core/libraries/app_content/app_content.cpp
          src/core/libraries/app_content/app_content.h
          src/core/libraries/network/net.cpp

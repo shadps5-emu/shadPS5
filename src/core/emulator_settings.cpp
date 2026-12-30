@@ -378,6 +378,15 @@ void EmulatorSettingsImpl::SetGameInstallDirs(const std::vector<fs::path>& dirs)
     }
 }
 
+fs::path EmulatorSettingsImpl::GetAddonInstallDir() const {
+    const auto& dir = m_general.addon_install_dir.value;
+    return dir.empty() ? Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "addcont" : dir;
+}
+
+void EmulatorSettingsImpl::SetAddonInstallDir(const fs::path& dir) {
+    m_general.addon_install_dir.value = dir;
+}
+
 fs::path EmulatorSettingsImpl::GetSysFwDir() const {
     const auto& dir = m_general.sys_fw_dir.value;
     const auto default_dir =

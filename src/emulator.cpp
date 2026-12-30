@@ -37,6 +37,7 @@
 #include "core/kernel/exec.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/agc/agc.h"
+#include "core/libraries/app_content/addcont.h"
 #include "core/libraries/app_content/app_content.h"
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/dialogs/common_dialog.h"
@@ -144,6 +145,8 @@ void Emulator::ReleaseGame() {
     Libraries::Np::NpTrophy2::Reset();
     Libraries::Np::NpUniversalDataSystem::Reset();
     Libraries::Np::Trophies::Reset();
+    // Its additional content.
+    Libraries::AppContent::ResetAddcont();
     // Its network objects.
     Libraries::Net::Reset();
     // The system modules the last game loaded.
@@ -479,6 +482,9 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
         const std::string data_name = id.empty() ? "unknown" : id;
         Libraries::AppContent::SetDataFolders(Common::FS::GetPs5Path("/user/download") / data_name,
                                               Common::FS::GetPs5Path("/user/temp") / data_name);
+        if (!id.empty()) {
+            Libraries::AppContent::LoadAddcont(EmulatorSettings.GetAddonInstallDir() / id);
+        }
         auto& process = CurProc();
         Libraries::InitHLELibs(process.hle_modules);
         // execve: the eboot, libkernel and the stack. The game's other modules are loaded by

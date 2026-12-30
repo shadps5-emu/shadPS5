@@ -453,6 +453,17 @@ TEST_F(SettingsTest, SaveAndLoadRoundTrip) {
     EXPECT_NE(saved.get<std::string>().find(greek), std::string::npos);
 }
 
+TEST_F(SettingsTest, TheDlcFolder) {
+    ASSERT_TRUE(settings.Load());
+    EXPECT_EQ(settings.GetAddonInstallDir(),
+              Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "addcont");
+    settings.SetAddonInstallDir(root / "dlc");
+    ASSERT_TRUE(settings.Save());
+    EmulatorSettingsImpl loaded;
+    ASSERT_TRUE(loaded.Load());
+    EXPECT_EQ(loaded.GetAddonInstallDir(), root / "dlc");
+}
+
 TEST_F(SettingsTest, TheSystemFirmwareFolder) {
     const auto default_dir =
         Common::FS::GetUserPath(Common::FS::PathType::UserDir) / Common::FS::PS5_DIR;

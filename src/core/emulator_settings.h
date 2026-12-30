@@ -20,7 +20,7 @@
 //   2026-12-29  The games' own settings, as shadPS4's custom_configs, but only the values that a
 //               game has are in its file.
 //   2026-12-29  shadPS4's vkcrash_diagnostic_enabled.
-//   2026-12-30  sys_fw_dir, the PS5's root folder.
+//   2026-12-30  sys_fw_dir, the PS5's root folder, and addon_install_dir, the DLC folder.
 
 #pragma once
 
@@ -146,6 +146,7 @@ struct GeneralSettings {
     Setting<std::vector<GameInstallDir>> install_dirs;
     // The PS5's root folder: its system modules, and the users with their save data and trophies.
     // Empty is the user folder's sys_fw.
+    Setting<std::filesystem::path> addon_install_dir;
     Setting<std::filesystem::path> sys_fw_dir;
     Setting<bool> show_fps_counter{false};
     // The system language, as sceSystemServiceParamGetInt gives it: 1 is English (US).
@@ -169,7 +170,8 @@ struct GeneralSettings {
     // overwritten when the GPU's memory is accessed. Loading takes longer with it.
     Setting<bool> redzone_patches{true}; // specific
 
-    // Not install_dirs, where the games are found, and sys_fw_dir, which is the console's.
+    // Not install_dirs and addon_install_dir, where games and DLC are found, and sys_fw_dir, which
+    // is the console's.
     static constexpr auto GameSettings() {
         return std::tuple{
             GAME_SETTING(GeneralSettings, show_fps_counter),
@@ -186,9 +188,9 @@ struct GeneralSettings {
         };
     }
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GeneralSettings, install_dirs, sys_fw_dir, show_fps_counter,
-                                   console_language, date_format, time_format, time_zone,
-                                   summertime_auto, volume_slider, trophy_popup_disabled,
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GeneralSettings, install_dirs, addon_install_dir, sys_fw_dir,
+                                   show_fps_counter, console_language, date_format, time_format,
+                                   time_zone, summertime_auto, volume_slider, trophy_popup_disabled,
                                    trophy_notification_duration, trophy_notification_side,
                                    redzone_patches)
 
@@ -449,6 +451,10 @@ public:
     void SetGameInstallDirs(const std::vector<std::filesystem::path>& dirs); // All enabled
     void RemoveGameInstallDir(const std::filesystem::path& dir);
     void SetGameInstallDirEnabled(const std::filesystem::path& dir, bool enabled);
+
+    // The DLC folder, with one for each title ID: addon_install_dir, or the user folder's addcont.
+    std::filesystem::path GetAddonInstallDir() const;
+    void SetAddonInstallDir(const std::filesystem::path& dir);
 
     // The PS5's root folder: sys_fw_dir, or the user folder's sys_fw when it's empty or not there.
     std::filesystem::path GetSysFwDir() const;

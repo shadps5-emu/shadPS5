@@ -248,6 +248,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/sysmodule/sysmodule_internal.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/network/net.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/network/netctl.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/app_content/addcont.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/app_content/app_content.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/np/np_entitlement_access.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/np/np_game_intent.cpp

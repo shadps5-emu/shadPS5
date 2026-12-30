@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -13,6 +14,7 @@
 
 #include "common/singleton.h"
 #include "core/file_sys/fs.h"
+#include "core/libraries/app_content/addcont.h"
 #include "core/libraries/app_content/app_content.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/np/np_entitlement_access.h"
@@ -722,6 +724,131 @@ TEST(EntitlementTest, NoAdditionalContent) {
     EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfo(0, &label, &info),
               PROSPERO_NP_ENTITLEMENT_ACCESS_ERROR_NO_ENTITLEMENT);
     EXPECT_EQ(info.download_status, 0u);
+}
+
+// Additional content as shadLauncher5 installs it: a folder for each, in the game's.
+class AddcontTest : public testing::Test {
+protected:
+    using Label = Libraries::Np::NpEntitlementAccess::ProsperoNpUnifiedEntitlementLabel;
+    using MountPoint = Libraries::AppContent::ProsperoAppContentMountPoint;
+
+    void SetUp() override {
+        std::filesystem::remove_all(root);
+        Add("b", "UP0000-PPSA01234_00-LICENSEONLY00001");
+        Add("a", "UP0000-PPSA01234_00-WITHFILES0000001");
+        std::ofstream{root / "a" / "data.bin"} << "data";
+        // Not usable: the same one again, no param.json, and no label.
+        Add("c", "UP0000-PPSA01234_00-WITHFILES0000001");
+        std::filesystem::create_directories(root / "d");
+        Add("e", "UP0000-PPSA01234_00");
+        std::ofstream{root / "file.txt"} << 1;
+        Libraries::AppContent::LoadAddcont(root);
+    }
+    void TearDown() override {
+        Libraries::AppContent::ResetAddcont();
+        std::filesystem::remove_all(root);
+    }
+    void Add(const std::string& folder, const std::string& content_id) {
+        std::filesystem::create_directories(root / folder / "sce_sys");
+        std::ofstream{root / folder / "sce_sys" / "param.json"} << "{\"contentId\":\"" << content_id
+                                                                << "\"}";
+    }
+
+    const std::filesystem::path root =
+        std::filesystem::path{testing::TempDir()} / "shadps5_addcont" / "PPSA01234";
+    const Label files{.data = "WITHFILES0000001"};
+    const Label license{.data = "LICENSEONLY00001"};
+    const Label missing{.data = "MISSING000000001"};
+    Core::FileSys::MntPoints* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+};
+
+TEST_F(AddcontTest, Entitlements) {
+    using namespace Libraries::Np::NpEntitlementAccess;
+    std::array<ProsperoNpEntitlementAccessAddcontEntitlementInfo, 3> list{};
+    u32 count = 0;
+    EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfoList(0, nullptr, 0, &count),
+              PROSPERO_OK);
+    EXPECT_EQ(count, 2u);
+    // Less room than there are.
+    EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfoList(0, list.data(), 1, &count),
+              PROSPERO_OK);
+    EXPECT_EQ(count, 2u);
+    EXPECT_STREQ(list[0].entitlement_label.data, files.data);
+    EXPECT_STREQ(list[1].entitlement_label.data, "");
+    EXPECT_EQ(
+        sceNpEntitlementAccessGetAddcontEntitlementInfoListIndividual(1, 0, list.data(), 3, &count),
+        PROSPERO_OK);
+    EXPECT_EQ(count, 2u);
+    EXPECT_EQ(list[0].package_type, 2u);
+    EXPECT_EQ(list[0].download_status, 4u);
+    EXPECT_STREQ(list[1].entitlement_label.data, license.data);
+    EXPECT_EQ(list[1].package_type, 3u);
+    EXPECT_EQ(list[1].download_status, 0u);
+    EXPECT_STREQ(list[2].entitlement_label.data, "");
+    EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfoList(1, list.data(), 3, &count),
+              PROSPERO_OK);
+    EXPECT_EQ(count, 0u) << "another service's";
+
+    ProsperoNpEntitlementAccessAddcontEntitlementInfo info{};
+    EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfo(0, &license, &info), PROSPERO_OK);
+    EXPECT_STREQ(info.entitlement_label.data, license.data);
+    EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfoIndividual(1, 0, &files, &info),
+              PROSPERO_OK);
+    EXPECT_EQ(info.package_type, 2u);
+    EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfoIndividual(-1, 0, &files, &info),
+              PROSPERO_NP_ENTITLEMENT_ACCESS_ERROR_PARAMETER);
+    constexpr s32 NOT_THERE = PROSPERO_NP_ENTITLEMENT_ACCESS_ERROR_NO_ENTITLEMENT;
+    EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfo(0, &missing, &info), NOT_THERE);
+    EXPECT_EQ(sceNpEntitlementAccessGetAddcontEntitlementInfo(1, &files, &info), NOT_THERE);
+    ProsperoNpEntitlementAccessEntitlementKey key{};
+    EXPECT_EQ(sceNpEntitlementAccessGetEntitlementKey(0, &files, &key), NOT_THERE);
+}
+
+TEST_F(AddcontTest, Mount) {
+    using namespace Libraries::AppContent;
+    std::array<ProsperoAppContentAddcontInfo, 2> list{};
+    u32 count = 0;
+    EXPECT_EQ(sceAppContentGetAddcontInfoList(0, nullptr, 0, nullptr),
+              PROSPERO_APP_CONTENT_ERROR_PARAMETER);
+    EXPECT_EQ(sceAppContentGetAddcontInfoList(0, nullptr, 0, &count), PROSPERO_OK);
+    EXPECT_EQ(count, 2u);
+    EXPECT_EQ(sceAppContentGetAddcontInfoList(0, list.data(), 2, nullptr), PROSPERO_OK);
+    EXPECT_EQ(list[0].status, 4u);
+    EXPECT_EQ(list[1].status, 0u);
+    ProsperoAppContentAddcontInfo info{};
+    EXPECT_EQ(sceAppContentGetAddcontInfo(0, &files, &info), PROSPERO_OK);
+    EXPECT_STREQ(info.entitlement_label.data, files.data);
+    EXPECT_EQ(sceAppContentGetAddcontInfo(0, &missing, &info),
+              PROSPERO_APP_CONTENT_ERROR_DRM_NO_ENTITLEMENT);
+
+    MountPoint point{"/none"};
+    EXPECT_EQ(sceAppContentAddcontMount(0, nullptr, &point), PROSPERO_APP_CONTENT_ERROR_PARAMETER);
+    EXPECT_EQ(sceAppContentAddcontMount(0, &missing, &point), PROSPERO_APP_CONTENT_ERROR_NOT_FOUND);
+    EXPECT_EQ(sceAppContentAddcontMount(0, &license, &point), PROSPERO_APP_CONTENT_ERROR_NOT_FOUND);
+    EXPECT_STREQ(point.data, "/none");
+    EXPECT_EQ(sceAppContentAddcontUnmount(&point), PROSPERO_APP_CONTENT_ERROR_NOT_MOUNTED);
+
+    ASSERT_EQ(sceAppContentAddcontMount(0, &files, &point), PROSPERO_OK);
+    EXPECT_STREQ(point.data, "/addcont0");
+    const auto data = mnt->ReadFile("/addcont0/data.bin");
+    ASSERT_TRUE(data);
+    EXPECT_EQ(std::string(data->begin(), data->end()), "data");
+    EXPECT_EQ(mnt->Open("/addcont0/data.bin", true), nullptr) << "it's read-only";
+    EXPECT_EQ(sceAppContentAddcontMount(0, &files, &point), PROSPERO_OK) << "again";
+    EXPECT_EQ(sceAppContentAddcontUnmount(&point), PROSPERO_OK);
+    EXPECT_FALSE(mnt->Exists("/addcont0"));
+    EXPECT_EQ(sceAppContentAddcontUnmount(&point), PROSPERO_APP_CONTENT_ERROR_NOT_MOUNTED);
+
+    // The next game has none of it.
+    ASSERT_EQ(sceAppContentAddcontMount(0, &files, &point), PROSPERO_OK);
+    LoadAddcont(root / "nothing");
+    EXPECT_FALSE(mnt->Exists("/addcont0"));
+    EXPECT_TRUE(GetAddcont().empty());
+
+    // It went while the game ran.
+    LoadAddcont(root);
+    std::filesystem::remove_all(root / "a");
+    EXPECT_EQ(sceAppContentAddcontMount(0, &files, &point), PROSPERO_APP_CONTENT_ERROR_NOT_FOUND);
 }
 
 // By the NIDs the games ask for them by, from the modules they name.
