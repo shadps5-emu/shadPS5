@@ -38,7 +38,7 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
-#include <ucontext.h>
+#include <sys/ucontext.h>
 #include <unistd.h>
 #endif
 
