@@ -4,11 +4,13 @@
 // History:
 //   2026-12-30  libSceImeDialog, with the types of shadPS4's ime_common.h. The dialog is kept here
 //               and its window, which the overlay draws, asks for it, as the error dialog's.
+//   2026-12-30  What it shares with libSceIme, whose text the same window edits.
 
 #pragma once
 
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "common/types.h"
 
@@ -21,6 +23,7 @@ namespace Libraries::ImeDialog {
 enum class Error : u32 {
     OK = 0,
     BUSY = 0x80BC0001,
+    NOT_ACTIVE = 0x80BC0008,
     INVALID_USER_ID = 0x80BC0010,
     INVALID_TYPE = 0x80BC0011,
     INVALID_MAX_TEXT_LENGTH = 0x80BC0016,
@@ -131,7 +134,33 @@ struct Dialog {
     std::string title;
     std::string placeholder;
     std::string text; // what there is at first
+
+    // For libSceIme's, which the game draws too: what the window makes of the text goes to it at
+    // once, and the game can change it.
+    bool is_live = false;
+    u32 caret = 0;          // in UTF-16 units
+    u64 text_revision = 0;  // new when the game sets the text, and the caret with it
+    u64 caret_revision = 0; // or the caret
+    // Where the window is in the game's picture, from 0 to 1, and which of its points is there.
+    float x = 0.5f;
+    float y = 0.5f;
+    float pivot_x = 0.5f;
+    float pivot_y = 0.5f;
 };
+
+/// The next dialog's ID, whichever library's.
+u64 NextDialogId();
+
+/// There's one window, for one of the two libraries at a time. False if it's used.
+bool UseWindow();
+void StopUsingWindow();
+
+std::string ToUtf8(std::u16string_view text);
+/// Of the window's text, which is well formed: anything else is left out.
+std::u16string ToUtf16(std::string_view text);
+
+/// What the game's filter makes of the text, on the game's thread. The text itself if it fails.
+std::u16string Filter(TextFilter filter, const std::u16string& text, u32 max_length);
 
 /// For the window that shows the dialog: the open one, and that the user ended it, with the text or
 /// without. A dialog that's no longer open isn't ended again.

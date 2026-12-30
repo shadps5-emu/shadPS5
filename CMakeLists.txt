@@ -424,6 +424,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/dialogs/error_dialog.h
          src/core/libraries/dialogs/error_dialog_ui.cpp
          src/core/libraries/dialogs/error_dialog_ui.h
+         src/core/libraries/dialogs/ime.cpp
+         src/core/libraries/dialogs/ime.h
          src/core/libraries/dialogs/ime_dialog.cpp
          src/core/libraries/dialogs/ime_dialog.h
          src/core/libraries/dialogs/ime_dialog_ui.cpp

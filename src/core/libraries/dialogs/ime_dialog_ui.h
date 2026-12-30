@@ -5,6 +5,7 @@
 //   2026-12-30  The window of libSceImeDialog: a text field, which takes the computer's keyboard,
 //   and
 //               keys under it for the gamepad and the mouse. A layer that's always there.
+//   2026-12-30  For libSceIme too.
 
 #pragma once
 
@@ -55,17 +56,28 @@ private:
     // Draws the keys, and the mouse presses them. True if it's over them.
     bool DrawKeys(const Rows& rows);
     void DrawField(const Dialog& dialog);
+    // Tells the library what the user did.
+    void Report(const Dialog& dialog);
     static int FieldCallback(ImGuiInputTextCallbackData* data);
 
     u64 drawn_id = 0; // the dialog in the last frame
     bool has_gamepad = false;
+    ImVec2 window_size{};
 
     std::vector<char> text; // the field's, with the zero that ends it
     u32 max_length = 0;     // in UTF-16 units
     int field_type = 0;
     // What the keys did since the field last took it, as the field has the caret.
     std::vector<Key> pending;
-    bool move_to_end = false;
+    // For the field the next time it has the keyboard, when ImGui selects all of it, so that the
+    // next letter would replace it: where the caret goes, in UTF-16 units, or -1.
+    int caret_to_set = -1;
+    u32 caret = 0; // where it is
+    // The game's changes that the field has.
+    u64 text_revision = 0;
+    u64 caret_revision = 0;
+    bool sets_text = false; // the field is to take the text again
+    std::string game_text;
     // The button that made the game open the dialog is still down, and isn't for it.
     bool is_waiting = false;
     bool is_shifted = false;

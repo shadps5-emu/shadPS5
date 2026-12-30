@@ -6,12 +6,15 @@
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
+#include <vector>
 #include <gtest/gtest.h>
 
 #include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/dialogs/error_dialog.h"
 #include "core/libraries/dialogs/error_dialog_ui.h"
+#include "core/libraries/dialogs/ime.h"
 #include "core/libraries/dialogs/ime_dialog.h"
 #include "core/libraries/dialogs/ime_dialog_ui.h"
 #include "core/libraries/dialogs/message_dialog.h"
@@ -474,12 +477,12 @@ TEST(ErrorDialogTest, OpensAndIsDismissed) {
 }
 
 // The keyboard dialog, whose namespace has names like the message dialog's.
-namespace Ime = Libraries::ImeDialog;
+namespace Dlg = Libraries::ImeDialog;
 
 class ImeDialogTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        Ime::Reset();
+        Dlg::Reset();
         CommonDialog::Reset();
         ImGuiIO& io = ImGui::GetIO();
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
@@ -487,7 +490,7 @@ protected:
     }
     void TearDown() override {
         ui.OnShutdown();
-        Ime::Reset();
+        Dlg::Reset();
         CommonDialog::Reset();
     }
 
@@ -497,7 +500,7 @@ protected:
         std::ranges::copy(start, buffer.begin());
         buffer[start.size()] = u'\0';
         param.max_text_length = max_length;
-        ASSERT_EQ(Ime::sceImeDialogInit(&param, nullptr), Ime::Error::OK);
+        ASSERT_EQ(Dlg::sceImeDialogInit(&param, nullptr), Dlg::Error::OK);
         // The field gets the keyboard.
         Frame();
         Frame();
@@ -521,73 +524,73 @@ protected:
         Frame();
     }
     // The text the game has once the dialog has ended.
-    std::u16string Result(Ime::EndStatus expected = Ime::EndStatus::OK) {
-        EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::FINISHED);
-        Ime::DialogResult result{};
-        EXPECT_EQ(Ime::sceImeDialogGetResult(&result), Ime::Error::OK);
+    std::u16string Result(Dlg::EndStatus expected = Dlg::EndStatus::OK) {
+        EXPECT_EQ(Dlg::sceImeDialogGetStatus(), Dlg::Status::FINISHED);
+        Dlg::DialogResult result{};
+        EXPECT_EQ(Dlg::sceImeDialogGetResult(&result), Dlg::Error::OK);
         EXPECT_EQ(result.end_status, expected);
-        EXPECT_EQ(Ime::sceImeDialogTerm(), Ime::Error::OK);
-        EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::NONE);
+        EXPECT_EQ(Dlg::sceImeDialogTerm(), Dlg::Error::OK);
+        EXPECT_EQ(Dlg::sceImeDialogGetStatus(), Dlg::Status::NONE);
         return buffer.data();
     }
 
     TestImGui::Session session;
-    Ime::ImeDialogUi ui;
-    std::array<char16_t, Ime::MAX_TEXT_LENGTH + 1> buffer{};
-    Ime::Param param{.user_id = 0x10000000,
+    Dlg::ImeDialogUi ui;
+    std::array<char16_t, Dlg::MAX_TEXT_LENGTH + 1> buffer{};
+    Dlg::Param param{.user_id = 0x10000000,
                      .input_text_buffer = buffer.data(),
                      .placeholder = u"Your name",
                      .title = u"Name the hero"};
 };
 
 TEST_F(ImeDialogTest, States) {
-    Ime::DialogResult result{};
-    EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::NONE);
-    EXPECT_EQ(Ime::sceImeDialogGetResult(&result), Ime::Error::DIALOG_NOT_IN_USE);
-    EXPECT_EQ(Ime::sceImeDialogTerm(), Ime::Error::DIALOG_NOT_IN_USE);
-    EXPECT_EQ(Ime::sceImeDialogAbort(), Ime::Error::DIALOG_NOT_IN_USE);
-    EXPECT_EQ(Ime::sceImeDialogInit(nullptr, nullptr), Ime::Error::INVALID_ADDRESS);
+    Dlg::DialogResult result{};
+    EXPECT_EQ(Dlg::sceImeDialogGetStatus(), Dlg::Status::NONE);
+    EXPECT_EQ(Dlg::sceImeDialogGetResult(&result), Dlg::Error::DIALOG_NOT_IN_USE);
+    EXPECT_EQ(Dlg::sceImeDialogTerm(), Dlg::Error::DIALOG_NOT_IN_USE);
+    EXPECT_EQ(Dlg::sceImeDialogAbort(), Dlg::Error::DIALOG_NOT_IN_USE);
+    EXPECT_EQ(Dlg::sceImeDialogInit(nullptr, nullptr), Dlg::Error::INVALID_ADDRESS);
     const auto init_with = [&](auto change) {
         param.max_text_length = 20;
         auto changed = param;
         change(changed);
-        return Ime::sceImeDialogInit(&changed, nullptr);
+        return Dlg::sceImeDialogInit(&changed, nullptr);
     };
-    EXPECT_EQ(init_with([](auto& p) { p.type = Ime::Type{5}; }), Ime::Error::INVALID_TYPE);
-    EXPECT_EQ(init_with([](auto& p) { p.user_id = -1; }), Ime::Error::INVALID_USER_ID);
+    EXPECT_EQ(init_with([](auto& p) { p.type = Dlg::Type{5}; }), Dlg::Error::INVALID_TYPE);
+    EXPECT_EQ(init_with([](auto& p) { p.user_id = -1; }), Dlg::Error::INVALID_USER_ID);
     EXPECT_EQ(init_with([](auto& p) { p.max_text_length = 0; }),
-              Ime::Error::INVALID_MAX_TEXT_LENGTH);
+              Dlg::Error::INVALID_MAX_TEXT_LENGTH);
     EXPECT_EQ(init_with([](auto& p) { p.max_text_length = 2049; }),
-              Ime::Error::INVALID_MAX_TEXT_LENGTH);
+              Dlg::Error::INVALID_MAX_TEXT_LENGTH);
     EXPECT_EQ(init_with([](auto& p) { p.input_text_buffer = nullptr; }),
-              Ime::Error::INVALID_INPUT_TEXT_BUFFER);
-    EXPECT_EQ(init_with([](auto& p) { p.option = 5; }), Ime::Error::INVALID_PARAM);
+              Dlg::Error::INVALID_INPUT_TEXT_BUFFER);
+    EXPECT_EQ(init_with([](auto& p) { p.option = 5; }), Dlg::Error::INVALID_PARAM);
     EXPECT_FALSE(ui.ShouldKeepDrawing());
 
     Open(u"Old");
-    EXPECT_EQ(Ime::sceImeDialogInit(&param, nullptr), Ime::Error::BUSY);
-    EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::RUNNING);
-    EXPECT_EQ(Ime::sceImeDialogGetResult(&result), Ime::Error::DIALOG_NOT_FINISHED);
-    EXPECT_EQ(Ime::sceImeDialogTerm(), Ime::Error::DIALOG_NOT_FINISHED);
+    EXPECT_EQ(Dlg::sceImeDialogInit(&param, nullptr), Dlg::Error::BUSY);
+    EXPECT_EQ(Dlg::sceImeDialogGetStatus(), Dlg::Status::RUNNING);
+    EXPECT_EQ(Dlg::sceImeDialogGetResult(&result), Dlg::Error::DIALOG_NOT_FINISHED);
+    EXPECT_EQ(Dlg::sceImeDialogTerm(), Dlg::Error::DIALOG_NOT_FINISHED);
     EXPECT_TRUE(CommonDialog::IsOpen());
     EXPECT_TRUE(ImGui::Core::IsGamepadInputCaptured());
     EXPECT_NE(Frame().find("Name the hero"), std::string::npos);
     u32 width = 0;
     u32 height = 0;
-    EXPECT_EQ(Ime::sceImeDialogGetPanelSize(&param, &width, &height), Ime::Error::OK);
+    EXPECT_EQ(Dlg::sceImeDialogGetPanelSize(&param, &width, &height), Dlg::Error::OK);
     EXPECT_EQ(width, 793u);
     EXPECT_EQ(height, 528u);
     Type("er");
-    EXPECT_EQ(Ime::sceImeDialogAbort(), Ime::Error::OK);
+    EXPECT_EQ(Dlg::sceImeDialogAbort(), Dlg::Error::OK);
     EXPECT_FALSE(CommonDialog::IsOpen());
-    EXPECT_EQ(Ime::sceImeDialogAbort(), Ime::Error::DIALOG_NOT_RUNNING);
-    EXPECT_EQ(Result(Ime::EndStatus::ABORTED), u"Old");
+    EXPECT_EQ(Dlg::sceImeDialogAbort(), Dlg::Error::DIALOG_NOT_RUNNING);
+    EXPECT_EQ(Result(Dlg::EndStatus::ABORTED), u"Old");
     Frame();
     EXPECT_FALSE(ImGui::Core::IsGamepadInputCaptured());
 
     Open();
-    EXPECT_EQ(Ime::sceImeDialogForceClose(), Ime::Error::OK);
-    EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::NONE);
+    EXPECT_EQ(Dlg::sceImeDialogForceClose(), Dlg::Error::OK);
+    EXPECT_EQ(Dlg::sceImeDialogGetStatus(), Dlg::Status::NONE);
     EXPECT_FALSE(CommonDialog::IsOpen());
 }
 
@@ -604,9 +607,9 @@ TEST_F(ImeDialogTest, TheComputersKeyboard) {
     Open(u"Old");
     Press({ImGuiKey_Space});
     Type("x");
-    EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::RUNNING);
+    EXPECT_EQ(Dlg::sceImeDialogGetStatus(), Dlg::Status::RUNNING);
     Press({ImGuiKey_Escape});
-    EXPECT_EQ(Result(Ime::EndStatus::USER_CANCELED), u"Old");
+    EXPECT_EQ(Result(Dlg::EndStatus::USER_CANCELED), u"Old");
 
     // No more than there's room for.
     Open(u"", 4);
@@ -615,20 +618,20 @@ TEST_F(ImeDialogTest, TheComputersKeyboard) {
     EXPECT_EQ(Result(), u"abcd");
     EXPECT_EQ(buffer[5], u'#');
 
-    param.type = Ime::Type::NUMBER;
+    param.type = Dlg::Type::NUMBER;
     Open();
     Type("1a2 3");
     Press({ImGuiKey_Enter});
     EXPECT_EQ(Result(), u"123");
 
     // Enter is a new line in a text of more than one.
-    param.type = Ime::Type::DEFAULT;
-    param.option = Ime::OPTION_MULTILINE;
+    param.type = Dlg::Type::DEFAULT;
+    param.option = Dlg::OPTION_MULTILINE;
     Open();
     Type("a");
     Press({ImGuiKey_Enter});
     Type("b");
-    EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::RUNNING);
+    EXPECT_EQ(Dlg::sceImeDialogGetStatus(), Dlg::Status::RUNNING);
     Press({ImGuiKey_GamepadStart});
     EXPECT_EQ(Result(), u"a\nb");
 }
@@ -647,7 +650,7 @@ TEST_F(ImeDialogTest, TheGamepad) {
     EXPECT_EQ(Result(), u"We Ee!");
 
     // Up from 1 is the last row, where the last key ends it.
-    param.option = Ime::OPTION_NO_AUTO_CAPITALIZATION;
+    param.option = Dlg::OPTION_NO_AUTO_CAPITALIZATION;
     Open(u"", 2);
     Press({ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceDown,
            ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadFaceDown});
@@ -655,7 +658,7 @@ TEST_F(ImeDialogTest, TheGamepad) {
 
     Open(u"Old");
     Press({ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceRight});
-    EXPECT_EQ(Result(Ime::EndStatus::USER_CANCELED), u"Old");
+    EXPECT_EQ(Result(Dlg::EndStatus::USER_CANCELED), u"Old");
 }
 
 // The button that made the game open the dialog is still down.
@@ -666,7 +669,7 @@ TEST_F(ImeDialogTest, HeldButtons) {
         for (u32 frame = 0; frame < 120; frame++) {
             Frame();
         }
-        EXPECT_EQ(Ime::sceImeDialogGetStatus(), Ime::Status::RUNNING);
+        EXPECT_EQ(Dlg::sceImeDialogGetStatus(), Dlg::Status::RUNNING);
         ImGui::GetIO().AddKeyEvent(key, false);
         Frame();
         Frame();
@@ -679,7 +682,7 @@ TEST_F(ImeDialogTest, HeldButtons) {
 
 // A click on a key types it, and the field keeps the keyboard.
 TEST_F(ImeDialogTest, TheMouse) {
-    param.option = Ime::OPTION_NO_AUTO_CAPITALIZATION;
+    param.option = Dlg::OPTION_NO_AUTO_CAPITALIZATION;
     Open(u"x");
     ImVec2 min;
     ImVec2 max;
@@ -707,8 +710,8 @@ TEST_F(ImeDialogTest, TheMouse) {
 
 static s32 PS5_SYSV_ABI FilterDigits(char16_t* out_text, u32* out_length, const char16_t* text,
                                      u32 length) {
-    // It may ask for the dialog's status.
-    EXPECT_NE(Ime::sceImeDialogGetStatus(), Ime::Status::NONE);
+    // It may ask for the status.
+    EXPECT_TRUE(Dlg::sceImeDialogGetStatus() != Dlg::Status::NONE || Libraries::Ime::IsOpen());
     u32 count = 0;
     for (u32 i = 0; i < length; i++) {
         if (text[i] < u'0' || text[i] > u'9') {
@@ -725,4 +728,277 @@ TEST_F(ImeDialogTest, TheGamesFilter) {
     Type("2b");
     Press({ImGuiKey_Enter});
     EXPECT_EQ(Result(), u"ab");
+}
+
+// A game that draws its own text field, and only knows the text from libSceIme's events.
+class ImeTest : public ImeDialogTest {
+protected:
+    void SetUp() override {
+        ImeDialogTest::SetUp();
+        Libraries::Ime::Reset();
+        Libraries::Ime::sceImeParamInit(&ime_param);
+        ime_param.user_id = 0x10000000;
+        ime_param.max_text_length = 20;
+        ime_param.input_text_buffer = buffer.data();
+        ime_param.posx = 960.0f;
+        ime_param.posy = 1000.0f;
+        ime_param.horizontal_alignment = 1;
+        ime_param.vertical_alignment = 2;
+        ime_param.work = work.data();
+        ime_param.arg = this;
+        ime_param.handler = Handle;
+    }
+    void TearDown() override {
+        Libraries::Ime::Reset();
+        ImeDialogTest::TearDown();
+    }
+
+    static void PS5_SYSV_ABI Handle(void* arg, const Libraries::Ime::Event* event) {
+        using namespace Libraries::Ime;
+        auto& game = *static_cast<ImeTest*>(arg);
+        switch (event->id) {
+        case EventId::UPDATE_TEXT: {
+            const auto& edit = event->param.text;
+            EXPECT_EQ(edit.str, game.buffer.data());
+            EXPECT_EQ(edit.area_num, 1u);
+            game.text = edit.str;
+            game.caret = edit.caret_index;
+            game.log += "t" + std::to_string(edit.text_area[0].index) +
+                        (edit.text_area[0].length < 0 ? "" : "+") +
+                        std::to_string(edit.text_area[0].length) + " ";
+            if (game.echoes) {
+                EXPECT_EQ(sceImeSetText(game.text.c_str(), static_cast<u32>(game.text.size())),
+                          Libraries::Ime::Error::OK);
+            }
+            break;
+        }
+        case EventId::UPDATE_CARET: {
+            const bool is_left = event->param.caret_move == CaretMove::LEFT;
+            game.log += is_left ? "< " : "> ";
+            const Caret moved{0.0f, 0.0f, 20, is_left ? game.caret - 1 : game.caret + 1};
+            EXPECT_EQ(sceImeSetCaret(&moved), Libraries::Ime::Error::OK);
+            break;
+        }
+        case EventId::PRESS_ENTER:
+            game.log += "enter ";
+            if (game.closes) {
+                EXPECT_EQ(sceImeClose(), Libraries::Ime::Error::OK);
+            }
+            break;
+        case EventId::PRESS_CLOSE:
+            game.log += "close ";
+            break;
+        case EventId::OPEN:
+            EXPECT_EQ(event->param.rect.width, 793u);
+            game.log += "open ";
+            break;
+        case EventId::KEYBOARD_OPEN:
+            game.log += "keyboard ";
+            break;
+        }
+    }
+
+    void OpenIme(const char16_t* start = u"") {
+        text = start;
+        caret = static_cast<u32>(text.size());
+        std::ranges::copy(text, buffer.begin());
+        buffer[text.size()] = u'\0';
+        ASSERT_EQ(Libraries::Ime::sceImeOpen(&ime_param, nullptr), Libraries::Ime::Error::OK);
+        Frame();
+        Frame();
+        Frame();
+        EXPECT_EQ(Update(), "open ");
+    }
+    std::string Update() {
+        log.clear();
+        EXPECT_EQ(Libraries::Ime::sceImeUpdate(Handle), Libraries::Ime::Error::OK);
+        return log;
+    }
+
+    Libraries::Ime::Param ime_param{};
+    std::array<u32, 0x1400> work{};
+    std::u16string text; // what the game draws
+    u32 caret = 0;
+    std::string log;
+    bool closes = false;
+    bool echoes = false;
+};
+
+TEST_F(ImeTest, TellsTheGame) {
+    using namespace Libraries::Ime;
+    using Error = Libraries::Ime::Error;
+    EXPECT_EQ(sceImeUpdate(Handle), Error::NOT_OPENED);
+    EXPECT_EQ(sceImeClose(), Error::NOT_OPENED);
+    OpenIme(u"ab");
+    EXPECT_EQ(sceImeOpen(&ime_param, nullptr), Error::BUSY);
+    EXPECT_TRUE(CommonDialog::IsOpen());
+    EXPECT_EQ(Update(), "");
+
+    // Typed at the end, in the middle, and deleted.
+    Type("cd");
+    EXPECT_EQ(Update(), "t2+2 ");
+    EXPECT_EQ(text, u"abcd");
+    EXPECT_EQ(caret, 4u);
+    Press({ImGuiKey_LeftArrow, ImGuiKey_GamepadL1, ImGuiKey_LeftArrow});
+    // The game's sceImeSetCaret has it told of the text again.
+    EXPECT_EQ(Update(), "< t0+0 < t0+0 < t0+0 ");
+    EXPECT_EQ(caret, 1u);
+    Type("x");
+    EXPECT_EQ(Update(), "t1+1 ");
+    EXPECT_EQ(text, u"axbcd");
+    EXPECT_EQ(caret, 2u);
+    Press({ImGuiKey_Backspace, ImGuiKey_Backspace, ImGuiKey_RightArrow});
+    EXPECT_EQ(Update(), "t0-2 ");
+    EXPECT_EQ(text, u"bcd");
+    EXPECT_EQ(caret, 1u);
+
+    // Enter comes after what was typed before it, and leaves the window open for more.
+    Type("y");
+    Press({ImGuiKey_Enter});
+    EXPECT_EQ(Update(), "t1+1 enter ");
+    EXPECT_EQ(text, u"bycd");
+    Frame();
+    Type("z");
+    EXPECT_EQ(Update(), "t2+1 ");
+    EXPECT_EQ(text, u"byzcd");
+
+    // So does escape, with the text as it is.
+    Press({ImGuiKey_Escape});
+    EXPECT_EQ(Update(), "close ");
+    Frame();
+    Type("1");
+    Press({ImGuiKey_GamepadFaceRight});
+    EXPECT_EQ(Update(), "t3+1 close ");
+    EXPECT_EQ(text, u"byz1cd");
+
+    closes = true;
+    Press({ImGuiKey_GamepadStart});
+    EXPECT_EQ(Update(), "enter ");
+    EXPECT_FALSE(IsOpen());
+    EXPECT_FALSE(CommonDialog::IsOpen());
+    EXPECT_EQ(sceImeUpdate(Handle), Error::NOT_OPENED);
+    Frame();
+    EXPECT_FALSE(ImGui::Core::IsGamepadInputCaptured());
+}
+
+TEST_F(ImeTest, TheGameChangesIt) {
+    using namespace Libraries::Ime;
+    using Error = Libraries::Ime::Error;
+    OpenIme(u"old");
+    EXPECT_EQ(sceImeSetText(u"new text", 3), Error::OK);
+    EXPECT_STREQ(ImeDialog::ToUtf8(buffer.data()).c_str(), "new");
+    EXPECT_EQ(Update(), "");
+    Frame();
+    Type("er");
+    EXPECT_EQ(Update(), "t3+2 ");
+    EXPECT_EQ(text, u"newer");
+
+    const Caret start{0.0f, 0.0f, 20, 0};
+    const Caret beyond{0.0f, 0.0f, 20, 6};
+    EXPECT_EQ(sceImeSetCaret(&beyond), Error::INVALID_PARAM);
+    EXPECT_EQ(sceImeSetCaret(&start), Error::OK);
+    Frame();
+    Type("a ");
+    EXPECT_EQ(Update(), "t0+2 ");
+    EXPECT_EQ(text, u"a newer");
+    EXPECT_EQ(caret, 2u);
+    EXPECT_EQ(sceImeSetText(u"", 0), Error::OK);
+    Frame();
+    EXPECT_EQ(Update(), "");
+
+    // A game that sets the text it's told of, while the user types on.
+    echoes = true;
+    for (const char* letter : {"a", "b", "c", "d"}) {
+        Type(letter);
+        Update();
+        EXPECT_EQ(Update(), "");
+    }
+    EXPECT_EQ(text, u"abcd");
+    echoes = false;
+
+    // One that filters it.
+    EXPECT_EQ(sceImeClose(), Error::OK);
+    ime_param.filter = FilterDigits;
+    OpenIme(u"a");
+    Type("1b2");
+    EXPECT_EQ(Update(), "t1+1 ");
+    EXPECT_EQ(text, u"ab");
+    Frame();
+    Type("c");
+    EXPECT_EQ(Update(), "t2+1 ");
+    EXPECT_EQ(text, u"abc");
+}
+
+// Where the game has it, but all of it on the screen.
+TEST_F(ImeTest, TheWindowsPlace) {
+    const auto place = [&](float x, float y, u32 horizontal, u32 vertical) {
+        ime_param.posx = x;
+        ime_param.posy = y;
+        ime_param.horizontal_alignment = horizontal;
+        ime_param.vertical_alignment = vertical;
+        OpenIme();
+        ImVec2 min;
+        ImVec2 max;
+        session.Frame([&] {
+            ui.Draw();
+            const auto* window = ImGui::FindWindowByName("Keyboard##ImeDialog");
+            min = window->Pos;
+            max = window->Pos + window->Size;
+        });
+        EXPECT_EQ(Libraries::Ime::sceImeClose(), Libraries::Ime::Error::OK);
+        Frame();
+        return std::pair{min, max};
+    };
+    // The middle of its bottom, in the game's 1080p.
+    auto [min, max] = place(960.0f, 900.0f, 1, 2);
+    EXPECT_NEAR((min.x + max.x) / 2.0f, 640.0f, 1.0f);
+    EXPECT_NEAR(max.y, 600.0f, 1.0f);
+    std::tie(min, max) = place(1900.0f, 1070.0f, 0, 0);
+    EXPECT_NEAR(max.x, 1280.0f, 1.0f);
+    EXPECT_NEAR(max.y, 720.0f, 1.0f);
+    std::tie(min, max) = place(0.0f, 0.0f, 2, 2);
+    EXPECT_NEAR(min.x, 0.0f, 1.0f);
+    EXPECT_NEAR(min.y, 0.0f, 1.0f);
+}
+
+// There's one window for the two libraries, and no keyboard.
+TEST_F(ImeTest, WithTheOthers) {
+    using namespace Libraries::Ime;
+    using Error = Libraries::Ime::Error;
+    OpenIme();
+    param.max_text_length = 20;
+    EXPECT_EQ(ImeDialog::sceImeDialogInit(&param, nullptr), ImeDialog::Error::NOT_ACTIVE);
+    EXPECT_EQ(sceImeClose(), Error::OK);
+    Open(u"x");
+    EXPECT_EQ(sceImeOpen(&ime_param, nullptr), Error::NOT_ACTIVE);
+    Type("y");
+    Press({ImGuiKey_Enter});
+    EXPECT_EQ(Result(), u"xy");
+    OpenIme();
+    EXPECT_EQ(sceImeClose(), Error::OK);
+
+    KeyboardParam keyboard{.arg = this, .handler = Handle};
+    EXPECT_EQ(sceImeKeyboardUpdate(Handle), Error::NOT_OPENED);
+    EXPECT_EQ(sceImeKeyboardOpen(0x10000000, &keyboard), Error::OK);
+    EXPECT_EQ(sceImeKeyboardOpen(0x10000000, &keyboard), Error::BUSY);
+    EXPECT_EQ(Update(), "keyboard ");
+    EXPECT_EQ(Update(), "");
+    ResourceIds ids{};
+    EXPECT_EQ(sceImeKeyboardGetResourceId(0x10000000, &ids), Error::OK);
+    EXPECT_EQ(ids.resource_id[0], 0u);
+    EXPECT_EQ(sceImeKeyboardGetInfo(1, &ids), Error::NO_RESOURCE_ID);
+    EXPECT_EQ(sceImeKeyboardClose(0x10000000), Error::OK);
+
+    const auto open_with = [&](auto change) {
+        auto changed = ime_param;
+        change(changed);
+        return sceImeOpen(&changed, nullptr);
+    };
+    EXPECT_EQ(open_with([](auto& p) { p.user_id = -1; }), Error::INVALID_USER_ID);
+    EXPECT_EQ(open_with([](auto& p) { p.handler = nullptr; }), Error::INVALID_HANDLER);
+    EXPECT_EQ(open_with([](auto& p) { p.posx = 1920.0f; }), Error::INVALID_POSX);
+    EXPECT_EQ(open_with([](auto& p) { p.posy = -1.0f; }), Error::INVALID_POSY);
+    EXPECT_EQ(open_with([](auto& p) { p.vertical_alignment = 3; }),
+              Error::INVALID_VERTICAL_ALIGNMENT);
+    EXPECT_FALSE(CommonDialog::IsOpen());
 }

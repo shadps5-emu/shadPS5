@@ -5,6 +5,7 @@
 //   2026-12-30  The window of libSceImeDialog. ImGui's text field has the text, the caret and the
 //               computer's keyboard all the time; the keys under it aren't ImGui's buttons, which
 //               would take the keyboard from it, and give it what they type.
+//   2026-12-30  libSceIme's text, which the game can change, and draws too.
 
 #include <algorithm>
 #include <array>
@@ -15,6 +16,7 @@
 #include <utility>
 #include <imgui.h>
 
+#include "core/libraries/dialogs/ime.h"
 #include "core/libraries/dialogs/ime_dialog.h"
 #include "core/libraries/dialogs/ime_dialog_ui.h"
 #include "imgui/imgui_std.h"
@@ -84,6 +86,17 @@ u32 NumUnits(std::string_view text) {
     return count;
 }
 
+// Where in the text so many units are.
+int FindUnits(std::string_view text, u32 units) {
+    int pos = 0;
+    const int size = static_cast<int>(text.size());
+    for (u32 count = 0; count < units && pos < size;) {
+        count += NumUnits(text[pos]);
+        pos = Next(text.data(), size, pos);
+    }
+    return pos;
+}
+
 bool IsAllowed(Type type, u32 c) {
     switch (type) {
     case Type::NUMBER:
@@ -99,7 +112,7 @@ bool IsAllowed(Type type, u32 c) {
 
 bool ImeDialogUi::ShouldKeepDrawing() {
     // Once more after it closes.
-    return has_gamepad || IsDialogOpen();
+    return has_gamepad || IsDialogOpen() || Ime::IsOpen();
 }
 
 void ImeDialogUi::OnShutdown() {
@@ -124,7 +137,11 @@ void ImeDialogUi::Open(const Dialog& dialog) {
     max_length = dialog.max_length;
     field_type = static_cast<int>(dialog.type);
     pending.clear();
-    move_to_end = true;
+    caret = NumUnits(dialog.text);
+    caret_to_set = static_cast<int>(caret);
+    text_revision = dialog.text_revision;
+    caret_revision = dialog.caret_revision;
+    sets_text = false;
     is_waiting = true;
     is_shifted = dialog.is_capitalized && dialog.text.empty();
     has_symbols = false;
@@ -349,9 +366,13 @@ int ImeDialogUi::FieldCallback(ImGuiInputTextCallbackData* data) {
     case ImGuiInputTextFlags_CallbackCharFilter:
         return IsAllowed(type, data->EventChar) ? 0 : 1;
     case ImGuiInputTextFlags_CallbackAlways:
-        if (std::exchange(ui.move_to_end, false)) {
-            // ImGui selects it all, so that the next letter would replace it.
-            data->CursorPos = data->BufTextLen;
+        if (std::exchange(ui.sets_text, false)) {
+            data->DeleteChars(0, data->BufTextLen);
+            data->InsertChars(0, ui.game_text.c_str());
+        }
+        if (const int units = std::exchange(ui.caret_to_set, -1); units >= 0) {
+            data->CursorPos = FindUnits({data->Buf, static_cast<size_t>(data->BufTextLen)},
+                                        static_cast<u32>(units));
             data->ClearSelection();
         }
         for (const auto& key : std::exchange(ui.pending, {})) {
@@ -399,6 +420,7 @@ int ImeDialogUi::FieldCallback(ImGuiInputTextCallbackData* data) {
             data->CursorPos = previous;
             data->ClearSelection();
         }
+        ui.caret = NumUnits({data->Buf, static_cast<size_t>(data->CursorPos)});
         return 0;
     }
     default:
@@ -413,9 +435,33 @@ void ImeDialogUi::DrawField(const Dialog& dialog) {
     // Each dialog has a field of its own, or ImGui would keep the last one's text.
     PushID(static_cast<int>(dialog.id));
     const ImGuiID id = GetID("##text");
-    if (GetActiveID() != id && !is_waiting) {
-        SetKeyboardFocusHere();
+    const bool is_active = GetActiveID() == id;
+    // What the game set since the last frame. The field takes it if it has the text.
+    if (dialog.text_revision != text_revision) {
+        text_revision = dialog.text_revision;
+        caret_revision = dialog.caret_revision;
+        game_text = dialog.text;
+        caret = dialog.caret;
+        caret_to_set = static_cast<int>(caret);
+        sets_text = is_active;
+        if (!is_active) {
+            std::ranges::fill(text, '\0');
+            std::ranges::copy(game_text, text.begin());
+        }
+    } else if (dialog.caret_revision != caret_revision) {
+        caret_revision = dialog.caret_revision;
+        caret = dialog.caret;
+        caret_to_set = static_cast<int>(caret);
     }
+    if (!is_active) {
+        caret_to_set = static_cast<int>(caret);
+        if (!is_waiting) {
+            SetKeyboardFocusHere();
+        }
+    }
+    // Escape would undo it all.
+    const auto text_before = is_canceled ? text : std::vector<char>{};
+    const u32 caret_before = caret;
     // The gamepad's buttons are the keys', and not the field's.
     auto& io = GetIO();
     const auto config_flags = io.ConfigFlags;
@@ -435,11 +481,18 @@ void ImeDialogUi::DrawField(const Dialog& dialog) {
     }
     io.ConfigFlags = config_flags;
     PopID();
+    if (is_canceled) {
+        text = text_before;
+        caret = caret_before;
+    }
     is_done |= is_entered;
 }
 
 void ImeDialogUi::Draw() {
-    const auto dialog = GetOpenDialog();
+    auto dialog = GetOpenDialog();
+    if (!dialog) {
+        dialog = Ime::GetOpenDialog();
+    }
     TakeGamepad(dialog.has_value());
     if (!dialog) {
         return;
@@ -450,7 +503,10 @@ void ImeDialogUi::Draw() {
     }
 
     auto& io = GetIO();
-    CentralizeNextWindow();
+    // Inside the screen, by the size it had in the last frame.
+    const ImVec2 pos = io.DisplaySize * ImVec2{dialog->x, dialog->y} -
+                       window_size * ImVec2{dialog->pivot_x, dialog->pivot_y};
+    SetNextWindowPos(ImMax(ImMin(pos, io.DisplaySize - window_size), ImVec2{0.0f, 0.0f}));
     SetNextWindowSize({std::min(io.DisplaySize.x, WINDOW_WIDTH), 0.0f});
     SetNextWindowCollapsed(false);
     if (first_frame || !io.NavActive) {
@@ -463,6 +519,7 @@ void ImeDialogUi::Draw() {
     is_canceled |= IsKeyPressed(ImGuiKey_Escape, false);
     if (Begin("Keyboard##ImeDialog", nullptr,
               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings)) {
+        window_size = GetWindowSize();
         if (!dialog->title.empty()) {
             TextWrapped("%s", dialog->title.c_str());
         }
@@ -492,11 +549,30 @@ void ImeDialogUi::Draw() {
     }
     End();
 
-    if (is_canceled) {
-        Cancel(dialog->id);
-    } else if (is_done && pending.empty()) {
-        // Once the field has the last keys.
-        Finish(dialog->id, text.data());
+    Report(*dialog);
+}
+
+void ImeDialogUi::Report(const Dialog& dialog) {
+    // Once the field has the last keys.
+    const bool is_entered = is_done && pending.empty();
+    if (!dialog.is_live) {
+        if (is_canceled) {
+            Cancel(dialog.id);
+        } else if (is_entered) {
+            Finish(dialog.id, text.data());
+        }
+        return;
+    }
+    // The field doesn't have what the game set yet.
+    if (!sets_text && caret_to_set < 0) {
+        Ime::Edit(dialog, text.data(), caret);
+    }
+    // The game closes it, or leaves it open.
+    if (is_canceled || is_entered) {
+        Ime::Press(dialog.id, !is_canceled);
+        is_canceled = false;
+        is_done = false;
+        is_waiting = true;
     }
 }
 

@@ -43,6 +43,7 @@
 #include "core/libraries/dialogs/common_dialog.h"
 #include "core/libraries/dialogs/error_dialog.h"
 #include "core/libraries/dialogs/error_dialog_ui.h"
+#include "core/libraries/dialogs/ime.h"
 #include "core/libraries/dialogs/ime_dialog.h"
 #include "core/libraries/dialogs/ime_dialog_ui.h"
 #include "core/libraries/dialogs/message_dialog.h"
@@ -128,6 +129,7 @@ void Emulator::ReleaseGame() {
     Libraries::Agc::ResetGpu();
     Libraries::VideoOut::Reset();
     Libraries::ErrorDialog::Reset();
+    Libraries::Ime::Reset();
     Libraries::ImeDialog::Reset();
     Libraries::MsgDialog::Reset();
     Libraries::SaveDataDialog::Reset();

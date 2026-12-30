@@ -260,6 +260,7 @@ set(GAME_CODE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/core/libraries/save_data/savedata.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/common_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/error_dialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/ime.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/ime_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/message_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/core/libraries/dialogs/save_data_dialog.cpp
