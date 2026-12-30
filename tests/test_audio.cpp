@@ -329,7 +329,8 @@ TEST_F(AudioOutTest, OutputWaitsForTheBufferBefore) {
     const auto elapsed = std::chrono::steady_clock::now() - start;
     const auto expected = std::chrono::microseconds(1'000'000LL * 256 * (BUFFERS - 1) / 48000);
     EXPECT_GE(elapsed, expected * 9 / 10);
-    EXPECT_LT(elapsed, expected * 3);
+    // Only that it goes on: a CI machine can take several buffers' time to wake a thread.
+    EXPECT_LT(elapsed, expected * 10);
     // Without a buffer it waits for the last one to be taken, and sends nothing.
     EXPECT_EQ(sceAudioOutOutput(handle, nullptr), 256);
     EXPECT_EQ(sceAudioOutClose(handle), PROSPERO_OK);

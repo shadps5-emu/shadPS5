@@ -39,15 +39,21 @@ using Libraries::UserService::PROSPERO_USER_SERVICE_USER_ID_SYSTEM;
 
 namespace {
 
-// libScePad's export, as the game calls it.
-template <typename F>
-F Pad(const char* nid) {
+// The HLE modules, once for all the exports: InitHLELibs starts the process clock again, which must
+// not happen in the middle of a test. A static in Pad would be one for each type of function.
+const Libraries::HleModuleRegistry& Registry() {
     static const auto registry = [] {
         auto r = std::make_unique<Libraries::HleModuleRegistry>();
         Libraries::InitHLELibs(*r);
         return r;
     }();
-    const auto* module = registry->FindModule("libScePad");
+    return *registry;
+}
+
+// libScePad's export, as the game calls it.
+template <typename F>
+F Pad(const char* nid) {
+    const auto* module = Registry().FindModule("libScePad");
     if (module == nullptr) {
         return nullptr;
     }

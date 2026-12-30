@@ -221,6 +221,11 @@ KernelError DmemManager::MapDirectMemory(VmMap& map, VAddr* out_addr, u64 length
             if (vaddr == 0 || end < vaddr || end > map.MaxOffset()) {
                 return KernelError::Inval;
             }
+            // Where the host has no room for the guest, as MapMemory. Past the user range it's
+            // invalid, below.
+            if (end <= USER_MAX + 1 && map.FindUsable(vaddr, length) != vaddr) {
+                return KernelError::NoMem;
+            }
             if (False(flags & MemoryMapFlags::NoOverwrite)) {
                 map.Delete(vaddr, end);
             } else {

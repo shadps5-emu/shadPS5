@@ -4,6 +4,7 @@
 #include <fmt/format.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -660,6 +661,12 @@ namespace {
 constexpr VAddr ZONE_START = 0x7f0000000;
 constexpr VAddr ZONE_END = 0xff0000000;
 
+// macOS has its commpage and the GPU's memory at the end of the zone and after it: what can be
+// mapped there ends before the zone does, and goes on at the user range.
+constexpr bool HAS_ZONE_END = Core::SYSTEM_RESERVED_MAX >= ZONE_END;
+constexpr VAddr LAST_IN_ZONE = (HAS_ZONE_END ? ZONE_END : Core::SYSTEM_RESERVED_MAX + 1) - 16_KB;
+constexpr VAddr FIRST_AFTER_ZONE = HAS_ZONE_END ? ZONE_END : Core::USER_MIN;
+
 void* At(VAddr addr) {
     return reinterpret_cast<void*>(addr);
 }
@@ -714,6 +721,9 @@ TEST_F(KernelMemoryTest, DirectMemoryKeepsOutOfTheSystemsZone) {
     void* before = At(ZONE_START - 48_KB);
     EXPECT_EQ(sceKernelMapDirectMemory(&before, 32_KB, RW, FIXED, phys, 0), PROSPERO_OK);
     void* after = At(ZONE_END);
+    EXPECT_EQ(sceKernelMapDirectMemory(&after, 32_KB, RW, FIXED, phys, 0),
+              HAS_ZONE_END ? PROSPERO_OK : PROSPERO_KERNEL_ERROR_ENOMEM);
+    after = At(FIRST_AFTER_ZONE);
     EXPECT_EQ(sceKernelMapDirectMemory(&after, 32_KB, RW, FIXED, phys, 0), PROSPERO_OK);
 
     // DmemCompat's way has no such check, and neither has flexible memory.
@@ -754,8 +764,8 @@ TEST_F(KernelMemoryTest, DirectMemoryFlags) {
 TEST_F(KernelMemoryTest, TheQueryHidesTheSystemsZone) {
     void* before = At(ZONE_START - 16_KB);
     void* first = At(ZONE_START);
-    void* last = At(ZONE_END - 16_KB);
-    void* after = At(ZONE_END);
+    void* last = At(LAST_IN_ZONE);
+    void* after = At(FIRST_AFTER_ZONE);
     for (void* addr : {before, first, last, after}) {
         ASSERT_EQ(sceKernelMapNamedFlexibleMemory(&addr, 16_KB, RW, FIXED, "area"), PROSPERO_OK);
     }
@@ -772,9 +782,9 @@ TEST_F(KernelMemoryTest, TheQueryHidesTheSystemsZone) {
     EXPECT_EQ(query(first, 0), PROSPERO_KERNEL_ERROR_EACCES);
     EXPECT_EQ(query(last, 0), PROSPERO_KERNEL_ERROR_EACCES);
     ASSERT_EQ(query(first, PROSPERO_KERNEL_VQ_FIND_NEXT), PROSPERO_OK);
-    EXPECT_EQ(info.start, ZONE_END) << "a hidden mapping's next";
+    EXPECT_EQ(info.start, FIRST_AFTER_ZONE) << "a hidden mapping's next";
     ASSERT_EQ(query(Ptr(first) + 16_KB, PROSPERO_KERNEL_VQ_FIND_NEXT), PROSPERO_OK);
-    EXPECT_EQ(info.start, ZONE_END) << "a gap's next";
+    EXPECT_EQ(info.start, FIRST_AFTER_ZONE) << "a gap's next";
     ASSERT_EQ(sceKernelMunmap(after, 16_KB), PROSPERO_OK);
     EXPECT_EQ(query(first, PROSPERO_KERNEL_VQ_FIND_NEXT), PROSPERO_KERNEL_ERROR_EACCES);
 
@@ -783,10 +793,12 @@ TEST_F(KernelMemoryTest, TheQueryHidesTheSystemsZone) {
     ASSERT_EQ(sceKernelMapFlexibleMemory(&over_start, 32_KB, RW, FIXED), PROSPERO_OK);
     ASSERT_EQ(query(first, 0), PROSPERO_OK);
     EXPECT_EQ(info.start, ZONE_START - 16_KB);
-    void* over_end = last;
-    ASSERT_EQ(sceKernelMapFlexibleMemory(&over_end, 32_KB, RW, FIXED), PROSPERO_OK);
-    ASSERT_EQ(query(last, 0), PROSPERO_OK);
-    EXPECT_EQ(info.end, ZONE_END + 16_KB);
+    if constexpr (HAS_ZONE_END) {
+        void* over_end = last;
+        ASSERT_EQ(sceKernelMapFlexibleMemory(&over_end, 32_KB, RW, FIXED), PROSPERO_OK);
+        ASSERT_EQ(query(last, 0), PROSPERO_OK);
+        EXPECT_EQ(info.end, ZONE_END + 16_KB);
+    }
     ASSERT_EQ(sceKernelMapFlexibleMemory(&first, 16_KB, RW, FIXED), PROSPERO_OK);
     ASSERT_EQ(sceKernelMunmap(before, 16_KB), PROSPERO_OK);
 
@@ -855,8 +867,10 @@ TEST_F(KernelMemoryTest, SystemModulesHaveTheirOwnHeap) {
 TEST_F(KernelMemoryTest, BatchMap) {
     using Op = ProsperoKernelMapEntryOperation;
     constexpr s8 GPU_RW = static_cast<s8>(0xC2);
-    void* reserved = At(0x1000000000);
-    ASSERT_EQ(sceKernelReserveVirtualRange(&reserved, 0xc000000000, 0, 2_MB), PROSPERO_OK);
+    // 768 GiB of the user range, or all of macOS' smaller one.
+    constexpr u64 RESERVED_SIZE = std::min<u64>(0xc000000000, Core::USER_MAX + 1 - Core::USER_MIN);
+    void* reserved = At(Core::USER_MIN);
+    ASSERT_EQ(sceKernelReserveVirtualRange(&reserved, RESERVED_SIZE, 0, 2_MB), PROSPERO_OK);
     const uintptr_t base = reinterpret_cast<uintptr_t>(reserved);
     const s64 phys = Allocate(128_KB, 12);
     const auto entry = [&](Op op, u64 at, u64 len, s8 prot, s64 offset = 0, s8 type = 0) {

@@ -286,6 +286,9 @@ public:
 
     VAddr FindSpaceAligned(VAddr start, u64 length, u64 alignment);
 
+    // The first address from addr on where the host has room for the guest: 0 without one.
+    VAddr FindUsable(VAddr addr, u64 size) const;
+
     auto LookupEntry(VAddr addr) {
         return m_tree.LookupEntry(addr);
     }
@@ -337,8 +340,6 @@ private:
         entry->object->size = entry->Size();
         entry->offset = 0;
     }
-
-    VAddr FindUsable(VAddr addr, u64 size) const;
 
     bool CoalescePrev(Tree::iterator prev, VAddr start, VAddr end, MemoryProt prot,
                       MemoryProt max_prot, VmEntryFlags eflags, BudgetPtype budget_ptype,
