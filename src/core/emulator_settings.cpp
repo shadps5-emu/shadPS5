@@ -378,6 +378,26 @@ void EmulatorSettingsImpl::SetGameInstallDirs(const std::vector<fs::path>& dirs)
     }
 }
 
+fs::path EmulatorSettingsImpl::GetSysFwDir() const {
+    const auto& dir = m_general.sys_fw_dir.value;
+    const auto default_dir =
+        Common::FS::GetUserPath(Common::FS::PathType::UserDir) / Common::FS::PS5_DIR;
+    if (dir.empty()) {
+        return default_dir;
+    }
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) {
+        LOG_ERROR(Config, "The system firmware folder {} isn't there, using {}",
+                  Common::FS::PathToUTF8String(dir), Common::FS::PathToUTF8String(default_dir));
+        return default_dir;
+    }
+    return dir;
+}
+
+void EmulatorSettingsImpl::SetSysFwDir(const fs::path& dir) {
+    m_general.sys_fw_dir.value = dir;
+}
+
 void EmulatorSettingsImpl::RemoveGameInstallDir(const fs::path& dir) {
     std::erase_if(m_general.install_dirs.value,
                   [&](const GameInstallDir& d) { return d.path == dir; });

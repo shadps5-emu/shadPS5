@@ -9,7 +9,9 @@
 #include <cstring>
 #include <memory>
 #include <random>
+#include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -290,10 +292,18 @@ bool Emulator::Run(fs::path file, std::vector<std::string> args,
     // Applications expect to be run from /app0 so mount the file's parent path as app0.
     auto* mnt = Common::Singleton<FileSys::MntPoints>::Instance();
     mnt->Mount(game_folder, "/app0", true);
-    // The PS5's system folders, from the user directory's ps5/: libSceSysmodule loads system
-    // modules from /system/common/lib, /system/priv/lib and /system_ex/common_ex/lib.
-    mnt->Mount(Common::FS::GetPs5Path("/system"), "/system", true);
-    mnt->Mount(Common::FS::GetPs5Path("/system_ex"), "/system_ex", true);
+    // The PS5's system folders, from its root folder: libSceSysmodule loads system modules from
+    // /system/common/lib, /system/priv/lib and /system_ex/common_ex/lib.
+    for (const std::string name : {"/system", "/system_ex"}) {
+        const auto folder = Common::FS::GetPs5Path(name);
+        std::error_code ec;
+        if (std::filesystem::is_directory(folder, ec)) {
+            mnt->Mount(folder, name, true);
+        } else {
+            LOG_WARNING(Loader, "Can't create {}: its modules can't be loaded",
+                        Common::FS::PathToUTF8String(folder));
+        }
+    }
     // The game's stdin, stdout and stderr: descriptors 0 to 2.
     Common::Singleton<FileSys::HandleTable>::Instance()->CreateStdHandles();
 

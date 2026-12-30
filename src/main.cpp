@@ -100,6 +100,8 @@ int main(int argc, char** argv) {
     } else if (cli.config_global) {
         EmulatorSettings.SetConfigMode(ConfigMode::Global);
     }
+    // Before the users, whose folders are in it.
+    Common::FS::SetPs5Root(EmulatorSettings.GetSysFwDir());
     UserSettings.Load();
     Common::Log::ApplySettings();
 

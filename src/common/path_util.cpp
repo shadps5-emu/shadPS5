@@ -11,6 +11,7 @@
 //   2026-12-24  ShaderDumpDir, from shader_dump, and MakeShaderDumpDir: all the shader dumps go to
 //               the game's folder.
 //   2026-12-29  shadPS4's CustomConfigs, for the games' own settings.
+//   2026-12-30  The PS5's root folder is sys_fw instead of ps5, and SetPs5Root.
 
 #include <fstream>
 #include <system_error>
@@ -149,6 +150,12 @@ void SetUserPath(PathType shad_path, const fs::path& new_path) {
     }
 
     UserPaths.insert_or_assign(shad_path, new_path);
+}
+
+void SetPs5Root(const fs::path& root) {
+    CreatePs5Folders(root);
+    SetUserPath(PathType::Ps5Dir, root);
+    SetUserPath(PathType::HomeDir, (root / HOME_DIR).make_preferred());
 }
 
 fs::path GetPs5Path(std::string_view ps5_path) {

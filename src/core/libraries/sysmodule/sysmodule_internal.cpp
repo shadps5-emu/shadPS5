@@ -10,7 +10,7 @@
 //                   for the ten public modules named <name>.native (libSceNgs2.native, ...),
 //                   <name>.sprx for the others.
 //                 - System modules are loaded from the PS5's /system/common/lib, the user
-//                   directory's ps5/system/common/lib, where shadPS4 has a sys_modules folder
+//                   directory's sys_fw/system/common/lib, where shadPS4 has a sys_modules folder
 //                   and a folder of each game's.
 //                 - The modules allowed to load from there are shadPS4's list, by the PS5
 //                   table's names (libSceAvPlayer.native and libSceFont.native among them), less

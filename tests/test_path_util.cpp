@@ -204,6 +204,20 @@ TEST_F(UserPathTest, CreatesThePs5Folders) {
     EXPECT_TRUE(fs::is_directory(root / "system" / "priv" / "lib"));
 }
 
+TEST_F(UserPathTest, SetsThePs5Root) {
+    const auto home_saved = Common::FS::GetUserPath(PathType::HomeDir);
+    fs::create_directories(root / "fw" / "system");
+    Common::FS::SetPs5Root(root / "fw");
+    EXPECT_EQ(Common::FS::GetPs5Path("/system"), (root / "fw" / "system").make_preferred());
+    EXPECT_EQ(Common::FS::GetUserPath(PathType::HomeDir),
+              (root / "fw" / "user" / "home").make_preferred());
+    for (const char* folder :
+         {"system/common/lib", "system_ex/common_ex/lib", "system_data/priv/home", "user/home"}) {
+        EXPECT_TRUE(fs::is_directory(root / "fw" / folder)) << folder;
+    }
+    Common::FS::SetUserPath(PathType::HomeDir, home_saved);
+}
+
 TEST_F(UserPathTest, Ps5PathsAreUnderThePs5Folder) {
     const auto& ps5 = Common::FS::GetUserPath(PathType::Ps5Dir);
     const auto expected = (ps5 / "system/common/lib/libSceRtc.sprx").make_preferred();

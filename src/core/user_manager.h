@@ -88,6 +88,8 @@ public:
     const std::vector<User>& GetAllUsers() const;
     static std::filesystem::path GetHomeDir(s32 user_id);
     static std::filesystem::path GetInputsDir(s32 user_id);
+    // Creates the folders that the users don't have, as when the PS5's root folder is a new one.
+    void CreateAllUserDirs() const;
     Users CreateDefaultUsers();
     bool RemoveInvalidUsers();
     bool SetDefaultUser(s32 user_id);

@@ -104,6 +104,7 @@ bool UserSettingsImpl::Load() {
         if (m_userManager.RemoveInvalidUsers() ||
             m_userManager.GetUsers().commit_hash != Common::g_scm_rev)
             Save();
+        m_userManager.CreateAllUserDirs();
 
         return true;
     } catch (const std::exception& e) {

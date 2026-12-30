@@ -453,6 +453,23 @@ TEST_F(SettingsTest, SaveAndLoadRoundTrip) {
     EXPECT_NE(saved.get<std::string>().find(greek), std::string::npos);
 }
 
+TEST_F(SettingsTest, TheSystemFirmwareFolder) {
+    const auto default_dir =
+        Common::FS::GetUserPath(Common::FS::PathType::UserDir) / Common::FS::PS5_DIR;
+    ASSERT_TRUE(settings.Load());
+    EXPECT_EQ(ReadConfig().at("General").at("sys_fw_dir"), "");
+    EXPECT_EQ(settings.GetSysFwDir(), default_dir);
+
+    const auto dir = root / fs::path{u8"\u03c3\u03cd\u03c3\u03c4\u03b7\u03bc\u03b1"};
+    settings.SetSysFwDir(dir);
+    ASSERT_TRUE(settings.Save());
+    EmulatorSettingsImpl loaded;
+    ASSERT_TRUE(loaded.Load());
+    EXPECT_EQ(loaded.GetSysFwDir(), default_dir) << "it isn't there";
+    fs::create_directories(dir);
+    EXPECT_EQ(loaded.GetSysFwDir(), dir);
+}
+
 TEST_F(SettingsTest, SaveKeepsUnknownKeys) {
     WriteConfig(CurrentConfig({
         {"Future", {{"setting", 1}}},

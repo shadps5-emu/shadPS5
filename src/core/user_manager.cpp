@@ -75,6 +75,12 @@ void UserManager::RemoveUserDirs(s32 user_id) {
     }
 }
 
+void UserManager::CreateAllUserDirs() const {
+    for (const auto& user : m_users.user) {
+        CreateUserDirs(user.user_id);
+    }
+}
+
 bool UserManager::AddUser(const User& user) {
     if (!Libraries::UserService::IsValidUserId(user.user_id)) {
         LOG_ERROR(Config, "User ID {:#x} isn't in the range of a user's ID", user.user_id);
