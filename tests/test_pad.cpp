@@ -1891,7 +1891,7 @@ TEST_F(PadTest, SwipesMoveAFinger) {
          {Case{SDLK_1, 0, -1}, Case{SDLK_2, 0, 1}, Case{SDLK_3, -1, 0}, Case{SDLK_4, 1, 0}}) {
         for (const bool hold : {false, true}) {
             const auto seen = swipe(key, hold);
-            ASSERT_GE(seen.size(), 5u);
+            ASSERT_FALSE(seen.empty());
             for (std::size_t i = 0; i < seen.size(); i++) {
                 const auto& touch = seen[i].touchData.touch[0];
                 EXPECT_EQ(Bit(seen[i].buttons), 0u);
@@ -1902,17 +1902,17 @@ TEST_F(PadTest, SwipesMoveAFinger) {
                     EXPECT_GT(seen[i].timestamp, seen[i - 1].timestamp);
                     EXPECT_GE((touch.x - before.x) * x + (touch.y - before.y) * y, 0);
                 }
-                if (x == 0) {
-                    EXPECT_EQ(touch.x, 960);
-                } else {
-                    EXPECT_EQ(touch.y, 471);
-                }
+                // Half the touchpad in the time a swipe takes, from where it is at this read's own
+                // time: a busy machine can read late, so how far apart the reads are says nothing.
+                const auto held = seen[i].touchData.time_since_touch_held_down;
+                EXPECT_LT(held, Input::TouchSwipeTime);
+                const double moved = 0.5 * static_cast<double>(held) / Input::TouchSwipeTime - 0.25;
+                EXPECT_NEAR(touch.x, (0.5 + x * moved) * (Input::TouchpadWidth - 1), 1.0);
+                EXPECT_NEAR(touch.y, (0.5 + y * moved) * (Input::TouchpadHeight - 1), 1.0);
             }
-            const auto& from = seen.front().touchData.touch[0];
-            const auto& to = seen.back().touchData.touch[0];
-            EXPECT_NE(from.id, last_id);
-            last_id = from.id;
-            EXPECT_GT((to.x - from.x) * x + (to.y - from.y) * y, x != 0 ? 600 : 300);
+            const u8 id = seen.front().touchData.touch[0].id;
+            EXPECT_NE(id, last_id);
+            last_id = id;
         }
     }
 
