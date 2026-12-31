@@ -107,7 +107,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 101u);
+    EXPECT_EQ(lib.exports.size(), 112u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -1012,6 +1012,29 @@ TEST(AgcTest, Branch) {
     EXPECT_EQ(branch(&cb.buf, 1, 0, nullptr, 0, 0, 0, at(0x1000), 1, 0, nullptr, 0), nullptr)
         << "no room";
     EXPECT_DEATH(branch(nullptr, 1, 0, nullptr, 0, 0, 0, at(0x1000), 1, 0, nullptr, 0), "");
+}
+
+// A game sizes its command buffers with these, so none can be missing.
+TEST(AgcTest, SizesOfPackets) {
+    using SizeFn = u64 PS5_SYSV_ABI (*)();
+    using EventSizeFn = u64 PS5_SYSV_ABI (*)(u8);
+    for (const auto& [nid, size] : {
+             std::pair{"oz6zQq1JwCE", 36u}, // AtomicMem
+             {"da1Sm8-QDoU", 36u},
+             {"ou16V5hh5sg", 20u}, // CondExec
+             {"ozKzBP4aki4", 20u},
+             {"QIXCsbipds0", 8u}, // Rewind
+             {"0ZOG0jc9nRg", 8u},
+             {"+u6dKSLWM2o", 8u},  // StallCommandBufferParser
+             {"hL7C0IRpWZI", 32u}, // QueueEndOfPipeAction
+             {"ewobAQeMo5k", 32u}, // AcquireMem
+             {"b-oySn+G2tE", 16u}, // Jump
+         }) {
+        SCOPED_TRACE(nid);
+        EXPECT_EQ(Agc<SizeFn>(nid)(), size);
+    }
+    EXPECT_EQ(Agc<EventSizeFn>("Y-5vneiBtzk")(7), 8u);
+    EXPECT_EQ(Agc<EventSizeFn>("Y-5vneiBtzk")(0x38), 16u);
 }
 
 TEST(AgcTest, JumpsAndPredicates) {

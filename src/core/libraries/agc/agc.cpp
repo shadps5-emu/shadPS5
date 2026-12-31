@@ -60,6 +60,7 @@
 //   2026-12-29  AgcDriverGetEqContextId.
 //   2026-12-29  AgcDcbCopyData and its size.
 //   2026-12-29  AgcGetGsOversubscription and AgcDcbSetCxRegisterDirect.
+//   2026-12-31  The sizes of more packets.
 
 #include <algorithm>
 #include <array>
@@ -2317,6 +2318,30 @@ s32 PS5_SYSV_ABI sceAgcDriverSubmitMultiDcbs(u32* const* dcbs, const u32* sizes_
     return PROSPERO_OK;
 }
 
+// The sizes of packets that a game makes room for. Games add them up for the size of a command
+// buffer, whether they write the packet or not.
+// TODO: The functions that write the ATOMIC_MEM, COND_EXEC and REWIND packets.
+u64 PS5_SYSV_ABI sceAgcDcbAtomicMemGetSize() {
+    return u64{9} * 4;
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbCondExecGetSize() {
+    return u64{5} * 4;
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbRewindGetSize() {
+    return u64{2} * 4;
+}
+
+u64 PS5_SYSV_ABI sceAgcDcbStallCommandBufferParserGetSize() {
+    return u64{2} * 4;
+}
+
+// It's a RELEASE_MEM.
+u64 PS5_SYSV_ABI sceAgcCbQueueEndOfPipeActionGetSize() {
+    return u64{8} * 4;
+}
+
 void RegisterLib(HleModuleDefinition& module) {
     auto& lib = module.AddLibrary("libSceAgc", 1, "libSceAgc");
     lib.Export<&sceAgcInit>("23LRUSvYu1M");
@@ -2410,6 +2435,17 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcDcbDrawIndexIndirectMultiGetSize>("r98I08t+LOg");
     lib.Export<&sceAgcDcbDispatchIndirect>("CtB+A9-VxO0");
     lib.Export<&sceAgcDcbDispatchIndirectGetSize>("w8HVkEeXPv8");
+    lib.Export<&sceAgcDcbJumpGetSize>("b-oySn+G2tE");
+    lib.Export<&sceAgcDcbEventWriteGetSize>("Y-5vneiBtzk");
+    lib.Export<&sceAgcDcbAcquireMemGetSize>("ewobAQeMo5k");
+    lib.Export<&sceAgcCbQueueEndOfPipeActionGetSize>("hL7C0IRpWZI");
+    lib.Export<&sceAgcDcbStallCommandBufferParserGetSize>("+u6dKSLWM2o");
+    lib.Export<&sceAgcDcbRewindGetSize>("0ZOG0jc9nRg");
+    lib.Export<&sceAgcDcbRewindGetSize>("QIXCsbipds0");
+    lib.Export<&sceAgcDcbCondExecGetSize>("ozKzBP4aki4");
+    lib.Export<&sceAgcDcbCondExecGetSize>("ou16V5hh5sg");
+    lib.Export<&sceAgcDcbAtomicMemGetSize>("da1Sm8-QDoU");
+    lib.Export<&sceAgcDcbAtomicMemGetSize>("oz6zQq1JwCE");
     lib.Export<&sceAgcAcbDispatchIndirect>("j3EtxFkSIhQ");
     lib.Export<&sceAgcAcbAcquireMem>("KT-hTp-Ch14");
     lib.Export<&sceAgcAcbDmaData>("-RnpfpxIhec");
