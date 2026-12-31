@@ -4,6 +4,7 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project; a backing image's name has its PS5 swizzle
 //               mode.
+//   2026-12-31  SpreadFirstTexel.
 
 #include "common/alignment.h"
 #include "video_core/buffer_cache/buffer.h"
@@ -14,6 +15,7 @@
 #include "video_core/texture_cache/blit_helper.h"
 #include "video_core/texture_cache/image.h"
 
+#include <boost/container/small_vector.hpp>
 #include <vulkan/vulkan_format_traits.hpp>
 
 namespace Vulkan {
@@ -666,6 +668,52 @@ void Runtime::ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRang
 
     dst->flags |= VideoCore::ImageFlagBits::GpuModified;
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
+}
+
+void Runtime::SpreadFirstTexel(VideoCore::Image* image) {
+    scheduler.EndRendering();
+
+    if (Transit(image, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eBlit,
+                vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite)) {
+        FlushBarriers();
+    }
+
+    // The first texel's row, and the rows below. A blit can't write to the texel that it reads.
+    boost::container::small_vector<vk::ImageBlit, 16> blits;
+    const auto& info = image->info;
+    for (u32 level = 0; level < info.resources.levels; level++) {
+        const s32 width = static_cast<s32>(std::max(info.size.width >> level, 1u));
+        const s32 height = static_cast<s32>(std::max(info.size.height >> level, 1u));
+        const vk::ImageSubresourceLayers layers = {
+            .aspectMask = vk::ImageAspectFlagBits::eColor,
+            .mipLevel = level,
+            .baseArrayLayer = 0,
+            .layerCount = info.resources.layers,
+        };
+        const auto spread = [&](s32 x, s32 y, s32 right, s32 bottom) {
+            if (x == right || y == bottom) {
+                return;
+            }
+            blits.push_back({
+                .srcSubresource = layers,
+                .srcOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{1, 1, 1}},
+                .dstSubresource = layers,
+                .dstOffsets = std::array{vk::Offset3D{x, y, 0}, vk::Offset3D{right, bottom, 1}},
+            });
+        };
+        spread(1, 0, width, 1);
+        spread(0, 1, width, height);
+    }
+    if (blits.empty()) {
+        return;
+    }
+    const auto cmdbuf = scheduler.CommandBuffer();
+    instance.SetCheckpoint(cmdbuf, "clear to the first texel", {}, {});
+    cmdbuf.blitImage(image->GetImage(), vk::ImageLayout::eGeneral, image->GetImage(),
+                     vk::ImageLayout::eGeneral, blits, vk::Filter::eNearest);
+
+    image->flags |= VideoCore::ImageFlagBits::GpuModified;
+    image->flags &= ~VideoCore::ImageFlagBits::Dirty;
 }
 
 void Runtime::ClearStencil(VideoCore::Image* dst, u8 value) {

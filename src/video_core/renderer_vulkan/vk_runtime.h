@@ -75,6 +75,8 @@ public:
                       const VideoCore::SubresourceRange& src_range,
                       const VideoCore::SubresourceRange& dst_range);
     void ClearStencil(VideoCore::Image* dst, u8 value);
+    /// Clears each slice and mip to the color of its first texel.
+    void SpreadFirstTexel(VideoCore::Image* image);
     void ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRange& range,
                     const vk::ClearValue& clear_value);
 
