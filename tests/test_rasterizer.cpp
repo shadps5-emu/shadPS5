@@ -746,6 +746,33 @@ TEST_F(RasterizerTest, WritesALaneByNumber) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// The lanes of a wave run in step, so a group of one wave shares memory without barriers. The
+// device's subgroups can have fewer lanes.
+TEST_F(RasterizerTest, SharesMemoryInAWaveWithoutBarriers) {
+    alignas(256) static constexpr std::array<u32, 14> Code = {
+        0x34020082,             // v_lshlrev_b32 v1, 2, v0
+        0x4A0400FF, 100,        // v_add_nc_u32 v2, 100, v0
+        0xD8340000, 0x00000201, // ds_write_b32 v1, v2
+        0xBF8C0000,             // s_waitcnt 0
+        0x3A0600BF,             // v_xor_b32 v3, 63, v0
+        0x34060682,             // v_lshlrev_b32 v3, 2, v3
+        0xD8D80000, 0x04000003, // ds_read_b32 v4, v3
+        0xBF8C0000,             // s_waitcnt 0
+        0xE0706000, 0x80000400, // buffer_store_dword v4, v0, s[0:3], 0 idxen glc
+        0xBF810000,             // s_endpgm
+    };
+    u32* output = At<u32>(TextureOffset);
+    std::fill_n(output, 64, 0u);
+    std::array<u32, 4> ud{};
+    Put(ud, 0, MakeBuffer(output, 4, 64, Format32Float));
+    Dispatch(Code, ud, 1, 1, 1);
+    rasterizer->ReadMemory(reinterpret_cast<VAddr>(output), 64 * 4);
+    for (u32 i = 0; i < 64; i++) {
+        ASSERT_EQ(output[i], 100 + 63 - i) << i;
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // A geometry shader's triangles are culled, though its draw's points wouldn't be.
 TEST_F(RasterizerTest, CullsGeometryShadersTriangles) {
     if (!instance->IsMeshShaderSupported()) {

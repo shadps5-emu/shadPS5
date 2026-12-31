@@ -385,8 +385,10 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .supports_shader_subgroup_clock = instance_.IsShaderSubgroupClockSupported(),
         .needs_manual_interpolation = instance.IsFragmentShaderBarycentricSupported() &&
                                       instance.GetDriverID() == vk::DriverId::eNvidiaProprietary,
+        // A wave of 64 lanes is in more than one subgroup, which don't run in step.
         .needs_lds_barriers = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary ||
-                              instance.GetDriverID() == vk::DriverId::eMesaKosmickrisp,
+                              instance.GetDriverID() == vk::DriverId::eMesaKosmickrisp ||
+                              instance.SubgroupSize() < 64,
         .needs_buffer_offsets = instance.StorageMinAlignment() > 4,
         .needs_unorm_fixup = instance.GetDriverID() == vk::DriverId::eMesaKosmickrisp,
         .needs_clip_distance_emulation = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary,
@@ -434,9 +436,9 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
 }
 
 // The shaders of the ray tracing library that sort a scene's triangles and build the tree that rays
-// go through. Only shaders that trace rays read the tree, and those are skipped. Walking up a tree
-// with wrong links can keep the host's GPU busy until the device is lost.
-// TODO: they can run once rays are traced. Other versions of the library may have other hashes.
+// go through. Only shaders that trace rays read the tree, so they're skipped unless ray tracing is
+// on.
+// TODO: Other versions of the library may have other hashes.
 static constexpr std::array<u64, 9> RayTreeBuilders = {
     0x07359F0383CA0961, // the triangles' vertices
     0x2E9433E4F8D41447, // the bounds of indexed triangles
@@ -458,9 +460,11 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
     }
     const auto [seen, is_new_program] = skipped_compute_programs.try_emplace(params->hash, false);
     if (is_new_program) {
-        const std::string_view problem = std::ranges::contains(RayTreeBuilders, params->hash)
-                                             ? std::string_view{"it builds a tree for ray tracing"}
-                                             : Shader::FindUnsupported(params->code, params->hash);
+        const bool skips_builder = !EmulatorSettings.IsRayTracingEnabled() &&
+                                   std::ranges::contains(RayTreeBuilders, params->hash);
+        const std::string_view problem =
+            skips_builder ? std::string_view{"it builds a tree for ray tracing, which is off"}
+                          : Shader::FindUnsupported(params->code, params->hash);
         if (!problem.empty()) {
             LOG_WARNING(Render_Vulkan, "Compute shader {:#x} can't run, as {}: it's skipped",
                         params->hash, problem);

@@ -103,6 +103,7 @@ struct BufferResource {
     u8 vertex_attribute{}; // which of the vertex fetch's a VertexAttribute buffer has
     bool is_written{};
     bool is_formatted{};
+    bool is_coherent{}; // written for other groups of the same dispatch to read
     SharpFetchPostOp post_op{};
     u32 post_op_dw1_mask{};
     u32 post_op_dw2_shift{};

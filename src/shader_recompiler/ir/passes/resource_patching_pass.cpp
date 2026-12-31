@@ -116,6 +116,7 @@ public:
         buffer.used_types |= desc.used_types;
         buffer.is_written |= desc.is_written;
         buffer.is_formatted |= desc.is_formatted;
+        buffer.is_coherent |= desc.is_coherent;
         return index;
     }
 
@@ -228,6 +229,9 @@ void PatchBufferSharp(const ResourceDiscovery& resource, Info& info, Descriptors
         .is_written = IsBufferStore(inst),
         .is_formatted = inst.GetOpcode() == IR::Opcode::LoadBufferFormatF32 ||
                         inst.GetOpcode() == IR::Opcode::StoreBufferFormatF32,
+        // GLC of an atomic operation only gives back the value before it.
+        .is_coherent = IsBufferStore(inst) && !IsBufferAtomic(inst) &&
+                       inst.Flags<IR::BufferInstInfo>().globally_coherent,
         .post_op = resource.sharps[0].post_op,
         .post_op_dw1_mask = resource.sharps[0].post_op_data.dw1_mask,
         .post_op_dw2_shift = resource.sharps[0].post_op_data.dw2_shift,

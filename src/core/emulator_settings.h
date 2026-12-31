@@ -23,6 +23,7 @@
 //   2026-12-30  sys_fw_dir, the PS5's root folder, and addon_install_dir, the DLC folder.
 //   2026-12-30  shadPS4's pipeline_cache_enabled, but on by default.
 //   2026-12-30  shadPS4's sdl_mic_device and openal_mic_device, by name.
+//   2026-12-31  ray_tracing_enabled.
 
 #pragma once
 
@@ -360,6 +361,8 @@ struct GPUSettings {
     Setting<bool> userfaultfd{false};
     // The draws after which the rasterizer submits its work; 0 submits it only at the end.
     Setting<u32> submit_draw_interval{0};
+    // The shaders that build the trees of ray tracing run. Rays don't hit anything yet.
+    Setting<bool> ray_tracing_enabled{false};
 
     static constexpr auto GameSettings() {
         return std::tuple{
@@ -376,6 +379,7 @@ struct GPUSettings {
             GAME_SETTING(GPUSettings, readback_linear_images_enabled),
             GAME_SETTING(GPUSettings, userfaultfd),
             GAME_SETTING(GPUSettings, submit_draw_interval),
+            GAME_SETTING(GPUSettings, ray_tracing_enabled),
         };
     }
 };
@@ -383,7 +387,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GPUSettings, window_width, window_height, nul
                                    full_screen_mode, present_mode, dump_shaders,
                                    direct_memory_access_enabled, inline_fetch_shader,
                                    readbacks_mode, readback_linear_images_enabled, userfaultfd,
-                                   submit_draw_interval)
+                                   submit_draw_interval, ray_tracing_enabled)
 
 // -------------------------------
 // Vulkan settings
@@ -570,6 +574,7 @@ public:
     SETTING_FORWARD_BOOL(m_gpu, ReadbackLinearImagesEnabled, readback_linear_images_enabled)
     SETTING_FORWARD_BOOL(m_gpu, UserfaultfdTracking, userfaultfd)
     SETTING_FORWARD(m_gpu, SubmitDrawInterval, submit_draw_interval)
+    SETTING_FORWARD_BOOL(m_gpu, RayTracingEnabled, ray_tracing_enabled)
 
     // Vulkan settings
     SETTING_FORWARD(m_vulkan, GpuId, gpu_id)

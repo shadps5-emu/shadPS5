@@ -11,6 +11,7 @@
 //   2026-12-29  MIMG's A16 and D16: addresses and data of 16 bits, two in a VGPR.
 //   2026-12-29  The buffer and global loads and stores of 16 bits, of a half of a register.
 //   2026-12-31  Rays are traced, but hit nothing yet.
+//   2026-12-31  GLC loads and stores of buffers see what other groups of a dispatch have written.
 
 #include <span>
 
@@ -352,6 +353,9 @@ void Translator::BUFFER_LOAD(u32 num_dwords, bool is_inst_typed, bool is_buffer_
     const IR::Value handle =
         ir.CompositeConstruct(ir.GetScalarReg(sharp), ir.GetScalarReg(sharp + 1),
                               ir.GetScalarReg(sharp + 2), ir.GetScalarReg(sharp + 3));
+    if (mubuf.glc && info.hw_stage == HwStage::Compute) {
+        ir.DeviceMemoryBarrier();
+    }
     const IR::VectorReg dst_reg{inst.src[1].code};
     if (buffer_info.typed) {
         const IR::Value value = ir.LoadBufferFormat(handle, address, buffer_info);
@@ -536,6 +540,10 @@ void Translator::BUFFER_STORE(u32 num_dwords, bool is_inst_typed, bool is_buffer
         default:
             UNREACHABLE();
         }
+    }
+    if (mubuf.glc && info.hw_stage == HwStage::Compute) {
+        // Before anything that tells other groups that it's there, as an atomic operation.
+        ir.DeviceMemoryBarrier();
     }
 }
 
