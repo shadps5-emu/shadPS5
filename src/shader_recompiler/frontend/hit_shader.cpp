@@ -252,6 +252,29 @@ u32 HitShaderInfo::Count(HitDescriptor::Kind kind) const {
     return static_cast<u32>(std::ranges::count(descriptors, kind, &HitDescriptor::kind));
 }
 
+std::vector<GcnInst> DecodeHitShader(std::span<const u32> code) {
+    GcnCodeSlice slice(code.data(), code.data() + code.size());
+    GcnDecodeContext decoder;
+    std::vector<GcnInst> inst_list;
+    u32 pc = 0;
+    u32 last_target = 0;
+    while (!slice.atEnd()) {
+        auto& inst = inst_list.emplace_back(decoder.decodeInstruction(slice));
+        const u32 this_pc = pc;
+        pc += inst.length;
+        if (inst.opcode == Opcode::S_SETPC_B64) {
+            inst.opcode = Opcode::S_ENDPGM;
+            // Unless the code goes on for a branch.
+            if (last_target <= this_pc) {
+                break;
+            }
+        } else if (inst.IsConditionalBranch() || inst.IsUnconditionalBranch()) {
+            last_target = std::max(last_target, inst.BranchTarget(this_pc));
+        }
+    }
+    return inst_list;
+}
+
 HitShaderInfo ScanHitShader(std::span<const u32> code) {
     return Scanner{}.Run(code);
 }

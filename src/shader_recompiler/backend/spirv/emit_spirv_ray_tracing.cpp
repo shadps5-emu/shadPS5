@@ -31,6 +31,19 @@ void EmitWritePrivateU32(EmitContext& ctx, Id index, Id value) {
     ctx.OpStore(PrivatePointer(ctx, index), value);
 }
 
+static Id PayloadPointer(EmitContext& ctx, u32 index) {
+    const Id type{ctx.TypePointer(spv::StorageClass::IncomingCallableDataKHR, ctx.U32[1])};
+    return ctx.OpAccessChain(type, ctx.callable_payload, ctx.ConstU32(index));
+}
+
+Id EmitGetPayloadU32(EmitContext& ctx, u32 index) {
+    return ctx.OpLoad(ctx.U32[1], PayloadPointer(ctx, index));
+}
+
+void EmitSetPayloadU32(EmitContext& ctx, u32 index, Id value) {
+    ctx.OpStore(PayloadPointer(ctx, index), value);
+}
+
 // What IMAGE_BVH_INTERSECT_RAY gives for a node of the tree, 64 bytes or 128, of these types:
 //   0 to 3  A triangle, of the up to four that five vertices make. It gives the distance and the
 //           barycentric coordinates over a divisor they share, or an infinite distance.

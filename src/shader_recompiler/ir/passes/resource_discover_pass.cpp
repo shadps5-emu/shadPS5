@@ -902,7 +902,7 @@ void ReadByAddress(IR::Block& block, IR::Inst& inst) {
             offset = ir.IAdd(offset, IR::GetBufferSOffsetArg(&inst));
         }
     }
-    // Reads outside are of page 0, which gives zeros.
+    // Reads outside are of page 0, which is always missing.
     low = IR::U32{ir.Select(is_inside, low, zero)};
     high = IR::U32{ir.Select(is_inside, high, zero)};
     offset = IR::U32{ir.Select(is_inside, offset, zero)};
@@ -912,7 +912,9 @@ void ReadByAddress(IR::Block& block, IR::Inst& inst) {
     std::array<IR::U32, 4> dwords;
     const u32 num_dwords = std::max(num_bits / 32, 1u);
     for (u32 i = 0; i < num_dwords; i++) {
-        dwords[i] = ir.ReadConst(base, ir.IAdd(dword_offset, ir.Imm32(i)));
+        // That page may not give zeros to a shader that has to do with rays.
+        const IR::U32 dword = ir.ReadConst(base, ir.IAdd(dword_offset, ir.Imm32(i)));
+        dwords[i] = IR::U32{ir.Select(is_inside, dword, zero)};
     }
     const auto part = [&](u32 count) {
         const IR::U32 byte = ir.BitwiseAnd(offset, ir.Imm32(3u));

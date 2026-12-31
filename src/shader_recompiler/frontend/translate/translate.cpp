@@ -31,6 +31,7 @@
 #include "core/emulator_settings.h"
 #include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
+#include "shader_recompiler/frontend/hit_shader.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/attribute.h"
@@ -120,6 +121,17 @@ void Translator::EmitPrologue(IR::Block* first_block) {
     for (u32 i = 0; i < runtime_info.props.num_user_data; i++) {
         ir.SetScalarReg(dst_sreg, ir.GetUserData(IR::ScalarReg(i)));
         ++dst_sreg;
+    }
+
+    if (runtime_info.props.callable) {
+        for (u32 i = 0; i < HitPayloadVgprs; i++) {
+            ir.SetVectorReg(IR::VectorReg(i), ir.GetPayloadU32(i));
+        }
+        for (u32 i = 0; i < 2; i++) {
+            ir.SetScalarReg(IR::ScalarReg(HitParamsSgpr + i),
+                            ir.GetPayloadU32(HitPayloadParams + i));
+        }
+        return;
     }
 
     IR::VectorReg dst_vreg = IR::VectorReg::V0;
@@ -1745,12 +1757,12 @@ void Translator::ScanRayTracing(std::span<const GcnInst> inst_list) {
         return inst.opcode == Opcode::IMAGE_BVH_INTERSECT_RAY ||
                inst.opcode == Opcode::IMAGE_BVH64_INTERSECT_RAY;
     });
-    if (!traces_rays) {
+    if (!traces_rays && !runtime_info.props.callable) {
         return;
     }
     can_hit = EmulatorSettings.IsRayTracingEnabled() &&
               EmulatorSettings.IsDirectMemoryAccessEnabled() && profile.support_bda;
-    if (!can_hit) {
+    if (!can_hit && traces_rays) {
         LOG_WARNING(Render_Recompiler,
                     "Shader {:#x} traces rays: they hit nothing without the settings "
                     "ray_tracing_enabled and direct_memory_access_enabled",

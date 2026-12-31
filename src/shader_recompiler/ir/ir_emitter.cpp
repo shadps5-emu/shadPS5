@@ -492,6 +492,14 @@ U32 IREmitter::LoadPrivateU32(const U32& index) {
     return Inst<U32>(Opcode::LoadPrivateU32, index);
 }
 
+U32 IREmitter::GetPayloadU32(u32 index) {
+    return Inst<U32>(Opcode::GetPayloadU32, Imm32(index));
+}
+
+void IREmitter::SetPayloadU32(u32 index, const U32& value) {
+    Inst(Opcode::SetPayloadU32, Imm32(index), value);
+}
+
 void IREmitter::WritePrivateU32(const U32& index, const U32& value) {
     Inst(Opcode::WritePrivateU32, index, value);
 }

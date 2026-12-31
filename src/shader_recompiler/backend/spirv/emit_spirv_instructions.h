@@ -72,6 +72,8 @@ Id EmitBvhIntersectRay(EmitContext& ctx, Id tsharp, Id node, Id extent, Id origi
                        Id inv_direction);
 Id EmitLoadPrivateU32(EmitContext& ctx, Id index);
 void EmitWritePrivateU32(EmitContext& ctx, Id index, Id value);
+Id EmitGetPayloadU32(EmitContext& ctx, u32 index);
+void EmitSetPayloadU32(EmitContext& ctx, u32 index, Id value);
 Id EmitReadConstBuffer(EmitContext& ctx, u32 handle, Id index);
 Id EmitLoadBufferU8(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address);
 Id EmitLoadBufferU16(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address);

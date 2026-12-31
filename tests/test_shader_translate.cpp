@@ -24,7 +24,9 @@
 #include "core/emulator_settings.h"
 #include "core/libraries/agc/agc.h"
 #include "sdl_window.h"
+#include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
+#include "shader_recompiler/frontend/hit_shader.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/resource.h"
 #include "video_core/amdgpu/oberon.h"
@@ -1990,6 +1992,64 @@ TEST_F(ShaderCompileTest, RunsClassesShiftsAndShortCompares) {
         EXPECT_EQ((*pixel)[0], cases[i].expected) << std::hex << (*pixel)[0];
     }
     EXPECT_TRUE(NoValidationErrors());
+}
+
+// A shader that's called for a ray's hit is a program of its own: its registers come from the one
+// that calls it and go back there, and it needs no resources but memory by address. What's after
+// its return isn't code.
+TEST(ShaderTranslateTest, HitShaderIsCallable) {
+    static constexpr std::array<u32, 11> Program = {
+        0xF4080508, 0xFA000040, // s_load_dwordx4 s[20:23], s[16:17], 0x40
+        0xBF8C0000,             // s_waitcnt 0
+        0xE0042000, 0x8005100C, // buffer_load_format_xy v[16:17], v12, s[20:23], 0 idxen
+        0x7C081F0E,             // v_cmp_gt_f32 vcc_lo, v14, v15
+        0xBE90036A,             // s_mov_b32 s16, vcc_lo
+        0xBE80200E,             // s_setpc_b64 s[14:15]
+        0x00000000, 0xFFFFFFFF, 0x00000000,
+    };
+    const bool direct_memory = EmulatorSettings.IsDirectMemoryAccessEnabled();
+    EmulatorSettings.SetDirectMemoryAccessEnabled(true);
+    const std::array<u32, 32> user_data{};
+    Shader::Info info{Shader::HwStage::Compute, Shader::SwStage::Compute,
+                      Shader::ShaderParams{.user_data = user_data, .code = Program}};
+    Shader::RuntimeInfo runtime_info{};
+    runtime_info.Initialize(Shader::HwStage::Compute, Shader::SwStage::Compute);
+    runtime_info.props.wave32 = 1;
+    runtime_info.props.callable = 1;
+    Shader::Profile profile{.supported_spirv = 0x00010600, .subgroup_size = 32};
+    profile.support_int8 = true;
+    profile.support_int16 = true;
+    profile.support_int64 = true;
+    profile.support_float16 = true;
+    profile.support_bda = true;
+    profile.sparse_page_shift = 16;
+    Shader::Pools pools;
+    const auto program = Shader::TranslateProgram(Program, pools, info, runtime_info, profile);
+    u32 num_given_back = 0;
+    for (const auto* block : program.blocks) {
+        for (const auto& inst : block->Instructions()) {
+            const auto opcode = inst.GetOpcode();
+            num_given_back += opcode == Shader::IR::Opcode::SetPayloadU32;
+            EXPECT_NE(opcode, Shader::IR::Opcode::InverseBallot);
+            EXPECT_NE(opcode, Shader::IR::Opcode::LoadBufferFormatF32);
+        }
+    }
+    EXPECT_EQ(num_given_back, Shader::Gcn::HitPayloadVgprs + 1);
+    EXPECT_TRUE(info.buffers.empty() || info.buffers[0].IsSpecial());
+    EXPECT_TRUE(info.images.empty());
+
+    Shader::Backend::Bindings binding{};
+    const auto spv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, program, binding);
+    EmulatorSettings.SetDirectMemoryAccessEnabled(direct_memory);
+    std::optional<u32> execution_model;
+    for (size_t at = 5; at < spv.size() && (spv[at] >> 16) != 0; at += spv[at] >> 16) {
+        constexpr u32 OpEntryPoint = 15;
+        if ((spv[at] & 0xFFFF) == OpEntryPoint) {
+            execution_model = spv[at + 1];
+        }
+    }
+    constexpr u32 CallableKHR = 5318;
+    EXPECT_EQ(execution_model, CallableKHR);
 }
 
 // A dword of shared memory for each lane, which a shader puts registers away in.

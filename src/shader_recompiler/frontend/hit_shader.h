@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "common/types.h"
+#include "shader_recompiler/frontend/instruction.h"
 
 namespace Shader::Gcn {
 
@@ -41,6 +42,17 @@ struct HitShaderInfo {
 
     [[nodiscard]] u32 Count(HitDescriptor::Kind kind) const;
 };
+
+// The VGPRs that a call passes and gives back, and where what's passed has the rest: the address of
+// the parameters. Of a shader that decides whether a hit counts, the first of these gives that
+// back.
+constexpr u32 HitPayloadVgprs = 32;
+constexpr u32 HitPayloadParams = HitPayloadVgprs;
+constexpr u32 HitPayloadDwords = HitPayloadParams + 2;
+
+/// Decodes a hit shader as a program of its own, which ends where it would go back to the one that
+/// called it. What's after that isn't code.
+[[nodiscard]] std::vector<GcnInst> DecodeHitShader(std::span<const u32> code);
 
 /// Goes through a hit shader's code, up to where it goes back to the shader that called it.
 [[nodiscard]] HitShaderInfo ScanHitShader(std::span<const u32> code);

@@ -14,6 +14,7 @@
 #include "common/div_ceil.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
+#include "shader_recompiler/frontend/hit_shader.h"
 #include "shader_recompiler/ir/attribute.h"
 #include "shader_recompiler/ir/microinstruction.h"
 #include "shader_recompiler/runtime_info.h"
@@ -101,6 +102,12 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
         private_memory = DefineVar(type, spv::StorageClass::Private);
         Name(private_memory, "private_memory");
         interfaces.push_back(private_memory);
+    }
+    if (runtime_info.props.callable) {
+        const Id type{TypeArray(U32[1], ConstU32(Gcn::HitPayloadDwords))};
+        callable_payload = DefineVar(type, spv::StorageClass::IncomingCallableDataKHR);
+        Name(callable_payload, "payload");
+        interfaces.push_back(callable_payload);
     }
     DefineFunctions();
 }
@@ -1435,7 +1442,7 @@ Id EmitContext::DefineReadConst(bool dynamic) {
         const auto source{
             OpConvertUToPtr(physical_pointer_type_u32, OpSelect(U64, is_missing, zeros, pointer))};
         const auto value{OpLoad(U32[1], source, spv::MemoryAccessMask::Aligned, 4u)};
-        if (info.traces_rays) {
+        if (info.traces_rays || runtime_info.props.callable) {
             // Of a ray's tree, zeros are a triangle with another one after it: the ray would go on
             // through the memory for as long as its loop may, which can lose the device. All ones
             // are no node, and the last one.

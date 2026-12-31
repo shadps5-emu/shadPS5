@@ -3061,6 +3061,53 @@ TEST_F(RasterizerTest, EndsListsOfNodesInMissingMemory) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// What's past the end of a buffer whose descriptor the GPU finds is zeros, also for a shader that
+// traces rays, which reads ones where there's no memory.
+TEST_F(RasterizerTest, ReadsZerosPastTheEndOfARayShadersBuffer) {
+    if (!instance->IsBufferDeviceAddressSupported()) {
+        GTEST_SKIP() << "no buffer device addresses";
+    }
+    alignas(256) static constexpr std::array<u32, 16> Code = {
+        0xE0302000, 0x80010100, // buffer_load_dword v1, v0, s[4:7], 0 idxen
+        0xBF8C0000,             // s_waitcnt 0
+        0x7E140501,             // v_readfirstlane_b32 s10, v1
+        0x8F0A840A,             // s_lshl_b32 s10, s10, 4
+        0xF4080304, 0x14000000, // s_load_dwordx4 s[12:15], s[8:9], s10
+        0xBF8C0000,             // s_waitcnt 0
+        0xE0302000, 0x80030200, // buffer_load_dword v2, v0, s[12:15], 0 idxen
+        0xF1989F01, 0x00040308, // image_bvh_intersect_ray v[3:6], v[8:18], s[16:19]
+        0xBF8C0000,             // s_waitcnt 0
+        0xE0742000, 0x80000200, // buffer_store_dwordx2 v[2:3], v0, s[0:3], 0 idxen
+        0xBF810000,             // s_endpgm
+    };
+    const bool direct_memory = EmulatorSettings.IsDirectMemoryAccessEnabled();
+    const bool ray_tracing = EmulatorSettings.IsRayTracingEnabled();
+    EmulatorSettings.SetDirectMemoryAccessEnabled(true);
+    EmulatorSettings.SetRayTracingEnabled(true);
+    constexpr u32 NumRecords = 48;
+    u32* output = At<u32>(TextureOffset);
+    u32* data = At<u32>(TextureOffset + 0x40000);
+    auto* table = At<AmdGpu::Buffer>(TextureOffset + 0x80000);
+    std::fill_n(data, 64, 77u);
+    *table = MakeBuffer(data, 4, NumRecords, Format32Float);
+    std::fill_n(At<u32>(TextureOffset + 0xC0000), 64, 0u);
+    std::array<u32, 16> ud{};
+    Put(ud, 0, MakeBuffer(output, 8, 64, Format32Float));
+    Put(ud, 4, MakeBuffer(At<u32>(TextureOffset + 0xC0000), 4, 64, Format32Float));
+    const u64 table_address = reinterpret_cast<u64>(table);
+    std::memcpy(&ud[8], &table_address, sizeof(table_address));
+    for (u32 i = 0; i < 3; i++) {
+        Dispatch(Code, ud, 1, 0x1);
+        rasterizer->ReadMemory(reinterpret_cast<VAddr>(output), 64 * 8);
+    }
+    for (u32 i = 0; i < 64; i++) {
+        ASSERT_EQ(output[i * 2], i < NumRecords ? 77u : 0u) << i;
+    }
+    EmulatorSettings.SetDirectMemoryAccessEnabled(direct_memory);
+    EmulatorSettings.SetRayTracingEnabled(ray_tracing);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // What a shader for a ray's hit reads from its parameters, and what a table of them has.
 TEST(HitShaderTest, ReadsATableOfHitShaders) {
     static constexpr std::array<u32, 36> Code = {

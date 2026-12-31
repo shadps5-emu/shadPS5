@@ -48,6 +48,10 @@ void ResourcePatchingPass(Shader::Info& info, const ResourceDiscoveryList& sharp
 u32 BufferFormatAddressShift(AmdGpu::DataFormat data_format);
 void CollectShaderInfoPass(IR::Program& program, const Profile& profile);
 void LowerBufferFormatToRaw(IR::Program& program);
+void LowerHitShaderPass(IR::Program& program);
+// Threads that call the same shader aren't always those of one wave, and each only uses its own bit
+// of a lane mask: it's a wave of one thread.
+void LowerHitShaderWavePass(IR::Program& program);
 void LowerUserClipPlanes(IR::Program& program, const RuntimeInfo& runtime_info);
 void LowerFp64ToFp32(IR::Program& program);
 void RingAccessElimination(const IR::Program& program, const RuntimeInfo& runtime_info);

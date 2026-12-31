@@ -46,9 +46,14 @@ static IR::F32 GetHalf(IR::IREmitter& ir, IR::VectorReg src, u32 index) {
 
 // The dword of a thread's scratch memory at VADDR, for an instruction without a SADDR.
 static IR::U32 GetScratchDword(IR::IREmitter& ir, const GcnInst& inst) {
-    const IR::U32 offset =
-        ir.IAdd(ir.GetVectorReg(IR::VectorReg{inst.src[0].code}),
-                ir.Imm32(static_cast<u32>(static_cast<s32>(inst.control.flat.offset))));
+    const IR::U32 inst_offset = ir.Imm32(static_cast<u32>(s32{inst.control.flat.offset}));
+    // A SADDR takes the place of VADDR: it's where a shader that's called has its own part of the
+    // memory, which here isn't the caller's as it is.
+    const u32 saddr = inst.src[2].code;
+    const bool has_saddr = saddr != 0x7D && saddr != 0x7F;
+    const IR::U32 base =
+        has_saddr ? ir.Imm32(0u) : IR::U32{ir.GetVectorReg(IR::VectorReg{inst.src[0].code})};
+    const IR::U32 offset = ir.IAdd(base, inst_offset);
     return ir.ShiftRightLogical(offset, ir.Imm32(2u));
 }
 
@@ -318,7 +323,8 @@ void Translator::EmitVectorMemory(const GcnInst& inst) {
         return IMAGE_BVH_INTERSECT_RAY(inst);
 
     case Opcode::FLAT_STORE_DWORD:
-        if (inst.control.flat.segment == InstControlFLAT::Scratch && traces_rays) {
+        if (inst.control.flat.segment == InstControlFLAT::Scratch &&
+            (traces_rays || runtime_info.props.callable)) {
             // The nodes to go to that shared memory has no room for. There are none if no ray hits.
             if (can_hit) {
                 ir.WritePrivateU32(GetScratchDword(ir, inst),
@@ -417,7 +423,7 @@ void Translator::FLAT_LOAD(u32 num_dwords, const GcnInst& inst, u32 scalar_width
                            RegPart part) {
     const auto& flat = inst.control.flat;
     if (flat.segment == InstControlFLAT::Scratch) {
-        if (traces_rays) {
+        if (traces_rays || runtime_info.props.callable) {
             for (u32 i = 0; i < num_dwords; i++) {
                 const IR::U32 value =
                     can_hit ? ir.LoadPrivateU32(ir.IAdd(GetScratchDword(ir, inst), ir.Imm32(i)))

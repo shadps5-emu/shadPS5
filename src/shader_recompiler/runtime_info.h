@@ -336,7 +336,8 @@ struct RuntimeInfo {
         u32 dx10_clamp : 1;
         u32 user_data_sgpr : 4; // the first user data's SGPR: 8 in the PS5's merged stages
         u32 wave32 : 1;         // the PS5's 32 lanes to a wave, whose lane masks are one SGPR
-        u32 reserved : 2;
+        u32 callable : 1;       // a shader that one which traces rays calls for what they hit
+        u32 reserved : 1;
         bool operator==(const Properties&) const noexcept = default;
     } props;
     union SwInfo {

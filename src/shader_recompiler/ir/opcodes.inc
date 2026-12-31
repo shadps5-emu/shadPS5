@@ -29,6 +29,10 @@ OPCODE(BvhIntersectRay,                                     U32x4,          U32x
 OPCODE(LoadPrivateU32,                                      U32,            U32,                                                                            )
 OPCODE(WritePrivateU32,                                     Void,           U32,            U32,                                                            )
 
+// What a shader that's called for a ray's hit is given and gives back, by dword
+OPCODE(GetPayloadU32,                                       U32,            U32,                                                                            )
+OPCODE(SetPayloadU32,                                       Void,           U32,            U32,                                                            )
+
 // Barriers
 OPCODE(Barrier,                                             Void,                                                                                           )
 OPCODE(WorkgroupMemoryBarrier,                              Void,                                                                                           )

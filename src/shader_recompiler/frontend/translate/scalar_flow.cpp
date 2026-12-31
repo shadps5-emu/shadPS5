@@ -13,6 +13,7 @@
 //   2026-12-25  The PS5's waits for one counter do nothing, as S_WAITCNT.
 //   2026-12-31  S_SETREG_B32 of the scratch memory's address does nothing.
 
+#include "shader_recompiler/frontend/hit_shader.h"
 #include "shader_recompiler/frontend/opcodes.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 
@@ -73,6 +74,18 @@ void Translator::EmitFlowControl(const GcnInst& inst) {
     case Opcode::S_BRANCH:
         return;
     case Opcode::S_ENDPGM:
+        if (runtime_info.props.callable) {
+            // Back to the shader that called this one.
+            for (u32 i = 0; i < HitPayloadVgprs; i++) {
+                ir.SetPayloadU32(i, ir.GetVectorReg(IR::VectorReg(i)));
+            }
+            const IR::U32 mask{ir.GetScalarReg(IR::ScalarReg(HitParamsSgpr))};
+            const IR::U1 accepts =
+                ir.InverseBallot(ir.PackUint2x32(ir.CompositeConstruct(mask, mask)));
+            ir.SetPayloadU32(HitPayloadParams,
+                             IR::U32{ir.Select(accepts, ir.Imm32(1u), ir.Imm32(0u))});
+            return;
+        }
         if (info.hw_stage == HwStage::Fragment && valid_mask_exported) {
             ir.Discard(ir.LogicalNot(ir.GetExec()));
         }

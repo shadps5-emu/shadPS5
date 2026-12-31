@@ -20,6 +20,7 @@
 #include "common/logging/classes.h"
 #include "shader_recompiler/frontend/control_flow_graph.h"
 #include "shader_recompiler/frontend/decode.h"
+#include "shader_recompiler/frontend/hit_shader.h"
 #include "shader_recompiler/frontend/structured_control_flow.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
@@ -168,9 +169,13 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
 
     // Decode and save instructions
     IR::Program program{info};
-    program.ins_list.reserve(code.size());
-    while (!slice.atEnd()) {
-        program.ins_list.emplace_back(decoder.decodeInstruction(slice));
+    if (runtime_info.props.callable) {
+        program.ins_list = Gcn::DecodeHitShader(code);
+    } else {
+        program.ins_list.reserve(code.size());
+        while (!slice.atEnd()) {
+            program.ins_list.emplace_back(decoder.decodeInstruction(slice));
+        }
     }
 
     // Clear any previous pooled data.
@@ -226,6 +231,9 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
         }
     }
     Shader::IR::DumpProgram(program, info, "pre-res-discover.");
+    if (runtime_info.props.callable) {
+        Shader::Optimization::LowerHitShaderPass(program);
+    }
     std::vector<IR::Inst*> guesses;
     auto resources = Shader::Optimization::ResourceDiscoverPass(program, profile, guesses);
     Shader::Optimization::FlattenExtendedUserdataPass(program, resources);
@@ -238,6 +246,9 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::Optimization::LowerUserClipPlanes(program, runtime_info);
     Shader::Optimization::PhiSimplificationPass(program);
     Shader::Optimization::InverseBallotEliminationPass(program);
+    if (runtime_info.props.callable) {
+        Shader::Optimization::LowerHitShaderWavePass(program);
+    }
     Shader::IR::DumpProgram(program, info, "pre-lower-phi.");
 
     // Prepare for structurization by clearing flow graph and lowering phis

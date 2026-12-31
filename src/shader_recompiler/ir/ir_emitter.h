@@ -142,6 +142,8 @@ public:
                                         const Value& inv_direction);
     [[nodiscard]] U32 LoadPrivateU32(const U32& index);
     void WritePrivateU32(const U32& index, const U32& value);
+    [[nodiscard]] U32 GetPayloadU32(u32 index);
+    void SetPayloadU32(u32 index, const U32& value);
     [[nodiscard]] U32 ReadConstBuffer(const Value& handle, const U32& index, BufferInstInfo info);
 
     [[nodiscard]] U8 LoadBufferU8(const Value& handle, const Value& address, BufferInstInfo info);

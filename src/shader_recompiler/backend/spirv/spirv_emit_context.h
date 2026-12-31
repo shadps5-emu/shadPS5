@@ -462,6 +462,7 @@ public:
     Id read_const_dynamic{};
     Id intersect_ray{};
     Id private_memory{};
+    Id callable_payload{};
 
     // For ordered count
     Id emulated_workgroup_id{};

@@ -428,6 +428,12 @@ void DefineEntryPoint(const Info& info, const RuntimeInfo& runtime_info, EmitCon
     spv::ExecutionModel execution_model{};
     switch (info.sw_stage) {
     case SwStage::Compute: {
+        if (runtime_info.props.callable) {
+            execution_model = spv::ExecutionModel::CallableKHR;
+            ctx.AddCapability(spv::Capability::RayTracingKHR);
+            ctx.AddExtension("SPV_KHR_ray_tracing");
+            break;
+        }
         const std::array<u32, 3> workgroup_size{ctx.runtime_info.hw.cs.workgroup_size};
         execution_model = spv::ExecutionModel::GLCompute;
         ctx.AddExecutionMode(main, spv::ExecutionMode::LocalSize, workgroup_size[0],
