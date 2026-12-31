@@ -87,15 +87,17 @@ enum class RegPart : u32 {
     High,
 };
 
-// Where a shader that traces rays calls the one for a ray that hits nothing, and the VGPR where
-// that one leaves the distance, which is negative then.
-struct MissCall {
+// Where a shader that traces rays calls the one for what a ray has hit, or for a miss, and the VGPR
+// where that one leaves the distance, which is negative for a miss. A shader that tells whether a
+// hit counts leaves that in the SGPR instead.
+struct RayCall {
     u32 pc;
-    u32 distance_vgpr;
+    std::optional<u32> distance_vgpr;
+    std::optional<u32> accepts_sgpr;
 };
 
-/// The call in a program that's known, which one that calls others needs to run.
-[[nodiscard]] std::optional<MissCall> FindMissCall(u64 pgm_hash);
+/// The calls in a program that's known, which one that calls others needs to run.
+[[nodiscard]] std::span<const RayCall> FindRayCalls(u64 pgm_hash);
 
 class Translator {
 public:
@@ -114,6 +116,9 @@ public:
 
     // Finds whether the shader traces rays.
     void ScanRayTracing(std::span<const GcnInst> inst_list);
+
+    // Finds the VGPRs that a wave keeps values of its own in, by a lane's number.
+    void ScanLaneRegisters(std::span<const GcnInst> inst_list);
     void EmitVertexFetchLoad(const GcnInst& inst, u32 attribute);
     IR::Value LoadMeshAttribute(const IR::U32& index, u32 attribute);
     void EmitExport(const GcnInst& inst);
@@ -213,6 +218,7 @@ public:
     // Vector ALU
     // VOP2
     void V_CNDMASK_B32(const GcnInst& inst);
+    IR::U32 GetLaneIndex(u32 base, const IR::U32& lane);
     void V_READLANE_B32(const GcnInst& inst);
     void V_WRITELANE_B32(const GcnInst& inst);
     void V_ADD_F32(const GcnInst& inst);
@@ -515,8 +521,11 @@ private:
     FetchShaderData fetch_data{};
     // The PS5's vertex fetch: the attribute each of its buffer loads reads, by the load's pc.
     std::unordered_map<u32, u32> vertex_fetch_loads;
+    // Where a thread's private memory has the lanes of the VGPRs that ScanLaneRegisters found.
+    std::unordered_map<u32, u32> lane_registers;
     // Whether the shader traces rays, which hit nothing.
     bool traces_rays{};
+    bool can_hit{}; // the rays are tested, or else they hit nothing
     bool opcode_missing = false;
     bool valid_mask_exported = false;
     u32 pc{};

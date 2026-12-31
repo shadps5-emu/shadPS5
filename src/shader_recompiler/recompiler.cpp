@@ -52,6 +52,7 @@ void EmitControlFlowGraph(IR::Program& program, Pools& pools, Gcn::CFG& cfg,
     Gcn::Translator translator{program.info, runtime_info, profile};
     translator.ScanVertexFetch(program.ins_list);
     translator.ScanRayTracing(program.ins_list);
+    translator.ScanLaneRegisters(program.ins_list);
     for (auto& block : cfg) {
         const u32 start = block.begin_index;
         const u32 size = block.end_index - start + 1;
@@ -301,7 +302,7 @@ std::string_view FindUnsupported(std::span<const u32> code, u64 pgm_hash) {
             has_shared_address |= static_cast<u32>(src.field) == SRC_SHARED_BASE;
         }
     }
-    if (has_calls && traces_rays && !Gcn::FindMissCall(pgm_hash)) {
+    if (has_calls && traces_rays && Gcn::FindRayCalls(pgm_hash).empty()) {
         return "it traces rays and calls other shaders";
     }
     if (has_shared_address && traces_rays) {

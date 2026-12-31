@@ -7,6 +7,8 @@
 //               draw parameters.
 //   2026-12-24  Arrays of multisampled images, and the capabilities to write multisampled images.
 //   2026-12-27  DefineLoopIterations.
+//   2026-12-29  Reads by address are of zeros where there's no memory, and of no others.
+//   2026-12-31  Where there's none, a shader that traces rays reads ones instead.
 
 #include "common/assert.h"
 #include "common/div_ceil.h"
@@ -94,6 +96,12 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     DefineSharedMemory();
     DefineBuffers();
     DefineImagesAndSamplers();
+    if (info.num_private_dwords != 0) {
+        const Id type{TypeArray(U32[1], ConstU32(info.num_private_dwords))};
+        private_memory = DefineVar(type, spv::StorageClass::Private);
+        Name(private_memory, "private_memory");
+        interfaces.push_back(private_memory);
+    }
     DefineFunctions();
 }
 
@@ -1350,16 +1358,20 @@ Id EmitContext::DefineGetBdaPointer() {
     const auto available_label{OpLabel()};
     const auto merge_label{OpLabel()};
 
-    // Get page BDA
+    // Get page BDA. An address that can't be one, past the table, is taken as page 0, which is
+    // always missing.
     const auto page{OpShiftRightLogical(U64, address, caching_pagebits)};
-    const auto page32{OpUConvert(U32[1], page)};
     const auto& bda_buffer{buffers[bda_pagetable_index]};
     const auto [bda_buffer_id, bda_pointer_type] = bda_buffer.Alias(PointerType::U64);
+    constexpr u64 ADDRESS_SPACE_SIZE = u64{1} << 40;
+    const auto is_in_table{OpULessThan(U1[1], address, Constant(U64, ADDRESS_SPACE_SIZE))};
+    const auto page32{OpSelect(U32[1], is_in_table, OpUConvert(U32[1], page), u32_zero_value)};
     const auto bda_ptr{OpAccessChain(bda_pointer_type, bda_buffer_id, u32_zero_value, page32)};
     const auto bda{OpLoad(U64, bda_ptr)};
 
     // Check if page is GPU cached
-    const auto is_fault{OpIEqual(U1[1], bda, u64_zero_value)};
+    const auto is_fault{OpLogicalOr(U1[1], OpIEqual(U1[1], bda, u64_zero_value),
+                                    OpIEqual(U1[1], page32, u32_zero_value))};
     OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
     OpBranchConditional(is_fault, fault_label, available_label);
 
@@ -1411,15 +1423,30 @@ Id EmitContext::DefineReadConst(bool dynamic) {
     const auto offset_bytes{OpShiftLeftLogical(U32[1], offset, ConstU32(2U))};
     const auto addr{OpIAdd(U64, base_addr, OpUConvert(U64, offset_bytes))};
 
-    const auto result = EmitDwordMemoryRead(addr, [&]() {
-        if (dynamic) {
-            return u32_zero_value;
+    if (dynamic) {
+        // Reads zeros where the page is missing, rather than nothing: some drivers load from the
+        // address before they look at whether it's there.
+        const auto pointer{OpFunctionCall(U64, get_bda_pointer, addr)};
+        const auto [bda_buffer_id, bda_pointer_type] =
+            buffers[bda_pagetable_index].Alias(PointerType::U64);
+        const auto zeros{OpLoad(
+            U64, OpAccessChain(bda_pointer_type, bda_buffer_id, u32_zero_value, u32_zero_value))};
+        const auto is_missing{OpIEqual(U1[1], pointer, u64_zero_value)};
+        const auto source{
+            OpConvertUToPtr(physical_pointer_type_u32, OpSelect(U64, is_missing, zeros, pointer))};
+        const auto value{OpLoad(U32[1], source, spv::MemoryAccessMask::Aligned, 4u)};
+        if (info.traces_rays) {
+            // Of a ray's tree, zeros are a triangle with another one after it: the ray would go on
+            // through the memory for as long as its loop may, which can lose the device. All ones
+            // are no node, and the last one.
+            OpReturnValue(OpSelect(U32[1], is_missing, ConstU32(0xFFFFFFFFu), value));
         } else {
-            return EmitFlatbufferLoad(flatbuf_offset);
+            OpReturnValue(value);
         }
-    });
-
-    OpReturnValue(result);
+    } else {
+        OpReturnValue(
+            EmitDwordMemoryRead(addr, [&] { return EmitFlatbufferLoad(flatbuf_offset); }));
+    }
     OpFunctionEnd();
     return func;
 }
@@ -1444,6 +1471,9 @@ void EmitContext::DefineFunctions() {
     if (True(info.readconst_types & Info::ReadConstType::Dynamic)) {
         LOG_DEBUG(Render_Recompiler, "Shader {:#x} uses dynamic ReadConst", info.pgm_hash);
         read_const_dynamic = DefineReadConst(true);
+    }
+    if (info.traces_rays) {
+        intersect_ray = DefineIntersectRay();
     }
     if (info.uses_ordered_count) {
         for (auto [op, release] : info.ordered_count_permutations) {

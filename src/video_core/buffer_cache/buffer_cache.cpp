@@ -16,6 +16,9 @@
 //               old data could replace commands that the game had just written there.
 //   2026-12-28  The same for a part of a page, by a hash of what it had before the GPU wrote it.
 //   2026-12-29  The null index buffer is always there, and vertex buffers use it too.
+//   2026-12-29  shadPS4's fault buffer. What shaders can read by address is only brought up to date
+//               after the game has written something.
+//   2026-12-31  That doesn't replace what the GPU has written next to the game's data.
 
 #include <algorithm>
 #include <array>
@@ -133,6 +136,12 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     null_input_buffer = std::make_unique<Buffer>(instance, 0, NULL_INPUT_BUFFER_SIZE,
                                                  MemoryType::DeviceLocal, "Null Input Buffer");
     runtime.FillBuffer(null_input_buffer.get(), 0u, NULL_INPUT_BUFFER_SIZE, 0u);
+    if (instance.IsBufferDeviceAddressSupported()) {
+        // Page 0 is never the game's: its entry is what shaders read in place of missing pages.
+        const u64 zeros = null_input_buffer->BufferDeviceAddress();
+        runtime.InlineData(bda_pagetable_buffer.get(), 0, static_cast<u32>(zeros));
+        runtime.InlineData(bda_pagetable_buffer.get(), sizeof(u32), static_cast<u32>(zeros >> 32));
+    }
 }
 
 BufferCache::~BufferCache() {
@@ -150,16 +159,43 @@ BufferCache::~BufferCache() {
     }
 }
 
-void BufferCache::TickFrame() {}
+void BufferCache::TickFrame() {
+    if (std::exchange(fault_process_pending, false)) {
+        fault_manager->ProcessFaultBuffer();
+    }
+}
+
+const Buffer* BufferCache::GetFaultBuffer() {
+    if (!fault_manager) {
+        fault_manager =
+            std::make_unique<FaultManager>(instance, scheduler, runtime, *this, block_shift,
+                                           blocks_per_arena_page * num_arena_pages);
+    }
+    fault_process_pending = true;
+    return fault_manager->GetFaultBuffer();
+}
+
+bool BufferCache::IsMemoryMapped(VAddr device_addr, u64 size) const {
+    constexpr u64 GuestPageSize = 16_KB;
+    for (u64 offset = 0; offset < size; offset += GuestPageSize) {
+        u8 byte{};
+        if (memory->ReadMapped(device_addr + offset, &byte, sizeof(byte)) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks) {
     memory_tracker->InvalidateRegion(device_addr, size, [this, device_addr, size, assume_locks] {
         ReadMemory(device_addr, size, true, false, assume_locks);
     });
+    ++num_cpu_writes;
 }
 
 void BufferCache::UnmarkRegionAsGpuModified(VAddr device_addr, u64 size, bool is_write) {
     memory_tracker->UnmarkRegionAsGpuModified(device_addr, size, is_write);
+    ++num_cpu_writes;
     gpu_modified_ranges.Subtract(device_addr, size);
     RemoveSharedParts(device_addr, size);
 }
@@ -563,11 +599,42 @@ void BufferCache::ReadEdgeImagePages(const Image& image) {
 }
 
 void BufferCache::SynchronizeDmaBuffers() {
+    // Read first: a write meanwhile counts for the next time.
+    const u64 cpu_writes = num_cpu_writes;
+    if (synchronized_cpu_writes == cpu_writes) {
+        return;
+    }
+    synchronized_cpu_writes = cpu_writes;
     for (const auto& range : resident_ranges) {
         const u64 page = range.start >> (arena_page_bits - block_shift);
         const VAddr device_addr = range.start << block_shift;
         const u64 size = (range.end - range.start) << block_shift;
-        SynchronizeMemory(address_space[page], device_addr, size, false, false);
+        SynchronizeMemory(address_space[page], device_addr, size, false, false, true);
+    }
+}
+
+void BufferCache::ForEachCpuPart(VAddr device_addr, u64 size, auto&& func) {
+    VAddr start = device_addr;
+    const VAddr range_end = device_addr + size;
+    for (VAddr page = device_addr; page < range_end; page += BYTES_PER_PAGE) {
+        // A page that has nothing of the GPU's, or is the game's again as a whole.
+        if (!gpu_modified_ranges.Intersects(page, BYTES_PER_PAGE) ||
+            gpu_modified_ranges.Contains(page, BYTES_PER_PAGE)) {
+            continue;
+        }
+        RangeSet newer;
+        ForEachNewerPart(page, [&](VAddr part_start, VAddr part_end) {
+            newer.Add(part_start, part_end - part_start);
+        });
+        newer.ForEach([&](VAddr part_start, VAddr part_end) {
+            if (start < part_start) {
+                func(start, part_start - start);
+            }
+            start = part_end;
+        });
+    }
+    if (start < range_end) {
+        func(start, range_end - start);
     }
 }
 
@@ -689,15 +756,24 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         staging.Flush();
         runtime.CopyBuffer(staging.buffer, bda_pagetable_buffer.get(), copies);
     }
+    // Shaders may read all of the blocks now, which have nothing yet.
+    ++num_cpu_writes;
 }
 
 bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size,
-                                    bool is_written, bool is_texel_buffer) {
+                                    bool is_written, bool is_texel_buffer, bool keeps_gpu_data) {
     boost::container::small_vector<vk::BufferCopy, 4> copies;
     size_t total_size_bytes{};
-    memory_tracker->ForEachUploadRange(device_addr, size, is_written, [&](u64 addr, u64 size) {
+    const auto add_copy = [&](u64 addr, u64 size) {
         copies.emplace_back(total_size_bytes, addr, size);
         total_size_bytes += size;
+    };
+    memory_tracker->ForEachUploadRange(device_addr, size, is_written, [&](u64 addr, u64 size) {
+        if (keeps_gpu_data) {
+            ForEachCpuPart(addr, size, add_copy);
+        } else {
+            add_copy(addr, size);
+        }
     });
     if (!copies.empty()) {
         const auto staging = staging_pool.Request(total_size_bytes, MemoryType::HostUncached);

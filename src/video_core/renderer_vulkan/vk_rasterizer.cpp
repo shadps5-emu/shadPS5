@@ -23,11 +23,13 @@
 //   2026-12-29  The checkpoints have the buffers and images of their draw or dispatch.
 //   2026-12-29  Vertex buffers are bound with their sizes in any case, and a buffer of zeros in
 //               place of a missing vertex or index buffer: a draw can't read past them.
+//   2026-12-29  The fault buffer, for what shaders read by address.
 
 #include "common/div_ceil.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
 #include "core/kernel/kernel.h"
+#include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/resource.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/amdgpu/oberon.h"
@@ -829,9 +831,35 @@ bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
     return false;
 }
 
+void Rasterizer::LogHitTables(const Shader::Info& info) {
+    if (Shader::Gcn::FindRayCalls(info.pgm_hash).empty()) {
+        return;
+    }
+    // What the GPU wrote isn't read back: that would wait for it in the middle of its work.
+    u32 num_gpu_written = 0;
+    hit_table_log.Update(info.pgm_hash, info.user_data, [&](VAddr address, u64 size) {
+        if (!IsMapped(address, size)) {
+            return false;
+        }
+        if (buffer_cache.IsRegionGpuModified(address, size)) {
+            num_gpu_written++;
+            return false;
+        }
+        return true;
+    });
+    if (num_gpu_written != 0 && num_gpu_written != last_gpu_written_tables) {
+        last_gpu_written_tables = num_gpu_written;
+        LOG_INFO(Render_Vulkan, "The GPU wrote {} of the tables and parameters of ray shader {:#x}",
+                 num_gpu_written, info.pgm_hash);
+    }
+}
+
 bool Rasterizer::BindResources(const Pipeline* pipeline) {
     if (IsComputeMetaClear(pipeline)) {
         return false;
+    }
+    if (pipeline->IsCompute() && EmulatorSettings.IsRayTracingEnabled()) {
+        LogHitTables(pipeline->GetStage(Shader::SwStage::Compute));
     }
 
     set_write_index = 0;
@@ -860,6 +888,8 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
 
     if (uses_dma) {
         buffer_cache.SynchronizeDmaBuffers();
+        // Any of the memory may be read, whatever has written it.
+        needs_barrier = true;
     }
 
     return true;
@@ -1117,7 +1147,13 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
                 }
             } else if (desc.buffer_type == Shader::BufferType::BdaPagetable) {
                 const auto* bda_buffer = buffer_cache.GetBdaPageTableBuffer();
-                buffer_infos.emplace_back(bda_buffer->Handle(), 0, bda_buffer->SizeBytes());
+                // Some devices can't bind all of it. The pages past the end are missing then.
+                buffer_infos.emplace_back(
+                    bda_buffer->Handle(), 0,
+                    std::min<u64>(bda_buffer->SizeBytes(), instance.StorageBufferMaxSize()));
+            } else if (desc.buffer_type == Shader::BufferType::FaultBuffer) {
+                const auto* fault_buffer = buffer_cache.GetFaultBuffer();
+                buffer_infos.emplace_back(fault_buffer->Handle(), 0, fault_buffer->SizeBytes());
             } else if (desc.buffer_type == Shader::BufferType::IndexBuffer) {
                 BindMeshIndexBuffer(push_data);
             } else if (desc.buffer_type == Shader::BufferType::OrderedCountUtility) {

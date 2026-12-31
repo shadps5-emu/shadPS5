@@ -10,7 +10,7 @@
 //   2026-12-26  Global and flat loads, as loads from a buffer at their address.
 //   2026-12-29  MIMG's A16 and D16: addresses and data of 16 bits, two in a VGPR.
 //   2026-12-29  The buffer and global loads and stores of 16 bits, of a half of a register.
-//   2026-12-31  Rays are traced, but hit nothing yet.
+//   2026-12-31  Rays are traced.
 //   2026-12-31  GLC loads and stores of buffers see what other groups of a dispatch have written.
 
 #include <span>
@@ -42,6 +42,14 @@ static IR::F32 GetHalf(IR::IREmitter& ir, IR::VectorReg src, u32 index) {
     const IR::Value halves =
         ir.Unpack2x16(AmdGpu::NumberFormat::Float, ir.GetVectorReg<IR::U32>(src + index / 2));
     return IR::F32{ir.CompositeExtract(halves, index % 2)};
+}
+
+// The dword of a thread's scratch memory at VADDR, for an instruction without a SADDR.
+static IR::U32 GetScratchDword(IR::IREmitter& ir, const GcnInst& inst) {
+    const IR::U32 offset =
+        ir.IAdd(ir.GetVectorReg(IR::VectorReg{inst.src[0].code}),
+                ir.Imm32(static_cast<u32>(static_cast<s32>(inst.control.flat.offset))));
+    return ir.ShiftRightLogical(offset, ir.Imm32(2u));
 }
 
 void Translator::EmitVectorMemory(const GcnInst& inst) {
@@ -310,8 +318,12 @@ void Translator::EmitVectorMemory(const GcnInst& inst) {
         return IMAGE_BVH_INTERSECT_RAY(inst);
 
     case Opcode::FLAT_STORE_DWORD:
-        // The nodes to walk to that shared memory has no room for: there are none, as no ray hits.
         if (inst.control.flat.segment == InstControlFLAT::Scratch && traces_rays) {
+            // The nodes to go to that shared memory has no room for. There are none if no ray hits.
+            if (can_hit) {
+                ir.WritePrivateU32(GetScratchDword(ir, inst),
+                                   ir.GetVectorReg(IR::VectorReg{inst.src[1].code}));
+            }
             return;
         }
         LogMissingOpcode(inst);
@@ -406,9 +418,11 @@ void Translator::FLAT_LOAD(u32 num_dwords, const GcnInst& inst, u32 scalar_width
     const auto& flat = inst.control.flat;
     if (flat.segment == InstControlFLAT::Scratch) {
         if (traces_rays) {
-            // What FLAT_STORE_DWORD leaves out.
             for (u32 i = 0; i < num_dwords; i++) {
-                ir.SetVectorReg(IR::VectorReg{inst.dst[0].code} + i, ir.Imm32(0u));
+                const IR::U32 value =
+                    can_hit ? ir.LoadPrivateU32(ir.IAdd(GetScratchDword(ir, inst), ir.Imm32(i)))
+                            : ir.Imm32(0u);
+                ir.SetVectorReg(IR::VectorReg{inst.dst[0].code} + i, value);
             }
             return;
         }
@@ -760,11 +774,33 @@ void Translator::IMAGE_STORE(bool has_mip, const GcnInst& inst) {
 }
 
 void Translator::IMAGE_BVH_INTERSECT_RAY(const GcnInst& inst) {
-    // TODO: Test the node's boxes or its triangle. The ray misses: a node of boxes has no child to
-    // go to, which is -1, and that's no distance to a triangle either, as it's not a number.
     const IR::VectorReg dst_reg{inst.dst[0].code};
+    if (!can_hit) {
+        // A node of boxes has no child to go to, which is -1, and that's no distance to a triangle
+        // either, as it's not a number.
+        for (u32 i = 0; i < 4; i++) {
+            ir.SetVectorReg(dst_reg + i, ir.Imm32(0xFFFFFFFFu));
+        }
+        return;
+    }
+    const IR::ScalarReg sharp{inst.src[2].code * 4};
+    const IR::Value tsharp =
+        ir.CompositeConstruct(ir.GetScalarReg(sharp), ir.GetScalarReg(sharp + 1),
+                              ir.GetScalarReg(sharp + 2), ir.GetScalarReg(sharp + 3));
+    const bool is_64bit = inst.opcode == Opcode::IMAGE_BVH64_INTERSECT_RAY;
+    const u32 extent = is_64bit ? 2 : 1;
+    const IR::Value node = ir.CompositeConstruct(
+        GetMimgAddress(ir, inst, 0), is_64bit ? GetMimgAddress(ir, inst, 1) : ir.Imm32(0u));
+    const auto get_vec3 = [&](u32 index) {
+        return ir.CompositeConstruct(GetMimgAddress<IR::F32>(ir, inst, index),
+                                     GetMimgAddress<IR::F32>(ir, inst, index + 1),
+                                     GetMimgAddress<IR::F32>(ir, inst, index + 2));
+    };
+    const IR::Value result =
+        ir.BvhIntersectRay(tsharp, node, GetMimgAddress<IR::F32>(ir, inst, extent),
+                           get_vec3(extent + 1), get_vec3(extent + 4), get_vec3(extent + 7));
     for (u32 i = 0; i < 4; i++) {
-        ir.SetVectorReg(dst_reg + i, ir.Imm32(0xFFFFFFFFu));
+        ir.SetVectorReg(dst_reg + i, IR::U32{ir.CompositeExtract(result, i)});
     }
 }
 

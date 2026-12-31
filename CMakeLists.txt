@@ -510,6 +510,7 @@ set(SHADER_RECOMPILER src/shader_recompiler/backend/bindings.h
                       src/shader_recompiler/backend/spirv/emit_spirv_logical.cpp
                       src/shader_recompiler/backend/spirv/emit_spirv_ordered_count.cpp
                       src/shader_recompiler/backend/spirv/emit_spirv_quad_rect.cpp
+                      src/shader_recompiler/backend/spirv/emit_spirv_ray_tracing.cpp
                       src/shader_recompiler/backend/spirv/emit_spirv_quad_rect.h
                       src/shader_recompiler/backend/spirv/emit_spirv_select.cpp
                       src/shader_recompiler/backend/spirv/emit_spirv_shared_memory.cpp
@@ -527,6 +528,8 @@ set(SHADER_RECOMPILER src/shader_recompiler/backend/bindings.h
                       src/shader_recompiler/frontend/fetch_shader.cpp
                       src/shader_recompiler/frontend/fetch_shader.h
                       src/shader_recompiler/frontend/format.cpp
+                      src/shader_recompiler/frontend/hit_shader.cpp
+                      src/shader_recompiler/frontend/hit_shader.h
                       src/shader_recompiler/frontend/instruction.cpp
                       src/shader_recompiler/frontend/instruction.h
                       src/shader_recompiler/frontend/instruction_text.cpp
@@ -649,6 +652,8 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/buffer_cache/buffer.h
                src/video_core/buffer_cache/buffer_cache.cpp
                src/video_core/buffer_cache/buffer_cache.h
+               src/video_core/buffer_cache/fault_manager.cpp
+               src/video_core/buffer_cache/fault_manager.h
                src/video_core/buffer_cache/memory_tracker.h
                src/video_core/buffer_cache/range_set.h
                src/video_core/buffer_cache/region_definitions.h
@@ -669,6 +674,8 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
                src/video_core/renderer_vulkan/vk_graphics_pipeline.h
                src/video_core/renderer_vulkan/vk_instance.h
+               src/video_core/renderer_vulkan/vk_hit_shaders.cpp
+               src/video_core/renderer_vulkan/vk_hit_shaders.h
                src/video_core/renderer_vulkan/vk_mesh_shader.cpp
                src/video_core/renderer_vulkan/vk_mesh_shader.h
                src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
@@ -784,6 +791,7 @@ set(SHADPS4_RENDERER_SOURCES src/common/number_utils.cpp
                              src/video_core/amdgpu/oberon.cpp
                              src/video_core/buffer_cache/buffer.cpp
                              src/video_core/buffer_cache/buffer_cache.cpp
+                             src/video_core/buffer_cache/fault_manager.cpp
                              src/video_core/page_manager.cpp
                              src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
                              src/video_core/renderer_vulkan/oberon_to_vk.cpp

@@ -14,6 +14,8 @@
 //               one, as a draw's instances mostly share their material. The material's index is
 //               often read by one branch if all lanes have the same, and by another if not: either
 //               will do.
+//   2026-12-29  With direct memory access, a load from a buffer that's only known when the shader
+//               runs, or by such an address, is a read of the memory at the address.
 
 #include <algorithm>
 #include <optional>
@@ -25,6 +27,7 @@
 
 #include "common/assert.h"
 #include "common/logging/log.h"
+#include "core/emulator_settings.h"
 #include "shader_recompiler/ir/ir_emitter.h"
 #include "shader_recompiler/ir/operand_helper.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
@@ -779,10 +782,186 @@ bool SplitAddress(IR::Block& block, IR::Inst& inst) {
     return true;
 }
 
+// Whether the CPU can work a sharp's dword out before the shader runs, without a guess.
+class KnownValues {
+public:
+    bool IsKnown(const IR::Value& any_value, u32 depth = 0) {
+        constexpr u32 MAX_DEPTH = 64;
+        const IR::Value value = SeeThroughPhis(any_value);
+        if (value.IsImmediate()) {
+            return true;
+        }
+        const IR::Inst* inst = value.Inst();
+        if (const auto it = known.find(inst); it != known.end()) {
+            return it->second;
+        }
+        if (depth == MAX_DEPTH) {
+            return false;
+        }
+        // Unless it's found to be known below, as in a loop.
+        known[inst] = false;
+        return known[inst] = IsKnownInst(inst, depth);
+    }
+
+private:
+    bool IsKnownInst(const IR::Inst* inst, u32 depth) {
+        switch (inst->GetOpcode()) {
+        case IR::Opcode::GetUserData:
+        case IR::Opcode::GetPcLo:
+            return true;
+        case IR::Opcode::UndefU32:
+            return false;
+        case IR::Opcode::ReadConst:
+        case IR::Opcode::ReadConstBuffer:
+        case IR::Opcode::ReadFirstLane:
+        case IR::Opcode::CompositeConstructU32x4:
+            break;
+        default:
+            if (!SharpProgram::IsSupported(inst->GetOpcode())) {
+                return false;
+            }
+        }
+        for (size_t i = 0; i < inst->NumArgs(); i++) {
+            if (!IsKnown(inst->Arg(i), depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::unordered_map<const IR::Inst*, bool> known;
+};
+
+// The dwords or the bits that a load gives, or 0 if it isn't a load that can read by address.
+u32 LoadBits(const IR::Inst& inst) {
+    switch (inst.GetOpcode()) {
+    case IR::Opcode::LoadBufferU8:
+        return 8;
+    case IR::Opcode::LoadBufferU16:
+        return 16;
+    case IR::Opcode::ReadConstBuffer:
+    case IR::Opcode::LoadBufferU32:
+        return 32;
+    case IR::Opcode::LoadBufferU32x2:
+        return 64;
+    case IR::Opcode::LoadBufferU32x3:
+        return 96;
+    case IR::Opcode::LoadBufferU32x4:
+        return 128;
+    default:
+        return 0;
+    }
+}
+
+// Makes a load from a buffer a read of the memory that its handle has the address of.
+void ReadByAddress(IR::Block& block, IR::Inst& inst) {
+    IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
+    const u32 num_bits = LoadBits(inst);
+    const IR::Inst* handle = inst.Arg(0).Inst();
+    const auto info = inst.Flags<IR::BufferInstInfo>();
+    const IR::U32 zero = ir.Imm32(0u);
+    IR::U32 low{handle->Arg(0)};
+    IR::U32 high{handle->Arg(1)};
+    IR::U32 offset;
+    IR::U1 is_inside;
+    if (inst.GetOpcode() != IR::Opcode::ReadConstBuffer && info.by_address) {
+        offset = IR::GetBufferVOffsetArg(&inst);
+        is_inside = ir.Imm1(true);
+        if (offset.IsImmediate() && static_cast<s32>(offset.U32()) < 0) {
+            const IR::U64 address =
+                IR::U64{ir.IAdd(ir.PackUint2x32(ir.CompositeConstruct(low, high)),
+                                ir.Imm64(static_cast<u64>(s64{static_cast<s32>(offset.U32())})))};
+            const IR::Value halves = ir.UnpackUint2x32(address);
+            low = IR::U32{ir.CompositeExtract(halves, 0)};
+            high = IR::U32{ir.CompositeExtract(halves, 1)};
+            offset = zero;
+        }
+    } else {
+        const IR::U32 stride = ir.BitFieldExtract(high, ir.Imm32(16), ir.Imm32(14));
+        const IR::U1 is_raw = ir.IEqual(stride, zero);
+        const IR::U32 num_records{handle->Arg(2)};
+        high = ir.BitwiseAnd(high, ir.Imm32(0xFFFFu));
+        const IR::U32 size{ir.Select(is_raw, num_records, ir.IMul(num_records, stride))};
+        if (inst.GetOpcode() == IR::Opcode::ReadConstBuffer) {
+            offset = ir.ShiftLeftLogical(IR::U32{inst.Arg(1)}, ir.Imm32(2));
+            is_inside = ir.ILessThan(offset, size, false);
+        } else {
+            offset = ir.Imm32(static_cast<u32>(info.inst_offset));
+            if (info.voffset_enable) {
+                offset = ir.IAdd(offset, IR::GetBufferVOffsetArg(&inst));
+            }
+            if (info.index_enable) {
+                const IR::U32 index = IR::GetBufferIndexArg(&inst);
+                is_inside = IR::U1{ir.LogicalOr(
+                    ir.LogicalAnd(is_raw, ir.ILessThan(offset, num_records, false)),
+                    ir.LogicalAnd(ir.LogicalNot(is_raw), ir.ILessThan(index, num_records, false)))};
+                offset = ir.IAdd(offset, ir.IMul(index, stride));
+            } else {
+                is_inside = ir.ILessThan(offset, size, false);
+            }
+            offset = ir.IAdd(offset, IR::GetBufferSOffsetArg(&inst));
+        }
+    }
+    // Reads outside are of page 0, which gives zeros.
+    low = IR::U32{ir.Select(is_inside, low, zero)};
+    high = IR::U32{ir.Select(is_inside, high, zero)};
+    offset = IR::U32{ir.Select(is_inside, offset, zero)};
+
+    const IR::U32 dword_offset = ir.ShiftRightLogical(offset, ir.Imm32(2));
+    const IR::Value base = ir.CompositeConstruct(low, high);
+    std::array<IR::U32, 4> dwords;
+    const u32 num_dwords = std::max(num_bits / 32, 1u);
+    for (u32 i = 0; i < num_dwords; i++) {
+        dwords[i] = ir.ReadConst(base, ir.IAdd(dword_offset, ir.Imm32(i)));
+    }
+    const auto part = [&](u32 count) {
+        const IR::U32 byte = ir.BitwiseAnd(offset, ir.Imm32(3u));
+        return ir.BitFieldExtract(dwords[0], ir.ShiftLeftLogical(byte, ir.Imm32(3)),
+                                  ir.Imm32(count));
+    };
+    switch (num_bits) {
+    case 8:
+        inst.ReplaceUsesWithAndRemove(ir.UConvert(8, part(8)));
+        break;
+    case 16:
+        inst.ReplaceUsesWithAndRemove(ir.UConvert(16, part(16)));
+        break;
+    case 32:
+        inst.ReplaceUsesWithAndRemove(dwords[0]);
+        break;
+    case 64:
+        inst.ReplaceUsesWithAndRemove(ir.CompositeConstruct(dwords[0], dwords[1]));
+        break;
+    case 96:
+        inst.ReplaceUsesWithAndRemove(ir.CompositeConstruct(dwords[0], dwords[1], dwords[2]));
+        break;
+    case 128:
+        inst.ReplaceUsesWithAndRemove(
+            ir.CompositeConstruct(dwords[0], dwords[1], dwords[2], dwords[3]));
+        break;
+    default:
+        UNREACHABLE();
+    }
+}
+
 void DiscoverBufferSharp(IR::Block& block, IR::Inst& inst, ResourceDiscoveryList& resources,
-                         SharpGuesser& guesser) {
-    if (inst.GetOpcode() != IR::Opcode::ReadConstBuffer &&
-        inst.Flags<IR::BufferInstInfo>().by_address && !SplitAddress(block, inst)) {
+                         SharpGuesser& guesser, KnownValues& known, bool can_read_memory) {
+    const bool by_address = inst.GetOpcode() != IR::Opcode::ReadConstBuffer &&
+                            inst.Flags<IR::BufferInstInfo>().by_address;
+    if (can_read_memory && !by_address && LoadBits(inst) != 0) {
+        const IR::Inst* sharp = inst.Arg(0).Inst();
+        for (size_t i = 0; i < sharp->NumArgs(); i++) {
+            if (!known.IsKnown(sharp->Arg(i))) {
+                ReadByAddress(block, inst);
+                return;
+            }
+        }
+    }
+    if (by_address && !SplitAddress(block, inst)) {
+        if (can_read_memory) {
+            ReadByAddress(block, inst);
+            return;
+        }
         LOG_ERROR(Render_Recompiler,
                   "(STUBBED) A load by an address the shader works out itself gives zeros");
         ReplaceLoadWithZeros(block, inst);
@@ -904,11 +1083,14 @@ ResourceDiscoveryList ResourceDiscoverPass(IR::Program& program, const Profile& 
                                            std::vector<IR::Inst*>& guesses) {
     ResourceDiscoveryList sharp_usages;
     SharpGuesser guesser{guesses};
+    KnownValues known;
+    const bool can_read_memory =
+        EmulatorSettings.IsDirectMemoryAccessEnabled() && profile.support_bda;
 
     for (IR::Block* const block : program.blocks) {
         for (IR::Inst& inst : block->Instructions()) {
             if (IsBufferInstruction(inst) && !inst.Arg(0).IsImmediate()) {
-                DiscoverBufferSharp(*block, inst, sharp_usages, guesser);
+                DiscoverBufferSharp(*block, inst, sharp_usages, guesser, known, can_read_memory);
             } else if (IsImageInstruction(inst)) {
                 DiscoverImageSharp(*block, inst, sharp_usages, guesser);
             } else if (IsDataRingInstruction(inst)) {

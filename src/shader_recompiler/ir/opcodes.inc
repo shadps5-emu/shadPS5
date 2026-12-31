@@ -4,6 +4,7 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-24  The mesh shader's opcodes.
+//   2026-12-31  Ray tracing's, and a thread's own memory.
 
 //     opcode name,                                         return type,    arg1 type,      arg2 type,      arg3 type,      arg4 type,      arg4 type,      ...
 OPCODE(Phi,                                                 Opaque,                                                                                         )
@@ -20,6 +21,13 @@ OPCODE(DebugPrint,                                          Void,           Stri
 // Constant memory operations
 OPCODE(ReadConst,                                           U32,            U32x2,          U32,                                                            )
 OPCODE(ReadConstBuffer,                                     U32,            Opaque,         U32,                                                            )
+
+// Ray tracing: the descriptor of the tree, the node, the ray's extent, origin, direction and what 1 over that is
+OPCODE(BvhIntersectRay,                                     U32x4,          U32x4,          U32x2,          F32,            F32x3,          F32x3,          F32x3,          )
+
+// Memory of a thread's own, by dword
+OPCODE(LoadPrivateU32,                                      U32,            U32,                                                                            )
+OPCODE(WritePrivateU32,                                     Void,           U32,            U32,                                                            )
 
 // Barriers
 OPCODE(Barrier,                                             Void,                                                                                           )

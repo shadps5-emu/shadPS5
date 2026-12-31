@@ -361,7 +361,8 @@ struct GPUSettings {
     Setting<bool> userfaultfd{false};
     // The draws after which the rasterizer submits its work; 0 submits it only at the end.
     Setting<u32> submit_draw_interval{0};
-    // The shaders that build the trees of ray tracing run. Rays don't hit anything yet.
+    // The shaders that build the trees of ray tracing run. Rays also need
+    // direct_memory_access_enabled to hit anything.
     Setting<bool> ray_tracing_enabled{false};
 
     static constexpr auto GameSettings() {

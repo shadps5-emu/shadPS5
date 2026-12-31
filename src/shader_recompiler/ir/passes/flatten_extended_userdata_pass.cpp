@@ -941,7 +941,8 @@ static void LogUnknownReads(const Info& info, PassInfo& pass_info) {
             }
         }
     }
-    if (num_reads != 0) {
+    // With direct memory access the shader reads them itself.
+    if (num_reads != 0 && !EmulatorSettings.IsDirectMemoryAccessEnabled()) {
         LOG_ERROR(Render_Recompiler,
                   "Shader {:#x}: {} constants' places are only known when it runs, as they take {}",
                   info.pgm_hash, num_reads, IR::NameOf(reason));
@@ -1212,8 +1213,10 @@ void FlattenExtendedUserdataPass(IR::Program& program, ResourceDiscoveryList& re
         }
         if (!IsReadConstSource(base_lo) || !IsReadConstSource(SeeThroughPhis(base->Arg(1)))) {
             // The walker only follows pointers that are in memory as they are.
-            LOG_ERROR(Render_Recompiler, "(STUBBED) A constant's pointer is worked out by the "
-                                         "shader: it isn't read");
+            if (!EmulatorSettings.IsDirectMemoryAccessEnabled()) {
+                LOG_ERROR(Render_Recompiler, "(STUBBED) A constant's pointer is worked out by the "
+                                             "shader: it isn't read");
+            }
             continue;
         }
 

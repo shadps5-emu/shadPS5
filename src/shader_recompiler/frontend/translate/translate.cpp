@@ -1680,13 +1680,64 @@ u32 FetchLoadDwords(Opcode opcode) {
 
 } // namespace
 
-std::optional<MissCall> FindMissCall(u64 pgm_hash) {
-    // Unreal Engine's ray traced reflections. The rays' distance is the first of what the shader
-    // for a miss gives back.
-    if (pgm_hash == 0x78CEC558CB42EB67) {
-        return MissCall{.pc = 0xD24, .distance_vgpr = 10};
+void Translator::ScanLaneRegisters(std::span<const GcnInst> inst_list) {
+    constexpr u32 NumVgprs = 256;
+    std::bitset<NumVgprs> by_number;
+    std::bitset<NumVgprs> has_other_uses;
+    const auto use = [&](u32 reg, u32 num_dwords) {
+        for (u32 i = reg; i < std::min(reg + num_dwords, NumVgprs); i++) {
+            has_other_uses.set(i);
+        }
+    };
+    for (const auto& inst : inst_list) {
+        const bool is_write = inst.opcode == Opcode::V_WRITELANE_B32;
+        if (is_write || inst.opcode == Opcode::V_READLANE_B32) {
+            const auto field = inst.src[1].field;
+            if (field == OperandField::ScalarGPR || field == OperandField::M0) {
+                by_number.set(is_write ? inst.dst[0].code : inst.src[0].code);
+            }
+            continue;
+        }
+        // The operands of memory are of up to four dwords, whatever their types say.
+        const bool is_alu = inst.category == InstCategory::VectorALU;
+        const auto use_all = [&](const auto& operands) {
+            for (const auto& operand : operands) {
+                if (operand.field == OperandField::VectorGPR) {
+                    use(operand.code, is_alu ? OperandDwords(operand) : 4);
+                }
+            }
+        };
+        use_all(inst.src);
+        use_all(inst.dst);
+        for (u32 i = 0; i < inst.mimg_num_vaddr; i++) {
+            use(inst.mimg_vaddr[i], 1);
+        }
     }
-    return std::nullopt;
+    const u32 num_lanes = runtime_info.props.wave32 ? 32 : 64;
+    for (u32 reg = 0; reg < NumVgprs; reg++) {
+        if (by_number[reg] && !has_other_uses[reg]) {
+            lane_registers.emplace(reg, info.num_private_dwords);
+            info.num_private_dwords += num_lanes;
+        }
+    }
+}
+
+std::span<const RayCall> FindRayCalls(u64 pgm_hash) {
+    // Unreal Engine's ray traced reflections: what sorted rays hit, whether what one that's traced
+    // again hit counts, what that one hit, and a miss. Then the rays from there, which only need
+    // whether a hit counts and a miss.
+    static constexpr std::array<RayCall, 6> Reflections = {{
+        {.pc = 0x434, .distance_vgpr = 16},
+        {.pc = 0x894, .accepts_sgpr = 16},
+        {.pc = 0xC78, .distance_vgpr = 16},
+        {.pc = 0xD24, .distance_vgpr = 10},
+        {.pc = 0x16B4, .accepts_sgpr = 16},
+        {.pc = 0x1A14, .distance_vgpr = 10},
+    }};
+    if (pgm_hash == 0x78CEC558CB42EB67) {
+        return Reflections;
+    }
+    return {};
 }
 
 void Translator::ScanRayTracing(std::span<const GcnInst> inst_list) {
@@ -1694,8 +1745,35 @@ void Translator::ScanRayTracing(std::span<const GcnInst> inst_list) {
         return inst.opcode == Opcode::IMAGE_BVH_INTERSECT_RAY ||
                inst.opcode == Opcode::IMAGE_BVH64_INTERSECT_RAY;
     });
-    if (traces_rays) {
-        LOG_WARNING(Render_Recompiler, "(STUBBED) Shader {:#x} traces rays: they hit nothing",
+    if (!traces_rays) {
+        return;
+    }
+    can_hit = EmulatorSettings.IsRayTracingEnabled() &&
+              EmulatorSettings.IsDirectMemoryAccessEnabled() && profile.support_bda;
+    if (!can_hit) {
+        LOG_WARNING(Render_Recompiler,
+                    "Shader {:#x} traces rays: they hit nothing without the settings "
+                    "ray_tracing_enabled and direct_memory_access_enabled",
+                    info.pgm_hash);
+        return;
+    }
+    // A thread's scratch memory: past the furthest place that an instruction has of its own, there
+    // are the nodes that a ray still has to go to, up to 64 of them with those in shared memory.
+    constexpr u32 MaxNodes = 64;
+    u32 last_offset = 0;
+    bool uses_scratch = false;
+    for (const auto& inst : inst_list) {
+        const auto& flat = inst.control.flat;
+        if ((inst.opcode == Opcode::FLAT_STORE_DWORD || inst.opcode == Opcode::FLAT_LOAD_DWORD) &&
+            flat.segment == InstControlFLAT::Scratch) {
+            uses_scratch = true;
+            last_offset = std::max(last_offset, static_cast<u32>(std::max<s32>(flat.offset, 0)));
+        }
+    }
+    info.num_private_dwords = uses_scratch ? last_offset / 4 + MaxNodes : 0;
+    if (!FindRayCalls(info.pgm_hash).empty()) {
+        LOG_WARNING(Render_Recompiler,
+                    "(STUBBED) Shader {:#x} can't run the shaders of what rays hit: they miss",
                     info.pgm_hash);
     }
 }
@@ -1917,10 +1995,15 @@ void Translator::Translate(IR::Block* block, u32 start_pc, IR::Condition cond,
         // Special case for emitting fetch shader.
         if (inst.opcode == Opcode::S_SWAPPC_B64) {
             if (traces_rays) {
-                // The shader of what a ray has hit, which none does, or of a miss.
-                const auto miss = FindMissCall(info.pgm_hash);
-                if (miss && miss->pc == pc - inst.length) {
-                    ir.SetVectorReg(IR::VectorReg{miss->distance_vgpr}, ir.Imm32(-1.0f));
+                // TODO: Run the shaders of what rays hit. All of them end up as misses.
+                const auto calls = FindRayCalls(info.pgm_hash);
+                const auto call = std::ranges::find(calls, pc - inst.length, &RayCall::pc);
+                if (call != calls.end() && call->distance_vgpr) {
+                    ir.SetVectorReg(IR::VectorReg{*call->distance_vgpr}, ir.Imm32(-1.0f));
+                }
+                if (call != calls.end() && call->accepts_sgpr) {
+                    const IR::ScalarReg reg{*call->accepts_sgpr};
+                    ir.SetScalarReg(reg, ir.Imm32(0xFFFFFFFFu));
                 }
                 continue;
             }

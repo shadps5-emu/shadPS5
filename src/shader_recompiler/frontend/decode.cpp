@@ -1495,6 +1495,11 @@ void GcnDecodeContext::decodeInstructionMIMG(uint64_t hexInstruction) {
     };
     if (m_instruction.opcode == Opcode::IMAGE_GET_RESINFO) {
         add(1, a16);
+    } else if (m_instruction.opcode == Opcode::IMAGE_BVH_INTERSECT_RAY ||
+               m_instruction.opcode == Opcode::IMAGE_BVH64_INTERSECT_RAY) {
+        // The node, in one or two, the extent and the origin. With A16 the directions are short.
+        add(m_instruction.opcode == Opcode::IMAGE_BVH64_INTERSECT_RAY ? 6 : 5, false);
+        add(6, a16);
     } else {
         if (flags.any(MimgModifier::Offset)) {
             add(1, false);

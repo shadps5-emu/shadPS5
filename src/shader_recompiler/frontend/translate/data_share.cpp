@@ -199,6 +199,12 @@ void Translator::V_READFIRSTLANE_B32(const GcnInst& inst) {
     SetDst(inst.dst[0], ir.ReadFirstLane(value));
 }
 
+// Where private memory has the lane, of those from base on.
+IR::U32 Translator::GetLaneIndex(u32 base, const IR::U32& lane) {
+    const u32 last_lane = runtime_info.props.wave32 ? 31 : 63;
+    return ir.IAdd(ir.BitwiseAnd(lane, ir.Imm32(last_lane)), ir.Imm32(base));
+}
+
 void Translator::V_READLANE_B32(const GcnInst& inst) {
     ASSERT(inst.src[0].field == OperandField::VectorGPR);
     const IR::U32 value{GetSrc(inst.src[0])};
@@ -206,6 +212,9 @@ void Translator::V_READLANE_B32(const GcnInst& inst) {
         return SetDst(inst.dst[0], value);
     }
     const IR::U32 lane{GetSrc(inst.src[1])};
+    if (const auto it = lane_registers.find(inst.src[0].code); it != lane_registers.end()) {
+        return SetDst(inst.dst[0], ir.LoadPrivateU32(GetLaneIndex(it->second, lane)));
+    }
     SetDst(inst.dst[0], ir.ReadLane(value, lane));
 }
 
@@ -213,6 +222,10 @@ void Translator::V_WRITELANE_B32(const GcnInst& inst) {
     const IR::VectorReg dst{inst.dst[0].code};
     const IR::U32 value{GetSrc(inst.src[0])};
     const IR::U32 lane{GetSrc(inst.src[1])};
+    if (const auto it = lane_registers.find(inst.dst[0].code); it != lane_registers.end()) {
+        // Every thread has all of the lanes, as the one with the lane may not run now.
+        return ir.WritePrivateU32(GetLaneIndex(it->second, lane), value);
+    }
     const IR::U32 old_value{GetSrc(inst.dst[0])};
     ir.SetVectorReg(dst, ir.WriteLane(old_value, value, lane));
 }

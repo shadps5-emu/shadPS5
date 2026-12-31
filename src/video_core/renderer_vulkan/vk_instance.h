@@ -428,6 +428,11 @@ public:
         return properties.limits.minStorageBufferOffsetAlignment;
     }
 
+    /// Returns the most of a buffer that a storage buffer binding can have
+    vk::DeviceSize StorageBufferMaxSize() const {
+        return properties.limits.maxStorageBufferRange;
+    }
+
     /// Returns the minimum alignment required for accessing host-mapped device memory
     vk::DeviceSize NonCoherentAtomSize() const {
         return properties.limits.nonCoherentAtomSize;

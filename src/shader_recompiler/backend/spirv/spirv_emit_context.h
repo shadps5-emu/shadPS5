@@ -460,6 +460,8 @@ public:
 
     Id read_const{};
     Id read_const_dynamic{};
+    Id intersect_ray{};
+    Id private_memory{};
 
     // For ordered count
     Id emulated_workgroup_id{};
@@ -504,6 +506,7 @@ private:
     Id DefineGetBdaPointer();
 
     Id DefineReadConst(bool dynamic);
+    Id DefineIntersectRay();
 
     Id GetBufferSize(u32 sharp_idx);
 

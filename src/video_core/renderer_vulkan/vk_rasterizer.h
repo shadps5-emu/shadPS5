@@ -20,6 +20,7 @@
 #include "common/sx_lock.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
+#include "video_core/renderer_vulkan/vk_hit_shaders.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
@@ -155,6 +156,7 @@ private:
     void BindTextures(u32 num_images);
     bool BindResources(const Pipeline* pipeline);
     bool IsComputeMetaClear(const Pipeline* pipeline);
+    void LogHitTables(const Shader::Info& info);
 
     void BindVertexBuffers(const GraphicsPipeline* pipeline);
     void BindIndexBuffer(u32 index_offset = 0, bool is_indirect = false);
@@ -181,6 +183,8 @@ private:
     boost::icl::interval_set<VAddr> mapped_ranges;
     Common::SxLock mapped_ranges_mutex;
     PipelineCache pipeline_cache;
+    HitTableLog hit_table_log;
+    u32 last_gpu_written_tables{};
     const bool host_markers_enabled;
     const bool guest_markers_enabled;
     const u32 submit_draw_interval;

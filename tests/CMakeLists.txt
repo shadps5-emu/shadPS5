@@ -333,12 +333,14 @@ set(RASTERIZER_SOURCES
     ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/tiling_ps5.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/buffer_cache/buffer.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/buffer_cache/buffer_cache.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/buffer_cache/fault_manager.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/page_manager.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/shader_cache_file.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/oberon_to_vk.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_compute_pipeline.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_hit_shaders.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_mesh_shader.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/renderer_vulkan/vk_pipeline_common.cpp

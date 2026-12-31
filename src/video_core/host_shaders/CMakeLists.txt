@@ -6,6 +6,7 @@
 #               shaders only: no blit, tiling, FSR or fault buffer ones yet.
 #   2026-12-18  The blit helper's shaders.
 #   2026-12-18  The tiling shaders, one a block family, for the tile manager.
+#   2026-12-29  The fault buffer's shader.
 
 if (TARGET glslang-standalone)
     set(GLSLANG_COMPILER glslang-standalone)
@@ -49,6 +50,7 @@ add_host_shader(ms_image_blit.frag ms_image_blit_frag)
 add_host_shader(ms_image_blit.frag ms_image_blit_msaa_frag SRC_MSAA=1)
 add_host_shader(fs_tri.vert fs_tri_vert)
 add_host_shader(post_process.frag post_process_frag)
+add_host_shader(fault_buffer_process.comp fault_buffer_process_comp)
 add_host_shader(tiling_depth.comp tiling_depth_comp)
 add_host_shader(tiling_prt.comp tiling_prt_comp)
 add_host_shader(tiling_prt_3d.comp tiling_prt_3d_comp)

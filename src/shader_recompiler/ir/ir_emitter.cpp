@@ -482,6 +482,20 @@ U64 IREmitter::SharedAtomicDec(const U32& address, bool is_gds) {
     return Inst<U64>(Opcode::SharedAtomicDec64, Flags{is_gds}, address);
 }
 
+Value IREmitter::BvhIntersectRay(const Value& tsharp, const Value& node, const F32& extent,
+                                 const Value& origin, const Value& direction,
+                                 const Value& inv_direction) {
+    return Inst(Opcode::BvhIntersectRay, tsharp, node, extent, origin, direction, inv_direction);
+}
+
+U32 IREmitter::LoadPrivateU32(const U32& index) {
+    return Inst<U32>(Opcode::LoadPrivateU32, index);
+}
+
+void IREmitter::WritePrivateU32(const U32& index, const U32& value) {
+    Inst(Opcode::WritePrivateU32, index, value);
+}
+
 U32 IREmitter::ReadConst(const Value& base, const U32& offset) {
     return Inst<U32>(Opcode::ReadConst, base, offset);
 }

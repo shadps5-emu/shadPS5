@@ -137,6 +137,11 @@ public:
     [[nodiscard]] T SharedAtomicDec(const U32& address, bool is_gds);
 
     [[nodiscard]] U32 ReadConst(const Value& base, const U32& offset);
+    [[nodiscard]] Value BvhIntersectRay(const Value& tsharp, const Value& node, const F32& extent,
+                                        const Value& origin, const Value& direction,
+                                        const Value& inv_direction);
+    [[nodiscard]] U32 LoadPrivateU32(const U32& index);
+    void WritePrivateU32(const U32& index, const U32& value);
     [[nodiscard]] U32 ReadConstBuffer(const Value& handle, const U32& index, BufferInstInfo info);
 
     [[nodiscard]] U8 LoadBufferU8(const Value& handle, const Value& address, BufferInstInfo info);

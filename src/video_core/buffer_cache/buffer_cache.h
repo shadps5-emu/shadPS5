@@ -6,9 +6,11 @@
 //               back to find the memory the shaders' DMA touched. An arena page is smaller than 4
 //               GB where the device's sparse address space is.
 //   2026-12-18  Boost's containers, as in shadPS4.
+//   2026-12-29  With the fault buffer.
 
 #pragma once
 
+#include <atomic>
 #include <deque>
 #include <unordered_map>
 #include <vector>
@@ -18,6 +20,7 @@
 #include "common/interval_set.h"
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
+#include "video_core/buffer_cache/fault_manager.h"
 #include "video_core/buffer_cache/range_set.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 #include "video_core/texture_cache/image.h"
@@ -83,6 +86,12 @@ public:
     [[nodiscard]] Buffer* GetBdaPageTableBuffer() noexcept {
         return bda_pagetable_buffer.get();
     }
+
+    /// Retrieves the buffer where shaders mark the pages they miss.
+    [[nodiscard]] const Buffer* GetFaultBuffer();
+
+    /// Whether the game has mapped any of the memory.
+    [[nodiscard]] bool IsMemoryMapped(VAddr device_addr, u64 size) const;
 
     /// Retrieves the stream buffer.
     [[nodiscard]] StreamBuffer& GetStreamBuffer() noexcept {
@@ -171,8 +180,12 @@ private:
     /// since.
     void WriteDownload(VAddr device_addr, const u8* data, u64 size);
 
+    /// Calls func for the parts of whole pages that are to be uploaded: all but what the GPU has
+    /// written after the game.
+    void ForEachCpuPart(VAddr device_addr, u64 size, auto&& func);
+
     bool SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size, bool is_written,
-                           bool is_texel_buffer);
+                           bool is_texel_buffer, bool keeps_gpu_data = false);
 
     bool SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_addr, u32 size);
 
@@ -203,6 +216,11 @@ private:
     std::unordered_map<VAddr, std::vector<SharedPart>> shared_parts;
 
     std::unique_ptr<Buffer> bda_pagetable_buffer;
+    std::unique_ptr<FaultManager> fault_manager;
+    bool fault_process_pending{};
+    /// Counts what makes the GPU's copy of the memory old, and what it was when all of it was new.
+    std::atomic<u64> num_cpu_writes{1};
+    u64 synchronized_cpu_writes{};
 
     std::array<const Buffer*, NUM_ARENA_PAGES> address_space{};
     std::deque<Buffer> arenas;

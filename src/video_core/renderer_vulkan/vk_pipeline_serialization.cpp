@@ -49,6 +49,7 @@ void WriteEnvironment(Archive& ar, const Instance& instance) {
     ar.Write(instance.GetDeviceID());
     ar.Write(instance.GetDriverVersion());
     ar.Write(EmulatorSettings.IsDirectMemoryAccessEnabled());
+    ar.Write(EmulatorSettings.IsRayTracingEnabled());
     ar.Write(EmulatorSettings.IsInlineFetchShader());
 }
 

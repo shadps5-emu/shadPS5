@@ -191,7 +191,13 @@ Id EmitBitFieldInsert32(EmitContext& ctx, Id base, Id insert, Id offset, Id coun
 }
 
 Id EmitBitFieldInsert64(EmitContext& ctx, Id base, Id insert, Id offset, Id count) {
-    return ctx.OpBitFieldInsert(ctx.U64, base, insert, offset, count);
+    // Vulkan's is of 32 bits only. The count is less than 64.
+    const Id one{ctx.Constant(ctx.U64, u64{1})};
+    const Id ones{ctx.OpISub(ctx.U64, ctx.OpShiftLeftLogical(ctx.U64, one, count), one)};
+    const Id mask{ctx.OpShiftLeftLogical(ctx.U64, ones, offset)};
+    const Id bits{ctx.OpShiftLeftLogical(ctx.U64, insert, offset)};
+    return ctx.OpBitwiseOr(ctx.U64, ctx.OpBitwiseAnd(ctx.U64, bits, mask),
+                           ctx.OpBitwiseAnd(ctx.U64, base, ctx.OpNot(ctx.U64, mask)));
 }
 
 Id EmitBitFieldSExtract(EmitContext& ctx, IR::Inst* inst, Id base, Id offset, Id count) {

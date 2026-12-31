@@ -10,7 +10,9 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
+#include <random>
 #include <set>
 #include <span>
 #include <utility>
@@ -29,6 +31,7 @@
 #include "video_core/amdgpu/pixel_format.h"
 #include "video_core/amdgpu/shader_map.h"
 #include "video_core/amdgpu/tiling_ps5.h"
+#include "video_core/renderer_vulkan/vk_hit_shaders.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -770,6 +773,368 @@ TEST_F(RasterizerTest, SharesMemoryInAWaveWithoutBarriers) {
     for (u32 i = 0; i < 64; i++) {
         ASSERT_EQ(output[i], 100 + 63 - i) << i;
     }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A buffer whose descriptor is found by an index that the GPU has, and memory at an address from it,
+// are read where they are once the GPU has the pages, which the first reads tell are missing.
+TEST_F(RasterizerTest, ReadsBuffersFoundByTheGpu) {
+    if (!instance->IsBufferDeviceAddressSupported()) {
+        GTEST_SKIP() << "no buffer device addresses";
+    }
+    alignas(256) static constexpr std::array<u32, 23> Code = {
+        0xE0302000, 0x80010100, // buffer_load_dword v1, v0, s[4:7], 0 idxen
+        0xBF8C0000,             // s_waitcnt 0
+        0x7E140501,             // v_readfirstlane_b32 s10, v1
+        0x8F0A840A,             // s_lshl_b32 s10, s10, 4
+        0xF4080304, 0x14000000, // s_load_dwordx4 s[12:15], s[8:9], s10
+        0xBF8C0000,             // s_waitcnt 0
+        0xE0302000, 0x80030200, // buffer_load_dword v2, v0, s[12:15], 0 idxen
+        0x7E06020C,             // v_mov_b32 v3, s12
+        0x7E0802FF, 0x0000FFFF, // v_mov_b32 v4, 0xffff
+        0x3608080D,             // v_and_b32 v4, s13, v4
+        0xDC208005, 0x067D0003, // global_load_ubyte v6, v[3:4], off offset:5
+        0x4A0E00C0,             // v_add_nc_u32 v7, 64, v0
+        0xBF8C0000,             // s_waitcnt 0
+        0xE0702000, 0x80000200, // buffer_store_dword v2, v0, s[0:3], 0 idxen
+        0xE0702000, 0x80000607, // buffer_store_dword v6, v7, s[0:3], 0 idxen
+        0xBF810000,             // s_endpgm
+    };
+    const bool direct_memory = EmulatorSettings.IsDirectMemoryAccessEnabled();
+    EmulatorSettings.SetDirectMemoryAccessEnabled(true);
+    constexpr u32 NumRecords = 48;
+    u32* output = At<u32>(TextureOffset);
+    u32* indices = At<u32>(TextureOffset + 0x40000);
+    auto* table = At<AmdGpu::Buffer>(TextureOffset + 0x80000);
+    const std::array<u32*, 2> data = {At<u32>(VerticesOffset + 0x40000),
+                                      At<u32>(VerticesOffset + 0x90100)};
+    for (u32 i = 0; i < 2; i++) {
+        table[i] = MakeBuffer(data[i], 4, NumRecords, Format32Float);
+        for (u32 j = 0; j < 64; j++) {
+            data[i][j] = (i + 1) * 0x01020304 + j;
+        }
+    }
+    std::array<u32, 10> ud{};
+    Put(ud, 0, MakeBuffer(output, 4, 128, Format32Float));
+    Put(ud, 4, MakeBuffer(indices, 4, 64, Format32Float));
+    const u64 table_address = reinterpret_cast<u64>(table);
+    std::memcpy(&ud[8], &table_address, sizeof(table_address));
+    const auto run = [&](u32 index) {
+        std::fill_n(indices, 64, index);
+        std::fill_n(output, 128, 7u);
+        Dispatch(Code, ud, 1, 0x1);
+        rasterizer->ReadMemory(reinterpret_cast<VAddr>(output), 128 * 4);
+    };
+    run(0);
+    EXPECT_EQ(output[0], 0u) << "the GPU doesn't have the table yet";
+    run(0);
+    run(0);
+    for (const u32 index : {0u, 1u, 1u, 0u}) {
+        SCOPED_TRACE(index);
+        run(index);
+        if (index == 1) {
+            // Its page may have been missed.
+            run(index);
+        }
+        for (u32 i = 0; i < 64; i++) {
+            ASSERT_EQ(output[i], i < NumRecords ? data[index][i] : 0u) << i;
+            ASSERT_EQ(output[64 + i], (data[index][1] >> 8) & 0xFF) << i;
+        }
+        // What the game writes is read next.
+        for (u32 j = 0; j < 64; j++) {
+            data[index][j] += 0x10100;
+        }
+    }
+    // No memory at all is no reason to stop.
+    table[0] = MakeBuffer(reinterpret_cast<void*>(0x7000000000), 4, 32, Format32Float);
+    run(0);
+    run(0);
+    EXPECT_EQ(output[0], 0u);
+    EmulatorSettings.SetDirectMemoryAccessEnabled(direct_memory);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// Rays against the nodes of a tree: boxes in either format, sorted, and each of the four triangles.
+TEST_F(RasterizerTest, TestsRaysAgainstNodes) {
+    if (!instance->IsBufferDeviceAddressSupported()) {
+        GTEST_SKIP() << "no buffer device addresses";
+    }
+    alignas(256) static constexpr std::array<u32, 13> Code = {
+        0xE0382000, 0x80000400, // buffer_load_dwordx4 v[4:7], v0, s[0:3], 0 idxen
+        0xE0382010, 0x80000800, // buffer_load_dwordx4 v[8:11], v0, s[0:3], 0 offset:16 idxen
+        0xE03C2020, 0x80000C00, // buffer_load_dwordx3 v[12:14], v0, s[0:3], 0 offset:32 idxen
+        0xBF8C0000,             // s_waitcnt 0
+        0xF1989F01, 0x00021004, // image_bvh_intersect_ray v[16:19], v[4:14], s[8:11]
+        0xBF8C0000,             // s_waitcnt 0
+        0xE0782000, 0x80011000, // buffer_store_dwordx4 v[16:19], v0, s[4:7], 0 idxen
+        0xBF810000,             // s_endpgm
+    };
+    constexpr u32 NumRays = 64;
+    constexpr u32 NumRounds = 12;
+    constexpr u32 Missing = 0xFFFFFFFF;
+    using Vec = std::array<float, 3>;
+    struct Ray {
+        u32 node;
+        float extent;
+        Vec origin;
+        Vec direction;
+        Vec inv_direction;
+        u32 padding;
+    };
+    struct Boxes {
+        std::array<u32, 4> children;
+        std::array<std::array<Vec, 2>, 4> bounds;
+        std::array<u32, 4> padding;
+    };
+    struct HalfBoxes {
+        std::array<u32, 4> children;
+        std::array<std::array<std::array<u16, 3>, 2>, 4> bounds;
+    };
+    struct Triangles {
+        std::array<Vec, 5> vertices;
+        u32 id;
+    };
+    static_assert(sizeof(Ray) == 48 && sizeof(Boxes) == 128 && sizeof(HalfBoxes) == 64 &&
+                  sizeof(Triangles) == 64);
+    const bool direct_memory = EmulatorSettings.IsDirectMemoryAccessEnabled();
+    const bool ray_tracing = EmulatorSettings.IsRayTracingEnabled();
+    EmulatorSettings.SetDirectMemoryAccessEnabled(true);
+    EmulatorSettings.SetRayTracingEnabled(true);
+
+    Ray* rays = At<Ray>(TextureOffset);
+    u32* output = At<u32>(TextureOffset + 0x10000);
+    // The first boxes are in two pages, for the nodes' second halves.
+    u8* tree = At<u8>(TextureOffset + 0x40000 - 0x400);
+    const auto node_address = [&](u32 offset) { return offset / 64 * 8; };
+    constexpr u32 BoxesOffset = 0x3C0;
+    constexpr u32 HalfBoxesOffset = 0x500;
+    constexpr u32 TrianglesOffset = 0x600;
+    std::array<u32, 12> ud{};
+    Put(ud, 0, MakeBuffer(rays, sizeof(Ray), NumRays, Format32Float));
+    Put(ud, 4, MakeBuffer(output, 16, NumRays, Format32Float));
+    const u64 base = reinterpret_cast<u64>(tree) >> 8;
+    ud[8] = static_cast<u32>(base);
+    ud[9] = static_cast<u32>(base >> 32) | 0x80000000; // sorted
+    ud[10] = 0xFFFFFFFF;
+    ud[11] = 0x810003FF;
+
+    std::mt19937 random{1};
+    const auto number = [&](float low, float high) {
+        return low + (high - low) * static_cast<float>(random() % 4096) / 4096.0f;
+    };
+    // For whole numbers up to 1024.
+    const auto to_half = [](float value) {
+        const u32 bits = std::bit_cast<u32>(value);
+        return static_cast<u16>(
+            value == 0.0f ? 0 : (bits >> 16 & 0x8000) | (((bits >> 13) & 0x3FFFF) - (112 << 10)));
+    };
+    u32 num_box_hits = 0;
+    u32 num_triangle_hits = 0;
+    for (u32 round = 0; round < NumRounds; round++) {
+        SCOPED_TRACE(round);
+        auto* boxes = reinterpret_cast<Boxes*>(tree + BoxesOffset);
+        auto* half_boxes = reinterpret_cast<HalfBoxes*>(tree + HalfBoxesOffset);
+        auto* triangles = reinterpret_cast<Triangles*>(tree + TrianglesOffset);
+        for (u32 i = 0; i < 4; i++) {
+            // One without a child has bounds that a ray would hit.
+            const bool has_child = i != 3 || round % 2 == 0;
+            boxes->children[i] = has_child ? 0x100 + i : Missing;
+            half_boxes->children[i] = boxes->children[i];
+            for (u32 axis = 0; axis < 3; axis++) {
+                const float low = std::floor(number(-8, 6));
+                const float high = low + std::floor(number(1, 7));
+                boxes->bounds[i][0][axis] = low;
+                boxes->bounds[i][1][axis] = high;
+                half_boxes->bounds[i][0][axis] = to_half(low);
+                half_boxes->bounds[i][1][axis] = to_half(high);
+            }
+        }
+        for (auto& vertex : triangles->vertices) {
+            vertex = {number(-8, 8), number(-8, 8), number(-8, 8)};
+        }
+        // The coordinates are of the second vertex and the third, or the first and the second.
+        const bool is_other_order = round % 3 == 0;
+        triangles->id = is_other_order ? 0x04040404 : 0x09090909;
+        for (u32 i = 0; i < NumRays; i++) {
+            auto& ray = rays[i];
+            const u32 type = i % 6;
+            ray.node = type == 5   ? node_address(BoxesOffset) | 5
+                       : type == 4 ? node_address(HalfBoxesOffset) | 4
+                                   : node_address(TrianglesOffset) | type;
+            ray.extent = i % 7 == 0 ? 6.0f : 1000.0f;
+            for (u32 axis = 0; axis < 3; axis++) {
+                ray.origin[axis] = number(-12, 12) + 0.013f;
+                ray.direction[axis] = number(-4, 4) + 0.0137f - ray.origin[axis];
+                ray.inv_direction[axis] = 1.0f / ray.direction[axis];
+            }
+        }
+        const auto run = [&] {
+            Dispatch(Code, ud, 1, 0x1);
+            rasterizer->ReadMemory(reinterpret_cast<VAddr>(output), NumRays * 16);
+        };
+        run();
+        if (round == 0) {
+            EXPECT_EQ(output[0], Missing) << "the GPU doesn't have the tree yet";
+            run();
+            run();
+        }
+        for (u32 i = 0; i < NumRays; i++) {
+            SCOPED_TRACE(i);
+            const auto& ray = rays[i];
+            const u32 type = i % 6;
+            const u32* result = &output[i * 4];
+            if (type >= 4) {
+                std::vector<std::pair<double, u32>> hits;
+                for (u32 j = 0; j < 4; j++) {
+                    double enter = 0;
+                    double leave = ray.extent;
+                    for (u32 axis = 0; axis < 3; axis++) {
+                        const double low = (double(boxes->bounds[j][0][axis]) - ray.origin[axis]) /
+                                           ray.direction[axis];
+                        const double high = (double(boxes->bounds[j][1][axis]) - ray.origin[axis]) /
+                                            ray.direction[axis];
+                        enter = std::max(enter, std::min(low, high));
+                        leave = std::min(leave, std::max(low, high));
+                    }
+                    if (enter <= leave && boxes->children[j] != Missing) {
+                        hits.emplace_back(enter, boxes->children[j]);
+                    }
+                }
+                std::ranges::stable_sort(hits, {}, &std::pair<double, u32>::first);
+                num_box_hits += static_cast<u32>(hits.size());
+                std::vector<u32> children;
+                for (u32 j = 0; j < 4; j++) {
+                    children.push_back(result[j]);
+                    EXPECT_EQ(result[j] == Missing, j >= hits.size()) << j;
+                }
+                for (u32 j = 0; j < hits.size(); j++) {
+                    // Those that the ray starts in are as near as each other.
+                    if (j == 0 || hits[j].first != hits[j - 1].first) {
+                        const auto same = std::ranges::count(hits, hits[j].first,
+                                                             &std::pair<double, u32>::first);
+                        if (same == 1) {
+                            EXPECT_EQ(result[j], hits[j].second) << j;
+                        }
+                    }
+                    EXPECT_EQ(std::ranges::count(children, hits[j].second), 1);
+                }
+                continue;
+            }
+            constexpr std::array<std::array<u32, 3>, 4> Indices = {
+                {{0, 1, 2}, {1, 3, 2}, {2, 3, 4}, {2, 4, 0}}};
+            std::array<std::array<double, 3>, 3> edges;
+            const auto& first = triangles->vertices[Indices[type][0]];
+            for (u32 axis = 0; axis < 3; axis++) {
+                edges[0][axis] = double(triangles->vertices[Indices[type][1]][axis]) - first[axis];
+                edges[1][axis] = double(triangles->vertices[Indices[type][2]][axis]) - first[axis];
+                edges[2][axis] = double(ray.origin[axis]) - first[axis];
+            }
+            const auto cross = [](const auto& a, const auto& b) {
+                return std::array<double, 3>{double(a[1]) * b[2] - double(a[2]) * b[1],
+                                             double(a[2]) * b[0] - double(a[0]) * b[2],
+                                             double(a[0]) * b[1] - double(a[1]) * b[0]};
+            };
+            const auto dot = [](const auto& a, const auto& b) {
+                return double(a[0]) * b[0] + double(a[1]) * b[1] + double(a[2]) * b[2];
+            };
+            const auto p = cross(ray.direction, edges[1]);
+            const auto q = cross(edges[2], edges[0]);
+            const double determinant = dot(edges[0], p);
+            const double u = dot(edges[2], p) / determinant;
+            const double v = dot(ray.direction, q) / determinant;
+            const double distance = dot(edges[1], q) / determinant;
+            const double margin =
+                std::min({std::abs(u), std::abs(v), std::abs(1 - u - v), std::abs(distance)});
+            if (margin < 1e-4 || std::abs(determinant) < 1e-3) {
+                continue;
+            }
+            const float numerator = std::bit_cast<float>(result[0]);
+            const float divisor = std::bit_cast<float>(result[1]);
+            const bool is_hit = u > 0 && v > 0 && u + v < 1 && distance > 0;
+            ASSERT_EQ(std::isinf(numerator), !is_hit);
+            if (is_hit) {
+                num_triangle_hits++;
+                EXPECT_NEAR(numerator / divisor, distance, 1e-2 * std::abs(distance));
+                const double w = 1 - u - v;
+                EXPECT_NEAR(std::bit_cast<float>(result[2]) / divisor, is_other_order ? w : u,
+                            1e-3);
+                EXPECT_NEAR(std::bit_cast<float>(result[3]) / divisor, is_other_order ? u : v,
+                            1e-3);
+            }
+        }
+    }
+    EXPECT_GT(num_box_hits, 50u);
+    EXPECT_GT(num_triangle_hits, 10u);
+    EmulatorSettings.SetDirectMemoryAccessEnabled(direct_memory);
+    EmulatorSettings.SetRayTracingEnabled(ray_tracing);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// What the GPU has written isn't lost when the game writes next to it, though shaders that read by
+// address get everything that the game writes, a page at a time.
+TEST_F(RasterizerTest, KeepsWhatTheGpuWroteNextToTheGamesData) {
+    if (!instance->IsBufferDeviceAddressSupported()) {
+        GTEST_SKIP() << "no buffer device addresses";
+    }
+    alignas(256) static constexpr std::array<u32, 11> Code = {
+        0xE0342000, 0x80010300, // buffer_load_dwordx2 v[3:4], v0, s[4:7], 0 idxen
+        0xBF8C0000,             // s_waitcnt 0
+        0xDC308000, 0x057D0003, // global_load_dword v5, v[3:4], off
+        0xDC308700, 0x067D0003, // global_load_dword v6, v[3:4], off offset:0x700
+        0xBF8C0000,             // s_waitcnt 0
+        0xE0742000, 0x80000500, // buffer_store_dwordx2 v[5:6], v0, s[0:3], 0 idxen
+        0xBF810000,             // s_endpgm
+    };
+    const bool direct_memory = EmulatorSettings.IsDirectMemoryAccessEnabled();
+    EmulatorSettings.SetDirectMemoryAccessEnabled(true);
+    constexpr u64 PageOffset = TextureOffset + 0x80000;
+    constexpr u32 NumGpuDwords = 64;
+    u32* output = At<u32>(TextureOffset);
+    u64* addresses = At<u64>(TextureOffset + 0x40000);
+    u32* page = At<u32>(PageOffset);
+    u32* game_data = page + 0x700 / 4;
+    std::fill_n(addresses, 64, reinterpret_cast<u64>(page));
+    std::array<u32, 8> ud{};
+    Put(ud, 0, MakeBuffer(output, 8, 64, Format32Float));
+    Put(ud, 4, MakeBuffer(addresses, 8, 64, Format32Float));
+    const auto run = [&] {
+        Dispatch(Code, ud, 1, 0x1);
+        rasterizer->ReadMemory(reinterpret_cast<VAddr>(output), 64 * 8);
+    };
+    const auto write_by_gpu = [&](u32 value) {
+        u32* constant = At<u32>(ConstantsOffset);
+        *constant = value;
+        std::array<u32, 8> clear_ud{};
+        Put(clear_ud, 0, MakeBuffer(page, 4, NumGpuDwords, Format32Float));
+        Put(clear_ud, 4, MakeBuffer(constant, 0, 16, Format32Float));
+        Dispatch(CsClear, clear_ud, 1, 0x1);
+    };
+    page[0] = 1;
+    *game_data = 2;
+    run();
+    run();
+    run();
+    EXPECT_EQ(output[0], 1u);
+    EXPECT_EQ(output[1], 2u);
+
+    write_by_gpu(0x1234);
+    for (u32 i = 0; i < 3; i++) {
+        SCOPED_TRACE(i);
+        *game_data = 100 + i;
+        run();
+        EXPECT_EQ(output[0], 0x1234u);
+        EXPECT_EQ(output[1], 100 + i);
+    }
+    write_by_gpu(0x5678);
+    *game_data = 200;
+    run();
+    EXPECT_EQ(output[0], 0x5678u);
+    EXPECT_EQ(output[1], 200u);
+    // The game's again.
+    std::fill_n(page, NumGpuDwords, 9u);
+    run();
+    EXPECT_EQ(output[0], 9u);
+    EmulatorSettings.SetDirectMemoryAccessEnabled(direct_memory);
     EXPECT_TRUE(NoValidationErrors());
 }
 
@@ -2621,4 +2986,139 @@ TEST(RasterizerNullGpuTest, CompilesNothing) {
     }
     EmulatorSettings.SetNullGPU(null_gpu);
     SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+}
+
+// A ray's shader goes through a list in memory up to an entry that says it's the last one. Without
+// the memory it's there at once, rather than after all the zeros it could read.
+TEST_F(RasterizerTest, EndsListsOfNodesInMissingMemory) {
+    if (!instance->IsBufferDeviceAddressSupported()) {
+        GTEST_SKIP() << "no buffer device addresses";
+    }
+    alignas(256) static constexpr std::array<u32, 18> Code = {
+        0xE0342000, 0x80010300, // buffer_load_dwordx2 v[3:4], v0, s[4:7], 0 idxen
+        0x7E280280,             // v_mov_b32 v20, 0
+        0xBF8C0000,             // s_waitcnt 0
+        0xDC308000, 0x057D0003, // loop: global_load_dword v5, v[3:4], off
+        0x4A282881,             // v_add_nc_u32 v20, 1, v20
+        0x4A060684,             // v_add_nc_u32 v3, 4, v3
+        0xBF8C0000,             // s_waitcnt 0
+        0x7D260A80,             // v_cmpx_le_i32 0, v5
+        0xBF89FFF9,             // s_cbranch_execnz loop
+        0xBEFE04C1,             // s_mov_b64 exec, -1
+        0xF1989F01, 0x00031508, // image_bvh_intersect_ray v[21:24], v[8:18], s[12:15]
+        0xBF8C0000,             // s_waitcnt 0
+        0xE0742000, 0x80001400, // buffer_store_dwordx2 v[20:21], v0, s[0:3], 0 idxen
+        0xBF810000,             // s_endpgm
+    };
+    const bool direct_memory = EmulatorSettings.IsDirectMemoryAccessEnabled();
+    const bool ray_tracing = EmulatorSettings.IsRayTracingEnabled();
+    EmulatorSettings.SetDirectMemoryAccessEnabled(true);
+    EmulatorSettings.SetRayTracingEnabled(true);
+    u32* output = At<u32>(TextureOffset);
+    u64* addresses = At<u64>(TextureOffset + 0x40000);
+    u32* list = At<u32>(TextureOffset + 0x80000);
+    std::fill_n(list, 64, 0u);
+    list[9] = 0x80000000;
+    std::fill_n(addresses, 64, reinterpret_cast<u64>(list));
+    std::array<u32, 16> ud{};
+    Put(ud, 0, MakeBuffer(output, 8, 64, Format32Float));
+    Put(ud, 4, MakeBuffer(addresses, 8, 64, Format32Float));
+    const auto run = [&] {
+        Dispatch(Code, ud, 1, 0x1);
+        rasterizer->ReadMemory(reinterpret_cast<VAddr>(output), 64 * 8);
+    };
+    run();
+    EXPECT_EQ(output[0], 1u) << "the GPU doesn't have the list yet";
+    run();
+    run();
+    for (u32 i = 0; i < 64; i++) {
+        ASSERT_EQ(output[i * 2], 10u) << i;
+    }
+    EmulatorSettings.SetDirectMemoryAccessEnabled(direct_memory);
+    EmulatorSettings.SetRayTracingEnabled(ray_tracing);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// What a shader for a ray's hit reads from its parameters, and what a table of them has.
+TEST(HitShaderTest, ReadsATableOfHitShaders) {
+    static constexpr std::array<u32, 36> Code = {
+        0xF40C0508, 0xFA000020, // s_load_dwordx8 s[20:27], s[16:17], 0x20
+        0xF4080708, 0xFA000010, // s_load_dwordx4 s[28:31], s[16:17], 0x10
+        0xF4080808, 0xFA000000, // s_load_dwordx4 s[32:35], s[16:17], 0
+        0xF4080A08, 0xFA000440, // s_load_dwordx4 s[40:43], s[16:17], 0x440
+        0x8823FF23, 0x30000000, // s_or_b32 s35, s35, 0x30000000
+        0x99218021,             // s_pack_ll_b32_b16 s33, s33, 0
+        0x8F228422,             // s_lshl_b32 s34, s34, 4
+        0xF4280910, 0xFA000000, // s_buffer_load_dwordx4 s[36:39], s[32:35], 0
+        0xD7610009, 0x00010028, // v_writelane_b32 v9, s40, 0
+        0xBEA80380,             // s_mov_b32 s40, 0
+        0xD7600028, 0x00010109, // v_readlane_b32 s40, v9, 0
+        0xE0301000, 0x80090102, // buffer_load_dword v1, v2, s[36:39], 0 offen
+        0xE0042000, 0x800A0302, // buffer_load_format_xy v[3:4], v2, s[40:43], 0 idxen
+        0xF09C0F08, 0x00E50503, // image_sample_lz v[5:8], v[3:4], s[20:27], s[28:31]
+        0xBF880001,             // s_cbranch_execz skip
+        0xBE80200E,             // s_setpc_b64 s[14:15]
+        0xF09C0F08, 0x00EB0503, // skip: image_sample_lz v[5:8], v[3:4], s[44:51], s[28:31]
+        0xBE80200E,             // s_setpc_b64 s[14:15]
+        0xBE80200E, 0xBE80200E, 0xBE80200E, 0xBE80200E,
+    };
+    using Shader::Gcn::HitDescriptor;
+    using Kind = HitDescriptor::Kind;
+    const auto info = Shader::Gcn::ScanHitShader(Code);
+    const std::vector<HitDescriptor> descriptors = {
+        {Kind::Buffer, true, 0x440},
+        {Kind::ConstantBuffer, false, 0},
+        {Kind::Image, false, 0x20},
+        {Kind::Sampler, false, 0x10},
+    };
+    EXPECT_EQ(info.descriptors, descriptors);
+    EXPECT_EQ(info.num_instructions, 18u);
+    EXPECT_EQ(info.num_params_bytes, 0x450u);
+    EXPECT_EQ(info.num_samples, 2u);
+    EXPECT_EQ(info.num_loaded, 1u);
+    EXPECT_EQ(info.num_unknown, 1u);
+
+    alignas(16) std::array<std::array<u32, 0x450 / 4>, 2> params{};
+    for (u32 i = 0; i < params.size(); i++) {
+        const auto image = i == 0 ? AmdGpu::Image::Null(false) : [] {
+            auto texture = AmdGpu::Image::Null(false);
+            texture.base_address = 0x1000;
+            return texture;
+        }();
+        const auto buffer = MakeBuffer(params.data(), 8, 4, Format32Float);
+        std::memcpy(&params[i][0x20 / 4], &image, sizeof(image));
+        std::memcpy(&params[i][0x440 / 4], &buffer, sizeof(buffer));
+    }
+    const auto code = reinterpret_cast<VAddr>(Code.data());
+    AmdGpu::ShaderMapReset();
+    AmdGpu::ShaderMapAdd(code, {.code_size_bytes = sizeof(Code), .hash = 0x417});
+    const auto address = [](const auto& data) { return reinterpret_cast<VAddr>(data.data()); };
+    const std::array<Vulkan::HitRecord, 3> materials = {{
+        {code, address(params[0])},
+        {code, address(params[1])},
+        {0x1234500, 0},
+    }};
+    const std::array<Vulkan::HitRecord, 2> misses = {{{}, {code, 0x10}}};
+    const std::array tables = {
+        MakeBuffer(materials.data(), 16, materials.size(), Format32Float),
+        MakeBuffer(nullptr, 0, 0, Format32Float),
+        MakeBuffer(misses.data(), 0, sizeof(misses), Format32Float),
+    };
+    const auto read = Vulkan::ReadHitTables(address(tables),
+                                            [](VAddr at, u64) { return at != 0x10; });
+    AmdGpu::ShaderMapReset();
+    using Vulkan::HitTables;
+    EXPECT_EQ(read.num_records, (std::array<u32, HitTables::Count>{3, 0, 2}));
+    ASSERT_EQ(read.programs.size(), 1u);
+    EXPECT_EQ(read.programs.at(0x417).num_records, (std::array<u32, HitTables::Count>{2, 0, 1}));
+    EXPECT_EQ(read.unknown_programs, (std::map<VAddr, u32>{{0x1234500, 1}}));
+    EXPECT_EQ(read.num_empty, 1u);
+    EXPECT_EQ(read.num_unreadable, 1u);
+    EXPECT_EQ(read.num_images, 2u);
+    EXPECT_EQ(read.num_null_images, 1u);
+    EXPECT_EQ(read.images.size(), 1u);
+    EXPECT_EQ(read.samplers.size(), 1u);
+    ASSERT_EQ(read.buffer_formats.size(), 1u);
+    EXPECT_EQ(read.buffer_formats.begin()->first[0], u32{Format32Float});
+    EXPECT_EQ(read.buffer_formats.begin()->first[2], 8u);
 }

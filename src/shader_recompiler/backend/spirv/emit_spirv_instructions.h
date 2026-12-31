@@ -68,6 +68,10 @@ void EmitSetMaskLaneVariable(EmitContext& ctx);
 void EmitGetMaskLaneVariable(EmitContext& ctx);
 void EmitSetScc(EmitContext& ctx);
 Id EmitReadConst(EmitContext& ctx, IR::Inst* inst, Id addr, Id offset);
+Id EmitBvhIntersectRay(EmitContext& ctx, Id tsharp, Id node, Id extent, Id origin, Id direction,
+                       Id inv_direction);
+Id EmitLoadPrivateU32(EmitContext& ctx, Id index);
+void EmitWritePrivateU32(EmitContext& ctx, Id index, Id value);
 Id EmitReadConstBuffer(EmitContext& ctx, u32 handle, Id index);
 Id EmitLoadBufferU8(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address);
 Id EmitLoadBufferU16(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address);

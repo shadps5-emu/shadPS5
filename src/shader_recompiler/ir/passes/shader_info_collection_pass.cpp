@@ -251,6 +251,10 @@ void Visit(Info& info, const IR::Inst& inst, Profile const& profile) {
             info.uses_dma = true;
         }
         break;
+    case IR::Opcode::BvhIntersectRay:
+        info.uses_dma = true;
+        info.traces_rays = true;
+        break;
     case IR::Opcode::PackUfloat10_11_11:
         info.uses_pack_10_11_11 = true;
         break;
@@ -451,7 +455,7 @@ void CollectShaderInfoPass(IR::Program& program, const Profile& profile) {
             .buffer_type = BufferType::FaultBuffer,
             .is_written = true,
         });
-        LOG_ERROR(Render, "Enabling DMA for shader {:#x}", info.pgm_hash);
+        LOG_INFO(Render, "Enabling DMA for shader {:#x}", info.pgm_hash);
     }
 
     for (const auto& segment : {info.shared_guest_segment, info.shared_scratch_segment}) {
