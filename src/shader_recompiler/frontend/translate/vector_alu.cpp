@@ -2496,14 +2496,17 @@ void Translator::V_MAD_MIXLO_F16(const GcnInst& inst) {
     const auto src1 = GetSrcMix(inst.src[1]);
     const auto src2 = GetSrcMix(inst.src[2]);
 
-    const IR::F32 result = ir.FPAdd(ir.FPMul(src0, src1), src2);
+    IR::F32 result = ir.FPAdd(ir.FPMul(src0, src1), src2);
+    if (inst.dst[0].output_modifier.clamp) {
+        result = ir.FPSaturate(result);
+    }
     const IR::F16 result_f16 = ir.FPConvert(16, result);
     const IR::U16 result_f16_u16 = ir.BitCast<IR::U16, IR::F16>(result_f16);
 
     const IR::U32 old_value{GetSrc(inst.dst[0])};
     const IR::U32 new_value{
         ir.BitFieldInsert(old_value, ir.UConvert(32, result_f16_u16), ir.Imm32(0U), ir.Imm32(16U))};
-    SetDst(inst.dst[0], new_value);
+    ir.SetVectorReg(IR::VectorReg{inst.dst[0].code}, new_value);
 }
 
 void Translator::V_MAD_MIXHI_F16(const GcnInst& inst) {
@@ -2511,14 +2514,17 @@ void Translator::V_MAD_MIXHI_F16(const GcnInst& inst) {
     const auto src1 = GetSrcMix(inst.src[1]);
     const auto src2 = GetSrcMix(inst.src[2]);
 
-    const IR::F32 result = ir.FPAdd(ir.FPMul(src0, src1), src2);
+    IR::F32 result = ir.FPAdd(ir.FPMul(src0, src1), src2);
+    if (inst.dst[0].output_modifier.clamp) {
+        result = ir.FPSaturate(result);
+    }
     const IR::F16 result_f16 = ir.FPConvert(16, result);
     const IR::U16 result_f16_u16 = ir.BitCast<IR::U16, IR::F16>(result_f16);
 
     const IR::U32 old_value{GetSrc(inst.dst[0])};
     const IR::U32 new_value{ir.BitFieldInsert(old_value, ir.UConvert(32, result_f16_u16),
                                               ir.Imm32(16U), ir.Imm32(16U))};
-    SetDst(inst.dst[0], new_value);
+    ir.SetVectorReg(IR::VectorReg{inst.dst[0].code}, new_value);
 }
 
 IR::U32 Translator::GetCarryIn(const GcnInst& inst) {
