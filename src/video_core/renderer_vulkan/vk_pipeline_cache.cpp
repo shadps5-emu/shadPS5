@@ -27,6 +27,7 @@
 //   2026-12-26  A compute shader that can't be translated has its dispatches skipped.
 //   2026-12-27  So have the ray tracing library's shaders that build its trees.
 //   2026-12-30  The shader cache on disk.
+//   2026-12-31  Compute shaders that trace rays run, with rays that hit nothing.
 
 #include <algorithm>
 #include <array>
@@ -459,7 +460,7 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
     if (is_new_program) {
         const std::string_view problem = std::ranges::contains(RayTreeBuilders, params->hash)
                                              ? std::string_view{"it builds a tree for ray tracing"}
-                                             : Shader::FindUnsupported(params->code);
+                                             : Shader::FindUnsupported(params->code, params->hash);
         if (!problem.empty()) {
             LOG_WARNING(Render_Vulkan, "Compute shader {:#x} can't run, as {}: it's skipped",
                         params->hash, problem);

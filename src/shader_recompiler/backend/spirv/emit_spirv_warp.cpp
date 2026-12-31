@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
+//   2026-12-31  WriteLane, of a lane that can be known only when the shader runs.
 
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
@@ -59,8 +60,12 @@ Id EmitReadLane(EmitContext& ctx, Id value, Id lane) {
     return ctx.OpGroupNonUniformBroadcast(ctx.U32[1], SubgroupScope(ctx), value, lane);
 }
 
-Id EmitWriteLane(EmitContext& ctx, Id value, Id write_value, u32 lane) {
-    return ctx.u32_zero_value;
+Id EmitWriteLane(EmitContext& ctx, Id value, Id write_value, Id lane) {
+    // TODO: In a wave of 64 lanes on subgroups of 32, a lane of one half is written in both.
+    const Id lane_mask{ctx.ConstU32(ctx.profile.subgroup_size - 1)};
+    const Id is_lane{
+        ctx.OpIEqual(ctx.U1[1], EmitLaneId(ctx), ctx.OpBitwiseAnd(ctx.U32[1], lane, lane_mask))};
+    return ctx.OpSelect(ctx.U32[1], is_lane, write_value, value);
 }
 
 Id EmitBallot(EmitContext& ctx, Id bit) {

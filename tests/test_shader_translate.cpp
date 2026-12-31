@@ -1593,9 +1593,12 @@ TEST_F(ShaderCompileTest, FindsSharpsThatShadersMake) {
 }
 
 TEST(ShaderTranslateTest, FindsWhatIsUnsupported) {
-    // image_bvh_intersect_ray v[4:7], v[8:18], s[4:7]
-    EXPECT_EQ(Shader::FindUnsupported(std::array{0xF1989F01u, 0x00010408u, 0xBF810000u}),
-              "it traces rays");
+    // image_bvh_intersect_ray v[4:7], v[8:18], s[4:7], whose rays hit nothing
+    EXPECT_EQ(Shader::FindUnsupported(std::array{0xF1989F01u, 0x00010408u, 0xBF810000u}), "");
+    // and one with a call, for a hit or a miss
+    constexpr std::array RaysAndCall = {0xF1989F01u, 0x00010408u, 0xBE8E210Eu, 0xBF810000u};
+    EXPECT_EQ(Shader::FindUnsupported(RaysAndCall), "it traces rays and calls other shaders");
+    EXPECT_EQ(Shader::FindUnsupported(RaysAndCall, 0x78CEC558CB42EB67), "");
     // s_swappc_b64 s[14:15], s[14:15]
     EXPECT_EQ(Shader::FindUnsupported(std::array{0xBE8E210Eu, 0xBF810000u}),
               "it calls other shaders");

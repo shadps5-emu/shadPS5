@@ -185,7 +185,7 @@ protected:
                         AmdGpu::ShaderExportFormat export_format) {
         const auto address = reinterpret_cast<VAddr>(code.data());
         AmdGpu::ShaderMapAdd(address, {.code_size_bytes = static_cast<u32>(code.size_bytes()),
-                                       .hash = 0x5000 + address % 0x1000});
+                                       .hash = 0x5000000 + address % 0x1000000});
         auto& regs = Regs();
         regs.ps_program.address = address >> 8;
         regs.ps_program.settings.num_vgprs = 1;
@@ -202,7 +202,7 @@ protected:
                          const std::array<float, 9>& positions = {}) {
         const auto address = reinterpret_cast<VAddr>(code.data());
         AmdGpu::ShaderMapEntry entry{.code_size_bytes = static_cast<u32>(code.size_bytes()),
-                                     .hash = 0x6000 + address % 0x1000};
+                                     .hash = 0x6000000 + address % 0x1000000};
         auto& regs = Regs();
         regs.stage_enable.raw = static_cast<AmdGpu::ShaderStageEnable::VgtStages>(0x02002000);
         regs.es_program_address = address >> 8;
@@ -239,7 +239,7 @@ protected:
         const auto address = reinterpret_cast<VAddr>(code.data());
         AmdGpu::ShaderMapAdd(address, {
                                           .code_size_bytes = static_cast<u32>(code.size_bytes()),
-                                          .hash = 0x6000 + address % 0x1000,
+                                          .hash = 0x6000000 + address % 0x1000000,
                                           .attrib_table_ud = 6,
                                           .buffer_table_ud = 4,
                                           .input_semantics = square_semantics,
@@ -277,10 +277,10 @@ protected:
         const auto back_address = reinterpret_cast<VAddr>(back.data());
         AmdGpu::ShaderMapAdd(front_address,
                              {.code_size_bytes = static_cast<u32>(front.size_bytes()),
-                              .hash = 0x8000 + front_address % 0x1000,
+                              .hash = 0x8000000 + front_address % 0x1000000,
                               .is_front_half = true});
         AmdGpu::ShaderMapAdd(back_address, {.code_size_bytes = static_cast<u32>(back.size_bytes()),
-                                            .hash = 0x9000 + back_address % 0x1000});
+                                            .hash = 0x9000000 + back_address % 0x1000000});
         auto& regs = Regs();
         regs.stage_enable.raw = static_cast<AmdGpu::ShaderStageEnable::VgtStages>(0x00002030);
         regs.es_program_address = front_address >> 8;
@@ -364,7 +364,7 @@ protected:
                   u32 shared_memory = 0, u64 hash = 0) {
         const auto address = reinterpret_cast<VAddr>(code.data());
         AmdGpu::ShaderMapAdd(address, {.code_size_bytes = static_cast<u32>(code.size_bytes()),
-                                       .hash = hash != 0 ? hash : 0x7000 + address % 0x1000});
+                                       .hash = hash != 0 ? hash : 0x7000000 + address % 0x1000000});
         using namespace Libraries::Agc;
         const u32 num_user_regs = static_cast<u32>(ud.size());
         std::vector<ShaderRegister> regs{
@@ -690,6 +690,59 @@ TEST_F(RasterizerTest, DrawsIndexedGeometryShaders) {
     std::ranges::transform(drawn, At<u32>(VerticesOffset + 0x844), [](u32 i) { return i - 2; });
     Regs().index_offset = 2;
     draw(guest + VerticesOffset + 0x844, 1);
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A shader that traces rays runs, though they hit nothing: no child of a node is left to go to. Its
+// stack's end in scratch memory is empty.
+TEST_F(RasterizerTest, RunsShadersThatTraceRays) {
+    alignas(256) static constexpr std::array<u32, 11> Code = {
+        0xB9E0F814,             // s_setreg_b32 hwreg(flat_scratch_lo), s96
+        0xF1989F01, 0x00010408, // image_bvh_intersect_ray v[4:7], v[8:18], s[4:7]
+        0x7E020280,             // v_mov_b32 v1, 0
+        0xDC704004, 0x007D0100, // scratch_store_dword v0, v1, off offset:4
+        0xDC304004, 0x067D0001, // scratch_load_dword v6, v1, off offset:4
+        0xE0782000, 0x80000400, // buffer_store_dwordx4 v[4:7], v0, s[0:3], 0 idxen
+        0xBF810000,             // s_endpgm
+    };
+    u32* output = At<u32>(TextureOffset);
+    std::fill_n(output, 64 * 4, 7u);
+    std::array<u32, 8> ud{};
+    Put(ud, 0, MakeBuffer(output, 16, 64, Format32Float));
+    Dispatch(Code, ud, 1, 0x1);
+    rasterizer->ReadMemory(reinterpret_cast<VAddr>(output), 64 * 16);
+    for (u32 i = 0; i < 64 * 4; i++) {
+        ASSERT_EQ(output[i], i % 4 == 2 ? 0u : 0xFFFFFFFFu) << i;
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
+// A lane is written and read by a number that's only known when the shader runs.
+TEST_F(RasterizerTest, WritesALaneByNumber) {
+    alignas(256) static constexpr std::array<u32, 9> Code = {
+        0x7E020287,             // v_mov_b32 v1, 7
+        0xD7610001, 0x00000A04, // v_writelane_b32 v1, s4, s5
+        0xD7600006, 0x00000B01, // v_readlane_b32 s6, v1, s5
+        0x7E040206,             // v_mov_b32 v2, s6
+        0xE0742000, 0x80000100, // buffer_store_dwordx2 v[1:2], v0, s[0:3], 0 idxen
+        0xBF810000,             // s_endpgm
+    };
+    const u32 num_lanes = instance->SubgroupSize();
+    for (const u32 lane : {0u, 3u, num_lanes - 1}) {
+        SCOPED_TRACE(lane);
+        u32* output = At<u32>(TextureOffset);
+        std::fill_n(output, 64 * 2, 1u);
+        std::array<u32, 6> ud{};
+        Put(ud, 0, MakeBuffer(output, 8, 64, Format32Float));
+        ud[4] = 99;
+        ud[5] = lane;
+        Dispatch(Code, ud, 1, 0x8001);
+        rasterizer->ReadMemory(reinterpret_cast<VAddr>(output), 64 * 8);
+        for (u32 i = 0; i < 64; i++) {
+            ASSERT_EQ(output[i * 2], i % num_lanes == lane ? 99u : 7u) << i;
+            ASSERT_EQ(output[i * 2 + 1], 99u) << i;
+        }
+    }
     EXPECT_TRUE(NoValidationErrors());
 }
 

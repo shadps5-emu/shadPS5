@@ -11,6 +11,7 @@
 //   2026-12-23  UsesSharedMemory.
 //   2026-12-26  JoinShaderHalves, and a mesh shader's lanes without subgroups.
 //   2026-12-26  FindUnsupported.
+//   2026-12-31  A shader that traces rays is translated, with rays that hit nothing.
 //   2026-12-24  A vertex shader with the PS5's vertex fetch keeps the values its branches change.
 
 #include <unordered_map>
@@ -50,6 +51,7 @@ void EmitControlFlowGraph(IR::Program& program, Pools& pools, Gcn::CFG& cfg,
                           RuntimeInfo& runtime_info, const Profile& profile) {
     Gcn::Translator translator{program.info, runtime_info, profile};
     translator.ScanVertexFetch(program.ins_list);
+    translator.ScanRayTracing(program.ins_list);
     for (auto& block : cfg) {
         const u32 start = block.begin_index;
         const u32 size = block.end_index - start + 1;
@@ -282,25 +284,30 @@ bool UsesSharedMemory(std::span<const u32> code) {
     return false;
 }
 
-std::string_view FindUnsupported(std::span<const u32> code) {
-    constexpr u32 IMAGE_BVH_INTERSECT_RAY = 0xE6;
-    constexpr u32 IMAGE_BVH64_INTERSECT_RAY = 0xE7;
+std::string_view FindUnsupported(std::span<const u32> code, u64 pgm_hash) {
     Gcn::GcnCodeSlice slice(code.data(), code.data() + code.size());
     Gcn::GcnDecodeContext decoder{false};
-    std::string_view result;
+    bool traces_rays = false;
+    bool has_calls = false;
+    bool has_shared_address = false;
     while (!slice.atEnd()) {
-        const u32 token = slice.at(0);
         const auto inst = decoder.decodeInstruction(slice);
-        if (inst.encoding == Gcn::InstEncoding::MIMG) {
-            const u32 opcode = (token >> 18 & 0x7F) | (token & 1) << 7;
-            if (opcode == IMAGE_BVH_INTERSECT_RAY || opcode == IMAGE_BVH64_INTERSECT_RAY) {
-                return "it traces rays";
-            }
-        } else if (inst.opcode == Gcn::Opcode::S_SWAPPC_B64) {
-            result = "it calls other shaders";
+        traces_rays |= inst.opcode == Gcn::Opcode::IMAGE_BVH_INTERSECT_RAY ||
+                       inst.opcode == Gcn::Opcode::IMAGE_BVH64_INTERSECT_RAY;
+        has_calls |= inst.opcode == Gcn::Opcode::S_SWAPPC_B64;
+        // The base of the addresses that shared memory has.
+        constexpr u32 SRC_SHARED_BASE = 235;
+        for (const auto& src : inst.src) {
+            has_shared_address |= static_cast<u32>(src.field) == SRC_SHARED_BASE;
         }
     }
-    return result;
+    if (has_calls && traces_rays && !Gcn::FindMissCall(pgm_hash)) {
+        return "it traces rays and calls other shaders";
+    }
+    if (has_shared_address && traces_rays) {
+        return "it traces rays and has addresses of its shared memory";
+    }
+    return has_calls && !traces_rays ? "it calls other shaders" : "";
 }
 
 std::vector<u32> JoinShaderHalves(std::span<const u32> front, std::span<const u32> back) {

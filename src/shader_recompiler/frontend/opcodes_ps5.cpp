@@ -759,6 +759,8 @@ constexpr Like PS5_LIKE[] = {
     {Opcode::DS_PERMUTE_B32, Opcode::DS_SWIZZLE_B32, ScalarType::Undefined},
     {Opcode::DS_BPERMUTE_B32, Opcode::DS_SWIZZLE_B32, ScalarType::Undefined},
     {Opcode::DS_BVH_STACK_PUSH8_POP1_RTN_B32, Opcode::DS_ADD_RTN_U32, ScalarType::Undefined},
+    {Opcode::IMAGE_BVH_INTERSECT_RAY, Opcode::IMAGE_GET_RESINFO, ScalarType::Undefined},
+    {Opcode::IMAGE_BVH64_INTERSECT_RAY, Opcode::IMAGE_GET_RESINFO, ScalarType::Undefined},
     {Opcode::FLAT_LOAD_UBYTE, Opcode::BUFFER_LOAD_UBYTE, ScalarType::Undefined},
     {Opcode::FLAT_LOAD_SBYTE, Opcode::BUFFER_LOAD_SBYTE, ScalarType::Undefined},
     {Opcode::FLAT_LOAD_USHORT, Opcode::BUFFER_LOAD_USHORT, ScalarType::Undefined},

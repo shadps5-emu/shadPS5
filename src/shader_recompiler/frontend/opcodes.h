@@ -8,6 +8,7 @@
 //               which replace the PS4's VOP3 and SMRD, and FLAT. Its NULL operand.
 //   2026-12-18  GS_ALLOC_REQ, gfx10's message 9.
 //   2026-12-18  S_CODE_END, gfx10's SOPP 0x1F, the padding after a program's end.
+//   2026-12-31  IMAGE_BVH_INTERSECT_RAY and IMAGE_BVH64_INTERSECT_RAY.
 
 #pragma once
 
@@ -2539,8 +2540,10 @@ enum class Opcode : u32 {
     DS_READ_U8_D16_HI = 154 + (u32)OpcodeMap::OP_MAP_PS5,
     DS_READ_I8_D16 = 155 + (u32)OpcodeMap::OP_MAP_PS5,
     DS_READ_I8_D16_HI = 156 + (u32)OpcodeMap::OP_MAP_PS5,
+    IMAGE_BVH_INTERSECT_RAY = 157 + (u32)OpcodeMap::OP_MAP_PS5,
+    IMAGE_BVH64_INTERSECT_RAY = 158 + (u32)OpcodeMap::OP_MAP_PS5,
     // An instruction no PS5 table has.
-    UNKNOWN = 157 + (u32)OpcodeMap::OP_MAP_PS5,
+    UNKNOWN = 159 + (u32)OpcodeMap::OP_MAP_PS5,
 };
 
 enum class EncodingMask : u32 {

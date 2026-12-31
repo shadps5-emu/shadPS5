@@ -4,6 +4,7 @@
 // History:
 //   2026-12-18  Copied from shadPS4 Emulator Project.
 //   2026-12-29  SeeThroughPhis.
+//   2026-12-31  A write of a lane that's only known when the shader runs isn't looked through.
 
 #include <unordered_map>
 #include <queue>
@@ -12,12 +13,17 @@
 
 namespace Shader::Optimization {
 
+// Whether it's a write of the lane.
+static bool WritesLane(const IR::Inst* inst, u32 lane) {
+    return inst->GetOpcode() == IR::Opcode::WriteLane && inst->Arg(2).IsImmediate() &&
+           inst->Arg(2).U32() == lane;
+}
+
 static IR::Inst* SearchChain(IR::Inst* inst, u32 lane) {
-    while (inst->GetOpcode() == IR::Opcode::WriteLane) {
-        if (inst->Arg(2).U32() == lane) {
-            // We found a possible write lane source, return it.
-            return inst;
-        }
+    // It ends at a write of a lane that's only known when the shader runs, which may be this one,
+    // and at one to a constant.
+    while (inst->GetOpcode() == IR::Opcode::WriteLane && !WritesLane(inst, lane) &&
+           inst->Arg(2).IsImmediate() && !inst->Arg(0).IsImmediate()) {
         inst = inst->Arg(0).Inst();
     }
     return inst;
@@ -35,7 +41,7 @@ static bool IsPossibleToEliminate(IR::Inst* inst, u32 lane) {
         queue.pop();
 
         // If it's a WriteLane search for possible candidates
-        if (inst = SearchChain(inst, lane); inst->GetOpcode() == IR::Opcode::WriteLane) {
+        if (inst = SearchChain(inst, lane); WritesLane(inst, lane)) {
             // We found a possible write lane source, stop looking here.
             continue;
         }
@@ -64,7 +70,7 @@ using PhiMap = std::unordered_map<IR::Inst*, IR::Value>;
 
 static IR::Value GetRealValue(PhiMap& phi_map, IR::Inst* inst, u32 lane) {
     // If this is a WriteLane op search the chain for a possible candidate.
-    if (inst = SearchChain(inst, lane); inst->GetOpcode() == IR::Opcode::WriteLane) {
+    if (inst = SearchChain(inst, lane); WritesLane(inst, lane)) {
         return inst->Arg(1);
     }
 
@@ -120,7 +126,7 @@ void ReadLaneEliminationPass(IR::Program& program) {
             IR::Value replacement{};
 
             // Check simple case of no control flow and phis
-            if (prod = SearchChain(prod, lane); prod->GetOpcode() == IR::Opcode::WriteLane) {
+            if (prod = SearchChain(prod, lane); WritesLane(prod, lane)) {
                 replacement = prod->Arg(1);
             } else if (prod->GetOpcode() == IR::Opcode::Phi && IsPossibleToEliminate(prod, lane)) {
                 replacement = GetRealValue(phi_map, prod, lane);

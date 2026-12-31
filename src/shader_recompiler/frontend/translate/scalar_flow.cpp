@@ -11,6 +11,7 @@
 //   2026-12-24  A geometry shader's GS_ALLOC_REQ gives the mesh shader's counts.
 //   2026-12-24  S_GETPC_B64 into VCC.
 //   2026-12-25  The PS5's waits for one counter do nothing, as S_WAITCNT.
+//   2026-12-31  S_SETREG_B32 of the scratch memory's address does nothing.
 
 #include "shader_recompiler/frontend/opcodes.h"
 #include "shader_recompiler/frontend/translate/translate.h"
@@ -38,6 +39,16 @@ void Translator::EmitFlowControl(const GcnInst& inst) {
         return S_GETREG_B32(inst);
     case Opcode::S_GETPC_B64:
         return S_GETPC_B64(inst);
+    case Opcode::S_SETREG_B32: {
+        // The address of the wave's scratch memory, which only addresses that are left out are in.
+        constexpr u32 HWREG_FLAT_SCRATCH_LO = 20;
+        constexpr u32 HWREG_FLAT_SCRATCH_HI = 21;
+        const u32 reg = static_cast<u32>(inst.control.sopk.simm) & 0x3F;
+        if (reg != HWREG_FLAT_SCRATCH_LO && reg != HWREG_FLAT_SCRATCH_HI) {
+            LogMissingOpcode(inst);
+        }
+        return;
+    }
     case Opcode::S_SETPC_B64:
     case Opcode::S_WAITCNT:
     case Opcode::S_WAITCNT_VSCNT:

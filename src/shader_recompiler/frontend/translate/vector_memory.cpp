@@ -10,6 +10,7 @@
 //   2026-12-26  Global and flat loads, as loads from a buffer at their address.
 //   2026-12-29  MIMG's A16 and D16: addresses and data of 16 bits, two in a VGPR.
 //   2026-12-29  The buffer and global loads and stores of 16 bits, of a half of a register.
+//   2026-12-31  Rays are traced, but hit nothing yet.
 
 #include <span>
 
@@ -302,6 +303,19 @@ void Translator::EmitVectorMemory(const GcnInst& inst) {
     case Opcode::IMAGE_GET_LOD:
         return IMAGE_GET_LOD(inst);
 
+        // Ray tracing
+    case Opcode::IMAGE_BVH_INTERSECT_RAY:
+    case Opcode::IMAGE_BVH64_INTERSECT_RAY:
+        return IMAGE_BVH_INTERSECT_RAY(inst);
+
+    case Opcode::FLAT_STORE_DWORD:
+        // The nodes to walk to that shared memory has no room for: there are none, as no ray hits.
+        if (inst.control.flat.segment == InstControlFLAT::Scratch && traces_rays) {
+            return;
+        }
+        LogMissingOpcode(inst);
+        return;
+
     default:
         LogMissingOpcode(inst);
     }
@@ -387,6 +401,13 @@ void Translator::FLAT_LOAD(u32 num_dwords, const GcnInst& inst, u32 scalar_width
                            RegPart part) {
     const auto& flat = inst.control.flat;
     if (flat.segment == InstControlFLAT::Scratch) {
+        if (traces_rays) {
+            // What FLAT_STORE_DWORD leaves out.
+            for (u32 i = 0; i < num_dwords; i++) {
+                ir.SetVectorReg(IR::VectorReg{inst.dst[0].code} + i, ir.Imm32(0u));
+            }
+            return;
+        }
         LogMissingOpcode(inst);
         return;
     }
@@ -728,6 +749,15 @@ void Translator::IMAGE_STORE(bool has_mip, const GcnInst& inst) {
     }
     const IR::Value value = ir.CompositeConstruct(comps[0], comps[1], comps[2], comps[3]);
     ir.ImageWrite(ir.ImageHandle(tsharp_low, tsharp_high), body, {}, {}, value, info);
+}
+
+void Translator::IMAGE_BVH_INTERSECT_RAY(const GcnInst& inst) {
+    // TODO: Test the node's boxes or its triangle. The ray misses: a node of boxes has no child to
+    // go to, which is -1, and that's no distance to a triangle either, as it's not a number.
+    const IR::VectorReg dst_reg{inst.dst[0].code};
+    for (u32 i = 0; i < 4; i++) {
+        ir.SetVectorReg(dst_reg + i, ir.Imm32(0xFFFFFFFFu));
+    }
 }
 
 void Translator::IMAGE_GET_RESINFO(const GcnInst& inst) {

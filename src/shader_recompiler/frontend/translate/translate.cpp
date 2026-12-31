@@ -1680,6 +1680,26 @@ u32 FetchLoadDwords(Opcode opcode) {
 
 } // namespace
 
+std::optional<MissCall> FindMissCall(u64 pgm_hash) {
+    // Unreal Engine's ray traced reflections. The rays' distance is the first of what the shader
+    // for a miss gives back.
+    if (pgm_hash == 0x78CEC558CB42EB67) {
+        return MissCall{.pc = 0xD24, .distance_vgpr = 10};
+    }
+    return std::nullopt;
+}
+
+void Translator::ScanRayTracing(std::span<const GcnInst> inst_list) {
+    traces_rays = std::ranges::any_of(inst_list, [](const GcnInst& inst) {
+        return inst.opcode == Opcode::IMAGE_BVH_INTERSECT_RAY ||
+               inst.opcode == Opcode::IMAGE_BVH64_INTERSECT_RAY;
+    });
+    if (traces_rays) {
+        LOG_WARNING(Render_Recompiler, "(STUBBED) Shader {:#x} traces rays: they hit nothing",
+                    info.pgm_hash);
+    }
+}
+
 // The PS5's vertex shader fetches its attributes itself: it loads an attribute's dword from the
 // attribute table, works out the offset of the attribute's V# in the buffer table from it, loads
 // the V#, changes its format and loads the attribute with it. Following the SGPRs through the
@@ -1896,6 +1916,14 @@ void Translator::Translate(IR::Block* block, u32 start_pc, IR::Condition cond,
 
         // Special case for emitting fetch shader.
         if (inst.opcode == Opcode::S_SWAPPC_B64) {
+            if (traces_rays) {
+                // The shader of what a ray has hit, which none does, or of a miss.
+                const auto miss = FindMissCall(info.pgm_hash);
+                if (miss && miss->pc == pc - inst.length) {
+                    ir.SetVectorReg(IR::VectorReg{miss->distance_vgpr}, ir.Imm32(-1.0f));
+                }
+                continue;
+            }
             ASSERT(info.hw_stage == HwStage::Vertex || info.hw_stage == HwStage::Export ||
                    info.hw_stage == HwStage::Local);
             EmitFetch(inst);

@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -86,6 +87,16 @@ enum class RegPart : u32 {
     High,
 };
 
+// Where a shader that traces rays calls the one for a ray that hits nothing, and the VGPR where
+// that one leaves the distance, which is negative then.
+struct MissCall {
+    u32 pc;
+    u32 distance_vgpr;
+};
+
+/// The call in a program that's known, which one that calls others needs to run.
+[[nodiscard]] std::optional<MissCall> FindMissCall(u64 pgm_hash);
+
 class Translator {
 public:
     explicit Translator(Info& info, const RuntimeInfo& runtime_info, const Profile& profile);
@@ -100,6 +111,9 @@ public:
     void EmitFetch(const GcnInst& inst);
     // The PS5's vertex fetch: finds the buffer loads of the vertex shader's attributes.
     void ScanVertexFetch(std::span<const GcnInst> inst_list);
+
+    // Finds whether the shader traces rays.
+    void ScanRayTracing(std::span<const GcnInst> inst_list);
     void EmitVertexFetchLoad(const GcnInst& inst, u32 attribute);
     IR::Value LoadMeshAttribute(const IR::U32& index, u32 attribute);
     void EmitExport(const GcnInst& inst);
@@ -433,6 +447,7 @@ public:
     void IMAGE_LOAD(bool has_mip, const GcnInst& inst);
     void IMAGE_STORE(bool has_mip, const GcnInst& inst);
     void IMAGE_GET_RESINFO(const GcnInst& inst);
+    void IMAGE_BVH_INTERSECT_RAY(const GcnInst& inst);
     void IMAGE_ATOMIC(AtomicOp op, const GcnInst& inst);
     void IMAGE_SAMPLE(const GcnInst& inst);
     void IMAGE_GATHER(const GcnInst& inst);
@@ -500,6 +515,8 @@ private:
     FetchShaderData fetch_data{};
     // The PS5's vertex fetch: the attribute each of its buffer loads reads, by the load's pc.
     std::unordered_map<u32, u32> vertex_fetch_loads;
+    // Whether the shader traces rays, which hit nothing.
+    bool traces_rays{};
     bool opcode_missing = false;
     bool valid_mask_exported = false;
     u32 pc{};

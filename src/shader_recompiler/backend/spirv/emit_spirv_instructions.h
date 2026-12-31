@@ -493,7 +493,7 @@ Id EmitElectOrLane0(EmitContext& ctx, Id exec);
 Id EmitReadFirstLane(EmitContext& ctx, Id value);
 Id EmitOrderedCountEpilogue(EmitContext& ctx, Id value, Id elected);
 Id EmitReadLane(EmitContext& ctx, Id value, Id lane);
-Id EmitWriteLane(EmitContext& ctx, Id value, Id write_value, u32 lane);
+Id EmitWriteLane(EmitContext& ctx, Id value, Id write_value, Id lane);
 Id EmitBallot(EmitContext& ctx, Id bit);
 Id EmitBallotFindLsb(EmitContext& ctx, Id mask);
 Id EmitInverseBallot(EmitContext& ctx, Id mask);

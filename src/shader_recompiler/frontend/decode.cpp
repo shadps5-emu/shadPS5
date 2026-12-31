@@ -15,6 +15,7 @@
 //   2026-12-29  Every source that's the literal gets it, not only the first.
 //   2026-12-29  MIMG's A16 and D16: addresses and data of 16 bits.
 //   2026-12-29  MIMG's samples with the opcode's eighth bit: 16-bit gradients, and _A.
+//   2026-12-31  MIMG's two ray tracing instructions.
 
 #include <algorithm>
 #include "common/assert.h"
@@ -1453,7 +1454,9 @@ void GcnDecodeContext::decodeInstructionMIMG(uint64_t hexInstruction) {
     }
     m_instruction.opcode = op < static_cast<u32>(OpcodeMIMG::OP_RANGE_MIMG)
                                ? static_cast<Opcode>(op + static_cast<u32>(OpcodeMap::OP_MAP_MIMG))
-                               : Opcode::UNKNOWN;
+                           : op == 0xE6 ? Opcode::IMAGE_BVH_INTERSECT_RAY
+                           : op == 0xE7 ? Opcode::IMAGE_BVH64_INTERSECT_RAY
+                                        : Opcode::UNKNOWN;
 
     m_instruction.src[0].field = OperandField::VectorGPR;
     m_instruction.src[0].code = vaddr;

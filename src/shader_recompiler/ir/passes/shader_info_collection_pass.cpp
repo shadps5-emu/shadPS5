@@ -174,8 +174,10 @@ void Visit(Info& info, const IR::Inst& inst, Profile const& profile) {
         break;
     case IR::Opcode::ReadLane:
     case IR::Opcode::ReadFirstLane:
-    case IR::Opcode::WriteLane:
         info.uses_group_ballot = true;
+        break;
+    case IR::Opcode::WriteLane:
+        info.uses_lane_id = true;
         break;
     case IR::Opcode::ElectOrLane0:
         info.uses_group_ballot = true;
