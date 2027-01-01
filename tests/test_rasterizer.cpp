@@ -2273,6 +2273,28 @@ TEST_F(RasterizerTest, LoadsWithNsaAddresses) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// The halves that V_MAD_MIXLO_F16 and V_MAD_MIXHI_F16 write are clamped when they say so.
+TEST_F(RasterizerTest, ClampsMixedHalves) {
+    alignas(256) static constexpr std::array<u32, 15> Code = {
+        0x7E0202FF, 0x40A00000, // v_mov_b32 v1, 5.0
+        0x7E0402FF, 0xC0400000, // v_mov_b32 v2, -3.0
+        0xCC218003, 0x0201E501, // v_mad_mixlo_f16 v3, v1, 1.0, 0 clamp
+        0xCC228003, 0x0201E502, // v_mad_mixhi_f16 v3, v2, 1.0, 0 clamp
+        0xCC210004, 0x0201E501, // v_mad_mixlo_f16 v4, v1, 1.0, 0
+        0xCC220004, 0x0201E502, // v_mad_mixhi_f16 v4, v2, 1.0, 0
+        0xE0742000, 0x80000300, // buffer_store_dwordx2 v[3:4], v0, s[0:3], 0 idxen
+        0xBF810000,             // s_endpgm
+    };
+    u32* output = At<u32>(TextureOffset);
+    std::array<u32, 4> ud{};
+    Put(ud, 0, MakeBuffer(output, 8, 64, Format32Float));
+    Dispatch(Code, ud, 1, 0x1);
+    rasterizer->ReadMemory(reinterpret_cast<VAddr>(output), 64 * 8);
+    EXPECT_EQ(output[0], 0x00003C00u); // 1 and 0
+    EXPECT_EQ(output[1], 0xC2004500u); // 5 and -3
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // A tiled 8x8 target the game filled is detiled into the image, drawn over in its top left
 // half, and tiled back into the game's memory, as targets this small are read back: drawn
 // pixels and the game's, each at its tiled place.
