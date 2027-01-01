@@ -353,6 +353,9 @@ static bool IsDccClear(u8 code) {
     return code == 0x00 || code == 0x40 || code == 0x80 || code == 0xC0;
 }
 
+// This one says that the color is in the first texel of each 256 bytes.
+constexpr u8 DccClearToFirstTexel = 0x10;
+
 void Rasterizer::RecordFill(VAddr address, u64 size, u32 value) {
     const u8 byte = static_cast<u8>(value);
     if (address == 0 || address % 256 != 0) {
@@ -417,7 +420,8 @@ void Rasterizer::ApplyDccClear(VideoCore::ImageId image_id,
         return;
     }
     fills.erase(it);
-    if (!IsDccClear(code)) {
+    const bool is_to_texel = code == DccClearToFirstTexel;
+    if (!IsDccClear(code) && !is_to_texel) {
         // 0xFF is no clear.
         static std::atomic<u32> num_others{};
         if (code != 0xFF && num_others < 8 && num_others++ < 8) {
@@ -434,7 +438,12 @@ void Rasterizer::ApplyDccClear(VideoCore::ImageId image_id,
     const bool is_integer = number_fmt == "UINT" || number_fmt == "SINT";
     // TODO: clear some of the slices or mips when the fill is of theirs only.
     const bool is_whole = size * 256 >= image.info.guest_size;
-    const bool is_applied = is_whole && (code == 0 || !is_integer);
+    // TODO: a clear of a 3D image or one with samples to its texels.
+    const auto blit_features =
+        vk::FormatFeatureFlagBits2::eBlitSrc | vk::FormatFeatureFlagBits2::eBlitDst;
+    const bool can_spread = image.info.size.depth == 1 && image.info.num_samples == 1 &&
+                            instance.IsFormatSupported(image.info.pixel_format, blit_features);
+    const bool is_applied = is_whole && (is_to_texel ? can_spread : code == 0 || !is_integer);
     static std::atomic<u32> num_logged{};
     if (num_logged < 16 && num_logged++ < 16) {
         LOG_INFO(Render_Vulkan, "A clear by DCC, {}: {:#x} {} {}x{}, code = {:#x}, size = {:#x}",
@@ -443,6 +452,12 @@ void Rasterizer::ApplyDccClear(VideoCore::ImageId image_id,
                  image.info.size.height, code, size);
     }
     if (!is_applied) {
+        return;
+    }
+    if (is_to_texel) {
+        // TODO: a color for each 256 bytes. Games clear all of an image to the same.
+        texture_cache.UpdateImage(image_id);
+        runtime.SpreadFirstTexel(&image);
         return;
     }
     const float color = (code & 0x80) != 0 ? 1.0f : 0.0f;

@@ -1752,6 +1752,48 @@ TEST_F(RasterizerTest, ClearsTargetsByTheirCompressionData) {
     EXPECT_TRUE(NoValidationErrors());
 }
 
+// The other way to clear a target by its DCC, to any color: the first texel of each 256 bytes gets
+// the color, and the DCC says that the others are the same.
+TEST_F(RasterizerTest, ClearsTargetsToTheirFirstTexels) {
+    constexpr u64 DccOffset = 3_MB;
+    SetTarget();
+    SetPixelShader(PsConstant, 0, AmdGpu::ShaderExportFormat::ABGR_32);
+    Regs().num_interp = 0;
+    SetVertexShader(VsTriangle, false);
+    const VAddr dcc = guest + DccOffset;
+    Regs().color_buffers[0].info.dcc_enable = 1;
+    Regs().color_buffers[0].dcc_base_address = static_cast<u32>(dcc >> 8);
+    Regs().color_dcc_base_address_ext[0] = static_cast<u32>(dcc >> 40);
+    // The draw writes red only.
+    Regs().color_target_mask.raw = 0x1;
+    const auto store = [&](u64 offset, u32 stride, u32 value) {
+        u32* constant = At<u32>(ConstantsOffset);
+        *constant = value;
+        std::array<u32, 8> ud{};
+        Put(ud, 0, MakeBuffer(At(offset), stride, 64, Format32Float));
+        Put(ud, 4, MakeBuffer(constant, 0, 16, Format32Float));
+        Dispatch(CsClear, ud, 1, 0x1);
+    };
+    // The target has something else first, that the GPU has drawn.
+    Submit(DrawAuto());
+    for (const u32 color : {0x80402010u, 0x11335577u}) {
+        SCOPED_TRACE(testing::Message() << std::hex << color);
+        store(TargetOffset, 256, color);
+        store(DccOffset, 4, 0x10101010);
+        Submit(DrawAuto());
+        const auto expected = Rgba(color);
+        for (const auto& [x, y] : {std::pair{30u, 20u}, {1u, 0u}, {0u, 1u}, {63u, 47u}}) {
+            SCOPED_TRACE(testing::Message() << x << " " << y);
+            const auto rgba = Rgba(Pixel(x, y));
+            EXPECT_EQ(rgba[1], expected[1]);
+            EXPECT_EQ(rgba[2], expected[2]);
+            EXPECT_EQ(rgba[3], expected[3]);
+        }
+        EXPECT_EQ(Rgba(Pixel(30, 20))[0], 0xFFu) << "drawn after the clear";
+    }
+    EXPECT_TRUE(NoValidationErrors());
+}
+
 // A game decompresses a target with a draw whose pixel shader's color isn't written.
 TEST_F(RasterizerTest, DccDecompressionsKeepTheTarget) {
     constexpr u64 DccOffset = 3_MB;
