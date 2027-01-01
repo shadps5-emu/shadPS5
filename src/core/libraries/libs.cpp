@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 shadPS5 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026-2027 shadPS5 Emulator Project
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
@@ -31,6 +31,7 @@
 //   2026-12-30  libSceIme and libSceImeDialog are HLE.
 //   2026-12-30  libSceAudioIn is HLE.
 //   2026-12-29  libSceHttp2 and libSceSsl load as LLE.
+//   2027-01-01  ulobjmgr, which libSceFiber registers its fibers with, loads as LLE.
 
 #include <algorithm>
 #include <array>
@@ -100,8 +101,8 @@ static constexpr HleSysModule HLE_LIBRARIES[] = {
 
 // System modules that load as LLE when the game ships them or the firmware has them, with the HLE
 // module to use when they don't: shadPS4's list, by the PS5 sysmodule table's names, less the
-// ones with no PS5 module, and libSceHttp, libSceHttp2, libSceSsl and libSceRandom. None has
-// an HLE yet.
+// ones with no PS5 module, and libSceHttp, libSceHttp2, libSceSsl, libSceRandom and ulobjmgr. None
+// has an HLE yet.
 static constexpr HleSysModule ALLOWED_LLE_MODULES[] = {
     // TODO fill the list
     {"libSceNgs2.native.sprx", nullptr},
@@ -125,6 +126,7 @@ static constexpr HleSysModule ALLOWED_LLE_MODULES[] = {
     {"libSceHttp2.sprx", nullptr},
     {"libSceSsl.sprx", nullptr},
     {"libSceRandom.sprx", nullptr},
+    {"ulobjmgr.sprx", nullptr},
 };
 
 static const HleSysModule* FindAllowedLleModule(std::string_view module_name) {
