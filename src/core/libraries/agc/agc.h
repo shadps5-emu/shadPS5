@@ -424,6 +424,11 @@ u32* PS5_SYSV_ABI sceAgcDcbDrawIndexIndirectMulti(CommandBuffer* buf, u32 offset
 u64 PS5_SYSV_ABI sceAgcDcbDrawIndexIndirectMultiGetSize();
 u32* PS5_SYSV_ABI sceAgcDcbDispatchIndirect(CommandBuffer* buf, u32 offset, u32 modifier);
 u64 PS5_SYSV_ABI sceAgcDcbDispatchIndirectGetSize();
+u64 PS5_SYSV_ABI sceAgcDcbAtomicMemGetSize();
+u64 PS5_SYSV_ABI sceAgcDcbCondExecGetSize();
+u64 PS5_SYSV_ABI sceAgcDcbRewindGetSize();
+u64 PS5_SYSV_ABI sceAgcDcbStallCommandBufferParserGetSize();
+u64 PS5_SYSV_ABI sceAgcCbQueueEndOfPipeActionGetSize();
 u32* PS5_SYSV_ABI sceAgcAcbDispatchIndirect(CommandBuffer* buf, const volatile void* address,
                                             u32 modifier);
 
