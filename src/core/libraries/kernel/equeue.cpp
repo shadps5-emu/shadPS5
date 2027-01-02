@@ -17,6 +17,7 @@
 //               A queue can have several handles, and closes with the last.
 //               A name is at most 31 characters, as 32 bytes hold its terminator too, from
 //               shadPS4: the PS5's libkernel passes it to the kernel's named object as the PS4's.
+//   2027-01-01  A raised exception interrupts a wait.
 
 #include <algorithm>
 #include <bit>
@@ -216,7 +217,10 @@ int EqueueInternal::WaitForEvents(ProsperoKernelEvent* ev, int num,
         if (!m_small_timers.empty()) {
             // A short HR timer is spun on, as the condition variable would fire it late.
             lock.unlock();
-            std::this_thread::yield();
+            {
+                const InterruptibleWait wait;
+                std::this_thread::yield();
+            }
             lock.lock();
             continue;
         }

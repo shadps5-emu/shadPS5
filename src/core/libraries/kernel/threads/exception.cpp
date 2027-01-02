@@ -9,25 +9,40 @@
 //   2026-12-29  From shadPS4's exception.cpp: the exception handlers, and sceKernelRaiseException
 //               to run one on another thread. Unity's garbage collector stops the game's threads
 //               with it. The changes a handler makes to the context aren't kept.
+//   2027-01-01  A raised exception no longer stops a thread inside the emulator, where it may hold
+//               a lock that the other threads need to go on: it waits until the thread is back in
+//               the game's code, or in a wait that can be interrupted. One raised while the handler
+//               runs comes after it.
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <utility>
+#include <vector>
 #include <fmt/format.h>
 
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/signal_context.h"
+#include "common/thread.h"
+#include "core/kernel/address_space.h"
 #include "core/kernel/dynlib.h"
 #include "core/kernel/kernel.h"
 #include "core/libraries/host_call.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/kernel/prospero_error.h"
+#include "core/libraries/kernel/sync/interrupt.h"
 #include "core/libraries/kernel/threads/exception.h"
 #include "core/libraries/kernel/threads/pthread.h"
+#include "core/libraries/kernel/threads/thread_state.h"
 #include "core/libraries/libs.h"
 
 #ifdef _WIN32
@@ -95,11 +110,9 @@ bool CanHaveExceptionHandler(s32 sig) {
     }
 }
 
-// Runs on the interrupted thread, which may hold any of the emulator's locks: nothing here may
-// take one, the log's among them.
 void RunExceptionHandler(void* host_context) {
     const auto handler = g_exception_handlers[POSIX_SIGUSR1 - 1].load();
-    if (handler == nullptr || g_curthread == nullptr) {
+    if (handler == nullptr) {
         return;
     }
     const auto regs = Common::GetRegisters(host_context);
@@ -125,18 +138,66 @@ void RunExceptionHandler(void* host_context) {
     const s32 saved_errno = *__Error();
     handler(POSIX_SIGUSR1, &context);
     *__Error() = saved_errno;
+    g_num_interrupts++;
+}
+
+// Runs the handler for what was raised on the current thread, also while it ran.
+void Deliver(Pthread* thread, void* host_context) {
+    // The handler's own waits are interruptible, but don't run another: the signal is blocked in
+    // it.
+    const bool interruptible = g_interruptible.exchange(false);
+    while (thread->exception_pending.exchange(false)) {
+        g_in_exception_handler = true;
+        g_interrupt_pending = false;
+        RunExceptionHandler(host_context);
+        g_in_exception_handler = false;
+    }
+    g_interruptible = interruptible;
+}
+
+bool IsGameCode(VAddr address) {
+    return address >= Core::SYSTEM_MANAGED_MIN && address <= Core::USER_MAX;
+}
+
+#ifndef _WIN32
+// The thread interrupted itself, to run the handler where it is.
+constinit thread_local std::atomic<bool> g_deliver_here{false};
+#endif
+
+// Runs on the interrupted thread, which may be anywhere, with any of the emulator's locks: nothing
+// here may take one, the log's among them.
+void OnInterrupt(void* host_context) {
+    Pthread* thread = g_curthread;
+    if (thread == nullptr) {
+        return;
+    }
+    thread->interrupt_queued = false;
+    if (!thread->exception_pending || g_in_exception_handler) {
+        return;
+    }
+    bool can_deliver = g_interruptible || IsGameCode(Common::GetRegisters(host_context).rip);
+#ifndef _WIN32
+    can_deliver |= g_deliver_here;
+#endif
+    if (can_deliver) {
+        Deliver(thread, host_context);
+    } else {
+        g_interrupt_pending = true;
+    }
 }
 
 #ifdef _WIN32
 void __stdcall HostInterrupt(void*, void*, void*, PCONTEXT context) {
     const DWORD saved_error = GetLastError();
+    const int saved_errno = errno;
     // GetRegisters takes what an exception handler is given.
     EXCEPTION_POINTERS pointers{.ExceptionRecord = nullptr, .ContextRecord = context};
-    RunExceptionHandler(&pointers);
+    OnInterrupt(&pointers);
+    errno = saved_errno;
     SetLastError(saved_error);
 }
 
-bool Interrupt(Pthread* thread) {
+bool SendInterrupt(Pthread* thread) {
     if (NtQueueApcThreadEx == nullptr) {
         Common::NtApi::Initialize();
     }
@@ -149,11 +210,11 @@ bool Interrupt(Pthread* thread) {
 #else
 void HostInterrupt(int, siginfo_t*, void* context) {
     const int saved_errno = errno;
-    RunExceptionHandler(context);
+    OnInterrupt(context);
     errno = saved_errno;
 }
 
-bool Interrupt(Pthread* thread) {
+bool SendInterrupt(Pthread* thread) {
     static const bool installed = [] {
         struct sigaction action{};
         action.sa_sigaction = HostInterrupt;
@@ -169,7 +230,108 @@ bool Interrupt(Pthread* thread) {
 }
 #endif
 
+// With the thread's lock, so that it doesn't end meanwhile. One that hasn't started is interrupted
+// later.
+bool Interrupt(Pthread* thread) {
+    if (!thread->native_ready || thread->interrupt_queued.exchange(true)) {
+        return true;
+    }
+    if (!SendInterrupt(thread)) {
+        thread->interrupt_queued = false;
+        return false;
+    }
+    return true;
+}
+
+// Interrupts the threads again that were inside the emulator, until their handler runs: one may go
+// back to the game's code, or into a wait, without having seen that it's to run it.
+class InterruptRetrier {
+public:
+    static InterruptRetrier& Instance() {
+        // Never destroyed, as its thread runs until the process ends.
+        static auto* const instance = new InterruptRetrier;
+        return *instance;
+    }
+
+    void Add(Pthread* thread) {
+        {
+            std::scoped_lock lock{m_mutex};
+            AddLocked(thread);
+        }
+        m_added.notify_one();
+    }
+
+    void Clear() {
+        std::scoped_lock lock{m_mutex};
+        m_threads.clear();
+    }
+
+private:
+    InterruptRetrier() {
+        std::thread{[this] { Run(); }}.detach();
+    }
+
+    void AddLocked(Pthread* thread) {
+        if (std::ranges::find(m_threads, thread) == m_threads.end()) {
+            m_threads.push_back(thread);
+        }
+    }
+
+    [[noreturn]] void Run() {
+        Common::SetCurrentThreadName("shadPS5:Exceptions");
+        std::vector<Pthread*> threads;
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            {
+                std::unique_lock lock{m_mutex};
+                for (Pthread* thread : threads) {
+                    AddLocked(thread);
+                }
+                m_added.wait(lock, [this] { return !m_threads.empty(); });
+                threads = std::exchange(m_threads, {});
+            }
+            std::erase_if(threads, [](Pthread* thread) { return !Retry(thread); });
+        }
+    }
+
+    // Whether it's still to run its handler.
+    static bool Retry(Pthread* thread) {
+        if (ThrState::Instance()->FindThread(thread, false) != 0) {
+            return false;
+        }
+        std::scoped_lock lock{std::adopt_lock, *thread->lock};
+        return thread->exception_pending && Interrupt(thread);
+    }
+
+    std::mutex m_mutex;
+    std::condition_variable m_added;
+    std::vector<Pthread*> m_threads;
+};
+
 } // namespace
+
+void RunPendingInterrupt() {
+    g_interrupt_pending = false;
+    Pthread* thread = g_curthread;
+    if (thread == nullptr || g_in_exception_handler || !thread->exception_pending) {
+        return;
+    }
+#ifdef _WIN32
+    const DWORD saved_error = GetLastError();
+    const int saved_errno = errno;
+    CONTEXT context{};
+    RtlCaptureContext(&context);
+    EXCEPTION_POINTERS pointers{.ExceptionRecord = nullptr, .ContextRecord = &context};
+    Deliver(thread, &pointers);
+    errno = saved_errno;
+    SetLastError(saved_error);
+#else
+    // From a signal, as when it interrupts the game's code, for its context and its stack.
+    g_deliver_here = true;
+    pthread_kill(pthread_self(), SIGUSR1);
+    g_deliver_here = false;
+#endif
+}
 
 s32 PS5_SYSV_ABI _is_signal_return([[maybe_unused]] VAddr pc) {
     return 0;
@@ -230,17 +392,26 @@ s32 PS5_SYSV_ABI sceKernelRaiseException(Pthread* thread, s32 sig) {
     if (sig != POSIX_SIGUSR1) {
         return PROSPERO_KERNEL_ERROR_EINVAL;
     }
-    // Without a lock: a thread stopped in a handler could hold it.
-    if (thread == nullptr || thread->magic != Pthread::ThrMagic || !thread->native_thr) {
+    if (ThrState::Instance()->FindThread(thread, false) != 0) {
         return PROSPERO_KERNEL_ERROR_ESRCH;
     }
-    return Interrupt(thread) ? PROSPERO_OK : PROSPERO_KERNEL_ERROR_ESRCH;
+    {
+        std::scoped_lock lock{std::adopt_lock, *thread->lock};
+        thread->exception_pending = true;
+        if (!Interrupt(thread)) {
+            thread->exception_pending = false;
+            return PROSPERO_KERNEL_ERROR_ESRCH;
+        }
+    }
+    InterruptRetrier::Instance().Add(thread);
+    return PROSPERO_OK;
 }
 
 void ResetExceptionHandlers() {
     for (auto& handler : g_exception_handlers) {
         handler = nullptr;
     }
+    InterruptRetrier::Instance().Clear();
 }
 
 s32 PS5_SYSV_ABI sceKernelDebugRaiseException(u32 error, s64 unk) {

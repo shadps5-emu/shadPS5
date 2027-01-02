@@ -35,22 +35,22 @@ struct Commands {
     std::vector<u32> dwords;
 
     void Read(u32 id, u64 address, u64 size, u64 offset) {
-        const bool far = offset >> 32;
-        dwords.push_back(((far ? 5 : 4) << 8) | 0x28 | Low(offset));
+        const bool is_far = offset >> 32;
+        dwords.push_back(((is_far ? 5 : 4) << 8) | 0x28 | Low(offset));
         dwords.push_back(static_cast<u32>(size - 1));
         dwords.push_back(id);
         dwords.push_back(static_cast<u32>(address));
         dwords.push_back(Middle(offset, address));
-        if (far) {
+        if (is_far) {
             dwords.push_back(static_cast<u32>(offset >> 32));
         }
     }
 
     void Gather(u64 size, u64 offset) {
-        const bool far = offset >> 18;
-        dwords.push_back(((far ? 2 : 1) << 8) | 0x29 | Low(offset));
+        const bool is_far = offset >> 18;
+        dwords.push_back(((is_far ? 2 : 1) << 8) | 0x29 | Low(offset));
         dwords.push_back(static_cast<u32>(size - 1));
-        if (far) {
+        if (is_far) {
             dwords.push_back(static_cast<u32>(offset >> 18));
         }
     }

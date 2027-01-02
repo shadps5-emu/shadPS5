@@ -29,13 +29,13 @@
 //   2026-12-22  Barriers and spinlocks registered, and the kernel semaphores opened by name.
 //   2026-12-24  sceKernelSyncOnAddressWait* and Wake.
 //   2026-12-29  _umtx_op.
+//   2027-01-01  An exception raised on a thread, until its handler runs.
 
 #pragma once
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <memory>
 #include <mutex>
@@ -44,6 +44,7 @@
 #include "common/enum.h"
 #include "common/sx_lock.h"
 #include "common/types.h"
+#include "core/libraries/kernel/sync/condition.h"
 #include "core/libraries/kernel/sync/mutex.h"
 #include "core/libraries/kernel/sync/semaphore.h"
 #include "core/libraries/kernel/time.h"
@@ -339,6 +340,10 @@ struct Pthread {
     void* arg;
     std::unique_ptr<Core::NativeThread> native_thr;
     std::atomic_bool native_ready{};
+    // An exception was raised on it, and its handler hasn't started.
+    std::atomic_bool exception_pending{};
+    // It was interrupted for one, and hasn't noticed yet.
+    std::atomic_bool interrupt_queued{};
     PthreadAttr attr;
     // The CPUs it may run on. What the game is told: the host's threads run on any CPU.
     std::atomic<u64> affinity{PROSPERO_KERNEL_CPUMASK_DEFAULT};
@@ -365,7 +370,7 @@ struct Pthread {
     WakeSemaphore* defer_waiters[MaxDeferWaiters]{};
     Pthread* join_target{};
     std::mutex join_wait_mutex;
-    std::condition_variable join_wait_cv;
+    Condition join_wait_cv;
 
     bool ShouldCollect() const noexcept {
         return refcount == 0 && state == PthreadState::Dead && True(flags & ThreadFlags::Detached);
@@ -388,7 +393,7 @@ struct Pthread {
     }
 
     void ClearWake() {
-        while (wake_sema.try_acquire_pending()) {
+        while (wake_sema.try_acquire()) {
         }
     }
 
@@ -409,7 +414,7 @@ struct Pthread {
             const ProsperoKernelTimespec now = ClockNow(clock_id);
             if (abstime->tv_sec < now.tv_sec ||
                 (abstime->tv_sec == now.tv_sec && abstime->tv_nsec <= now.tv_nsec)) {
-                return wake_sema.try_acquire_pending();
+                return wake_sema.try_acquire();
             }
 
             s64 seconds = abstime->tv_sec - now.tv_sec;

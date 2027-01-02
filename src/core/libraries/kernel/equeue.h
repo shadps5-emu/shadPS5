@@ -12,11 +12,11 @@
 //   2026-12-11  shadPS4's CloseEqueue and FstatEqueue, for closing and stat'ing a queue's handle.
 //   2026-12-16  RegisterEventQueue takes the HLE module definition, for the new linker.
 //               A queue can have several handles, and closes with the last.
+//   2027-01-01  A raised exception interrupts a wait.
 
 #pragma once
 
 #include <chrono>
-#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "common/types.h"
+#include "core/libraries/kernel/sync/condition.h"
 
 namespace Libraries {
 struct HleModuleDefinition;
@@ -194,7 +195,7 @@ private:
     std::string m_name;
     std::mutex m_mutex;
     std::vector<EqueueEvent> m_events;
-    std::condition_variable m_cond;
+    Condition m_cond;
     std::unordered_map<u64, SmallTimer> m_small_timers;
     bool m_closed = false;
 };

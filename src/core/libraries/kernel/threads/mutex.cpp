@@ -11,6 +11,7 @@
 //               timed lock takes a free mutex before it checks the timeout, the relative timeout
 //               is 32 bits, a mutex is named once, and libc's internal mutex is private.
 //   2026-12-13  Registered as HLE exports, for the new linker.
+//   2027-01-01  A raised exception interrupts a thread that waits for a mutex it already has.
 
 #include <cstring>
 #include <string>
@@ -24,6 +25,7 @@
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/kernel/prospero_error.h"
+#include "core/libraries/kernel/sync/semaphore.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libs.h"
 
@@ -185,15 +187,16 @@ s32 PthreadMutex::SelfTryLock() {
 }
 
 s32 PthreadMutex::SelfLock(const ProsperoKernelTimespec* abstime, u64 usec) {
+    BinarySemaphore never{0};
     const auto DoSleep = [&] {
         if (abstime == THR_RELTIME) {
-            std::this_thread::sleep_for(std::chrono::microseconds(usec));
+            never.try_acquire_for(std::chrono::microseconds(usec));
             return POSIX_ETIMEDOUT;
         } else {
             if (abstime->tv_sec < 0 || abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000) {
                 return POSIX_EINVAL;
             } else {
-                std::this_thread::sleep_until(abstime->TimePoint());
+                never.try_acquire_until(abstime->TimePoint());
                 return POSIX_ETIMEDOUT;
             }
         }
@@ -218,10 +221,10 @@ s32 PthreadMutex::SelfLock(const ProsperoKernelTimespec* abstime, u64 usec) {
         if (abstime) {
             return DoSleep();
         }
-        // PS5's libkernel sleeps forever, 30 seconds at a time.
+        // PS5's libkernel sleeps forever.
         LOG_ERROR(Lib_Kernel, "Mutex deadlock occured");
         for (;;) {
-            std::this_thread::sleep_for(std::chrono::seconds(30));
+            never.acquire();
         }
     }
     case PthreadMutexType::Recursive: {

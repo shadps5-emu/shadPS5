@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-12-22  The pthread spinlocks, which shadPS4 doesn't have, behaving as PS5's libkernel's.
+//   2027-01-01  A raised exception interrupts a thread that spins.
 
 #include <atomic>
 #include <new>
 #include <thread>
 
 #include "core/libraries/kernel/posix_error.h"
+#include "core/libraries/kernel/sync/interrupt.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libs.h"
 
@@ -61,6 +63,10 @@ static s32 PS5_SYSV_ABI posix_pthread_spin_lock(PthreadSpinlockT* lock) {
         return POSIX_EINVAL;
     }
     PthreadSpinlock* spinlock = *lock;
+    if (SpinTake(spinlock)) {
+        return 0;
+    }
+    const InterruptibleWait wait;
     while (!SpinTake(spinlock)) {
         for (int i = 0; spinlock->owner.load(std::memory_order_relaxed) != 0; i++) {
             if (i >= SPIN_LOOPS) {

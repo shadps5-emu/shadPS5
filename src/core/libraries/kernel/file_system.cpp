@@ -23,9 +23,9 @@
 //               yet.
 //   2026-12-16  Closing an event queue's handle closes the queue, and fstat on it says it's a
 //               FIFO.
+//   2027-01-01  A raised exception interrupts a wait for flock.
 
 #include <chrono>
-#include <condition_variable>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -61,6 +61,7 @@
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/kernel/prospero_error.h"
+#include "core/libraries/kernel/sync/condition.h"
 #include "core/libraries/libs.h"
 
 namespace D = Core::Devices;
@@ -135,7 +136,7 @@ struct FlockKeyHash {
 
 struct FlockState {
     std::mutex mtx;
-    std::condition_variable cv;
+    Libraries::Kernel::Condition cv;
     bool is_exclusive = false;
     Core::FileSys::File* exclusive_owner = nullptr;
     std::unordered_map<Core::FileSys::File*, u32> shared_holders;

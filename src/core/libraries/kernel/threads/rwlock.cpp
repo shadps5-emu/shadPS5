@@ -4,17 +4,67 @@
 // History:
 //   2026-12-13  From shadPS4's rwlock.cpp: read-write locks. Only PS5 behaviour: a lock type past
 //               2 is refused, as SDK 4.50 and newer do.
+//   2027-01-01  A thread sleeps for a lock where a raised exception can interrupt it, also for one
+//               with a timeout. As with libkernel, a thread that locks for writing again waits
+//               forever.
 
+#include <array>
+#include <atomic>
 #include <chrono>
+#include <mutex>
+#include <thread>
 
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/posix_error.h"
+#include "core/libraries/kernel/sync/condition.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/libs.h"
 
 namespace Libraries::Kernel {
 
 static std::mutex RwlockStaticLock;
+
+// Where threads sleep for the rwlocks whose address gives this one. Not in the rwlock, which may be
+// destroyed as soon as it's unlocked.
+struct RwlockSleepers {
+    std::mutex mutex;
+    Condition unlocked;
+    std::atomic<u32> count;
+};
+static std::array<RwlockSleepers, 64> g_rwlock_sleepers;
+
+static RwlockSleepers& SleepersOf(const PthreadRwlock* rwlock) {
+    return g_rwlock_sleepers[(reinterpret_cast<uintptr_t>(rwlock) / 64) % g_rwlock_sleepers.size()];
+}
+
+// False if the time, if there is one, came first.
+template <typename TryLock>
+static bool WaitForRwlock(const PthreadRwlock* rwlock, const ProsperoKernelTimespec* abstime,
+                          TryLock try_lock) {
+    constexpr int Spins = 100;
+    for (int i = 0; i < Spins; i++) {
+        if (try_lock()) {
+            return true;
+        }
+        std::this_thread::yield();
+    }
+    auto& sleepers = SleepersOf(rwlock);
+    std::unique_lock lock{sleepers.mutex};
+    sleepers.count++;
+    // Either this sees the lock free, or the thread that unlocks it sees the count.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    bool locked;
+    while (!(locked = try_lock())) {
+        if (abstime == nullptr) {
+            sleepers.unlocked.wait(lock);
+        } else if (!sleepers.unlocked.wait_until(lock, abstime->TimePoint())) {
+            locked = try_lock();
+            break;
+        }
+    }
+    sleepers.count--;
+    return locked;
+}
 
 #define THR_RWLOCK_INITIALIZER ((PthreadRwlock*)NULL)
 #define THR_RWLOCK_DESTROYED ((PthreadRwlock*)1)
@@ -102,13 +152,8 @@ int PthreadRwlock::Rdlock(const ProsperoKernelTimespec* abstime) {
         return POSIX_EINVAL;
     }
 
-    // Note: On interruption an attempt to relock the mutex is made.
-    if (abstime != nullptr) {
-        if (!lock.try_lock_shared_until(abstime->TimePoint())) {
-            return POSIX_ETIMEDOUT;
-        }
-    } else {
-        lock.lock_shared();
+    if (!WaitForRwlock(this, abstime, [this] { return lock.try_lock_shared(); })) {
+        return POSIX_ETIMEDOUT;
     }
 
     curthread->rdlock_count++;
@@ -131,13 +176,8 @@ int PthreadRwlock::Wrlock(const ProsperoKernelTimespec* abstime) {
         return POSIX_EINVAL;
     }
 
-    // Note: On interruption an attempt to relock the mutex is made.
-    if (abstime != nullptr) {
-        if (!lock.try_lock_until(abstime->TimePoint())) {
-            return POSIX_ETIMEDOUT;
-        }
-    } else {
-        lock.lock();
+    if (!WaitForRwlock(this, abstime, [this] { return lock.try_lock(); })) {
+        return POSIX_ETIMEDOUT;
     }
 
     owner = curthread;
@@ -224,6 +264,7 @@ int PS5_SYSV_ABI posix_pthread_rwlock_unlock(PthreadRwlockT* rwlock) {
         return POSIX_EINVAL;
     }
 
+    auto& sleepers = SleepersOf(prwlock);
     if (prwlock->owner == curthread) {
         prwlock->owner = nullptr;
         prwlock->lock.unlock();
@@ -232,6 +273,11 @@ int PS5_SYSV_ABI posix_pthread_rwlock_unlock(PthreadRwlockT* rwlock) {
             curthread->rdlock_count--;
         }
         prwlock->lock.unlock_shared();
+    }
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (sleepers.count != 0) {
+        std::scoped_lock lock{sleepers.mutex};
+        sleepers.unlocked.notify_all();
     }
 
     return 0;

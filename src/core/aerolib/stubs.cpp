@@ -9,6 +9,7 @@
 //   2026-12-18  LogStubCalls counts the functions and the callers apart.
 //   2026-12-26  A call is logged on a stack of our own: a fiber's is too small for it. Past the
 //               first calls of a stub, only some are logged.
+//   2027-01-01  A thread leaving a stub runs the exception handler it was interrupted for.
 
 #include <algorithm>
 #include <array>
@@ -30,6 +31,7 @@
 #include "core/aerolib/aerolib.h"
 #include "core/aerolib/stubs.h"
 #include "core/kernel/dynlib.h"
+#include "core/libraries/kernel/sync/interrupt.h"
 
 namespace Core::AeroLib {
 
@@ -97,23 +99,26 @@ static u64 PS5_SYSV_ABI CommonStub(u64 index) {
     // The stub is jumped to, so this is the game's return address: in its caller, unless the
     // caller jumped to the import itself, and then in the caller's caller.
     const StubCall call{index, reinterpret_cast<VAddr>(__builtin_return_address(0))};
-    std::scoped_lock lock{g_log_mutex};
+    {
+        std::scoped_lock lock{g_log_mutex};
 #ifdef ARCH_X86_64
-    const StubCall* argument = &call;
-    const void* stack = g_log_stack.data() + g_log_stack.size();
-    void PS5_SYSV_ABI (*function)(const StubCall*) = &CountStubCall;
-    asm volatile("movq %%rsp, %%rbx\n"
-                 "movq %[stack], %%rsp\n"
-                 "callq *%[function]\n"
-                 "movq %%rbx, %%rsp\n"
-                 : "+D"(argument), [stack] "+a"(stack), [function] "+d"(function)
-                 :
-                 : "rbx", "rcx", "rsi", "r8", "r9", "r10", "r11", "xmm0", "xmm1", "xmm2", "xmm3",
-                   "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12",
-                   "xmm13", "xmm14", "xmm15", "cc", "memory");
+        const StubCall* argument = &call;
+        const void* stack = g_log_stack.data() + g_log_stack.size();
+        void PS5_SYSV_ABI (*function)(const StubCall*) = &CountStubCall;
+        asm volatile("movq %%rsp, %%rbx\n"
+                     "movq %[stack], %%rsp\n"
+                     "callq *%[function]\n"
+                     "movq %%rbx, %%rsp\n"
+                     : "+D"(argument), [stack] "+a"(stack), [function] "+d"(function)
+                     :
+                     : "rbx", "rcx", "rsi", "r8", "r9", "r10", "r11", "xmm0", "xmm1", "xmm2",
+                       "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11",
+                       "xmm12", "xmm13", "xmm14", "xmm15", "cc", "memory");
 #else
-    CountStubCall(&call);
+        CountStubCall(&call);
 #endif
+    }
+    Libraries::Kernel::CheckInterrupt();
     return 0;
 }
 

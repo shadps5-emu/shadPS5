@@ -4,6 +4,7 @@
 // History:
 //   2026-12-23  From shadPS4's exception.h: a signal set, and what the games' libc.prx calls.
 //   2026-12-29  From shadPS4's exception.h: a signal's context, and the exception handlers.
+//   2027-01-01  A raised exception doesn't interrupt the emulator's own code.
 
 #pragma once
 
@@ -102,7 +103,8 @@ SigHandler PS5_SYSV_ABI posix_signal(s32 sig, SigHandler func);
 // One handler for each signal. Only SIGUSR1's runs, by sceKernelRaiseException.
 s32 PS5_SYSV_ABI sceKernelInstallExceptionHandler(s32 sig, ProsperoKernelExceptionHandler handler);
 s32 PS5_SYSV_ABI sceKernelRemoveExceptionHandler(s32 sig);
-// Interrupts the thread, wherever it is, to run SIGUSR1's handler on it.
+// Interrupts the thread, to run SIGUSR1's handler on it. Inside one of the emulator's functions, it
+// runs as the thread leaves it, or once it waits for another of the game's threads.
 s32 PS5_SYSV_ABI sceKernelRaiseException(Pthread* thread, s32 sig);
 // Forgets the handlers, for the next game.
 void ResetExceptionHandlers();

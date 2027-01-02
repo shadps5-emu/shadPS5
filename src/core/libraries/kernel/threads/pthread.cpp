@@ -29,6 +29,7 @@
 //               orders who a semaphore or an event flag wakes.
 //   2026-12-22  A join that gives up at a time.
 //   2026-12-29  shadPS4's list of the game's threads, for pausing them.
+//   2027-01-01  A raised exception interrupts a join, and a wait for pthread_once.
 
 #include <algorithm>
 #include <bit>
@@ -273,6 +274,8 @@ static void* RunThread(void* arg) {
     auto* curthread = static_cast<Pthread*>(arg);
     curthread->native_ready.wait(false);
     g_curthread = curthread;
+    // An interrupt before this had no thread to clear it for.
+    curthread->interrupt_queued = false;
     Common::SetCurrentThreadName(curthread->name.c_str());
     Core::InitializeTLS();
 
@@ -416,6 +419,7 @@ void InitializePrimaryThread(Core::NativeThread& native_thread, VAddr stack_star
     thread->attr.guardsize_attr = 0;
     thread->attr.flags |= PthreadAttrFlags::StackUser;
     thread->native_thr = std::make_unique<Core::NativeThread>(native_thread);
+    thread->native_ready = true;
     thread->state = PthreadState::Running;
     thread->refcount = 1;
     thread_state->Link(nullptr, thread);
@@ -479,6 +483,21 @@ int PS5_SYSV_ABI posix_getpid() {
     return GLOBAL_PID;
 }
 
+// For every pthread_once, as a game's has no room for them.
+static std::mutex g_once_mutex;
+static Condition g_once_changed;
+
+static void WaitForOnce(const PthreadOnce* once_control) {
+    std::unique_lock lock{g_once_mutex};
+    g_once_changed.wait(lock, [&] { return once_control->state.load() != PthreadOnceState::Wait; });
+}
+
+static void EndOnce(PthreadOnce* once_control, PthreadOnceState state) {
+    std::scoped_lock lock{g_once_mutex};
+    once_control->state.store(state);
+    g_once_changed.notify_all();
+}
+
 int PS5_SYSV_ABI posix_pthread_once(PthreadOnce* once_control,
                                     void PS5_SYSV_ABI (*init_routine)()) {
     for (;;) {
@@ -494,10 +513,10 @@ int PS5_SYSV_ABI posix_pthread_once(PthreadOnce* once_control,
         } else if (state == PthreadOnceState::InProgress) {
             if (once_control->state.compare_exchange_strong(state, PthreadOnceState::Wait,
                                                             std::memory_order_acquire)) {
-                once_control->state.wait(PthreadOnceState::Wait);
+                WaitForOnce(once_control);
             }
         } else if (state == PthreadOnceState::Wait) {
-            once_control->state.wait(state);
+            WaitForOnce(once_control);
         } else {
             return POSIX_EINVAL;
         }
@@ -511,8 +530,7 @@ int PS5_SYSV_ABI posix_pthread_once(PthreadOnce* once_control,
             return;
         }
 
-        once_control2->state.store(PthreadOnceState::NeverDone, std::memory_order_release);
-        once_control2->state.notify_all();
+        EndOnce(once_control2, PthreadOnceState::NeverDone);
     };
 
     PthreadCleanup cup;
@@ -525,8 +543,7 @@ int PS5_SYSV_ABI posix_pthread_once(PthreadOnce* once_control,
                                                     std::memory_order_release)) {
         return 0;
     }
-    once_control->state.store(PthreadOnceState::Done);
-    once_control->state.notify_all();
+    EndOnce(once_control, PthreadOnceState::Done);
     return 0;
 }
 

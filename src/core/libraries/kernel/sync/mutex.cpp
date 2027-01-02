@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-25  From shadPS4's sync/mutex.cpp.
+//   2027-01-01  A raised exception interrupts the wait, and no longer makes an attempt fail.
 
 #include "core/libraries/kernel/sync/mutex.h"
 
@@ -24,6 +25,7 @@ TimedMutex::~TimedMutex() {
 }
 
 void TimedMutex::lock() {
+    const InterruptibleWait wait;
 #ifdef _WIN64
     for (;;) {
         u64 res = WaitForSingleObjectEx(mtx, INFINITE, true);
@@ -38,7 +40,7 @@ void TimedMutex::lock() {
 
 bool TimedMutex::try_lock() {
 #ifdef _WIN64
-    return WaitForSingleObjectEx(mtx, 0, true) == WAIT_OBJECT_0;
+    return WaitForSingleObjectEx(mtx, 0, false) == WAIT_OBJECT_0;
 #else
     return mtx.try_lock();
 #endif

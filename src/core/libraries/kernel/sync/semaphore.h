@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-25  From shadPS4's sync/semaphore.h.
+//   2027-01-01  A raised exception interrupts the waits, and only those: an attempt no longer fails
+//               for one.
 
 #pragma once
 
@@ -12,6 +14,7 @@
 
 #include "common/assert.h"
 #include "common/types.h"
+#include "core/libraries/kernel/sync/interrupt.h"
 
 #ifdef _WIN64
 #include <windows.h>
@@ -59,7 +62,9 @@ public:
 #endif
     }
 
+    // No lock may be held while waiting: see InterruptibleWait.
     void acquire() {
+        const InterruptibleWait wait;
 #ifdef _WIN64
         for (;;) {
             u64 res = WaitForSingleObjectEx(sem, INFINITE, true);
@@ -81,19 +86,8 @@ public:
 #endif
     }
 
+    // Not alertable on Windows: an interrupt would end the wait without the permit.
     bool try_acquire() {
-#ifdef _WIN64
-        return WaitForSingleObjectEx(sem, 0, true) == WAIT_OBJECT_0;
-#elif defined(__APPLE__)
-        return dispatch_semaphore_wait(sem, DISPATCH_TIME_NOW) == 0;
-#else
-        return sem.try_acquire();
-#endif
-    }
-
-    // Consume a pending permit without entering an alertable wait. Windows needs a dedicated
-    // non-alertable call; the native Darwin and standard C++ semaphore calls already behave so.
-    bool try_acquire_pending() {
 #ifdef _WIN64
         return WaitForSingleObjectEx(sem, 0, false) == WAIT_OBJECT_0;
 #elif defined(__APPLE__)
@@ -105,12 +99,12 @@ public:
 
     template <class Rep, class Period>
     bool try_acquire_for(const std::chrono::duration<Rep, Period>& rel_time) {
+        if (rel_time <= std::chrono::duration<Rep, Period>::zero()) {
+            return try_acquire();
+        }
+        const InterruptibleWait wait;
 #ifdef _WIN64
         using Clock = std::chrono::steady_clock;
-        if (rel_time <= std::chrono::duration<Rep, Period>::zero()) {
-            return try_acquire_pending();
-        }
-
         const auto now = Clock::now();
         const auto clock_duration = std::chrono::duration_cast<Clock::duration>(rel_time);
         const auto deadline = clock_duration < Clock::time_point::max() - now
@@ -119,7 +113,7 @@ public:
         for (;;) {
             const auto current = Clock::now();
             if (current >= deadline) {
-                return try_acquire_pending();
+                return try_acquire();
             }
 
             const auto remaining_ms =
@@ -148,7 +142,7 @@ public:
     bool try_acquire_until(const std::chrono::time_point<Clock, Duration>& abs_time) {
         const auto current = Clock::now();
         if (current >= abs_time) {
-            return try_acquire_pending();
+            return try_acquire();
         }
         return try_acquire_for(abs_time - current);
     }

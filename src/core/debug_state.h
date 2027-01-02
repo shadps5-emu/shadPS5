@@ -15,6 +15,7 @@
 //               frames, which a single long one held down for seconds.
 //   2026-12-29  shadPS4's pause of the game's threads. A paused thread waits for a flag, not for a
 //               second signal, which could come before it sleeps.
+//   2027-01-01  No count of the pauses: only a sleep used it.
 
 #pragma once
 
@@ -108,7 +109,6 @@ class DebugStateImpl {
     // 1 while they're paused. An int, which the host can wait for without a lock of its own.
     std::atomic<int> guest_threads_paused = 0;
     std::atomic<int> guest_threads_waiting = 0;
-    std::atomic<u32> guest_pause_count = 0;
 
 public:
     float FrameDeltaTime;
@@ -134,12 +134,6 @@ public:
 
     [[nodiscard]] bool IsGuestThreadsPaused() const {
         return guest_threads_paused.load() != 0;
-    }
-
-    // How many times they've been paused: a sleep that ended early with another count was
-    // interrupted by that.
-    [[nodiscard]] u32 GetGuestPauseCount() const {
-        return guest_pause_count.load();
     }
 
     // Where a paused thread is.

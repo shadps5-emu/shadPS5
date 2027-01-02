@@ -5,6 +5,7 @@
 //   2026-12-08  Cut down from shadPS4's debug_state.cpp: the instance and the menu bar's flag.
 //   2026-12-18  CollectShader, with what the shader list shows.
 //   2026-12-29  shadPS4's pause of the game's threads.
+//   2027-01-01  No count of the pauses: only a sleep used it.
 
 #include <chrono>
 #include <thread>
@@ -87,7 +88,6 @@ void DebugStateImpl::PauseGuestThreads() {
     if (IsGuestThreadsPaused()) {
         return;
     }
-    guest_pause_count++;
 #ifdef _WIN32
     // Before the first is suspended, as that one may be in the allocator.
     suspended_threads.reserve(guest_threads.size());

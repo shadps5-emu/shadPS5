@@ -3,12 +3,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // History:
 //   2026-11-25  From shadPS4's sync/mutex.h.
+//   2027-01-01  A raised exception interrupts the waits.
 
 #pragma once
 
 #include <chrono>
 
 #include "common/types.h"
+#include "core/libraries/kernel/sync/interrupt.h"
 
 #ifdef _WIN64
 #include <windows.h>
@@ -18,6 +20,7 @@
 
 namespace Libraries::Kernel {
 
+// No other lock may be held while waiting for one: see InterruptibleWait.
 class TimedMutex {
 public:
     TimedMutex();
@@ -46,12 +49,14 @@ public:
 
         return try_lock_until(abs_time);
 #else
+        const InterruptibleWait wait;
         return mtx.try_lock_for(rel_time);
 #endif
     }
 
     template <class Clock, class Duration>
     bool try_lock_until(const std::chrono::time_point<Clock, Duration>& abs_time) {
+        const InterruptibleWait wait;
 #ifdef _WIN64
         for (;;) {
             const auto now = Clock::now();

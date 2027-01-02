@@ -362,6 +362,8 @@ set(CORE src/core/aerolib/aerolib.cpp
          src/core/libraries/kernel/process.cpp
          src/core/libraries/kernel/process.h
          src/core/libraries/kernel/prospero_error.h
+         src/core/libraries/kernel/sync/condition.h
+         src/core/libraries/kernel/sync/interrupt.h
          src/core/libraries/kernel/sync/mutex.cpp
          src/core/libraries/kernel/sync/mutex.h
          src/core/libraries/kernel/sync/semaphore.h

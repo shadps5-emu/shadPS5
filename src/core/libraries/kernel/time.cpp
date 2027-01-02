@@ -30,6 +30,8 @@
 //               them.
 //   2026-12-29  The process time and its counter don't count while the game is paused, and a pause
 //               doesn't interrupt a sleep.
+//   2027-01-01  Only a raised exception interrupts a sleep, and one that can't return early goes on
+//               after the handler.
 
 #include <algorithm>
 #include <array>
@@ -48,11 +50,11 @@
 #endif
 
 #include "common/logging/log.h"
-#include "core/debug_state.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/kernel/prospero_error.h"
+#include "core/libraries/kernel/sync/interrupt.h"
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
 
@@ -148,17 +150,23 @@ struct ThreadTimer {
     }
 };
 thread_local ThreadTimer thread_timer;
+// For a sleep in an exception handler, which may have interrupted one.
+thread_local ThreadTimer handler_timer;
 
 // shadPS4's Common::AccurateSleep.
 bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanoseconds* remaining,
                    const bool interruptible) {
+    const InterruptibleWait wait;
+    const u32 interrupts = g_num_interrupts;
+    const auto interrupted = [&] { return interruptible && g_num_interrupts != interrupts; };
+
     // Zero or negative sleeps is a yield, no timer.
     if (duration.count() <= 0) {
-        const auto ret = SleepEx(0, interruptible);
+        SleepEx(0, true);
         if (remaining) {
             *remaining = std::chrono::nanoseconds(0);
         }
-        return ret != WAIT_IO_COMPLETION;
+        return !interrupted();
     }
 
     const auto begin_sleep = std::chrono::high_resolution_clock::now();
@@ -167,14 +175,18 @@ bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanosec
     LARGE_INTEGER interval{
         .QuadPart = -1 * std::max<s64>(duration.count() / 100, 1),
     };
-    HANDLE timer = thread_timer.Get();
+    auto& owned_timer = g_in_exception_handler ? handler_timer : thread_timer;
+    HANDLE timer = owned_timer.Get();
     SetWaitableTimer(timer, &interval, 0, NULL, NULL, 0);
-    const auto ret = WaitForSingleObjectEx(timer, INFINITE, interruptible);
+    DWORD ret;
+    do {
+        ret = WaitForSingleObjectEx(timer, INFINITE, true);
+    } while (ret == WAIT_IO_COMPLETION && !interrupted());
 
     // After interrupted wait, timer is still armed, if fired later ends next sleep early.
     // Ends timer early so it can be recreated safely.
     if (ret != WAIT_OBJECT_0) {
-        thread_timer.Reset();
+        owned_timer.Reset();
     }
 
     if (remaining) {
@@ -188,20 +200,19 @@ bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanosec
 // shadPS4's Common::AccurateSleep.
 bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanoseconds* remaining,
                    const bool interruptible) {
+    const InterruptibleWait wait;
+    const u32 interrupts = g_num_interrupts;
     timespec request = {
         .tv_sec = duration.count() / 1'000'000'000,
         .tv_nsec = duration.count() % 1'000'000'000,
     };
     timespec remain{};
     int ret;
-    u32 pauses = DebugState.GetGuestPauseCount();
     while ((ret = nanosleep(&request, &remain)) < 0 && errno == EINTR) {
-        // The emulator's pause isn't one of the game's signals.
-        const u32 pauses_now = DebugState.GetGuestPauseCount();
-        if (interruptible && pauses_now == pauses) {
+        // Not for the emulator's pause, which isn't one of the game's signals.
+        if (interruptible && g_num_interrupts != interrupts) {
             break;
         }
-        pauses = pauses_now;
         request = remain;
         remain = {};
     }
