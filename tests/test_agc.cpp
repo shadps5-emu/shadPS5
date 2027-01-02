@@ -107,7 +107,7 @@ TEST(AgcTest, Registered) {
     EXPECT_EQ(lib.name, "libSceAgc");
     EXPECT_EQ(lib.module, "libSceAgc");
     EXPECT_EQ(lib.version, 1);
-    EXPECT_EQ(lib.exports.size(), 112u);
+    EXPECT_EQ(lib.exports.size(), 113u);
     for (const char* nid : {"23LRUSvYu1M", "2JtWUUiYBXs", "wRbq6ZjNop4", "f3dg2CSgRKY"}) {
         const auto entry = std::ranges::find_if(lib.exports, [nid](const Libraries::HleExport& e) {
             return std::strcmp(e.nid, nid) == 0;
@@ -1060,6 +1060,25 @@ TEST(AgcTest, JumpsAndPredicates) {
     EXPECT_EQ(cmd[0], Header(2, 0x42));
     EXPECT_EQ(cb.Used(), 10u);
     EXPECT_EQ(sceAgcDcbJump(&cb.buf, 0, 0, target, 1), nullptr) << "no room";
+}
+
+// Games end a command buffer with a jump to null, and patch in the next one once it's filled.
+TEST(AgcTest, PatchesAJumpsTarget) {
+    using PatchFn = s32(PS5_SYSV_ABI*)(u32*, u8, const volatile u32*, u32);
+    const auto set_target = Agc<PatchFn>("Ikfdt-rIqCE");
+    const auto* target = reinterpret_cast<const volatile u32*>(0x2'0000'1000);
+    for (const u8 mode : {0, 1}) {
+        TestCommandBuffer cb{8};
+        u32* patched = sceAgcDcbJump(&cb.buf, mode, 0, nullptr, 0);
+        u32* direct = sceAgcDcbJump(&cb.buf, mode, 3, target, 0x123);
+        ASSERT_TRUE(patched && direct);
+        EXPECT_EQ(set_target(patched, 3, target, 0x123), 0);
+        EXPECT_EQ(std::vector<u32>(patched, patched + 4), std::vector<u32>(direct, direct + 4));
+    }
+    std::array<u32, 14> other{Header(14, 0x3F)}; // a branch
+    EXPECT_LT(set_target(other.data(), 0, target, 1), 0);
+    EXPECT_EQ(other[1], 0u);
+    EXPECT_LT(set_target(nullptr, 0, target, 1), 0);
 }
 
 TEST(AgcTest, SetIndexCount) {

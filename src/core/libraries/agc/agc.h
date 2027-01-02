@@ -27,6 +27,7 @@
 //   2026-12-29  sceAgcDcbCopyData and its size.
 //   2026-12-29  sceAgcGetGsOversubscription and sceAgcDcbSetCxRegisterDirect.
 //   2026-12-29  sceAgcDcbDrawIndirectMulti and sceAgcDcbDrawIndexIndirectMulti.
+//   2027-01-01  sceAgcJumpPatchSetTarget.
 
 #pragma once
 
@@ -404,6 +405,8 @@ s32 PS5_SYSV_ABI sceAgcDmaDataPatchSetSrcAddressOrOffsetOrImmediate(
 s32 PS5_SYSV_ABI sceAgcWriteDataPatchSetAddressOrOffset(u32* cmd, u64 address_or_offset);
 s32 PS5_SYSV_ABI sceAgcBranchPatchSetThenTarget(u32* cmd, u8 cache_policy,
                                                 const volatile u32* target, u32 size_dw);
+s32 PS5_SYSV_ABI sceAgcJumpPatchSetTarget(u32* cmd, u8 cache_policy, const volatile u32* target,
+                                          u32 size_dw);
 s32 PS5_SYSV_ABI sceAgcWaitRegMemPatchAddress(u32* cmd, const volatile void* address);
 s32 PS5_SYSV_ABI sceAgcQueueEndOfPipeActionPatchAddress(u32* cmd, const volatile u64* address);
 

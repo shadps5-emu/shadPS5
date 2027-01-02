@@ -61,6 +61,8 @@
 //   2026-12-29  AgcDcbCopyData and its size.
 //   2026-12-29  AgcGetGsOversubscription and AgcDcbSetCxRegisterDirect.
 //   2026-12-31  The sizes of more packets.
+//   2027-01-01  AgcJumpPatchSetTarget. Without it, a frame in several command buffers ended with
+//               the first.
 
 #include <algorithm>
 #include <array>
@@ -1827,6 +1829,21 @@ s32 PS5_SYSV_ABI sceAgcBranchPatchSetThenTarget(u32* cmd, u8 cache_policy,
     return PROSPERO_OK;
 }
 
+s32 PS5_SYSV_ABI sceAgcJumpPatchSetTarget(u32* cmd, u8 cache_policy, const volatile u32* target,
+                                          u32 size_dw) {
+    LOG_TRACE(Lib_Agc, "cmd = {}, target = {:#x} of {}", fmt::ptr(cmd),
+              reinterpret_cast<u64>(target), size_dw);
+    if (cmd == nullptr || cmd[0] >> 30 != 3 || PacketOpcode(cmd) != Pm4::IT_INDIRECT_BUFFER ||
+        Pm4PacketSizeDw(cmd[0]) != Pm4::JUMP_PACKET_DW) {
+        LOG_ERROR(Lib_Agc, "Not a jump: {}", fmt::ptr(cmd));
+        return PROSPERO_AGC_ERROR_INVALID_PACKET;
+    }
+    const u32 kept = cmd[3] & 0x0FF00000u; // the mode's bit among them
+    WriteBranchTarget(cmd + 1, target, cache_policy, size_dw);
+    cmd[3] |= kept;
+    return PROSPERO_OK;
+}
+
 s32 PS5_SYSV_ABI sceAgcWaitRegMemPatchAddress(u32* cmd, const volatile void* address) {
     LOG_TRACE(Lib_Agc, "cmd = {}, address = {}", fmt::ptr(cmd),
               fmt::ptr(const_cast<const void*>(address)));
@@ -2425,6 +2442,7 @@ void RegisterLib(HleModuleDefinition& module) {
     lib.Export<&sceAgcQueueEndOfPipeActionPatchAddress>("0fWWK5uG9rQ");
     lib.Export<&sceAgcWriteDataPatchSetAddressOrOffset>("fPSCdQxgpSw");
     lib.Export<&sceAgcBranchPatchSetThenTarget>("7Wa3aeJgeVU");
+    lib.Export<&sceAgcJumpPatchSetTarget>("Ikfdt-rIqCE");
     lib.Export<&sceAgcDcbSetUcRegistersIndirectGetSize>("UQGTw4xRlcM");
     lib.Export<&sceAgcDcbSetBaseIndirectArgs>("RmaJwLtc8rY");
     lib.Export<&sceAgcDcbDrawIndirect>("1q1titRBL6o");
